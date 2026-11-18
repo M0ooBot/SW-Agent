@@ -1,0 +1,253 @@
+using System.IO.Pipes;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests;
+
+/// <summary>
+/// The worker side of the private pipe (SPEC/01 §5.1), driven the way the bridge will drive it, over
+/// a real named pipe and with no SolidWorks: ready first, one job at a time, cancel, shutdown.
+/// </summary>
+public sealed class WorkerHostTests : IAsyncDisposable
+{
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Host.Tests", Guid.NewGuid().ToString("N"));
+    private readonly StaRunner _sta = new("test STA", new ComMessageFilter());
+    private readonly FakeFinder _finder = new();
+    private readonly TestLog _log = new();
+    private readonly SolidWorksConnection _connection;
+    private readonly string _pipeName = Endpoints.NewWorkerPipeName();
+    private readonly NamedPipeServerStream _server;
+    private readonly NamedPipeClientStream _client;
+    private FramedChannel? _bridge;
+    private Task<int>? _worker;
+
+    public WorkerHostTests()
+    {
+        _connection = new SolidWorksConnection(_sta, _finder, null, _log, (_, _) => null);
+        _server = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        _client = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Ready_comes_first_and_carries_the_kit_version_and_state()
+    {
+        await StartAsync();
+        var ready = Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.Equal("0.1.0", ready.KitVersion);
+        Assert.Equal(ConnectionState.NoSolidWorks, ready.State);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Attached_at_start_sends_the_instance_after_ready()
+    {
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+        await StartAsync();
+
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        var state = Assert.IsType<StateMessage>(await ReceiveAsync());
+        Assert.Equal(instance.Pid, state.SwPid);
+        Assert.Equal(instance.Started, state.SwStart);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_job_gets_its_phases_and_its_result()
+    {
+        await StartAsync();
+        await ReceiveAsync(); // ready
+
+        var run = Tool("echo");
+        await SendAsync(run);
+        var (phases, result) = await ResultOfAsync(run.JobId);
+
+        Assert.True(result.Ok);
+        Assert.Equal("echo", result.Value!.Value.GetProperty("summary").GetString());
+        Assert.Equal([JobPhase.Running, JobPhase.Serialising], phases);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Without_solidworks_a_read_tool_is_sw_not_running()
+    {
+        await StartAsync();
+        await ReceiveAsync();
+
+        var run = Tool("sw_feature_tree", new { file = @"C:\Work\a.sldprt" });
+        await SendAsync(run);
+        var (_, result) = await ResultOfAsync(run.JobId);
+
+        Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Cancel_stops_the_running_job_and_a_second_job_meanwhile_is_refused_as_busy()
+    {
+        await StartAsync();
+        await ReceiveAsync();
+
+        var slow = Tool("wait_for_cancel");
+        var second = Tool("echo");
+        await SendAsync(slow);
+        await SendAsync(second);
+        var (_, refused) = await ResultOfAsync(second.JobId);
+        Assert.Equal(ErrorCode.SwBusy, refused.Error?.Code);
+
+        await SendAsync(new CancelMessage(slow.JobId));
+        var (_, cancelled) = await ResultOfAsync(slow.JobId);
+        Assert.Equal(ErrorCode.Cancelled, cancelled.Error?.Code);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Shutdown_cancels_the_job_in_flight_and_exits_cleanly()
+    {
+        await StartAsync();
+        await ReceiveAsync();
+        await SendAsync(Tool("wait_for_cancel"));
+        await ShutdownAsync();
+        Assert.True(_log.Has("job.failed")); // ended as cancelled, not abandoned
+    }
+
+    [Fact]
+    public async Task The_bridge_closing_the_pipe_ends_the_worker()
+    {
+        await StartAsync();
+        await ReceiveAsync();
+        await _bridge!.DisposeAsync();
+        await _server.DisposeAsync();
+        Assert.Equal(ExitCodes.Ok, await ExitCodeAsync());
+    }
+
+    [Fact]
+    public async Task A_message_only_the_worker_sends_is_a_protocol_error()
+    {
+        await StartAsync();
+        await ReceiveAsync();
+        await SendAsync(new ReadyMessage("0.1.0", ConnectionState.Attached));
+        Assert.Equal(ExitCodes.ProtocolError, await ExitCodeAsync());
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_bridge is not null)
+            await _bridge.DisposeAsync();
+        await _server.DisposeAsync();
+        await _client.DisposeAsync();
+        if (_worker is not null)
+            await _worker.WaitAsync(Generous, CancellationToken.None).ContinueWith(_ => { }, TaskScheduler.Default);
+        _connection.Dispose();
+        _sta.Dispose();
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    private async Task StartAsync()
+    {
+        await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
+        var dataRoot = new DataRoot(_root);
+        var tools = new IToolHandler[]
+        {
+            new FakeTool("echo", false, _ => new JsonObject { ["summary"] = "echo" }),
+            new FakeTool("wait_for_cancel", false, c =>
+            {
+                c.Cancel.WaitHandle.WaitOne(Generous);
+                c.Cancel.ThrowIfCancellationRequested();
+                return new JsonObject { ["summary"] = "not cancelled" };
+            }),
+            new FeatureTreeTool(),
+        }.ToDictionary(t => t.Name);
+        var services = new WorkerServices(_sta, _connection, new JournalProvider(dataRoot, _log, TimeProvider.System), tools, _log, TimeProvider.System, dataRoot, "0.1.0")
+        {
+            PollInterval = TimeSpan.FromMilliseconds(50),
+            StatusInterval = TimeSpan.FromMilliseconds(100),
+        };
+        _worker = new WorkerHost(services).RunAsync(_client, Ct);
+        _bridge = new FramedChannel(_server, leaveOpen: true);
+    }
+
+    private async Task ShutdownAsync()
+    {
+        await SendAsync(new ShutdownMessage());
+        var drained = DrainAsync();
+        Assert.Equal(ExitCodes.Ok, await ExitCodeAsync());
+        await _client.DisposeAsync(); // the worker's process would end here, and its end of the pipe with it
+        await drained.WaitAsync(Generous, Ct);
+    }
+
+    // Reads what the worker still sends until it closes the pipe, as the bridge does.
+    private async Task DrainAsync()
+    {
+        try
+        {
+            while (await _bridge!.ReceiveAsync(Ct) is not null)
+            {
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcProtocolException)
+        {
+            // the worker's end closed
+        }
+    }
+
+    private async Task<int> ExitCodeAsync()
+    {
+        try
+        {
+            return await _worker!.WaitAsync(Generous, Ct);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new TimeoutException("The worker did not exit. Its log:\n" + string.Join("\n", _log.Lines), ex);
+        }
+    }
+
+    private Task SendAsync(IpcMessage message) => _bridge!.SendAsync(message, Ct);
+
+    private async Task<IpcMessage> ReceiveAsync() =>
+        await _bridge!.ReceiveAsync(Ct).WaitAsync(Generous, Ct) ?? throw new InvalidOperationException("The worker closed the pipe.");
+
+    private async Task<(List<JobPhase> Phases, ResultMessage Result)> ResultOfAsync(JobId job)
+    {
+        var phases = new List<JobPhase>();
+        while (true)
+        {
+            switch (await ReceiveAsync())
+            {
+                case PhaseMessage phase when phase.JobId == job:
+                    phases.Add(phase.Phase);
+                    break;
+                case ResultMessage result when result.JobId == job:
+                    return (phases, result);
+            }
+        }
+    }
+
+    private static RunMessage Tool(string name, object? payload = null) =>
+        new(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(payload ?? new { }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000), name);
+
+    private sealed class FakeTool(string name, bool needsSolidWorks, Func<ToolContext, JsonObject> run) : IToolHandler
+    {
+        public string Name => name;
+
+        public bool NeedsSolidWorks => needsSolidWorks;
+
+        public JsonObject Run(JsonElement payload, ToolContext context) => run(context);
+    }
+}

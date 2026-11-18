@@ -1,0 +1,216 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>
+/// Running a job: the Kit runtime is installed for the job on the STA thread with the job's caller
+/// and cancellation, and removed after (SPEC/01 §3, §8.1); failures are classified; long values are
+/// cut and written in full to the results folder.
+/// </summary>
+public sealed class JobRunnerTests : IDisposable
+{
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
+    private static readonly CallerInfo Ubuntu = CallerInfo.Wsl("Ubuntu");
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Host.Tests", Guid.NewGuid().ToString("N"));
+    private readonly StaRunner _sta = new("test STA", new ComMessageFilter());
+    private readonly FakeFinder _finder = new();
+    private readonly TestLog _log = new();
+    private readonly List<IpcMessage> _sent = [];
+    private readonly SolidWorksConnection _connection;
+    private readonly DataRoot _dataRoot;
+
+    public JobRunnerTests()
+    {
+        _connection = new SolidWorksConnection(_sta, _finder, null, _log, (_, _) => null);
+        _dataRoot = new DataRoot(_root);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task The_job_runs_with_its_own_caller_on_the_sta_and_kit_is_gone_afterwards()
+    {
+        var result = await Run(Tool("probe", new { path = "/home/me/a.sldprt" }, Ubuntu), Ct);
+
+        Assert.True(result.Ok);
+        var value = result.Value!.Value;
+        Assert.Equal(@"\\wsl.localhost\Ubuntu\home\me\a.sldprt", value.GetProperty("summary").GetString());
+        Assert.Equal("STA", value.GetProperty("apartment").GetString());
+        Assert.Contains("only inside a SW-Agent job", value.GetProperty("offThread").GetString(), StringComparison.Ordinal);
+
+        // After the job the STA thread has no runtime: strings are read as a Windows caller's again.
+        await _sta.RunAsync(() =>
+        {
+            Assert.Throws<ArgumentException>(() => SwPath.FromString("/home/me/a.sldprt"));
+            Assert.Throws<InvalidOperationException>(() => Kit.Read.OpenDocuments());
+        }).WaitAsync(Generous, Ct);
+    }
+
+    [Fact]
+    public async Task Each_job_has_its_own_caller()
+    {
+        Assert.True((await Run(Tool("probe", new { path = "/home/me/a.sldprt" }, Ubuntu), Ct)).Ok);
+        var windows = await Run(Tool("probe", new { path = "/home/me/a.sldprt" }, CallerInfo.Windows), Ct);
+        Assert.False(windows.Ok);
+        Assert.Equal(ErrorCode.InvalidArgument, windows.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Kit_read_inside_a_job_reaches_the_jobs_solidworks()
+    {
+        _finder.Next(FakeFinder.Instance());
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        // The fake instance is no ISldWorks: Kit got as far as asking the job's runtime for it.
+        var result = await Run(Tool("open_documents", new { }), Ct);
+        Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_tool_that_needs_solidworks_fails_at_once_without_it()
+    {
+        var result = await Run(Tool("open_documents", new { }), Ct);
+        Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
+        Assert.Equal([JobPhase.Running], _sent.OfType<PhaseMessage>().Select(p => p.Phase));
+    }
+
+    [Fact]
+    public async Task Cancelling_ends_a_running_job_as_cancelled()
+    {
+        using var cancel = new CancellationTokenSource();
+        var running = Run(Tool("wait_for_cancel", new { }), cancel.Token);
+        await Task.Delay(50, Ct);
+        await cancel.CancelAsync();
+        var result = await running;
+        Assert.Equal(ErrorCode.Cancelled, result.Error?.Code);
+    }
+
+    [Fact]
+    public async Task Queries_and_unknown_tools_are_refused()
+    {
+        var query = new RunMessage(JobId.New(), JobKind.Query, Json(new { code = "1" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        Assert.Equal(ErrorCode.InvalidArgument, (await Run(query, Ct)).Error?.Code);
+        Assert.Equal(ErrorCode.InvalidArgument, (await Run(Tool("no_such_tool", new { }), Ct)).Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_long_value_is_cut_and_written_in_full()
+    {
+        var run = Tool("big", new { });
+        var result = await Run(run, Ct);
+
+        Assert.True(result.Ok);
+        Assert.True(result.Truncated);
+        Assert.Equal(_dataRoot.ResultPath(run.JobId), result.FullResultPath);
+        Assert.True(result.Value!.Value.GetRawText().Length <= ResultShaper.DefaultCapCharacters);
+        var full = JsonNode.Parse(await File.ReadAllTextAsync(result.FullResultPath!, Ct))!;
+        Assert.Equal(5_000, full["rows"]!.AsArray().Count);
+        Assert.Equal(
+            [JobPhase.Running, JobPhase.Serialising],
+            _sent.OfType<PhaseMessage>().Select(p => p.Phase));
+    }
+
+    [Fact]
+    public async Task A_disconnect_is_sw_lost_and_the_connection_lets_go()
+    {
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("disconnect", new { }), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.SwLost, result.Error?.Code);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+    }
+
+    public void Dispose()
+    {
+        _connection.Dispose();
+        _sta.Dispose();
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    private Task<ResultMessage> Run(RunMessage run, CancellationToken cancel)
+    {
+        var tools = new IToolHandler[]
+        {
+            new ProbeTool(),
+            new FakeTool("open_documents", true, _ => new JsonObject { ["summary"] = Kit.Read.OpenDocuments().Count }),
+            new FakeTool("wait_for_cancel", false, c =>
+            {
+                c.Cancel.WaitHandle.WaitOne(Generous);
+                c.Cancel.ThrowIfCancellationRequested();
+                return new JsonObject { ["summary"] = "not cancelled" };
+            }),
+            new FakeTool("big", false, _ => ReadTools.Table("big", ["name"], Enumerable.Range(0, 5_000).Select(i => new JsonArray("Feature" + i)), 5_000)),
+            new FakeTool("disconnect", true, _ => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!), // RPC_E_DISCONNECTED
+        }.ToDictionary(t => t.Name);
+        var journals = new JournalProvider(_dataRoot, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, journals.For, tools, _log, TimeProvider.System, _dataRoot, m =>
+        {
+            lock (_sent)
+                _sent.Add(m);
+        }));
+        return runner.RunAsync(run, cancel).WaitAsync(Generous, Ct);
+    }
+
+    private static RunMessage Tool(string name, object payload, CallerInfo? caller = null) =>
+        new(JobId.New(), JobKind.Tool, Json(payload), caller ?? CallerInfo.Windows, new JobDeadlines(30_000, 600_000), name);
+
+    private static JsonElement Json(object payload) => JsonSerializer.SerializeToElement(payload);
+
+    /// <summary>Reports what the job sees: its caller's reading of a path, its apartment, and Kit from another thread.</summary>
+    private sealed class ProbeTool : IToolHandler
+    {
+        public string Name => "probe";
+
+        public bool NeedsSolidWorks => false;
+
+        public JsonObject Run(JsonElement payload, ToolContext context)
+        {
+            var path = payload.GetProperty("path").GetString()!;
+            var offThread = Task.Run(() =>
+            {
+                try
+                {
+                    Kit.Read.OpenDocuments();
+                    return "no exception";
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return ex.Message;
+                }
+            }).GetAwaiter().GetResult();
+            return new JsonObject
+            {
+                ["summary"] = SwPath.FromString(path).WindowsPath,
+                ["apartment"] = Thread.CurrentThread.GetApartmentState().ToString(),
+                ["offThread"] = offThread,
+            };
+        }
+    }
+
+    private sealed class FakeTool(string name, bool needsSolidWorks, Func<ToolContext, JsonObject> run) : IToolHandler
+    {
+        public string Name => name;
+
+        public bool NeedsSolidWorks => needsSolidWorks;
+
+        public JsonObject Run(JsonElement payload, ToolContext context) => run(context);
+    }
+}

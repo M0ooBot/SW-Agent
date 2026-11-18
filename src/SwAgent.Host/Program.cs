@@ -1,15 +1,90 @@
+using System.IO.Pipes;
+using SwAgent.Core;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Logging;
+using SwAgent.Host.Sta;
+
 namespace SwAgent.Host;
 
-/// <summary>The worker's entry point (build step 3 adds the STA runner, connection and jobs).</summary>
+/// <summary>
+/// The worker's entry point (DESIGN.md §4.1): started by the bridge inside a kill-on-close job
+/// object with its private pipe on the command line; never shows a window.
+/// </summary>
 internal static class Program
 {
-    /// <summary>Placeholder: exits with code 1 (the worker is not built yet).</summary>
-    /// <param name="args">The bridge's command line (<c>--pipe &lt;name&gt;</c>, Debug-only test switches).</param>
-    /// <returns>1.</returns>
-    [STAThread]
+    private static readonly TimeSpan PipeConnectTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Runs the worker.</summary>
+    /// <param name="args">The bridge's command line (<see cref="WorkerOptions"/>).</param>
+    /// <returns>An <see cref="ExitCodes"/> value.</returns>
     private static int Main(string[] args)
     {
-        _ = args;
-        return 1;
+        WorkerOptions options;
+        try
+        {
+            options = WorkerOptions.Parse(args, WorkerOptions.TestSwitchesAllowed);
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            Console.Error.WriteLine(WorkerOptions.Usage);
+            return ExitCodes.Usage;
+        }
+
+        var dataRoot = DataRoot.ForCurrentUser(options.Instance);
+        var log = new FileWorkerLog(dataRoot.LogsDir);
+        log.Event("worker.start", $"pipe={options.PipeName} instance={options.Instance ?? "-"} swPid={options.SwPid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} debug={WorkerOptions.TestSwitchesAllowed}");
+        if (options.TestCrashAtStart)
+        {
+            log.Event("worker.testCrash", "--test-crash-at-start");
+            return ExitCodes.TestCrash;
+        }
+
+        try
+        {
+            return Run(options, dataRoot, log);
+        }
+#pragma warning disable CA1031 // The last line of defence: log what killed the worker.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            log.Event("worker.failed", ex.ToString());
+            return ExitCodes.Failure;
+        }
     }
+
+    private static int Run(WorkerOptions options, DataRoot dataRoot, FileWorkerLog log)
+    {
+        using var pipe = new NamedPipeClientStream(".", options.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        try
+        {
+            pipe.Connect(PipeConnectTimeout);
+        }
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            log.Event("pipe.unavailable", $"{options.PipeName}: {ex.GetType().Name}: {ex.Message}");
+            return ExitCodes.PipeUnavailable;
+        }
+
+        using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter());
+        using var connection = new SolidWorksConnection(sta, new SolidWorksFinder(log), options.SwPid, log);
+        var time = TimeProvider.System;
+        var services = new WorkerServices(
+            sta,
+            connection,
+            new JournalProvider(dataRoot, log, time),
+            ReadTools.Create(options.TestSleepJob),
+            log,
+            time,
+            dataRoot,
+            KitVersion(),
+            options.TestDelayOpen);
+        return new WorkerHost(services).RunAsync(pipe, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    /// <summary>The Kit version (its assembly version, <c>SwAgentKitVersion</c>), as major.minor.patch.</summary>
+    internal static string KitVersion() =>
+        typeof(Kit).Assembly.GetName().Version?.ToString(3) ?? throw new InvalidOperationException("SwAgent.Kit has no assembly version.");
 }

@@ -1,0 +1,133 @@
+using System.Globalization;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+
+namespace SwAgent.Host;
+
+/// <summary>
+/// The worker's command line (SPEC/01 §2, §5.1): <c>--pipe &lt;name&gt;</c>, the private pipe the bridge
+/// created. Debug builds also take the test switches the bridge forwards, which Release builds
+/// refuse: <c>--instance &lt;name&gt;</c>, <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>,
+/// <c>--test-delay-open &lt;s&gt;</c>, <c>--test-sleep-job</c>.
+/// </summary>
+/// <param name="PipeName">The private pipe, <c>SwAgent-worker-&lt;guid&gt;</c> (without <c>\\.\pipe\</c>).</param>
+/// <param name="Instance">The test instance name: its data root is <c>SwAgentData-&lt;name&gt;</c>.</param>
+/// <param name="SwPid">The only SolidWorks process to attach to, overriding the ranking (tests start their own).</param>
+/// <param name="TestCrashAtStart">Exit at once with <see cref="ExitCodes.TestCrash"/>, before connecting.</param>
+/// <param name="TestDelayOpen">Hold each hidden open this long after its journal entry is written.</param>
+/// <param name="TestSleepJob">Offer the <c>test_sleep</c> tool.</param>
+internal sealed record WorkerOptions(
+    string PipeName,
+    string? Instance = null,
+    int? SwPid = null,
+    bool TestCrashAtStart = false,
+    TimeSpan TestDelayOpen = default,
+    bool TestSleepJob = false)
+{
+    /// <summary>The usage text.</summary>
+    public const string Usage =
+        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid>\n" +
+        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job]\n" +
+        "The worker is started by SwAgent.Bridge; it is not meant to be run by hand.";
+
+    /// <summary>Whether this build takes the test switches: Debug builds only (SPEC/01 §2).</summary>
+#if DEBUG
+    public const bool TestSwitchesAllowed = true;
+#else
+    public const bool TestSwitchesAllowed = false;
+#endif
+
+    /// <summary>Reads the command line.</summary>
+    /// <param name="args">The arguments.</param>
+    /// <param name="testSwitchesAllowed">Whether the test switches are accepted (<see cref="TestSwitchesAllowed"/>).</param>
+    /// <returns>The options.</returns>
+    /// <exception cref="ArgumentException">An argument is unknown, repeated, missing its value, invalid, or a test switch in a build that refuses them.</exception>
+    public static WorkerOptions Parse(IReadOnlyList<string> args, bool testSwitchesAllowed)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        string? pipe = null;
+        string? instance = null;
+        int? swPid = null;
+        var crash = false;
+        TimeSpan delay = default;
+        var sleep = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var i = 0; i < args.Count; i++)
+        {
+            var name = args[i];
+            if (!seen.Add(name))
+                throw new ArgumentException($"{name} is given twice.");
+            if (name != "--pipe" && !testSwitchesAllowed)
+                throw new ArgumentException($"{name} is not accepted by a Release build (test switches exist in Debug builds only).");
+            switch (name)
+            {
+                case "--pipe":
+                    pipe = Value(args, ref i, name);
+                    if (!pipe.StartsWith(Endpoints.WorkerPipePrefix, StringComparison.Ordinal)
+                        || pipe.Length == Endpoints.WorkerPipePrefix.Length
+                        || !pipe[Endpoints.WorkerPipePrefix.Length..].All(char.IsAsciiHexDigit))
+                        throw new ArgumentException($"--pipe must be {Endpoints.WorkerPipePrefix}<hex guid> (got '{pipe}').");
+                    break;
+                case "--instance":
+                    instance = Value(args, ref i, name);
+                    if (!InstanceName.IsValid(instance))
+                        throw new ArgumentException($"--instance '{instance}' is not a valid instance name (1-32 lower-case letters, digits or '-').");
+                    break;
+                case "--sw-pid":
+                    var pidText = Value(args, ref i, name);
+                    if (!int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
+                        throw new ArgumentException($"--sw-pid must be a process id (got '{pidText}').");
+                    swPid = pid;
+                    break;
+                case "--test-crash-at-start":
+                    crash = true;
+                    break;
+                case "--test-delay-open":
+                    var secondsText = Value(args, ref i, name);
+                    if (!double.TryParse(secondsText, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds is <= 0 or > 3600)
+                        throw new ArgumentException($"--test-delay-open must be seconds from 0 to 3600 (got '{secondsText}').");
+                    delay = TimeSpan.FromSeconds(seconds);
+                    break;
+                case "--test-sleep-job":
+                    sleep = true;
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown argument '{name}'.");
+            }
+        }
+
+        if (pipe is null)
+            throw new ArgumentException("--pipe is required.");
+        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep);
+    }
+
+    private static string Value(IReadOnlyList<string> args, ref int i, string name)
+    {
+        if (i + 1 >= args.Count || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            throw new ArgumentException($"{name} needs a value.");
+        return args[++i];
+    }
+}
+
+/// <summary>The worker's exit codes.</summary>
+internal static class ExitCodes
+{
+    /// <summary>Shut down as asked, or the bridge closed the pipe.</summary>
+    public const int Ok = 0;
+
+    /// <summary>An unexpected failure (logged).</summary>
+    public const int Failure = 1;
+
+    /// <summary>A bad command line.</summary>
+    public const int Usage = 2;
+
+    /// <summary>The private pipe could not be opened.</summary>
+    public const int PipeUnavailable = 3;
+
+    /// <summary>The bridge broke the protocol.</summary>
+    public const int ProtocolError = 4;
+
+    /// <summary><c>--test-crash-at-start</c> (Debug builds).</summary>
+    public const int TestCrash = 70;
+}

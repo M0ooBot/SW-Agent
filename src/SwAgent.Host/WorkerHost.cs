@@ -1,0 +1,358 @@
+using System.Threading.Channels;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Logging;
+using SwAgent.Host.Sta;
+
+namespace SwAgent.Host;
+
+/// <summary>What the worker is made of; the program builds the real ones, tests their own.</summary>
+/// <param name="Sta">The STA thread.</param>
+/// <param name="Connection">The SolidWorks connection.</param>
+/// <param name="Journals">The attached instance's journal.</param>
+/// <param name="Tools">The tools by name.</param>
+/// <param name="Log">The worker log.</param>
+/// <param name="Time">The clock.</param>
+/// <param name="DataRoot">The data root.</param>
+/// <param name="KitVersion">The Kit version reported in <c>ready</c>.</param>
+/// <param name="TestDelayOpen">Debug builds, <c>--test-delay-open</c>.</param>
+internal sealed record WorkerServices(
+    StaRunner Sta,
+    SolidWorksConnection Connection,
+    JournalProvider Journals,
+    IReadOnlyDictionary<string, IToolHandler> Tools,
+    IWorkerLog Log,
+    TimeProvider Time,
+    Core.DataRoot DataRoot,
+    string KitVersion,
+    TimeSpan TestDelayOpen = default)
+{
+    /// <summary>How often the connection looks for SolidWorks while it has none.</summary>
+    public TimeSpan PollInterval { get; init; } = SolidWorksConnection.DefaultPollInterval;
+
+    /// <summary>How often status is sent while idle and attached (SPEC/01 §5.1: at most every 5 s).</summary>
+    public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long shutdown waits for the job in flight to end after cancelling it.</summary>
+    public TimeSpan ShutdownJobWait { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>How long the exit waits for the last messages to be written.</summary>
+    public TimeSpan FlushWait { get; init; } = TimeSpan.FromSeconds(5);
+}
+
+/// <summary>
+/// The worker side of the private pipe (SPEC/01 §5.1, DESIGN.md §4.1): attaches, sends
+/// <c>ready</c>, then runs one job at a time from <c>run</c>, sets a job's cancellation on
+/// <c>cancel</c>, sends <c>state</c> on every connection change and <c>status</c> after every job
+/// and every 5 s while idle and attached, and on <c>shutdown</c> (or the pipe closing) cancels the
+/// job in flight, releases SolidWorks and ends. Every message goes out through one queue, so frames
+/// never interleave and no thread blocks on the pipe.
+/// </summary>
+/// <remarks>
+/// Journal replay and the <c>recovery</c> stages are gated on spike 1 (SPEC/01 gate) and not built:
+/// a starting worker logs journal entries an earlier worker left and keeps them.
+/// </remarks>
+internal sealed class WorkerHost(WorkerServices services)
+{
+    private readonly Channel<IpcMessage> _outbox = Channel.CreateUnbounded<IpcMessage>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly object _gate = new();
+    private bool _ready;
+    private ActiveJob? _active;
+
+    /// <summary>Serves the bridge on <paramref name="pipe"/> until shutdown or the pipe closes.</summary>
+    /// <param name="pipe">The connected pipe.</param>
+    /// <param name="cancellationToken">Stops the worker as a shutdown would.</param>
+    /// <returns>The exit code.</returns>
+    public async Task<int> RunAsync(Stream pipe, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pipe);
+        var log = services.Log;
+        await using var channel = new FramedChannel(pipe, leaveOpen: true);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var writer = WriteLoopAsync(channel, stop);
+
+        services.Connection.StateChanged += OnStateChanged;
+        try
+        {
+            await AttachAtStartAsync().ConfigureAwait(false);
+            SendReady();
+            var attachLoop = services.Connection.RunAttachLoopAsync(services.PollInterval, stop.Token);
+            var statusLoop = StatusLoopAsync(stop.Token);
+
+            var exitCode = await ReadLoopAsync(channel, stop.Token).ConfigureAwait(false);
+
+            await StopJobAsync().ConfigureAwait(false);
+            await stop.CancelAsync().ConfigureAwait(false);
+            await Task.WhenAll(attachLoop, statusLoop).ConfigureAwait(false);
+            await DetachAsync().ConfigureAwait(false);
+            _outbox.Writer.TryComplete();
+            await FlushAsync(writer).ConfigureAwait(false);
+            log.Event("worker.exit", $"code={exitCode}");
+            return exitCode;
+        }
+        finally
+        {
+            services.Connection.StateChanged -= OnStateChanged;
+            _outbox.Writer.TryComplete();
+        }
+    }
+
+    private async Task AttachAtStartAsync()
+    {
+        try
+        {
+            await services.Sta.RunAsync(services.Connection.TryAttach).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not ObjectDisposedException)
+        {
+            services.Log.Event("attach.failed", $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void SendReady()
+    {
+        lock (_gate)
+        {
+            var state = services.Connection.Describe();
+            Post(new ReadyMessage(services.KitVersion, state.State));
+            if (state.State != ConnectionState.NoSolidWorks)
+                Post(state);
+            _ready = true;
+        }
+        services.Log.Event("worker.ready", $"kit={services.KitVersion}");
+    }
+
+    private void OnStateChanged(StateMessage message)
+    {
+        lock (_gate)
+        {
+            if (_ready)
+                Post(message);
+        }
+        if (message.State == ConnectionState.Attached && services.Connection.Instance is { } instance && services.Sta.IsCurrentThread)
+            services.Journals.For(instance); // opened at attach, so entries an earlier worker left are logged at once
+    }
+
+    private async Task<int> ReadLoopAsync(FramedChannel channel, CancellationToken stop)
+    {
+        while (true)
+        {
+            IpcMessage? message;
+            try
+            {
+                message = await channel.ReceiveAsync(stop).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                return ExitCodes.Ok;
+            }
+            catch (IpcProtocolException ex)
+            {
+                services.Log.Event("pipe.protocolError", ex.Message);
+                return ExitCodes.ProtocolError;
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcChannelFaultedException)
+            {
+                services.Log.Event("pipe.closed", $"{ex.GetType().Name}: {ex.Message}");
+                return ExitCodes.Ok;
+            }
+
+            switch (message)
+            {
+                case null:
+                    services.Log.Event("pipe.closed", "the bridge closed the pipe");
+                    return ExitCodes.Ok;
+                case RunMessage run:
+                    StartJob(run);
+                    break;
+                case CancelMessage cancel:
+                    CancelJob(cancel.JobId);
+                    break;
+                case ShutdownMessage:
+                    services.Log.Event("worker.shutdown", "asked by the bridge");
+                    return ExitCodes.Ok;
+                default:
+                    services.Log.Event("pipe.protocolError", $"the bridge sent '{message.GetType().Name}', which only the worker sends");
+                    return ExitCodes.ProtocolError;
+            }
+        }
+    }
+
+    private void StartJob(RunMessage run)
+    {
+        lock (_gate)
+        {
+            if (_active is { } busy)
+            {
+                services.Log.Event("job.refused", $"{run.JobId}: {busy.Id} is still running");
+                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, $"The worker is running another job ({busy.Id}); jobs go to it one at a time."), JobTiming.Zero));
+                return;
+            }
+            var cancel = new CancellationTokenSource();
+            var job = new ActiveJob(run.JobId, cancel);
+            _active = job;
+            job.Task = RunJobAsync(run, job);
+        }
+    }
+
+    private async Task RunJobAsync(RunMessage run, ActiveJob job)
+    {
+        await Task.Yield(); // off the read loop
+        ResultMessage result;
+        try
+        {
+            var runner = new JobRunner(new JobRunnerServices(
+                services.Sta, services.Connection, services.Journals.For, services.Tools, services.Log, services.Time, services.DataRoot, Post, services.TestDelayOpen));
+            result = await runner.RunAsync(run, job.Cancel.Token).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A job failing outside its own code is still the job's result; the worker goes on.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            services.Log.Event("job.crashed", $"{run.JobId}: {ex}");
+            result = ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, $"The worker failed running the job: {ex.GetType().Name}: {ex.Message}"), JobTiming.Zero);
+        }
+
+        Post(result);
+        lock (_gate)
+        {
+            if (ReferenceEquals(_active, job))
+                _active = null;
+        }
+        job.Cancel.Dispose();
+        await SendStatusAsync().ConfigureAwait(false);
+    }
+
+    private void CancelJob(Core.Jobs.JobId id)
+    {
+        lock (_gate)
+        {
+            if (_active is { } job && job.Id == id)
+            {
+                services.Log.Event("job.cancel", id.Value);
+                job.Cancel.Cancel();
+                return;
+            }
+        }
+        services.Log.Event("job.cancelIgnored", $"{id.Value} is not running");
+    }
+
+    private async Task StopJobAsync()
+    {
+        ActiveJob? job;
+        lock (_gate)
+        {
+            job = _active;
+            if (job is not null)
+                job.Cancel.Cancel();
+        }
+        if (job?.Task is not { } task)
+            return;
+        try
+        {
+            await task.WaitAsync(services.ShutdownJobWait).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            services.Log.Event("worker.shutdown", $"job {job.Id} did not end within {services.ShutdownJobWait.TotalSeconds:0} s; exiting without it");
+        }
+    }
+
+    private async Task StatusLoopAsync(CancellationToken stop)
+    {
+        using var timer = new PeriodicTimer(services.StatusInterval, services.Time);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stop).ConfigureAwait(false))
+            {
+                bool idle;
+                lock (_gate)
+                    idle = _active is null;
+                if (idle)
+                    await SendStatusAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // stopping
+        }
+    }
+
+    private async Task SendStatusAsync()
+    {
+        if (services.Connection.Instance is not { } instance)
+            return;
+        try
+        {
+            var status = await services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, services.Time)).ConfigureAwait(false);
+            if (ReferenceEquals(services.Connection.Instance, instance))
+                Post(status);
+        }
+#pragma warning disable CA1031 // Status is best effort: a failed read is logged and the next one tried.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            if (ComErrors.IsDisconnect(ex))
+                services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
+            else
+                services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+        }
+    }
+
+    private async Task DetachAsync()
+    {
+        try
+        {
+            await services.Sta.RunAsync(services.Connection.Detach).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or ObjectDisposedException)
+        {
+            services.Log.Event("worker.detachSkipped", ex.GetType().Name);
+        }
+    }
+
+    // The last messages (the cancelled job's result) go out if the bridge still reads; a bridge
+    // that stopped reading cannot hold the exit up: the process ends and the pipe with it.
+    private async Task FlushAsync(Task writer)
+    {
+        try
+        {
+            await writer.WaitAsync(services.FlushWait).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            services.Log.Event("pipe.flushTimedOut", $"messages still queued after {services.FlushWait.TotalSeconds:0} s; exiting without them");
+        }
+    }
+
+    private async Task WriteLoopAsync(FramedChannel channel, CancellationTokenSource stop)
+    {
+        try
+        {
+            await foreach (var message in _outbox.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+                await channel.SendAsync(message, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcChannelFaultedException or IpcProtocolException)
+        {
+            // The bridge is gone (or a message could not be framed): stop the worker.
+            services.Log.Event("pipe.writeFailed", $"{ex.GetType().Name}: {ex.Message}");
+            _outbox.Writer.TryComplete();
+            await stop.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void Post(IpcMessage message) => _outbox.Writer.TryWrite(message);
+
+    private sealed class ActiveJob(Core.Jobs.JobId id, CancellationTokenSource cancel)
+    {
+        public Core.Jobs.JobId Id { get; } = id;
+
+        public CancellationTokenSource Cancel { get; } = cancel;
+
+        public Task? Task { get; set; }
+    }
+}

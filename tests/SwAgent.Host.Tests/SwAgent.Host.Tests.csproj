@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    Unit tests of the worker's query analyzer and compiler (build step 4), and of Kit's public
-    surface rules; no SolidWorks. Needs the interop to build, so it is not in SwAgent.CI.slnf.
+    Unit tests of the worker (STA runner and pump, message filter, connection ordering and state,
+    HiddenDoc's journal order, jobs and the pipe protocol; build step 3), its query analyzer and
+    compiler (build step 4), and Kit's public surface rules. No SolidWorks: SolidWorks is replaced
+    by fakes. Needs the interop to build, so it is not in SwAgent.CI.slnf.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
