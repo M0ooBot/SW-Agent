@@ -21,7 +21,8 @@ internal sealed class TrayIcon : IDisposable
     private readonly NotifyIcon _icon;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _retry;
-    private readonly DispatcherTimer _timer;
+    private readonly Dispatcher _dispatcher;
+    private readonly DispatcherTimer _waitingNotice;
     private (BridgeState State, DateTimeOffset Since)? _announced;
 
     /// <summary>Shows the icon; call on the UI thread.</summary>
@@ -47,29 +48,54 @@ internal sealed class TrayIcon : IDisposable
             ContextMenuStrip = menu,
             Visible = true,
         };
-        // The supervisor raises Changed on its own threads; the timer reads its snapshot on this one,
-        // which also covers the 2-minute notice.
-        _timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Refresh(), Dispatcher.CurrentDispatcher);
-        _timer.Start();
+        // The supervisor raises Changed on its own threads; the icon is refreshed on this one. The
+        // 2-minute notice for a silent SolidWorks is a one-shot timer started when that state begins.
+        _dispatcher = Dispatcher.CurrentDispatcher;
+        _waitingNotice = new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+        _waitingNotice.Tick += (_, _) =>
+        {
+            _waitingNotice.Stop();
+            Refresh();
+        };
+        _host.Supervisor.Changed += OnChanged;
         Refresh();
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
-        _timer.Stop();
+        _host.Supervisor.Changed -= OnChanged;
+        _waitingNotice.Stop();
         _icon.Visible = false;
         _icon.Dispose();
     }
 
+    private void OnChanged() => _dispatcher.BeginInvoke(Refresh);
+
     private void Refresh()
     {
         var snapshot = _host.Supervisor.Snapshot();
+        ScheduleWaitingNotice(snapshot);
         var line = StatusLine(snapshot);
         _status.Text = Fit(line, 120);
         _icon.Text = Fit("SW-Agent: " + line, 127);
         _retry.Visible = snapshot.State is BridgeState.StartFailed or BridgeState.LeftOpen;
         Announce(snapshot);
+    }
+
+    private void ScheduleWaitingNotice(SupervisorSnapshot snapshot)
+    {
+        if (snapshot.State != BridgeState.WaitingForSolidWorks)
+        {
+            _waitingNotice.Stop();
+            return;
+        }
+        var due = WaitingNotice - (DateTimeOffset.UtcNow - snapshot.Since);
+        if (due > TimeSpan.Zero && !_waitingNotice.IsEnabled)
+        {
+            _waitingNotice.Interval = due;
+            _waitingNotice.Start();
+        }
     }
 
     private void Announce(SupervisorSnapshot snapshot)

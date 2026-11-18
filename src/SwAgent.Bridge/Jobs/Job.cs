@@ -82,7 +82,11 @@ internal sealed class Job
     /// <summary>When the job finished.</summary>
     public DateTimeOffset? FinishedAt { get; private set; }
 
-    public JobStage Stage { get; private set; } = JobStage.Queued;
+    // Volatile: readers outside the scheduler's lock read the stage, then (when Done) the result
+    // written before it.
+    private volatile JobStage _stage = JobStage.Queued;
+
+    public JobStage Stage => _stage;
 
     /// <summary>The final answer, once <see cref="Stage"/> is <see cref="JobStage.Done"/>.</summary>
     public ToolResult? Result { get; private set; }
@@ -192,7 +196,7 @@ internal sealed class Job
 
     private void SetStage(JobStage stage)
     {
-        Stage = stage;
+        _stage = stage;
         var previous = Interlocked.Exchange(ref _changed, stage == JobStage.Done ? _changed : new(TaskCreationOptions.RunContinuationsAsynchronously));
         previous.TrySetResult();
     }

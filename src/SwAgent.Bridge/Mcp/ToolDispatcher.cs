@@ -19,9 +19,6 @@ internal sealed record DispatcherOptions(TimeSpan InlineWindow)
 {
     /// <summary>The spec's 20 s.</summary>
     public static DispatcherOptions Default { get; } = new(TimeSpan.FromSeconds(20));
-
-    /// <summary>The longest <c>sw_change</c> wait honoured (finished jobs are kept an hour).</summary>
-    public static TimeSpan MaxChangeWait { get; } = TimeSpan.FromHours(1);
 }
 
 /// <summary>What the dispatcher needs.</summary>
@@ -146,9 +143,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     {
         var job = services.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, args.ToPayload(), session.Caller, deadlines));
         await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
-        return job.IsDone
-            ? new(job.Result!, job, Final: true)
-            : new(Pending(job, string.Create(CultureInfo.InvariantCulture, $"Still {job.Stage.ToWire()} after {services.Options.InlineWindow.TotalSeconds:0} s")), job);
+        return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null);
     }
 
     private async Task<Answer> ChangeAsync(string id, int waitSeconds, CancellationToken cancellationToken)
@@ -158,13 +153,18 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         if (services.Scheduler.Find(jobId) is not { } job)
             return new(ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {jobId}: it never existed, or finished more than an hour ago."));
 
-        var wait = TimeSpan.FromSeconds(waitSeconds);
-        if (wait > DispatcherOptions.MaxChangeWait)
-            wait = DispatcherOptions.MaxChangeWait;
-        await WaitAsync(job, wait, untilDone: false, cancellationToken).ConfigureAwait(false);
-        return job.IsDone
-            ? new(job.Result!, job, Final: true, JobTool: job.Request.Tool)
-            : new(Pending(job, $"Still {job.Stage.ToWire()}"), job, JobTool: job.Request.Tool);
+        await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
+        return Outcome(job, "", job.Request.Tool);
+    }
+
+    // The stage is read once: a job that finishes between two reads is never answered as pending
+    // with stage "done".
+    private static Answer Outcome(Job job, string after, string? jobTool)
+    {
+        var stage = job.Stage;
+        return stage == JobStage.Done
+            ? new(job.Result!, job, Final: true, JobTool: jobTool)
+            : new(Pending(job, stage, $"Still {stage.ToWire()}{after}"), job, JobTool: jobTool);
     }
 
     private Answer Cancel(AgentSession session, string id)
@@ -175,11 +175,11 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return new(result, services.Scheduler.Find(jobId), JobTool: services.Scheduler.Find(jobId)?.Request.Tool);
     }
 
-    private static ToolResult Pending(Job job, string still) => ToolResult.Success(
+    private static ToolResult Pending(Job job, JobStage stage, string still) => ToolResult.Success(
         $"{still}: poll sw_change(\"{job.Id}\") for the result.",
         ("pending", true),
         ("id", job.Id.Value),
-        ("stage", job.Stage.ToWire()));
+        ("stage", stage.ToWire()));
 
     // Waits until the job is done (untilDone) or changes stage, or the time is up.
     private static async Task WaitAsync(Job job, TimeSpan timeout, bool untilDone, CancellationToken cancellationToken)

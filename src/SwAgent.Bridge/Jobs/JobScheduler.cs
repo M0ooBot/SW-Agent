@@ -63,9 +63,6 @@ internal sealed class JobScheduler : IDisposable
         _deadlineTimer = _time.CreateTimer(_ => CheckDeadline(), null, _options.DeadlineCheck, _options.DeadlineCheck);
     }
 
-    /// <summary>Raised when a job finishes, outside the lock (for the timing log and the tray).</summary>
-    public event Action<Job>? JobFinished;
-
     /// <summary>The job the worker is running, if any.</summary>
     public Job? Running
     {
@@ -103,10 +100,7 @@ internal sealed class JobScheduler : IDisposable
             }
         }
         if (refused is not null)
-        {
-            Finished(job);
             return job;
-        }
 
         StartQueueWait(job);
         Pump();
@@ -158,7 +152,6 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.cancel", $"{id} by {sessionId}: {(removed ? "removed from the queue" : sendCancel ? "sent to the worker" : "not running")}");
         if (removed)
         {
-            Finished(job);
             return ToolResult.Success($"Call {id} was cancelled before it started.", ("id", id.Value));
         }
         if (sendCancel)
@@ -238,7 +231,6 @@ internal sealed class JobScheduler : IDisposable
             job.Complete(busy, null, _time.GetUtcNow());
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
-        Finished(job);
     }
 
     // Holds _gate.
@@ -276,12 +268,14 @@ internal sealed class JobScheduler : IDisposable
                 return;
             }
             job = running;
-            _running = null;
-            var result = _cut.Apply(JobResults.FromWorker(job, message, _drives), job.Id.Value, job.Request.Caller);
-            job.Complete(result, message.Timing, _time.GetUtcNow());
+            _running = null; // off the worker: the next job can go while this result is shaped
         }
+
+        // The cap may write the whole result to a file: outside the lock.
+        var result = _cut.Apply(JobResults.FromWorker(job, message, _drives), job.Id.Value, job.Request.Caller);
+        lock (_gate)
+            job.Complete(result, message.Timing, _time.GetUtcNow());
         _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
-        Finished(job);
         Pump();
     }
 
@@ -300,7 +294,6 @@ internal sealed class JobScheduler : IDisposable
         if (job is null)
             return;
         _log.Event("job.workerEnded", $"{job.Id} {job.Request.Tool}: {end.Kind} exit={end.ExitCode?.ToString("X8", CultureInfo.InvariantCulture) ?? "-"} {end.Reason}");
-        Finished(job);
     }
 
     private void CheckDeadline()
@@ -319,20 +312,6 @@ internal sealed class JobScheduler : IDisposable
         }
         _log.Event("job.deadline", $"{job.Id} {job.Request.Tool}: {what}");
         _port.DeadlinePassed(job.Id, what!);
-    }
-
-    private void Finished(Job job)
-    {
-        try
-        {
-            JobFinished?.Invoke(job);
-        }
-#pragma warning disable CA1031 // A listener (the timing log, the tray) must not break the queue.
-        catch (Exception ex)
-#pragma warning restore CA1031
-        {
-            _log.Event("job.listenerFailed", $"{ex.GetType().Name}: {ex.Message}");
-        }
     }
 
     // Holds _gate.
