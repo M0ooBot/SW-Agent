@@ -133,12 +133,19 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
         var started = await StartHoldOff(worker, mechanism, o.Seconds);
         if (started is null) return new JsonObject { ["refused"] = true };
-        bool releaseKeyWorks = started["result"]?["releaseKeyWorks"] is JsonValue rk && rk.TryGetValue(out bool works) && works;
-        if (!releaseKeyWorks)
+        bool breakWorks = Flag(started["result"]?["releaseKeys"]?["ctrlAltBreak"]);
+        bool pauseWorks = Flag(started["result"]?["releaseKeys"]?["ctrlAltPause"]);
+        if (started["result"]?["hotKeysRefused"] is JsonArray { Count: > 0 } refused)
         {
             await Console.Error.WriteLineAsync(
-                "  Windows would not register Ctrl+Alt+Break for this hold-off (another program holds it): the release key will " +
-                "NOT end it; it ends by itself when the countdown ends.");
+                "  Windows refused these release-key registrations (another program holds them): " +
+                string.Join("; ", refused.Select(r => r?.ToString())) + ".");
+        }
+        if (!breakWorks)
+        {
+            await Console.Error.WriteLineAsync(pauseWorks
+                ? "  Ctrl+Alt+Break will NOT end this hold-off; Ctrl+Alt+Pause will, and so will the countdown."
+                : "  Neither Ctrl+Alt+Break nor Ctrl+Alt+Pause will end this hold-off; it ends by itself when the countdown ends.");
         }
         var ended = worker.WaitFor(e => ChildProcess.Ev(e) == "holdOff.ended", TimeSpan.FromSeconds(o.Seconds + 60), ct: ct);
         var clock = Stopwatch.StartNew();
@@ -157,8 +164,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             if (!releaseKeyAsked && left <= 5)
             {
                 releaseKeyAsked = true;
-                await Console.Error.WriteLineAsync(releaseKeyWorks
-                    ? "  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once."
+                await Console.Error.WriteLineAsync(
+                    breakWorks ? "  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once."
+                    : pauseWorks ? "  Now press Ctrl+Alt+Pause (anywhere; Ctrl+Alt+Break is not registered): the hold-off should end at once."
                     : "  Now press Ctrl+Alt+Break anyway (it is expected NOT to end this hold-off; the countdown will).");
             }
             if (left % 5 == 0 && left != lastSaid)
@@ -439,6 +447,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
         worker.Dispose();
     }
+
+    private static bool Flag(JsonNode? node) => node is JsonValue v && v.TryGetValue(out bool b) && b;
 
     /// <summary>The blocking window's handle from a holdOff command's answer (0 for a hook).</summary>
     private static long HwndOf(JsonObject started) =>

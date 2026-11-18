@@ -57,6 +57,12 @@ internal abstract class HoldOff : IDisposable
     /// command.</summary>
     public IReadOnlyList<string> HotKeysRefused => _hotKeysRefused;
 
+    /// <summary>Whether Ctrl+Alt+Break (VK_CANCEL) is registered as this hold-off's hot key; read after Start.</summary>
+    public bool BreakKeyRegistered { get; private set; }
+
+    /// <summary>Whether Ctrl+Alt+Pause (VK_PAUSE) is registered as this hold-off's hot key; read after Start.</summary>
+    public bool PauseKeyRegistered { get; private set; }
+
     /// <summary>What <see cref="Setup"/> made (handles, bounds), for the command's answer: Setup logs nothing.</summary>
     public object? Details { get; protected set; }
 
@@ -139,6 +145,8 @@ internal abstract class HoldOff : IDisposable
             {
                 if (RegisterHotKey(IntPtr.Zero, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)vk)) hotKeys.Add(id);
                 else _hotKeysRefused.Add($"{name}: Win32 error {Marshal.GetLastWin32Error()}");
+                if (id == HotKeyCancel) BreakKeyRegistered = hotKeys.Contains(id);
+                else PauseKeyRegistered = hotKeys.Contains(id);
             }
             if (_hotKeysRefused.Count > 0) Log.Event("holdOff.hotKeyRefused", new { refused = _hotKeysRefused });
             timer = SetTimer(IntPtr.Zero, UIntPtr.Zero, 100, IntPtr.Zero);

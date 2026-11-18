@@ -28,11 +28,12 @@ internal sealed class Commands(JsonLog log, int swPid, IntPtr frame, bool dpiAwa
                 if (_active is { Ended.IsCompleted: false }) throw new InvalidOperationException("A hold-off is already on.");
                 string mechanism = cmd["mechanism"]?.GetValue<string>() ?? throw new ArgumentException("holdOff needs a mechanism.");
                 int seconds = cmd["seconds"]?.GetValue<int>() ?? 30;
-                if (!dpiAware && mechanism.StartsWith("window", StringComparison.Ordinal))
+                if (!dpiAware)
                 {
-                    // Without per-monitor DPI awareness, window coordinates are scaled and the window would not lie
-                    // exactly over the frame: it could cover something else, or leave part of the frame open.
-                    throw new InvalidOperationException("This worker is not per-monitor DPI aware, so it refuses the window mechanisms.");
+                    // Without per-monitor DPI awareness, coordinates are scaled: a window would not lie exactly over the
+                    // frame (covering something else, or leaving part of it open), and a hook's points would not match
+                    // the windows under them (holding off the wrong window). Every mechanism is refused.
+                    throw new InvalidOperationException("This worker is not per-monitor DPI aware, so it refuses every hold-off mechanism.");
                 }
                 HoldOff hold = mechanism switch
                 {
@@ -58,8 +59,12 @@ internal sealed class Commands(JsonLog log, int swPid, IntPtr frame, bool dpiAwa
                     hwnd = (hold as BlockingWindow)?.Hwnd,
                     details = hold.Details,
                     hotKeysRefused = hold.HotKeysRefused,
-                    // The hooks see Ctrl+Alt+Break themselves; a window hold-off has only the registered hot key.
-                    releaseKeyWorks = hold is InputHook || hold.HotKeysRefused.Count == 0,
+                    // Per key: the hooks see both combinations themselves; a window hold-off has only its registered hot keys.
+                    releaseKeys = new
+                    {
+                        ctrlAltBreak = hold is InputHook || hold.BreakKeyRegistered,
+                        ctrlAltPause = hold is InputHook || hold.PauseKeyRegistered,
+                    },
                     foregroundBefore,
                     foregroundAfter = Win32Windows.Foreground(),
                 };

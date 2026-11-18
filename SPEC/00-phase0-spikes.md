@@ -146,7 +146,8 @@ deleted; whether, after close → replace → reopen, referencing assemblies and
 replaced file; whether `ReloadOrReplace` with a read-only toggle can replace a component's file
 without closing the user's assembly.
 
-Method: dirty each fixture through the API, SaveAs-copy it to `C:\SwAgentSpikes\backup\`, then read
+Method: dirty each fixture through the API, SaveAs-copy it to `C:\SwAgentSpikes\fixtures\<run>\backup\` (the spikes
+root may hold only `state`, `runs`, `fixtures` and `src`), then read
 path, title, `GetSaveFlag` and references. Try to overwrite (`File.Copy` with overwrite) and to
 delete an open document's file, whole-file only, as a backup restore would; record the error. Close → replace with an earlier copy → reopen, then open the
 referencing assembly and drawing and read their rebuild errors. With the assembly open, call
