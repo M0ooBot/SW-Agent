@@ -1,0 +1,133 @@
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Connection;
+
+/// <summary>The connection's state machine (DESIGN.md §7.1): NoSolidWorks, Attached, Lost, and back.</summary>
+public sealed class SolidWorksConnectionTests : IDisposable
+{
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
+    private readonly StaRunner _sta = new("test STA", new ComMessageFilter());
+    private readonly FakeFinder _finder = new();
+    private readonly TestLog _log = new();
+    private readonly List<StateMessage> _states = [];
+    private readonly List<(AttachedInstance Instance, Action OnExit)> _watches = [];
+    private readonly SolidWorksConnection _connection;
+
+    public SolidWorksConnectionTests()
+    {
+        _connection = new SolidWorksConnection(_sta, _finder, pinnedPid: null, _log, (instance, onExit) =>
+        {
+            lock (_watches)
+                _watches.Add((instance, onExit));
+            return null;
+        });
+        _connection.StateChanged += m =>
+        {
+            lock (_states)
+                _states.Add(m);
+        };
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Starts_with_no_solidworks_and_stays_so_while_none_is_found()
+    {
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+        Assert.False(await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct));
+        Assert.Null(_connection.Instance);
+        Assert.Empty(_states);
+        Assert.True(_log.Has("attach.none"));
+    }
+
+    [Fact]
+    public async Task Attaching_reports_the_process_its_start_time_and_revision()
+    {
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+
+        Assert.True(await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct));
+
+        Assert.Same(instance, _connection.Instance);
+        var state = Assert.Single(_states);
+        Assert.Equal(new StateMessage(ConnectionState.Attached, instance.Pid, instance.Started, "34.0.0"), state);
+        Assert.Equal(state, _connection.Describe());
+        Assert.Same(instance, Assert.Single(_watches).Instance);
+    }
+
+    [Fact]
+    public async Task A_lost_instance_goes_lost_then_back_to_no_solidworks_after_its_release_on_the_sta()
+    {
+        var instance = FakeFinder.Instance();
+        _finder.Next(instance);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        _watches.Single().OnExit(); // the process exited
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct); // the release was queued behind any work in flight
+
+        Assert.Equal(
+            [ConnectionState.Attached, ConnectionState.Lost, ConnectionState.NoSolidWorks],
+            _states.Select(s => s.State));
+        Assert.Equal(instance.Pid, _states[1].SwPid);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+        Assert.Null(_connection.Instance);
+
+        _connection.ReportLost(instance, "a late report");
+        Assert.Equal(3, _states.Count); // a report about an instance already gone is ignored
+    }
+
+    [Fact]
+    public async Task After_a_loss_the_next_look_attaches_again()
+    {
+        var first = FakeFinder.Instance(1);
+        var second = FakeFinder.Instance(2);
+        _finder.Next(first);
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+        _connection.ReportLost(first, "test");
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        _finder.Next(second);
+        Assert.True(await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct));
+        Assert.Same(second, _connection.Instance);
+    }
+
+    [Fact]
+    public async Task The_attach_loop_keeps_looking_while_there_is_none()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = _connection.RunAttachLoopAsync(TimeSpan.FromMilliseconds(10), stop.Token);
+        while (_finder.Calls < 3)
+            await Task.Delay(10, Ct);
+        _finder.Next(FakeFinder.Instance());
+        while (_connection.State != ConnectionState.Attached)
+            await Task.Delay(10, Ct);
+
+        var calls = _finder.Calls;
+        await Task.Delay(100, Ct);
+        Assert.Equal(calls, _finder.Calls); // attached: no more looking
+        await stop.CancelAsync();
+        await loop.WaitAsync(Generous, Ct);
+    }
+
+    [Fact]
+    public async Task A_pinned_pid_is_passed_to_the_finder()
+    {
+        using var pinned = new SolidWorksConnection(_sta, _finder, pinnedPid: 777, _log, (_, _) => null);
+        await _sta.RunAsync(pinned.TryAttach).WaitAsync(Generous, Ct);
+        Assert.Equal(777, Assert.Single(_finder.Asked));
+    }
+
+    [Fact]
+    public void Attaching_off_the_sta_thread_is_refused() =>
+        Assert.Throws<InvalidOperationException>(() => _connection.TryAttach());
+
+    public void Dispose()
+    {
+        _connection.Dispose();
+        _sta.Dispose();
+    }
+}

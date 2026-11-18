@@ -1,0 +1,304 @@
+using System.Diagnostics;
+using System.ComponentModel;
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Logging;
+using SwAgent.Host.Sta;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Connection;
+
+/// <summary>
+/// The worker's SolidWorks connection and its state machine (DESIGN.md §7.1; SPEC/01 §5.2, Phase A
+/// subset): <see cref="ConnectionState.NoSolidWorks"/>, <see cref="ConnectionState.Attached"/>,
+/// <see cref="ConnectionState.Lost"/>. Attaches through <see cref="ISolidWorksFinder"/> (the Running
+/// Object Table by moniker only, never a ProgID, never a launch), polls every 2 s while there is
+/// none, watches the attached process, and on loss releases the connection on the STA thread and
+/// goes back to <see cref="ConnectionState.NoSolidWorks"/>, from where it attaches again when a
+/// usable SolidWorks appears.
+/// </summary>
+/// <remarks>
+/// <see cref="StateChanged"/> is raised on the thread that made the change, outside any lock. The
+/// application object (<see cref="AttachedInstance.App"/>) is used and released on the STA thread only.
+/// </remarks>
+internal sealed class SolidWorksConnection : IDisposable
+{
+    /// <summary>How often the worker looks for SolidWorks while it has none (SPEC/01 §5.2).</summary>
+    public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(2);
+
+    private readonly StaRunner _sta;
+    private readonly ISolidWorksFinder _finder;
+    private readonly int? _pinnedPid;
+    private readonly IWorkerLog _log;
+    private readonly Func<AttachedInstance, Action, IDisposable?> _watchExit;
+    private readonly object _gate = new();
+    private ConnectionState _state = ConnectionState.NoSolidWorks;
+    private AttachedInstance? _instance;
+    private IDisposable? _exitWatch;
+    private string? _lastReason;
+    private bool _disposed;
+
+    /// <summary>Creates the connection, not yet attached.</summary>
+    /// <param name="sta">The STA thread every COM call runs on.</param>
+    /// <param name="finder">Finds the instance to attach to.</param>
+    /// <param name="pinnedPid">The only process id allowed (<c>--sw-pid</c>, Debug builds), or null.</param>
+    /// <param name="log">The worker log.</param>
+    /// <param name="watchExit">
+    /// Starts watching an attached instance's process and calls the action once when it exits;
+    /// returns what stops the watch. Null watches the real process.
+    /// </param>
+    public SolidWorksConnection(
+        StaRunner sta,
+        ISolidWorksFinder finder,
+        int? pinnedPid,
+        IWorkerLog log,
+        Func<AttachedInstance, Action, IDisposable?>? watchExit = null)
+    {
+        ArgumentNullException.ThrowIfNull(sta);
+        ArgumentNullException.ThrowIfNull(finder);
+        ArgumentNullException.ThrowIfNull(log);
+        _sta = sta;
+        _finder = finder;
+        _pinnedPid = pinnedPid;
+        _log = log;
+        _watchExit = watchExit ?? WatchProcessExit;
+    }
+
+    /// <summary>Raised after every state change, with the message the bridge is sent.</summary>
+    public event Action<StateMessage>? StateChanged;
+
+    /// <summary>The current state.</summary>
+    public ConnectionState State
+    {
+        get
+        {
+            lock (_gate)
+                return _state;
+        }
+    }
+
+    /// <summary>The attached instance, or null when not attached. Use its <see cref="AttachedInstance.App"/> on the STA thread only.</summary>
+    public AttachedInstance? Instance
+    {
+        get
+        {
+            lock (_gate)
+                return _state == ConnectionState.Attached ? _instance : null;
+        }
+    }
+
+    /// <summary>The state as the bridge is told it.</summary>
+    /// <returns>The state message.</returns>
+    public StateMessage Describe()
+    {
+        lock (_gate)
+            return Message(_state, _instance);
+    }
+
+    /// <summary>
+    /// Looks for SolidWorks and attaches when one is usable. Does nothing unless the state is
+    /// <see cref="ConnectionState.NoSolidWorks"/>. STA thread only.
+    /// </summary>
+    /// <returns>Whether the connection is attached afterwards.</returns>
+    public bool TryAttach()
+    {
+        RequireSta();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_state != ConnectionState.NoSolidWorks)
+                return _state == ConnectionState.Attached;
+        }
+
+        var (found, reason) = _finder.Find(_pinnedPid);
+        if (found is null)
+        {
+            if (reason != _lastReason)
+                _log.Event("attach.none", reason);
+            _lastReason = reason;
+            return false;
+        }
+
+        _lastReason = null;
+        lock (_gate)
+        {
+            _instance = found;
+            _state = ConnectionState.Attached;
+        }
+        _log.Event("attach.done", $"pid={found.Pid} started={found.Started:O} revision={found.Revision}");
+        Raise(Message(ConnectionState.Attached, found));
+        var watch = _watchExit(found, () => ReportLost(found, "its process exited"));
+        lock (_gate)
+        {
+            if (ReferenceEquals(_instance, found))
+            {
+                _exitWatch = watch;
+                watch = null;
+            }
+        }
+        watch?.Dispose(); // already lost while the watch started
+        return true;
+    }
+
+    /// <summary>
+    /// Records that <paramref name="instance"/> is gone (its process exited, or a call failed with
+    /// a disconnect). The state becomes <see cref="ConnectionState.Lost"/> at once; the connection
+    /// is released on the STA thread after the work already queued there (the job in flight), and
+    /// the state then becomes <see cref="ConnectionState.NoSolidWorks"/>. Any thread; repeated
+    /// reports are ignored.
+    /// </summary>
+    /// <param name="instance">The instance that was lost; a report about an earlier instance is ignored.</param>
+    /// <param name="why">What showed it, for the log.</param>
+    public void ReportLost(AttachedInstance instance, string why)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        lock (_gate)
+        {
+            if (_state != ConnectionState.Attached || !ReferenceEquals(_instance, instance))
+                return;
+            _state = ConnectionState.Lost;
+        }
+        _log.Event("attach.lost", $"pid={instance.Pid}: {why}");
+        Raise(Message(ConnectionState.Lost, instance));
+        try
+        {
+            _ = _sta.RunAsync(() => Release(instance));
+        }
+        catch (ObjectDisposedException)
+        {
+            // stopping: the process is exiting anyway
+        }
+    }
+
+    /// <summary>Looks for SolidWorks every <paramref name="interval"/> while there is none, until cancelled.</summary>
+    /// <param name="interval">The polling interval.</param>
+    /// <param name="cancellationToken">Stops the loop.</param>
+    /// <returns>A task that ends when the loop stops.</returns>
+    public async Task RunAttachLoopAsync(TimeSpan interval, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (State == ConnectionState.NoSolidWorks)
+            {
+                try
+                {
+                    await _sta.RunAsync(TryAttach).ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+#pragma warning disable CA1031 // A failed look must not end the loop; the next one may succeed.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    _log.Event("attach.failed", $"{ex.GetType().Name}: {ex.Message}");
+                }
+            }
+            try
+            {
+                await Task.Delay(interval, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Releases the connection without reporting a state change (the worker is exiting). STA thread only.</summary>
+    public void Detach()
+    {
+        RequireSta();
+        AttachedInstance? instance;
+        IDisposable? watch;
+        lock (_gate)
+        {
+            instance = _instance;
+            watch = _exitWatch;
+            _instance = null;
+            _exitWatch = null;
+            _state = ConnectionState.NoSolidWorks;
+        }
+        watch?.Dispose();
+        if (instance is not null)
+        {
+            ComObjects.ReleaseFinal(instance.App);
+            _log.Event("attach.detached", $"pid={instance.Pid}");
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        IDisposable? watch;
+        lock (_gate)
+        {
+            _disposed = true;
+            watch = _exitWatch;
+            _exitWatch = null;
+        }
+        watch?.Dispose();
+    }
+
+    private void Release(AttachedInstance instance)
+    {
+        IDisposable? watch;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_instance, instance))
+                return;
+            watch = _exitWatch;
+            _instance = null;
+            _exitWatch = null;
+            _state = ConnectionState.NoSolidWorks;
+        }
+        watch?.Dispose();
+        ComObjects.ReleaseFinal(instance.App);
+        Raise(Message(ConnectionState.NoSolidWorks, null));
+    }
+
+    private void Raise(StateMessage message) => StateChanged?.Invoke(message);
+
+    private void RequireSta()
+    {
+        if (!_sta.IsCurrentThread)
+            throw new InvalidOperationException("The SolidWorks connection is used on its STA thread only.");
+    }
+
+    private static StateMessage Message(ConnectionState state, AttachedInstance? instance) => state switch
+    {
+        ConnectionState.Attached => new StateMessage(state, instance!.Pid, instance.Started, instance.Revision),
+        ConnectionState.Lost => new StateMessage(state, instance?.Pid),
+        _ => new StateMessage(ConnectionState.NoSolidWorks),
+    };
+
+    /// <summary>
+    /// Watches the real process: the one with that id and start time (a reused id is not it). A
+    /// process that cannot be watched, or has already exited, counts as exited.
+    /// </summary>
+    private static Process? WatchProcessExit(AttachedInstance instance, Action onExit)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(instance.Pid);
+            if (new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero) != instance.Started)
+            {
+                process.Dispose();
+                onExit();
+                return null;
+            }
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) => onExit();
+            if (process.HasExited)
+                onExit();
+            return process;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            process?.Dispose();
+            onExit();
+            return null;
+        }
+    }
+}
