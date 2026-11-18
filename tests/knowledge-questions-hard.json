@@ -24,6 +24,14 @@
     {
       "question": "get the current selection",
       "expect": "reading-04-read-the-selection"
+    },
+    {
+      "question": "change the filename of a subcomponent and have the top-level document still find it",
+      "expect": "files-05-rename-a-component-file"
+    },
+    {
+      "question": "write my freshly made part to disk under a chosen name and dismiss its window silently",
+      "expect": "documents-02-save-as-and-close"
     }
   ]
 }
