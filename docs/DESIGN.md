@@ -125,6 +125,12 @@ Mitigations, none of them a hard block on a determined agent:
   | worker → bridge | `result {jobId, ok, value \| error, timing, stamp}` | job finished |
   | bridge → worker | `shutdown` | close what it opened, restore journaled state, exit |
 
+- **Compile server.** The worker starts one child of its own, `SwAgent.Host.exe --compile-server`
+  (no SolidWorks, no COM), in a job object with kill-on-close and a 1 GiB process memory limit, and
+  compiles queries, snippets and scripts there over the child's standard input and output: Roslyn's
+  cost, whatever the code, is spent outside the worker. A compilation past 20 s or out of memory
+  gets the child killed and a `compile_error`; the next compilation starts a fresh child; the
+  worker itself is never restarted for a compile (§11.1, SPEC/01 §8.2).
 - **Queue.** The FIFO queue lives in the bridge. One job is dispatched to the worker at a time;
   jobs are never interleaved. Tools that do not touch SolidWorks (`db_*`, `api_status`,
   `gotchas_for`, `scripts_list`, `kit_help`, `sw_change`, `sw_changes_list`, `sw_cancel`) and
@@ -690,11 +696,13 @@ Read.OpenDocuments()
   deep but finite recursion works; a stack overflow cannot be caught and ends the worker, the
   bridge restarts it, and the agent gets an error naming a probable stack overflow. The result
   walker that turns the value into JSON is iterative (or depth-capped) and detects cycles.
-  Compiling is bounded too (code length, bracket, lambda and syntax nesting, the expanded size of
-  every type, a time budget, a thread with a large stack), and never runs on the STA thread; the
-  cache is bounded by count and by bytes. A compilation that ignores its
-  budget is abandoned and **the worker is replaced right away**, as after a deadline kill: the
-  abandoned thread cannot be stopped. Result cap and truncation as §10.1.
+  **Compiling happens in the compile server** (§4.1), a child process with a hard memory limit
+  (1 GiB) and a hard wall-clock kill (20 s): a query that costs too much to compile gets a
+  `compile_error` and a fresh server, and the worker is never restarted for it. Fast checks before
+  binding (code length, bracket, lambda and query nesting, a weighted binding cost, constant
+  strings, the expanded size of every type) refuse the known costly shapes with a clear reason.
+  Compiling never runs on the STA thread. The cache is bounded by count and by bytes. Result cap
+  and truncation as §10.1.
 - **Description.** The tool description is generated from the `Kit.Read` assembly documentation,
   trimmed to the 2,048-character limit; the full reference is `kit_help` and the skill.
 
@@ -710,8 +718,7 @@ targets (§12.1, §15).
   resolvers as queries. No allowlist: full trust (§2). Synchronous code only. Scripts run on the
   same STA thread, so the stack rule of §11.1 holds for them too: deep recursion works within the
   256 MiB reserve, and a stack overflow ends the worker and is reported as one. Scripts and
-  snippets are compiled like queries, off the STA thread and within the same compile limits, and
-  a runaway compilation of one replaces the worker right away (§11.1).
+  snippets are compiled like queries, in the compile server (§4.1) and off the STA thread.
 - **`ctx`** keeps its existing members. `Kit` is in scope next to it and uses the job's context
   (cancellation, journal, reporting) implicitly:
 

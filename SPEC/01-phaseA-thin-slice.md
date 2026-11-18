@@ -348,38 +348,52 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   is off in query compilations (its warnings could never fail a query, and its rewriter recurses
   deeply). A single expression becomes `return (…);`, and so does a lone expression statement
   (`X();`).
-- **Compile-cost limits, checked before Roslyn binds** (`QueryLimits`; each is `compile_error`):
-  at most 64 Ki characters; brackets nested at most 64 deep and at most 3 interpolated strings
-  inside one interpolated string, both counted on tokens before parsing (inside an interpolated
-  string, level by level through its holes, skipping literals); a syntax tree at most 1,000
-  levels deep; lambdas passed as call arguments nested at most 4 deep (Roslyn binds each once per
-  candidate overload without looking at cancellation: with `Sum`, 4 deep took 1.3 s, 5 deep ran
-  past any budget; realistic queries nest 1 to 3 and compile in about 100 ms). A lambda counts
-  when it reaches a call argument through any expressions around it (`?:`, switch arms,
-  `checked`, `!`, casts, parentheses); the climb stops at a statement, a variable initializer or
-  an enclosing lambda's or local function's body. **After binding and before emitting**, every
-  type in the bound body (values, locals, parameters, return types) is measured expanded
-  (tuples, anonymous types, type arguments, array elements as nested trees): more than 1,000
-  type nodes is `compile_error`. A type that doubles at each step (`var a2 = (a1, a1);`, or the
-  same with anonymous types) is short code but exponential metadata: 22 steps emitted a 62 MB
-  assembly, 20 anonymous steps took 874 MB. Measured 2026-11-18 (Roslyn 5.12): about 17,000 levels of nested lambdas
-  overflowed even a 256 MiB stack in the binder; interpolated strings nested in one another bind
-  in time exponential in their depth (20 deep: 12 s); nested collection expressions parse in time
-  growing with the cube of their depth. Each compilation runs on its own thread with a 256 MiB
-  stack reserve, inside a 10 s budget (its cancellation token). A compilation still running at
-  30 s has ignored the token (some shapes notice it only several seconds late, up to 8 s
-  measured; those are not runaways): the caller gets `compile_error`, the compiler counts it
-  (`QueryCompiler.RunawayCompilations`) and raises `QueryCompiler.CompilationAbandoned`, and,
-  while it still runs, refuses new compilations with a `compile_error` saying the worker is being
-  restarted. **A runaway compilation means the worker is recycled right away, not when idle**
-  (decided 2026-11-18): the abandoned thread keeps a core busy and cannot be stopped, so the job
-  runner (step 3) reports it with the job's result, and the bridge (step 5) then replaces the
-  worker as it does after a deadline kill (the IPC field or message for it is step 5's).
-- **Compilation never runs on the STA thread** (decided 2026-11-18): it blocks its caller for up
-  to 15 s, and a wait on the STA would pump messages and let COM calls re-enter. The job runner
-  compiles on a thread-pool thread (and the compiler's own thread) before it queues the job to
-  the STA; `QueryCompiler.Compile` refuses an STA caller. `Warm()` at worker start runs off the
-  STA too.
+- **Compile server (decided 2026-11-18, review 4).** Queries are compiled out of the worker, in a
+  **compile server**: the same `SwAgent.Host.exe` run with `--compile-server` (no SolidWorks, no
+  COM), which the worker starts as a child in a job object of its own (kill-on-close, so it dies
+  with the worker; a process memory limit of 1 GiB, with its GC heap held to three quarters of
+  that through `DOTNET_GCHeapHardLimit`; no error dialog on a crash). The worker sends the code and
+  the limits over the server's standard input; the server answers on its standard output with the
+  diagnostics or the emitted assembly and PDB (length-prefixed binary frames,
+  `Query/Server/CompileProtocol.cs`); the worker loads the bytes into the collectible context and
+  runs them on the STA as before. **This is the safety bound:** every new exponential shape the
+  reviews found (lambda overloads, nested queries, doubled types and constants, …) costs only the
+  server. A compilation that runs out of memory, runs past the **wall-clock limit (20 s)**, or
+  fails in any way gets the server killed and answers `compile_error` "the query is too costly to
+  compile: <reason>" (or the compiler's own failure); the next query starts a fresh server.
+  **The SolidWorks worker is never recycled for a compile.** Compiling never runs on the STA
+  thread (its wait would pump messages and let COM re-enter): the job runner compiles before it
+  queues the job to the STA, and `QueryCompiler.Compile` refuses an STA caller. Cancelling a job
+  while it compiles kills the server too (it cannot be interrupted). The server warms Roslyn when
+  it starts; the worker starts it at worker start (`QueryCompiler.Warm()`, off the STA). Measured
+  2026-11-18: first compile, server start included, 0.95 s; a warm compile through the server
+  (transfer and load included) 26 ms median, against 10 ms in-process. The worker's managed heap no
+  longer holds Roslyn's caches (flat from query 300 to 1,000: +0.6%).
+- **Fast refusals before Roslyn binds** (`QueryLimits`; each is `compile_error` with a clear reason;
+  ergonomics now, not the safety bound): at most 64 Ki characters; brackets nested at most 64 deep
+  and at most 3 interpolated strings inside one interpolated string, both counted on tokens before
+  parsing (inside an interpolated string, level by level through its holes, skipping literals); a
+  syntax tree at most 1,000 levels deep; lambdas passed as call arguments nested at most 4 deep; a
+  **weighted binding cost** of at most 10,000, where each lambda passed as a call argument counts
+  10^(d-1) and each query expression 2^(q-1) through what is around it (a chain of 4 argument
+  lambdas is 1,111; 4 deep with 5 at each level about 127,000; 14 nested query expressions 16,383);
+  and a **constant string** of at most 64 Ki characters, estimated from the syntax (literals, and
+  constant locals concatenated or interpolated, each estimated once). A lambda counts as an
+  argument when it reaches a call argument through any expressions around it (`?:`, switch arms,
+  `checked`, `!`, casts, parentheses); the climb stops at a statement, a variable initializer or an
+  enclosing lambda's or local function's body. **After binding and before emitting**, every type in
+  the bound body (values, locals, parameters, return types) is measured expanded (tuples, anonymous
+  types, type arguments, array elements as nested trees): more than 1,000 type nodes is
+  `compile_error`; an emitted assembly and PDB over 16 MiB likewise. The server's **compile budget
+  (10 s)** is its cancellation token; Roslyn looks at it between statements and members but not
+  while it binds one expression, so a single costly expression can run past it, and the wall-clock
+  limit is the bound. Measured 2026-11-18 (Roslyn 5.12), the shapes behind these limits: about
+  17,000 levels of nested lambdas overflowed a 256 MiB stack in the binder; interpolated strings
+  nested in one another bind in exponential time (20 deep: 12 s); nested collection expressions
+  parse in cubic time; lambdas passed to overloaded methods rebind per overload (`Sum` 4 deep:
+  1.3 s, 5 deep: past any budget), and nested query expressions about twice per level (16 deep: 6 s,
+  20 deep: past 30 s); a type doubled at each step is exponential metadata (22 steps: a 62 MB
+  assembly); a constant string doubled at each step is exponential memory (22 steps: a 400 MB image).
 - **Rejected before analysis:** `extern`, any attribute (so no `[DllImport]` local functions),
   `unsafe`, `fixed`, `stackalloc`, function pointers, `__arglist`, `__makeref`, `__reftype`,
   `__refvalue`, `dynamic`, `typeof`, `nameof` on non-local symbols, `System.Linq.Expressions`.
@@ -435,12 +449,14 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
     collection such as `MatchCollection`); `MemoryExtensions`, `Span<T>` and `ReadOnlySpan<T>`
     (C# 14 binds `array.Contains(x)` and the like to `MemoryExtensions` over spans; spans are views
     of the query's own memory); `Exception.Message` (a query that catches an exception can say why).
-- **Compile:** `CSharpCompilation`, references = .NET 10 reference assemblies + `SwAgent.Kit`, no
-  metadata or source resolvers. Emit to memory, load into a collectible `AssemblyLoadContext`; LRU of
+- **Compile:** in the compile server, `CSharpCompilation`, references = .NET 10 reference
+  assemblies + `SwAgent.Kit`, no metadata or source resolvers. Emit to memory; the worker loads the
+  bytes into a collectible `AssemblyLoadContext`; LRU of
   50 keyed by SHA-256 of code + `Kit` version, and bounded by the total size of the cached
   assemblies and PDBs too (64 MiB); an assembly over 4 MiB is never cached (its job runs it, and
-  it unloads when the job is done); an evicted context is unloaded. Roslyn is warmed at
-  worker start by compiling a trivial query, so the first real query meets D§13.1's 1 s target.
+  it unloads when the job is done); an evicted context is unloaded. The compile server
+  is started and Roslyn warmed at worker start by compiling a trivial query, so the first real
+  query meets D§13.1's 1 s target.
 - **Run:** on the STA thread. The value is converted to a `JsonNode` by a custom walker (records,
   anonymous types, enumerables to arrays, recursively; `string` is not treated as a sequence;
   `SwPath` rendered for the caller; the 20,000-character cut applied by rows), inside the deadline.
