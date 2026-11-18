@@ -8,8 +8,8 @@
     Run on Windows from a clone of the repository (Windows PowerShell 5.1 or PowerShell 7):
 
     1. Publishes (Release; Debug for a test instance) into a staging folder:
-       - SwAgent.Bridge into app and SwAgent.Host into appworker, each self-contained and not
-         trimmed, so each has its own runtime set (the bridge starts workerSwAgent.Host.exe);
+       - SwAgent.Bridge into app\ and SwAgent.Host into app\worker\, each self-contained and not
+         trimmed, so each has its own runtime set (the bridge starts worker\SwAgent.Host.exe);
        - SwAgent.Kit.xml beside the bridge, for kit_help and the sw_query description (SPEC/01
          section 3);
        - SwAgent.Shim as Native AOT. That link needs the MSVC linker (Visual Studio or its Build
@@ -20,7 +20,7 @@
     2. If SW-Agent is running, asks you to quit it from its tray icon and waits (the bridge has no
        remote quit yet). Fails, having changed nothing, if anything still runs from the app folder.
        (Before any of this, the install checks that nothing in its way is someone else's: the app
-       folder, the marketplaces and each distro's launcher.)
+       folder and its staging folder, the marketplaces and theirs, and each distro's launcher.)
     3. Creates the data root %LOCALAPPDATA%\SwAgentData\ (DESIGN.md section 5) and swaps the
        published app into %LOCALAPPDATA%\SwAgent\app\ (the old one is renamed aside, then
        deleted). Installs the shim as <data root>\bin\SwAgent.Shim.exe by rename-swap: a copy in
@@ -420,7 +420,9 @@ try {
     Write-Step 'Checking what is in the way'
     # Anything the install would replace that it did not create stops it before any work: the app
     # folder, the marketplaces, and each distro's launcher.
-    foreach ($path in @($appDir, $staging, (Join-Path $pluginRoot 'windows'), (Join-Path $pluginRoot 'wsl'))) { Assert-OwnedOrMissing $path }
+    $inTheWay = @($appDir, $staging)
+    foreach ($side in @('windows', 'wsl')) { $inTheWay += @((Join-Path $pluginRoot $side), (Join-Path $pluginRoot "$side.staging")) }
+    foreach ($path in $inTheWay) { Assert-OwnedOrMissing $path }
     New-Item -ItemType Directory -Path $workDir -Force | Out-Null
     $helperFile = Join-Path $workDir 'dev-install-wsl.sh'
     Write-TextFile $helperFile ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dev-install-wsl.sh'), $Utf8NoBom))

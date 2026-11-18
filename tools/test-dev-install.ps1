@@ -145,11 +145,20 @@ try {
         $session.WaitForExit()
     }
     Check 'the next run deletes the copy no longer in use' ($null -eq (Get-Failure { Install-Shim $v2 $bin }) -and @(Get-ChildItem -LiteralPath $bin).Count -eq 1)
-    # A shim held without delete sharing cannot be renamed aside: the install fails, the shim stays.
-    $locked = Lock-File $exe
-    try { $failure = Get-Failure { Install-Shim $v1 $bin } }
+    # A shim held open for reading without delete sharing can be read (so its hash differs from the
+    # new one's) but not renamed aside: the install fails at the rename, the shim stays, and the
+    # copied-in new one is removed.
+    $locked = [System.IO.File]::Open($exe, 'Open', 'Read', 'Read')
+    try {
+        $failure = Get-Failure { Install-Shim $v1 $bin }
+        $hashWhileLocked = & $hashOf $exe
+    }
     finally { $locked.Dispose() }
-    Check 'a shim that cannot be renamed aside fails and stays' ($null -ne $failure -and (& $hashOf $exe) -eq (& $hashOf $v2) -and @(Get-ChildItem -LiteralPath $bin -Filter 'SwAgent.Shim.exe.old-*').Count -eq 0)
+    # The lock lets the hash be read (checked while it is held), so the failure is the rename's.
+    Check 'a shim that cannot be renamed aside fails at the rename' ($null -ne $failure -and $hashWhileLocked -eq (& $hashOf $v2)) $failure
+    Check '...the shim stays' ((& $hashOf $exe) -eq (& $hashOf $v2) -and @(Get-ChildItem -LiteralPath $bin -Filter 'SwAgent.Shim.exe.old-*').Count -eq 0)
+    Check '...and no new copy is left' (-not (Test-Path -LiteralPath "$exe.new"))
+    Check 'once released, the same install succeeds' ($null -eq (Get-Failure { Install-Shim $v1 $bin }) -and (& $hashOf $exe) -eq (& $hashOf $v1) -and @(Get-ChildItem -LiteralPath $bin).Count -eq 1)
 
     # ------------------------------------------------------------ argument quoting
     Add-Type -Namespace SwAgentTest -Name Native -MemberDefinition @'

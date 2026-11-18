@@ -39,6 +39,18 @@ function Remove-OldCopies([string] $Path) {
     }
 }
 
+# Puts back what an install renamed aside, after the install failed with Original. When that
+# fails too, the original error is what is thrown, saying where the old copy now is.
+function Restore-Aside($Original, [string] $Aside, [string] $Target, [string] $What, [bool] $IsFile) {
+    try {
+        if ($IsFile) { [System.IO.File]::Move($Aside, $Target) } else { [System.IO.Directory]::Move($Aside, $Target) }
+    }
+    catch {
+        $message = "$($Original.Exception.Message) Putting the old $What back failed too ($($_.Exception.Message)): it is at $Aside; rename it to $Target."
+        throw (New-Object System.IO.IOException($message, $Original.Exception))
+    }
+}
+
 # Moves the finished folder Staged into Target with directory renames only: the old Target is
 # renamed aside first and put back if the new one cannot be renamed in, so Target is never half
 # written. Target must be missing or owned.
@@ -53,8 +65,9 @@ function Install-Folder([string] $Staged, [string] $Target) {
         [System.IO.Directory]::Move($Staged, $Target)
     }
     catch {
-        if ($aside) { [System.IO.Directory]::Move($aside, $Target) }
-        throw
+        $original = $_
+        if ($aside) { Restore-Aside $original $aside $Target 'folder' $false }
+        throw $original
     }
     Remove-OldCopies $Target
 }
@@ -71,14 +84,20 @@ function Install-Shim([string] $NewExe, [string] $BinDir) {
         $incoming = "$target.new"
         Copy-Item -LiteralPath $NewExe -Destination $incoming -Force
         $aside = $null
-        if (Test-Path -LiteralPath $target) {
-            $aside = "$target.old-" + [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
-            [System.IO.File]::Move($target, $aside)
+        try {
+            if (Test-Path -LiteralPath $target) {
+                $asidePath = "$target.old-" + [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
+                [System.IO.File]::Move($target, $asidePath)
+                $aside = $asidePath
+            }
+            [System.IO.File]::Move($incoming, $target)
         }
-        try { [System.IO.File]::Move($incoming, $target) }
         catch {
-            if ($aside) { [System.IO.File]::Move($aside, $target) }
-            throw
+            $original = $_
+            # The new copy goes; the old one comes back if it was moved.
+            Remove-Item -LiteralPath $incoming -Force -ErrorAction SilentlyContinue
+            if ($aside) { Restore-Aside $original $aside $target 'shim' $true }
+            throw $original
         }
         Write-Note "Installed $target."
     }
