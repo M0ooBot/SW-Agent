@@ -531,12 +531,15 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
 ### 10.1 Results
 
 - Every result is JSON: `ok`, `summary` (one line), then tool fields. A failure is `ok:false` with
-  `error: {code, message, …}` using the codes in §10.5.
+  a one-line `summary` too and `error: {code, message, …}` using the codes in §10.5.
 - **Terse by default.** Tools that can return a lot take `detail: "summary" | "full"` and a cap.
 - **Lists are `{columns: […], rows: [[…], …]}`**, not one object per row.
 - **Truncation keeps valid JSON.** Past the cap (20,000 characters by default) rows are cut,
   `truncated: true` is set, and the full result is written to `<data root>\results\<jobId>.json`,
-  whose path is returned.
+  whose path is returned. A result whose bulk is one text (an entry's markdown) is cut at the last
+  heading or paragraph boundary before the cap instead, and its `fullResultPath` names a file
+  holding the whole text; when that file already exists (an entry in the installed package) its
+  own path is returned and no copy is written.
 - **No timing in results.** Timing goes to the log and the monitor (§13). When an efficiency flag
   fires, one `hint` line is added to that result (§13.3).
 - Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
@@ -586,7 +589,7 @@ the gate; its id is the `changeId`.
 | `sw_change(id, waitSeconds = 45)` | State or final report of a job or change (§10.2). |
 | `sw_changes_list(limit = 10)` | Recent changes from the persisted records: id, tool, summary, stage, outcome, session, started, undo availability. Works after a restart or a context compaction. |
 | `db_search(query, k = 5)` | Best-matching entries by BM25: id, title, each language's status, majors, answers. On a schema-1 package, the one entry-level status and free-text `verified_on`. |
-| `db_entry(id, section = "recipe" \| "full")` | One entry. `recipe` returns the C# recipe (the entry's `.csx` sidecar) if it has one; otherwise the whole entry marked "no C# recipe; translation needed". On a schema-1 package, the whole entry. |
+| `db_entry(id, section = "recipe" \| "full")` | One entry. `recipe` returns the C# recipe (the entry's `.csx` sidecar) if it has one; otherwise the whole entry marked "no C# recipe; translation needed". On a schema-1 package, the whole entry. Past the cap, cut as §10.1. |
 | `api_status(member)` | Ledger rows for one API member: call form, status, purpose, provenance. On a schema-1 package, parsed from the `API-LEDGER.md` tables, with one status per row and no language. |
 | `gotchas_for(members[] \| topic, language = "csharp")` | Gotchas tagged with those members or that topic, filtered by language tag (`csharp` and `all` by default; `pywin32` and `late-bound` on request). `topic: "always"` returns the short always-list. |
 | `scripts_list()` | Packaged scripts: id, title, params, effects, irreversible, status, majors. |
@@ -1113,7 +1116,8 @@ The bridge installs and updates the SW-Macro-Database release package under `<da
   `search.sql`: the table definition and the ranking query with its weights, which the stand-alone
   `lookup.py` runs too, so both rank the same. For schema-1 packages (Phase A) the bridge carries the same
   definition itself.
-- `db_entry` returns the C# recipe when there is one, else the whole entry (§10.3).
+- `db_entry` returns the C# recipe when there is one, else the whole entry (§10.3), cut past the
+  result cap with the entry's file as `fullResultPath` (§10.1).
 - `gotchas_for` filters by member and language tag. The short **always-list** is in the skill body
   and behind `gotchas_for(topic: "always")`, so sub-agents and compacted contexts can get it again.
   It is not in the server instructions (size limit) and is not tracked per session.

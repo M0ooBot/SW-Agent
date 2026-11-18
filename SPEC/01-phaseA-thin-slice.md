@@ -72,8 +72,11 @@ src/SwAgent.Shim/              Native AOT console (net10.0, win-x64); no interop
 src/SwAgent.Smoke/             tests and measurements against a SolidWorks 2026 it starts itself
 tests/SwAgent.Core.Tests/      unit tests (xUnit), no SolidWorks
 tests/SwAgent.Host.Tests/      unit tests of the query analyzer and compiler, no SolidWorks
+tests/SwAgent.Bridge.Tests/    unit tests of the bridge's own logic (knowledge tools and index, tool results), no SolidWorks
+tests/knowledge-questions*.json  the db_search questions (§13): the gating set and the "hard" metric set
 plugin/                        Claude Code plugin source (§10)
 tools/dev-install.ps1          the dev install script (§10)
+tools/build-knowledge-package.ps1  builds and extracts the knowledge package pinned in knowledge.pin (§9)
 knowledge.pin                  the SW-Macro-Database commit Phase A uses (one line: 40-hex sha)
 ```
 
@@ -220,7 +223,11 @@ client's documents close only after N minutes, replay retries for N plus a margi
 
 As D§10.1: JSON with `ok`, `summary`, tool fields, `asOf` on status-like results; lists as
 `{columns, rows}`; past 20,000 characters the rows are cut, `truncated: true`, and the full result
-path returned (§5.1). Paths are `SwPath` values rendered in the caller's style (D§9); a model path
+path returned (§5.1). A result whose bulk is one text rather than rows (`db_entry`'s markdown)
+is cut instead at the last heading before the cap (else a paragraph break, else a line end;
+headings inside fenced code do not count), with `truncated: true` and `fullResultPath` naming a
+file that holds the whole text: for `db_entry`, the entry's own file in the package, rendered for
+the caller (no copy is written). A failure carries a one-line `summary` too. Paths are `SwPath` values rendered in the caller's style (D§9); a model path
 on the WSL filesystem gets a one-line note (D§9). Every tool carries `readOnlyHint: true`.
 Descriptions and the server instructions stay under 2,048 characters. Server instructions: what
 SW-Agent is, start with `sw_status`, use `sw_query` for reads, on `pending` poll `sw_change`.
@@ -237,7 +244,7 @@ SW-Agent is, start with `sw_status`, use `sw_query` for reads, on `pending` poll
 | `sw_change(id, waitSeconds = 45)` | job id | state or final result |
 | `sw_cancel(id)` | job id | `ok` |
 | `db_search(query, k = 5)` | text | id, title, status, `verified_on`, answers |
-| `db_entry(id)` | entry id | the whole entry markdown, marked "no C# recipe; translation needed" |
+| `db_entry(id)` | entry id | the whole entry markdown, marked "no C# recipe; translation needed" (cut past the cap as §7.1) |
 | `api_status(member)` | member or `Interface.Member` | ledger rows: section, member (call form), status, purpose, `on` where present |
 | `gotchas_for(members?, topic?)` | exactly one of `members` (string array) or `topic` (string) | matching gotchas: number, title, text |
 | `scripts_list()` | — | id, title, params, effects, irreversible, status |
@@ -333,16 +340,24 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 
 ## 9. Knowledge (read-only, schema-1 package)
 
-- **Package:** the dev install script builds the SW-Macro-Database package from the commit in
+- **Package:** the dev install script builds, through `tools/build-knowledge-package.ps1`, the SW-Macro-Database package from the commit in
   `knowledge.pin` (98 entries today; the v1.0.0 release has 77): `git -c core.autocrlf=false -c core.eol=lf archive <sha>` (plain `git archive`
   applies the working-tree CRLF conversion of a clone with `core.autocrlf=true`) from a dedicated
   clone the script keeps at `<data root>\cache\SW-Macro-Database\` (fetched from GitHub), into a
   clean temporary folder, then that repo's
-  `tools/build_package.py --version 0.0.0+<short-sha> --out <tmp>` with Windows Python 3.12, and
-  extracts the zip to `<data root>\skills\0.0.0+<short-sha>\`. No digest checks or updates until
-  Phase C.
+  `tools/build_package.py --version 0.0.0+<short-sha> --out <tmp>` with Windows Python 3.12 (the
+  script's `-Python` switch names another), and extracts the zip into a staging folder beside
+  `skills\` on the same volume (`<data root>\skills.staging\`), moving it to
+  `<data root>\skills\0.0.0+<short-sha>\` only when complete, so a reader of `skills\` never sees a
+  partial package. The short sha is the commit's first 7 hex digits; the bridge compiles the pin
+  in and opens the folder of that name, and answers `not_found` (saying why) while it is missing
+  or its `package.json` names another version. No digest checks or updates until Phase C.
 - **Index:** at bridge start, if missing, build `<data root>\index\<version>.db` (outside the
-  package folder, which stays byte-identical; D§5 is corrected to say so) with Microsoft.Data.Sqlite:
+  package folder, which stays byte-identical; D§5 is corrected to say so) with Microsoft.Data.Sqlite,
+  into a temporary file in `index\` that replaces the index only when complete (temporary files
+  left by an interrupted build are swept first; if the replace fails and the file there is a
+  current index, that one is used). An index of another format (`PRAGMA user_version`) or row
+  count is rebuilt too:
 
   ```sql
   CREATE VIRTUAL TABLE entries USING fts5(id UNINDEXED, title, answers, keywords, api, body);
@@ -352,9 +367,12 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 
   `keywords` and `api` arrays are joined with spaces. **Query text:** split on whitespace and
   punctuation the same way the `unicode61` tokenizer does (`_` and `.` separate tokens), drop empty
-  tokens, wrap each in double quotes (doubling any quote inside) with a trailing `*`, join with
-  ` OR `. Quoting keeps `AND`, `OR`, `NOT`, `NEAR` as plain words. No tokens: return an empty list
-  without querying. These weights move to the package's `search.sql` in v2.0.0.
+  tokens and tokens that repeat an earlier one ignoring case, wrap each in double quotes (doubling
+  any quote inside) with a trailing `*`, join with ` OR `. Quoting keeps `AND`, `OR`, `NOT`, `NEAR`
+  as plain words. No tokens: return an empty list without querying. These weights move to the
+  package's `search.sql` in v2.0.0. (A short English stopword list dropped before the join was
+  measured on 2026-11-18 and changed nothing: 30 of 30 on the first questions set, 24 of 30 on the
+  set with natural rewrites, with or without it; it is not used.)
 - `db_entry` returns the entry file; `scripts_list` reads `scripts/*/script.json`.
 - **`api_status` parsing `API-LEDGER.md`** (normalise CRLF first): `##` headings are section names
   (they are not always interfaces: "Geometry interrogation", "INote, IAnnotation and ICenterMark");
@@ -365,7 +383,9 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   member part, case-insensitively; whole-identifier match, not substring.
 - **`gotchas_for`** splits `GOTCHAS.md` on `## N. Title` headings. `members`: gotchas whose text has
   the member as a whole backticked identifier or `Interface.Member` (not a substring, so `Name` does
-  not match everything). `topic`: the `gotchas` table, same query building. `topic: "always"`
+  not match everything). `topic`: the `gotchas` table, same query building, ranked by
+  `bm25(gotchas, 0, 8.0, 1.0)` (the title weighs as the entries' title does against their body),
+  best 5. `topic: "always"`
   returns `not_found` with "the always-list arrives with package v2".
 
 ## 10. Plugin and dev install
@@ -431,7 +451,7 @@ extension with a case-insensitive pattern.
   - `ping` → `{}`; notifications are ignored; unknown methods → error -32601;
   - `tools/list` → the embedded list (below);
   - `tools/call` → a `CallToolResult` with `isError: true` and text
-    `{"ok":false,"error":{"code":"bridge_unavailable","message":"…"}}`.
+    `{"ok":false,"summary":"…","error":{"code":"bridge_unavailable","message":"…"}}`.
 - **Embedded tool list:** the bridge has `--dump-tools <file>`, which writes its `tools/list` result
   and exits before taking the mutex or starting the tray or worker;
   the build runs it and embeds the file in the shim as a resource, so the list cannot drift. (Build
@@ -469,7 +489,10 @@ wait, compile, SolidWorks, serialise and total milliseconds, result characters, 
   a real bridge and shim, and the kill, cap, recovery and replay cases. `--acceptance` runs §14 in
   order and prints a pass/fail table.
 - **Questions file** `tests/knowledge-questions.json`: at least 20 questions an agent would ask, each
-  with the entry id expected in the top 5.
+  with the entry id expected in the top 5, many worded as an agent or an error message would put
+  them rather than in the entry's own words. Natural questions the ranking misses go to
+  `tests/knowledge-questions-hard.json`, reported as a metric, not gating: each is a keyword gap to
+  fix in SW-Macro-Database.
 - **Through Claude Code:** `claude -p` in WSL and in Windows, with the plugin installed and
   `--allowedTools "mcp__plugin_sw-agent_swagent__*"`, asked to call each tool; the run's JSON output
   is kept as evidence.
