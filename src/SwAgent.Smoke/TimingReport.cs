@@ -35,10 +35,19 @@ internal static class TimingReport
             Console.Error.WriteLine($"No timing log in {logsDir} (timing-<date>.jsonl, written by the bridge).");
             return 1;
         }
-        var lines = files.SelectMany(File.ReadLines);
+        var lines = files.SelectMany(ReadLines);
         Console.Write(Render(lines, slowest, out var skipped));
         Console.WriteLine($"From {files.Count} file(s) in {logsDir}{(skipped > 0 ? $"; {skipped} line(s) could not be read and were skipped" : "")}.");
         return 0;
+    }
+
+    // The bridge appends to today's log while it runs: read beside its writer (and a rotation).
+    private static IEnumerable<string> ReadLines(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is { } line)
+            yield return line;
     }
 
     /// <summary>The report for timing-log lines.</summary>

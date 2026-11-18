@@ -150,6 +150,44 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_warm_up_that_fails_is_logged_and_ready_is_still_sent()
+    {
+        using var compiler = new QueryCompiler(serverExecutable: Path.Combine(_root, "no-such-compile-server.exe"));
+        using var queries = new QueryCache(compiler);
+        await StartAsync(queries: queries);
+
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.True(_log.Has("query.warmFailed"), string.Join("\n", _log.Lines));
+        Assert.False(_log.Has("query.warm"));
+
+        // The worker runs on; a query says why it cannot compile.
+        var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "1" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        await SendAsync(run);
+        var (_, result) = await ResultOfAsync(run.JobId);
+        Assert.Equal(ErrorCode.CompileError, result.Error?.Code);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_warm_up_slower_than_its_wait_does_not_hold_ready_back()
+    {
+        using var compiler = new QueryCompiler(); // its own compile server: started from cold
+        using var queries = new QueryCache(compiler);
+        await StartAsync(queries: queries, warmWait: TimeSpan.FromMilliseconds(1));
+
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.True(_log.Has("query.warmSlow"), string.Join("\n", _log.Lines));
+
+        // The warm-up goes on; the first query waits for it and runs.
+        var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "6 * 7" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        await SendAsync(run);
+        var (_, result) = await ResultOfAsync(run.JobId);
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("42", result.Value!.Value.GetRawText());
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task Without_solidworks_a_read_tool_is_sw_not_running()
     {
         await StartAsync();
@@ -225,7 +263,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private async Task StartAsync(TimeSpan? startAttachWait = null, InstanceStateProvider? states = null, QueryCache? queries = null)
+    private async Task StartAsync(TimeSpan? startAttachWait = null, InstanceStateProvider? states = null, QueryCache? queries = null, TimeSpan? warmWait = null)
     {
         await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
         var dataRoot = new DataRoot(_root);
@@ -246,6 +284,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             StatusInterval = TimeSpan.FromMilliseconds(100),
             StartAttachWait = startAttachWait ?? Generous,
             Queries = queries,
+            WarmWait = warmWait ?? Generous,
         };
         _worker = new WorkerHost(services).RunAsync(_client, Ct);
         _bridge = new FramedChannel(_server, leaveOpen: true);
