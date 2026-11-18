@@ -47,7 +47,7 @@ public sealed record RefInfo(SwPath Path, DocType Type, bool Exists);
 /// <param name="Type">Its type name (<c>GetTypeName2</c>), for example <c>Extrusion</c>.</param>
 /// <param name="Suppressed">Whether it is suppressed in the active configuration.</param>
 /// <param name="ErrorCode">Its rebuild error code (<c>GetErrorCode2</c>); 0 when it has none.</param>
-/// <param name="Depth">Its depth in the tree; top-level features are 0.</param>
+/// <param name="Depth">Its folder depth: 0 at the top level, one more inside each folder.</param>
 public sealed record FeatureInfo(string Name, string Type, bool Suppressed, int ErrorCode, int Depth);
 
 /// <summary>A custom property.</summary>

@@ -1,3 +1,5 @@
+using SwAgent.Internal;
+
 namespace SwAgent;
 
 /// <summary>
@@ -15,40 +17,50 @@ public static class Kit
     public static class Read
     {
         /// <summary>The documents open in SolidWorks, the active one marked.</summary>
-        /// <returns>One row per open document.</returns>
-        public static IReadOnlyList<DocInfo> OpenDocuments() => throw NotYetImplemented();
+        /// <returns>One row per open document, in SolidWorks' order, including documents open only as references.</returns>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        public static IReadOnlyList<DocInfo> OpenDocuments() => KitReader.OpenDocuments();
 
         /// <summary>The documents a file references, without opening it.</summary>
         /// <param name="path">The part, assembly or drawing.</param>
         /// <param name="traverse"><see cref="Traverse.Direct"/> for its own references, <see cref="Traverse.All"/> for all levels.</param>
         /// <param name="search">Whether to resolve missing references with SolidWorks' search rules instead of the recorded paths.</param>
-        /// <returns>One row per referenced document.</returns>
+        /// <returns>One row per referenced document, each file once; virtual components are left out (they live inside their assembly).</returns>
+        /// <exception cref="ArgumentException">The path is relative, malformed, or not a part, assembly or drawing.</exception>
+        /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <exception cref="InvalidOperationException">SolidWorks cannot read the file.</exception>
         public static IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse = Traverse.Direct, bool search = false) =>
-            throw NotYetImplemented();
+            KitReader.References(path, traverse, search);
 
-        /// <summary>The FeatureManager tree of a document, depth first.</summary>
+        /// <summary>
+        /// The FeatureManager tree of a document, in tree order: the top-level features, a sketch a
+        /// feature consumed just before that feature, and a folder's contents after the folder with
+        /// <see cref="FeatureInfo.Depth"/> one more.
+        /// </summary>
         /// <param name="path">The part, assembly or drawing.</param>
         /// <param name="filter">Keeps only features whose name or type contains this text (ignoring case); null keeps all.</param>
         /// <returns>One row per feature.</returns>
-        public static IReadOnlyList<FeatureInfo> FeatureTree(SwPath path, string? filter = null) => throw NotYetImplemented();
+        /// <exception cref="ArgumentException">The path is relative, malformed, or not a part, assembly or drawing.</exception>
+        /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        public static IReadOnlyList<FeatureInfo> FeatureTree(SwPath path, string? filter = null) => KitReader.FeatureTree(path, filter);
 
         /// <summary>The custom properties of a document: file-level, or of one configuration.</summary>
         /// <param name="path">The part, assembly or drawing.</param>
         /// <param name="configuration">A configuration name for its configuration-specific properties; null for the file-level ones.</param>
-        /// <returns>One row per property.</returns>
-        public static IReadOnlyList<PropInfo> Properties(SwPath path, string? configuration = null) => throw NotYetImplemented();
+        /// <returns>One row per property, with its value as written and as evaluated.</returns>
+        /// <exception cref="ArgumentException">The path is relative, malformed, or not a part, assembly or drawing, or the configuration does not exist (or the document is a drawing).</exception>
+        /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        public static IReadOnlyList<PropInfo> Properties(SwPath path, string? configuration = null) => KitReader.Properties(path, configuration);
 
-        /// <summary>The configurations of a part or assembly.</summary>
+        /// <summary>The configurations of a part or assembly; a drawing has none.</summary>
         /// <param name="path">The part or assembly.</param>
-        /// <returns>One row per configuration.</returns>
-        public static IReadOnlyList<ConfigInfo> Configurations(SwPath path) => throw NotYetImplemented();
-
-        // Build step 3 implements these on the worker; until then each call still requires a job
-        // and honours cancellation, so the contract callers see does not change.
-        private static NotImplementedException NotYetImplemented()
-        {
-            KitRuntime.Required.Cancel.ThrowIfCancellationRequested();
-            return new NotImplementedException("Kit.Read arrives in Phase A build step 3.");
-        }
+        /// <returns>One row per configuration; empty for a drawing.</returns>
+        /// <exception cref="ArgumentException">The path is relative, malformed, or not a part, assembly or drawing.</exception>
+        /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        public static IReadOnlyList<ConfigInfo> Configurations(SwPath path) => KitReader.Configurations(path);
     }
 }

@@ -1,0 +1,362 @@
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAgent.Internal;
+
+/// <summary>
+/// <see cref="Kit.Read"/>'s implementation, through the job's <see cref="IKitRuntime"/> on the
+/// worker's STA thread (SPEC/01 §8.1). An open document is read in place; a closed one is opened
+/// hidden through <see cref="IKitRuntime.WithHidden{T}"/>; references are read without opening.
+/// Every wrapper a read obtains is released before it returns (a wrapper left alive keeps
+/// SolidWorks from closing a hidden document). The job's cancellation is checked before each
+/// SolidWorks call.
+/// </summary>
+internal static class KitReader
+{
+    private const string FolderType = "FtrFolder";
+    private const string FolderEndTag = "___EndTag___";
+    private const int MaxFeatures = 1_000_000;
+
+    public static IReadOnlyList<DocInfo> OpenDocuments()
+    {
+        var runtime = KitRuntime.Required;
+        var cancel = runtime.Cancel;
+        var app = runtime.App;
+
+        cancel.ThrowIfCancellationRequested();
+        string? activeKey = null;
+        var active = app.ActiveDoc;
+        try
+        {
+            if (active is ModelDoc2 activeDoc)
+                activeKey = KeyOf(activeDoc.GetPathName(), activeDoc.GetTitle());
+        }
+        finally
+        {
+            ComObjects.Release(active);
+        }
+
+        cancel.ThrowIfCancellationRequested();
+        var rows = new List<DocInfo>();
+        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        {
+            try
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (item is not ModelDoc2 doc)
+                    continue;
+                var pathName = doc.GetPathName() ?? string.Empty;
+                var title = doc.GetTitle() ?? string.Empty;
+                var type = DocTypes.FromSolidWorks(doc.GetType());
+                rows.Add(new DocInfo(
+                    KitPaths.FromSolidWorks(pathName),
+                    title,
+                    type,
+                    doc.Visible,
+                    doc.GetSaveFlag(),
+                    ActiveConfigurationOf(doc, type),
+                    activeKey is not null && string.Equals(KeyOf(pathName, title), activeKey, StringComparison.OrdinalIgnoreCase)));
+            }
+            finally
+            {
+                ComObjects.Release(item);
+            }
+        }
+        return rows;
+    }
+
+    public static IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var runtime = KitRuntime.Required;
+        var file = RequireDocumentPath(path, runtime);
+        if (!File.Exists(file))
+            throw new FileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
+
+        // GetDocumentDependencies2(document, traverse, search, addReadOnlyInfo): a flat array
+        // alternating name, path. Read without opening the file (SW-Macro-Database reading/01).
+        runtime.Cancel.ThrowIfCancellationRequested();
+        var flat = ComObjects.AsStrings(runtime.App.GetDocumentDependencies2(file, traverse == Traverse.All, search, false));
+        var rows = new List<RefInfo>(flat.Length / 2);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i + 1 < flat.Length; i += 2)
+        {
+            var (name, referenced) = (flat[i], flat[i + 1]);
+            if (name.Contains('^', StringComparison.Ordinal) || referenced.Length == 0 || !seen.Add(referenced))
+                continue; // a virtual component lives inside its assembly, not as a file
+            rows.Add(new RefInfo(KitPaths.FromSolidWorks(referenced)!, DocTypes.FromPath(referenced), File.Exists(referenced)));
+        }
+
+        // A file SolidWorks cannot read comes back with no references, like a part that has none.
+        // Only a real document has a save history (SW File Manager's SwConnector).
+        if (rows.Count == 0)
+        {
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (ComObjects.AsStrings(runtime.App.VersionHistory(file)).Length == 0)
+                throw new InvalidOperationException($"SolidWorks cannot read '{path.ToString(runtime.Caller)}': the file may be damaged or not a SolidWorks document.");
+        }
+        return rows;
+    }
+
+    public static IReadOnlyList<FeatureInfo> FeatureTree(SwPath path, string? filter)
+    {
+        var rows = WithDocument(path, WalkFeatures);
+        if (string.IsNullOrEmpty(filter))
+            return rows;
+        return [.. rows.Where(r => r.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) || r.Type.Contains(filter, StringComparison.OrdinalIgnoreCase))];
+    }
+
+    public static IReadOnlyList<PropInfo> Properties(SwPath path, string? configuration) => WithDocument(path, (doc, runtime) =>
+    {
+        var type = DocTypes.FromSolidWorks(doc.GetType());
+        if (configuration is not null)
+            RequireConfiguration(doc, type, configuration, path, runtime);
+
+        runtime.Cancel.ThrowIfCancellationRequested();
+        var extension = doc.Extension;
+        CustomPropertyManager? manager = null;
+        try
+        {
+            manager = extension.get_CustomPropertyManager(configuration ?? string.Empty);
+            var rows = new List<PropInfo>();
+            if (manager is null)
+                return rows;
+            foreach (var name in ComObjects.AsStrings(manager.GetNames()))
+            {
+                runtime.Cancel.ThrowIfCancellationRequested();
+                manager.Get6(name, false, out var value, out var evaluated, out _, out _);
+                rows.Add(new PropInfo(name, value ?? string.Empty, evaluated ?? string.Empty, configuration));
+            }
+            return rows;
+        }
+        finally
+        {
+            ComObjects.Release(manager);
+            ComObjects.Release(extension);
+        }
+    });
+
+    public static IReadOnlyList<ConfigInfo> Configurations(SwPath path) => WithDocument(path, (doc, runtime) =>
+    {
+        var rows = new List<ConfigInfo>();
+        var type = DocTypes.FromSolidWorks(doc.GetType());
+        if (type == DocType.Drawing)
+            return rows;
+
+        var active = ActiveConfigurationOf(doc, type);
+        runtime.Cancel.ThrowIfCancellationRequested();
+        foreach (var name in ComObjects.AsStrings(doc.GetConfigurationNames()))
+        {
+            runtime.Cancel.ThrowIfCancellationRequested();
+            var item = doc.GetConfigurationByName(name);
+            try
+            {
+                var parent = item is Configuration configuration && configuration.IsDerived() ? ParentName(configuration) : null;
+                rows.Add(new ConfigInfo(name, string.Equals(name, active, StringComparison.Ordinal), parent));
+            }
+            finally
+            {
+                ComObjects.Release(item);
+            }
+        }
+        return rows;
+    });
+
+    /// <summary>Reads a document in place when SolidWorks has it open, otherwise opened hidden for the call.</summary>
+    private static T WithDocument<T>(SwPath path, Func<ModelDoc2, IKitRuntime, T> read)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var runtime = KitRuntime.Required;
+        var file = RequireDocumentPath(path, runtime);
+
+        runtime.Cancel.ThrowIfCancellationRequested();
+        var open = runtime.App.GetOpenDocumentByName(file);
+        if (open is ModelDoc2 openDoc)
+        {
+            try
+            {
+                return read(openDoc, runtime);
+            }
+            finally
+            {
+                ComObjects.Release(open);
+            }
+        }
+        ComObjects.Release(open);
+
+        if (!File.Exists(file))
+            throw new FileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
+        return runtime.WithHidden(path, doc => read(doc, runtime));
+    }
+
+    private static string RequireDocumentPath(SwPath path, IKitRuntime runtime)
+    {
+        if (DocTypes.FromPath(path.WindowsPath) == DocType.Other)
+            throw new ArgumentException($"'{path.ToString(runtime.Caller)}' is not a SolidWorks part, assembly or drawing (.sldprt, .sldasm, .slddrw).", nameof(path));
+        return path.WindowsPath;
+    }
+
+    /// <summary>
+    /// The tree along the top-level chain (<c>FirstFeature</c> / <c>GetNextFeature</c>), with folder
+    /// nesting as the depth. A folder is two <c>FtrFolder</c> features, the folder and a closing tag
+    /// after its contents; both list the same contents, so a folder whose first item the walk has
+    /// already passed is the tag (GOTCHAS §19, SW-Macro-Database curves/11). Tags are not rows.
+    /// Sub-features are not walked: that puts absorbed features inside folders and the tags stop
+    /// lining up (GOTCHAS §37).
+    /// </summary>
+    private static List<FeatureInfo> WalkFeatures(ModelDoc2 doc, IKitRuntime runtime)
+    {
+        var rows = new List<FeatureInfo>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var depth = 0;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        var current = doc.FirstFeature();
+        for (var count = 0; current is not null; count++)
+        {
+            object? next;
+            try
+            {
+                if (count >= MaxFeatures)
+                    throw new InvalidOperationException($"The feature tree has more than {MaxFeatures} features; the walk stopped.");
+                runtime.Cancel.ThrowIfCancellationRequested();
+                if (current is Feature feature)
+                {
+                    var name = feature.Name ?? string.Empty;
+                    var type = feature.GetTypeName2() ?? string.Empty;
+                    if (type == FolderType && ClosesFolder(feature, name, seen))
+                    {
+                        depth = Math.Max(0, depth - 1);
+                    }
+                    else
+                    {
+                        rows.Add(new FeatureInfo(name, type, IsSuppressed(feature), feature.GetErrorCode2(out _), depth));
+                        seen.Add(name);
+                        if (type == FolderType)
+                            depth++;
+                    }
+                    next = feature.GetNextFeature();
+                }
+                else
+                {
+                    next = null;
+                }
+            }
+            finally
+            {
+                ComObjects.Release(current);
+            }
+            current = next;
+        }
+        return rows;
+    }
+
+    private static bool ClosesFolder(Feature feature, string name, HashSet<string> seen)
+    {
+        var specific = feature.GetSpecificFeature2();
+        try
+        {
+            if (specific is IFeatureFolder folder)
+            {
+                var held = ComObjects.AsArray(folder.GetFeatures());
+                try
+                {
+                    if (held.Length > 0 && held[0] is Feature first)
+                        return seen.Contains(first.Name ?? string.Empty);
+                }
+                finally
+                {
+                    foreach (var item in held)
+                        ComObjects.Release(item);
+                }
+            }
+        }
+        finally
+        {
+            ComObjects.Release(specific);
+        }
+        return name.Contains(FolderEndTag, StringComparison.Ordinal); // an empty folder has only its name to go by
+    }
+
+    private static bool IsSuppressed(Feature feature)
+    {
+        var states = feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null);
+        return states switch
+        {
+            bool[] { Length: > 0 } flags => flags[0],
+            object[] { Length: > 0 } boxed when boxed[0] is bool flag => flag,
+            _ => feature.IsSuppressed(),
+        };
+    }
+
+    /// <summary>The active configuration's name; null for a drawing or when SolidWorks does not say.</summary>
+    /// <param name="doc">The document.</param>
+    /// <param name="type">Its type.</param>
+    /// <returns>The name, or null.</returns>
+    internal static string? ActiveConfigurationOf(ModelDoc2 doc, DocType type)
+    {
+        if (type == DocType.Drawing)
+            return null;
+        var manager = doc.ConfigurationManager;
+        Configuration? active = null;
+        try
+        {
+            active = manager?.ActiveConfiguration;
+            return active?.Name;
+        }
+        finally
+        {
+            ComObjects.Release(active);
+            ComObjects.Release(manager);
+        }
+    }
+
+    private static string? ParentName(Configuration configuration)
+    {
+        var parent = configuration.GetParent();
+        try
+        {
+            return parent?.Name;
+        }
+        finally
+        {
+            ComObjects.Release(parent);
+        }
+    }
+
+    private static void RequireConfiguration(ModelDoc2 doc, DocType type, string configuration, SwPath path, IKitRuntime runtime)
+    {
+        if (type == DocType.Drawing)
+            throw new ArgumentException($"'{path.ToString(runtime.Caller)}' is a drawing; drawings have no configurations.", nameof(configuration));
+        runtime.Cancel.ThrowIfCancellationRequested();
+        var found = doc.GetConfigurationByName(configuration);
+        var exists = found is not null;
+        ComObjects.Release(found);
+        if (!exists)
+            throw new ArgumentException($"'{path.ToString(runtime.Caller)}' has no configuration '{configuration}'.", nameof(configuration));
+    }
+
+    private static string KeyOf(string? pathName, string? title) =>
+        string.IsNullOrEmpty(pathName) ? "title:" + title : "path:" + pathName;
+}
+
+/// <summary>Paths SolidWorks reports, as <see cref="SwPath"/> values.</summary>
+internal static class KitPaths
+{
+    /// <summary>A path SolidWorks reported (a Windows path), or null for none.</summary>
+    /// <param name="windowsPath">The path; empty for a document never saved.</param>
+    /// <returns>The path, or null when empty.</returns>
+    /// <exception cref="InvalidOperationException">The path is not one SW-Agent can read (not the caller's argument at fault).</exception>
+    public static SwPath? FromSolidWorks(string? windowsPath)
+    {
+        if (string.IsNullOrEmpty(windowsPath))
+            return null;
+        try
+        {
+            return SwPath.From(windowsPath, CallerContext.Windows);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new InvalidOperationException($"SolidWorks reported a path SW-Agent cannot read: '{windowsPath}' ({ex.Message})", ex);
+        }
+    }
+}
