@@ -314,6 +314,16 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Each_recoverys_report_replaces_the_last_even_with_none()
+    {
+        var supervisor = Start("--fake-recovery", "waiting:50,done=b.SLDPRT-left-open", "--fake-after-ready", "replaying:300,done");
+        await FakeWorkers.Until(() => _log.Lines.Count(l => l.StartsWith("worker.recovery Done", StringComparison.Ordinal)) == 2, Wait, "the later replay's done");
+
+        Assert.Null(supervisor.Snapshot().RecoveryReport); // the later recovery reported nothing: the old report is not kept
+        Assert.Contains(_log.Lines, l => l.StartsWith("worker.recovery Done", StringComparison.Ordinal) && l.Contains("b.SLDPRT-left-open", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task A_worker_that_dies_during_a_later_replay_is_followed_by_a_recovering_one_for_that_solidworks()
     {
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "777", "--fake-after-ready", "replaying:300,crash") with

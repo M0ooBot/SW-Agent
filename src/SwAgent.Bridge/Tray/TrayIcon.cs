@@ -60,8 +60,11 @@ internal sealed class TrayIcon : IDisposable
         };
         _host.Supervisor.Changed += OnChanged;
         Refresh();
-        if (_host.QuitReportAtStart is { } quitReport)
-            _icon.ShowBalloonTip(15_000, "SW-Agent", Fit(quitReport, 250), ToolTipIcon.Warning);
+        if (_host.QuitReportAtStart is not null)
+        {
+            // The report itself is in the bridge log, in full; the balloon only says where.
+            _icon.ShowBalloonTip(15_000, "SW-Agent", "When SW-Agent was last quit, SolidWorks may have been left with settings changed or documents open hidden. Details: the bridge log (tray menu, Open data folder, logs).", ToolTipIcon.Warning);
+        }
     }
 
     /// <inheritdoc/>

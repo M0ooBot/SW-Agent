@@ -34,6 +34,7 @@ public sealed class QuitReportTests : IDisposable
         Assert.True(_log.Has("quit.reported"));
 
         Assert.Equal(written, QuitReport.Take(Root, _log));
+        Assert.Contains(_log.Lines, l => l == "quit.report " + written); // in full
         Assert.Null(QuitReport.Take(Root, _log)); // shown once
         Assert.False(File.Exists(QuitReport.PathIn(Root)));
     }
@@ -50,5 +51,27 @@ public sealed class QuitReportTests : IDisposable
         Assert.Null(QuitReport.Take(Root, _log));
     }
 
+    [Fact]
+    public void The_report_stays_until_the_log_has_it()
+    {
+        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+            .WithEntry(42, Started, new DocumentVisibleEntry("v1", Started, 1, true)));
+        var written = QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true);
+
+        Assert.Equal(written, QuitReport.Take(Root, new FailingLog()));
+        Assert.True(File.Exists(QuitReport.PathIn(Root))); // not logged: kept for the next start
+        Assert.Equal(written, QuitReport.Take(Root, _log));
+        Assert.False(File.Exists(QuitReport.PathIn(Root)));
+    }
+
     public void Dispose() => _temp.Dispose();
+
+    private sealed class FailingLog : IBridgeLog
+    {
+        public void Event(string name, string detail = "")
+        {
+        }
+
+        public bool TryEvent(string name, string detail) => false;
+    }
 }

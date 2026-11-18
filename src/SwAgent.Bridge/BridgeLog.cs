@@ -12,6 +12,16 @@ internal interface IBridgeLog
     /// <param name="name">A dotted event name, for example <c>worker.ready</c>.</param>
     /// <param name="detail">Free text: what happened, with the values that matter.</param>
     void Event(string name, string detail = "");
+
+    /// <summary>Records an event and says whether it was written (for what must not be lost, such as the quit report).</summary>
+    /// <param name="name">A dotted event name.</param>
+    /// <param name="detail">Free text.</param>
+    /// <returns>True when the event is recorded.</returns>
+    bool TryEvent(string name, string detail)
+    {
+        Event(name, detail);
+        return true;
+    }
 }
 
 /// <summary>
@@ -38,7 +48,10 @@ internal sealed class FileBridgeLog : IBridgeLog
     }
 
     /// <inheritdoc/>
-    public void Event(string name, string detail = "")
+    public void Event(string name, string detail = "") => TryEvent(name, detail);
+
+    /// <inheritdoc/>
+    public bool TryEvent(string name, string detail)
     {
         var now = _time.GetUtcNow();
         var line = LogLine.Format(now, _pid, name, detail);
@@ -49,10 +62,12 @@ internal sealed class FileBridgeLog : IBridgeLog
                 Directory.CreateDirectory(_directory);
                 File.AppendAllText(Path.Combine(_directory, "bridge-" + now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".log"), line, Encoding.UTF8);
             }
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             System.Diagnostics.Trace.TraceWarning($"SwAgent.Bridge could not write its log: {ex.Message}. Line: {line}");
+            return false;
         }
     }
 }

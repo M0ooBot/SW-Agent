@@ -11,8 +11,8 @@ namespace SwAgent.Bridge.Worker;
 /// What a Quit that had to kill the worker may have left in SolidWorks (SPEC/01 §6): the bridge reads
 /// the journal once the worker is gone and, when it holds entries for a SolidWorks that still runs
 /// (<c>DocumentVisible</c> left off, documents opened hidden), writes
-/// <c>&lt;data root&gt;\quit-report.txt</c>; the next bridge start shows it once (the tray's balloon,
-/// the log) and removes it. The bridge never touches SolidWorks: the next worker replays the entries
+/// <c>&lt;data root&gt;\quit-report.txt</c>; the next bridge start writes it to the log in full, removes it
+/// only then, and the tray says once where to read it. The bridge never touches SolidWorks: the next worker replays the entries
 /// if that SolidWorks still runs then.
 /// </summary>
 internal static class QuitReport
@@ -86,7 +86,7 @@ internal static class QuitReport
         return report;
     }
 
-    /// <summary>At bridge start: the report a forced Quit left, removed once read; null when there is none.</summary>
+    /// <summary>At bridge start: the report a forced Quit left, written to the log in full and removed only after that; null when there is none.</summary>
     /// <param name="dataRoot">The data root.</param>
     /// <param name="log">The bridge log.</param>
     /// <returns>The report, or null.</returns>
@@ -99,8 +99,8 @@ internal static class QuitReport
             if (!File.Exists(path))
                 return null;
             var report = File.ReadAllText(path, Encoding.UTF8).Trim();
-            File.Delete(path);
-            log.Event("quit.reportShown", report);
+            if (log.TryEvent("quit.report", report)) // in full first: the file goes only once the log has it
+                File.Delete(path);
             return report.Length == 0 ? null : report;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

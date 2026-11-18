@@ -754,8 +754,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                         SetStateLocked(BridgeState.Recovering, recovery.Since);
                     break;
             }
-            if (recovery.Report is { } report)
-                _recoveryReport = report;
+            if (recovery.Stage is RecoveryStage.Done or RecoveryStage.LeftOpen)
+                _recoveryReport = recovery.Report; // each recovery's own report, none included
             _recoveryStage = recovery.Stage;
             _waitingDialog = recovery.Stage == RecoveryStage.Waiting ? recovery.Dialog : null;
         }
