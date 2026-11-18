@@ -1,0 +1,123 @@
+using System.Globalization;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+
+namespace SwAgent.Bridge.Tools;
+
+/// <summary>The versions <c>sw_status</c> reports.</summary>
+/// <param name="Bridge">The bridge's version.</param>
+/// <param name="Protocol">The agent-pipe protocol version.</param>
+/// <param name="Package">The knowledge package version the bridge expects.</param>
+internal sealed record BridgeVersions(string Bridge, int Protocol, string Package)
+{
+    /// <summary>This bridge's versions.</summary>
+    /// <param name="package">The knowledge package version.</param>
+    /// <returns>The versions.</returns>
+    public static BridgeVersions Current(string package) => new(
+        typeof(BridgeVersions).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(BridgeVersions).Assembly.GetName().Version?.ToString(3) ?? "unknown",
+        HelloLine.ProtocolVersion,
+        package);
+}
+
+/// <summary>
+/// <c>sw_status()</c> (SPEC/01 §7.2): from the bridge's cache only, never queued: the connection or
+/// recovery state, the SolidWorks revision and PID, the active document, the open-document count,
+/// <c>asOf</c> (the worker's last <c>status</c>), the caller, and the bridge, protocol, Kit and package
+/// versions.
+/// </summary>
+internal static class StatusTool
+{
+    /// <summary>Answers <c>sw_status</c>.</summary>
+    /// <param name="snapshot">What the supervisor knows.</param>
+    /// <param name="running">The job the worker is running, if any.</param>
+    /// <param name="caller">The calling session's caller.</param>
+    /// <param name="versions">The versions.</param>
+    /// <param name="packageLoaded">Whether the knowledge package is loaded.</param>
+    /// <param name="drives">Mapped-drive answers for rendering paths for WSL callers.</param>
+    /// <returns>The result.</returns>
+    public static ToolResult Answer(SupervisorSnapshot snapshot, Job? running, CallerInfo caller, BridgeVersions versions, bool packageLoaded, IPathSystem? drives)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(caller);
+        ArgumentNullException.ThrowIfNull(versions);
+        var status = snapshot.Status;
+        var attached = snapshot.Connection is { State: ConnectionState.Attached } ? snapshot.Connection : null;
+        var active = status?.ActiveDocument;
+        var activePath = active is { Path.Length: > 0 } ? PathTranslator.ToCaller(active.Path, caller, drives) : null;
+
+        List<(string, JsonNode?)> fields =
+        [
+            ("state", snapshot.State.ToWire()),
+            ("since", Time(snapshot.Since)),
+            ("connection", snapshot.ConnectionState?.ToString()),
+        ];
+        if (attached is not null)
+        {
+            fields.Add(("solidWorks", new JsonObject
+            {
+                ["pid"] = attached.SwPid,
+                ["revision"] = attached.Revision,
+                ["started"] = attached.SwStart is { } start ? Time(start) : null,
+            }));
+        }
+        if (status is not null)
+        {
+            fields.Add(("activeDocument", active is null ? null : new JsonObject
+            {
+                ["path"] = activePath,
+                ["type"] = active.Type.ToString().ToLowerInvariant(),
+                ["configuration"] = active.Configuration,
+            }));
+            fields.Add(("openDocuments", status.OpenDocuments));
+            fields.Add(("asOf", Time(status.AsOf)));
+        }
+        if (running is not null)
+        {
+            fields.Add(("running", new JsonObject
+            {
+                ["id"] = running.Id.Value,
+                ["tool"] = running.Request.Tool,
+                ["stage"] = running.Stage.ToWire(),
+                ["since"] = Time(running.DispatchedAt ?? running.CreatedAt),
+            }));
+        }
+        if (snapshot.Problem is not null && snapshot.State != BridgeState.Ready)
+            fields.Add(("problem", snapshot.Problem));
+        if (snapshot.Notice is not null)
+            fields.Add(("notice", snapshot.Notice));
+        fields.Add(("caller", new JsonObject { ["kind"] = caller.Kind == CallerPlatform.Wsl ? "wsl" : "windows", ["distro"] = caller.Distro }));
+        fields.Add(("versions", new JsonObject
+        {
+            ["bridge"] = versions.Bridge,
+            ["protocol"] = versions.Protocol,
+            ["kit"] = snapshot.KitVersion,
+            ["package"] = versions.Package,
+            ["packageInstalled"] = packageLoaded,
+        }));
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath), fields);
+    }
+
+    private static string Summary(SupervisorSnapshot snapshot, StateMessage? attached, StatusMessage? status, string? activePath)
+    {
+        if (snapshot.State != BridgeState.Ready)
+            return $"{snapshot.State.ToWire()}: {snapshot.State.What()} (since {Time(snapshot.Since)}).";
+        return snapshot.ConnectionState switch
+        {
+            ConnectionState.Attached when attached is not null =>
+                string.Create(CultureInfo.InvariantCulture, $"SolidWorks {attached.Revision ?? "?"} (PID {attached.SwPid}) attached")
+                + (status is null ? "." : string.Create(CultureInfo.InvariantCulture, $"; {status.OpenDocuments} document{(status.OpenDocuments == 1 ? "" : "s")} open")
+                    + (activePath is not null ? $", active: {activePath}." : status.ActiveDocument is not null ? ", active: an unsaved document." : "."))
+                ,
+            ConnectionState.Attached => "SolidWorks is attached.",
+            ConnectionState.Lost => "The attached SolidWorks went away; SW-Agent attaches again when one is running.",
+            _ => "No SolidWorks (2024 or newer) is running; ask the user to start it.",
+        };
+    }
+
+    private static string Time(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
+}
