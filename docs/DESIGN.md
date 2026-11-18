@@ -309,8 +309,10 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 - Attach only through the Running Object Table, to SolidWorks 2024 or newer. No generic ProgID, no
   "first ROT match".
 - A tray **Pin instance** choice wins. Otherwise, among usable instances (2024 or newer, and done
-  starting: one whose `StartupProcessCompleted` is still false is skipped and attached at a later
-  poll, since a SolidWorks 2026 asked to work before then raised a box hidden and hung): one with
+  starting: one whose `StartupProcessCompleted` is still false is skipped, since a SolidWorks 2026
+  asked to work before then raised a box hidden and hung; meanwhile another usable instance, if any,
+  is ranked and attached as usual, and the one starting is considered at a later poll only while
+  the worker has none, decided 2026-11-18): one with
   an active document first (that is where the user is working), then the highest revision, then
   the longest-running process. SW-Macro-Database connect/05 discusses both orderings; this is the
   one SW-Agent uses.

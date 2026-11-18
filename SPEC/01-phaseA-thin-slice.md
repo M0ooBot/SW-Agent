@@ -75,6 +75,8 @@ Tests drive a real SolidWorks on the user's machine, so:
   most of each run; it still shows its windows, behind the user's) and passes its PID to the worker
   with the test-only `--sw-pid <pid>` switch, which overrides D§7.2's ordering. Without that switch
   the worker attaches by the ordering, which in a dev session may be the user's own 2026.
+  Its windows coming up behind the user's is accepted (decided 2026-11-18); whether SolidWorks ever
+  held the foreground during a run is a NOTE in Smoke's table, not a check.
 - If a SolidWorks the test did not start is running, `SwAgent.Smoke` says so and asks before going
   on; it never closes it.
 - Every Smoke run that shows windows or dialogs is announced to the user first (the same rule as the
