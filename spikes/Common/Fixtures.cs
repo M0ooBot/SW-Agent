@@ -46,8 +46,15 @@ public sealed record FixtureSet(
     double HeavyRebuildSeconds,
     double HeavyOpenSeconds,
     IReadOnlyList<HeavyAttempt> HeavyCalibration,
-    IReadOnlyList<string> PartFeatures,
+    IReadOnlyList<FixtureFeature> PartFeatures,
     IReadOnlyList<string> LeftOpen);
+
+/// <summary>
+/// One feature of the ten-feature part, with the kind the builder made it as ("extrude", "cut", "pattern", "plane"):
+/// <c>GetTypeName2</c> cannot tell them apart, since SolidWorks 2026 reads "ICE" for every extrude after the first
+/// and for every cut (first real run, 2026-11-18). <paramref name="Error"/> is the feature's error code, if any.
+/// </summary>
+public sealed record FixtureFeature(string Name, string Kind, string TypeName, string Error);
 
 /// <summary>One heavy-part size tried: each is saved as <c>heavy-NxN.SLDPRT</c>; the chosen one is the fixture.</summary>
 public sealed record HeavyAttempt(string Path, int PerSide, int Instances, double RebuildSeconds, double OpenSeconds);
@@ -198,31 +205,33 @@ public static class Fixtures
         /// parts, GOTCHAS §99). Every sketch is on the Front plane, whose sketch axes are the model's X and Y, and
         /// every cut is mid-plane 200 mm deep, so no feature depends on which way an extrude went.
         /// </summary>
-        public static List<string> TenFeaturePart(ISldWorks app, string template, string path, JsonLog log)
+        public static List<FixtureFeature> TenFeaturePart(ISldWorks app, string template, string path, JsonLog log)
         {
             using var com = new ComScope();
             var doc = NewDocument(app, template, swDocumentTypes_e.swDocPART, com);
             var front = com.Add(RefPlanes(doc, com)[0]);
-            var made = new List<Feature>();
+            var made = new List<(Feature Feature, string Kind)>();
+            const string extrude = "extrude", cut = "cut";
 
-            made.Add(Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 50 * Mm, 30 * Mm, 0), 20 * Mm, com));
-            made.Add(Extrude(doc, front, sm => Circle(sm, -30, 0, 10), 35 * Mm, com));
-            made.Add(Cut(doc, front, sm => Circle(sm, -30, 0, 4), com));
+            var block = Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 50 * Mm, 30 * Mm, 0), 20 * Mm, com);
+            made.Add((block, extrude));
+            made.Add((Extrude(doc, front, sm => Circle(sm, -30, 0, 10), 35 * Mm, com), extrude));
+            made.Add((Cut(doc, front, sm => Circle(sm, -30, 0, 4), com), cut));
             var seedCut = Cut(doc, front, sm => Circle(sm, 20, 0, 5), com);
-            made.Add(seedCut);
+            made.Add((seedCut, cut));
             // Along the base block's X edge on the Front plane (its lower long edge, y = -30 mm).
-            made.Add(Pattern(doc, seedCut, made[0], along: (1, 0, 0), near: (0, -30 * Mm, 0), count: 2, spacing: 15 * Mm, com));
-            made.Add(OffsetPlane(doc, front, 30 * Mm, com));
-            made.Add(Cut(doc, front, sm => sm.CreateCornerRectangle(30 * Mm, 10 * Mm, 0, 45 * Mm, 25 * Mm, 0), com));
-            made.Add(Extrude(doc, front, sm => Circle(sm, 40, -18, 6), 30 * Mm, com));
-            made.Add(Cut(doc, front, sm => sm.CreateCornerRectangle(-10 * Mm, -25 * Mm, 0, 10 * Mm, -20 * Mm, 0), com));
-            made.Add(Extrude(doc, front, sm => Circle(sm, -30, 20, 5), 25 * Mm, com));
+            made.Add((Pattern(doc, seedCut, block, along: (1, 0, 0), near: (0, -30 * Mm, 0), count: 2, spacing: 15 * Mm, com), "pattern"));
+            made.Add((OffsetPlane(doc, front, 30 * Mm, com), "plane"));
+            made.Add((Cut(doc, front, sm => sm.CreateCornerRectangle(30 * Mm, 10 * Mm, 0, 45 * Mm, 25 * Mm, 0), com), cut));
+            made.Add((Extrude(doc, front, sm => Circle(sm, 40, -18, 6), 30 * Mm, com), extrude));
+            made.Add((Cut(doc, front, sm => sm.CreateCornerRectangle(-10 * Mm, -25 * Mm, 0, 10 * Mm, -20 * Mm, 0), com), cut));
+            made.Add((Extrude(doc, front, sm => Circle(sm, -30, 20, 5), 25 * Mm, com), extrude));
 
             doc.EditRebuild3();
-            var names = made.Select(f => $"{f.Name} ({f.GetTypeName2()}){ErrorOf(f)}").ToList();
+            var features = made.Select(m => new FixtureFeature(m.Feature.Name, m.Kind, m.Feature.GetTypeName2(), ErrorOf(m.Feature))).ToList();
             SaveAs(doc, path, swSaveAsOptions_e.swSaveAsOptions_Silent);
-            log.Event("fixtures.part", new { path, title = doc.GetTitle(), features = names });
-            return names;
+            log.Event("fixtures.part", new { path, title = doc.GetTitle(), features });
+            return features;
         }
 
         /// <summary>The assembly: part A at the origin (frame set to identity), part B beside it, and the third,
@@ -619,7 +628,7 @@ public static class Fixtures
         {
             bool warning = false;
             int code = f.GetErrorCode2(out warning);
-            return code == 0 ? "" : $" [{(warning ? "warning" : "error")} {code}]";
+            return code == 0 ? "" : $"{(warning ? "warning" : "error")} {code}";
         }
 
         private static void Require(bool ok, string what)

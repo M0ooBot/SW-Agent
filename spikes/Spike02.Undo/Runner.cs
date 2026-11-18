@@ -131,7 +131,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             using var com = new ComScope();
             var doc = Doc(app, opened[0], com);
             var tree = ModelReads.Tree(doc);
-            string probeFeature = tree.FirstOrDefault(f => f.Type == "Extrusion")?.Name ?? throw new InvalidOperationException("The part has no extrude.");
+            // By the kind the fixture made each feature as: GetTypeName2 reads "ICE" for the later extrudes and the cuts alike.
+            var extrudes = Fx.PartFeatures.Where(f => f.Kind == "extrude").Select(f => f.Name).ToList();
+            var cuts = Fx.PartFeatures.Where(f => f.Kind == "cut").Select(f => f.Name).ToList();
+            string InTree(string? name, string what) => name is not null && tree.Any(f => f.Name == name)
+                ? name
+                : throw new InvalidOperationException($"The part has no {what} ({name ?? "none in the fixture"}).");
+            string probeFeature = InTree(extrudes.FirstOrDefault(), "extrude");
             string probe = $"D1@{probeFeature}";
             return new
             {
@@ -140,9 +146,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 probe,
                 probeMm = (ModelReads.Dimension(doc, probe) ?? throw new InvalidOperationException($"No {probe}.")) * 1000,
                 // Not the probe's feature: renaming that one would rename the probe dimension.
-                renameTarget = tree.LastOrDefault(f => f.Type == "Extrusion" && f.Name != probeFeature)?.Name
-                               ?? throw new InvalidOperationException("The part has only one extrude."),
-                suppressTarget = tree.LastOrDefault(f => f.Type == "ICE")?.Name ?? throw new InvalidOperationException("The part has no cut."),
+                renameTarget = InTree(extrudes.LastOrDefault(n => n != probeFeature), "second extrude"),
+                suppressTarget = InTree(cuts.LastOrDefault(), "cut"),
                 runtime = new[]
                 {
                     UndoApi.Runtime(app, "ISldWorks"),
