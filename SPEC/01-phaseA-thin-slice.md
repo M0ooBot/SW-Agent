@@ -77,7 +77,7 @@ tests/knowledge-questions*.json  the db_search questions (§13): the gating set 
 plugin/                        Claude Code plugin source (§10)
 tools/dev-install.ps1          the dev install script (§10)
 tools/build-knowledge-package.ps1  builds and extracts the knowledge package pinned in knowledge.pin (§9)
-tools/test-build-knowledge-package.ps1  runs its replace and refusal paths, with locked files, in a scratch folder
+tools/test-build-knowledge-package.ps1  checks its replace and refusal paths, with locked files, in a scratch folder
 knowledge.pin                  the SW-Macro-Database commit Phase A uses (one line: 40-hex sha)
 ```
 

@@ -77,6 +77,16 @@ if ($pin -cnotmatch '^[0-9a-f]{40}$') {
 $version = '0.0.0+' + $pin.Substring(0, 7)
 $dest = Join-Path $SkillsDir $version
 
+# Leftovers of other runs in the staging folder (this run has created nothing yet). They are not
+# touched: a "-replaced" folder may be the only copy of a previous package.
+$stagingRoot = $SkillsDir + '.staging'
+if (Test-Path -LiteralPath $stagingRoot) {
+    $foreign = @(Get-ChildItem -LiteralPath $stagingRoot -Force | ForEach-Object Name)
+    if ($foreign.Count -gt 0) {
+        Write-Warning "$stagingRoot holds entries from other runs, left alone: $($foreign -join ', '). An interrupted run may have left them; a '-replaced' folder holds a previous package. Delete them by hand once checked."
+    }
+}
+
 # What the pinned version's folder holds now: the package (done unless -Force), nothing, or
 # something else, which only -Force replaces.
 if (Test-Path -LiteralPath $dest) {
@@ -123,7 +133,6 @@ if (-not $found) {
 }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('swagent-knowledge-' + [guid]::NewGuid().ToString('N'))
-$stagingRoot = $SkillsDir + '.staging'
 $runId = [guid]::NewGuid().ToString('N')
 $staging = Join-Path $stagingRoot "$version-$runId"
 # Holds the old package between the two renames of a replace; unique to this run, so if it exists
