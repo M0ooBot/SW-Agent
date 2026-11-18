@@ -37,6 +37,13 @@ internal sealed record JobRunnerServices(
 {
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
+
+    /// <summary>
+    /// Asked on the STA thread, right before the job's SolidWorks work: whether a replay owns
+    /// SolidWorks now (one started by an attach queued ahead of the job). When it does, the job is
+    /// refused <c>sw_busy</c> without touching SolidWorks.
+    /// </summary>
+    public Func<bool>? ReplayRunning { get; init; }
 }
 
 /// <summary>
@@ -52,6 +59,9 @@ internal sealed record JobRunnerServices(
 internal sealed class JobRunner(JobRunnerServices services)
 {
     private const string NoSolidWorks = "No usable SolidWorks (2024 or newer) is running. Ask the user to start it.";
+
+    /// <summary>Why a job is refused while a replay owns SolidWorks.</summary>
+    internal const string ReplayRunningMessage = "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment.";
 
     /// <summary>Runs <paramref name="run"/> and returns its result message (phases are sent on the way).</summary>
     /// <param name="run">The job.</param>
@@ -271,7 +281,9 @@ internal sealed class JobRunner(JobRunnerServices services)
     {
         try
         {
-            return await services.Sta.RunAsync(execute).ConfigureAwait(false);
+            return await services.Sta.RunAsync(() => services.ReplayRunning?.Invoke() == true
+                ? Outcome.Failed(new JobError(ErrorCode.SwBusy, ReplayRunningMessage), 0)
+                : execute()).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {

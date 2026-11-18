@@ -159,6 +159,30 @@ public sealed class JobRunnerTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
+    [Fact]
+    public async Task A_job_whose_sta_turn_comes_while_a_replay_owns_solidworks_is_refused_busy_without_running()
+    {
+        var ran = false;
+        var tools = new IToolHandler[] { new FakeTool("touch", false, (_, _) => { ran = true; return new JsonObject { ["summary"] = "ran" }; }) }.ToDictionary(t => t.Name);
+        var asked = new List<int>();
+        var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, tools, _log, TimeProvider.System, _dataRoot, _ => { })
+        {
+            ReplayRunning = () =>
+            {
+                asked.Add(Environment.CurrentManagedThreadId);
+                return true;
+            },
+        });
+        var staThread = await _sta.RunAsync(() => Environment.CurrentManagedThreadId).WaitAsync(Generous, Ct);
+
+        var result = await runner.RunAsync(Tool("touch", new { }), Ct).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.SwBusy, result.Error?.Code);
+        Assert.False(ran);
+        Assert.Equal([staThread], asked); // asked on the STA, right before the work
+    }
+
     private Task<ResultMessage> Run(RunMessage run, CancellationToken cancel)
     {
         var tools = new IToolHandler[]

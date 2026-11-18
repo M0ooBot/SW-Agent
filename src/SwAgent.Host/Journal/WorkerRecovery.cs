@@ -216,27 +216,38 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     }
 
     /// <summary>
-    /// A recovering start's attach (DESIGN.md §7.4 step 3): the bind and probe, again every 250 ms
-    /// while they fail and a SolidWorks it waits for (by process id and start time) still runs, within
-    /// what is left of the 30 minutes. Returns true once attached or once none of them runs (nothing
-    /// is left open in a SolidWorks that has gone); false after <c>left_open</c>.
+    /// A recovering start's attach (DESIGN.md §7.4 step 3): the bind and probe, pinned to a SolidWorks
+    /// it waits for (by process id; the start time is checked once attached), again every 250 ms while
+    /// they fail and that SolidWorks still runs, within what is left of the 30 minutes. An attach to
+    /// any other instance while one it waits for still runs is let go: that instance's entries are
+    /// not this replay's. Returns true once attached to one it waits for, or once none of them runs
+    /// (nothing is left open in a SolidWorks that has gone); false after <c>left_open</c>.
     /// </summary>
     private async Task<bool> AttachRecoveringAsync(List<(int Pid, DateTimeOffset Start)> awaited, CancellationToken cancellationToken)
     {
         var probing = false;
-        List<(int Pid, DateTimeOffset Start)>? stillRunning = null;
+        var tried = false;
         while (true)
         {
-            if (stillRunning is not null && _waited >= _limits.WaitLimit)
+            var stillRunning = awaited.Where(a => _services.IsRunning(a.Pid, a.Start) != false).Distinct().ToList();
+            if (awaited.Count > 0 && stillRunning.Count == 0)
+            {
+                _services.Log.Event("recovery.solidWorksGone", $"{string.Join(", ", awaited.Distinct().Select(a => $"PID {a.Pid}"))} no longer runs: nothing is left open in it");
+                return true;
+            }
+            if (tried && _waited >= _limits.WaitLimit)
             {
                 LeftOpen(string.Create(CultureInfo.InvariantCulture, $"SolidWorks PID {stillRunning[0].Pid} still runs but could not be attached within {_limits.WaitLimit.TotalMinutes:0.#} minutes"));
                 return false;
             }
+
+            // The instance waited for longest first; with none (no SolidWorks ran), any instance.
+            int? only = stillRunning.Count > 0 ? stillRunning[0].Pid : null;
             var started = _services.Time.GetTimestamp();
             var attached = false;
             try
             {
-                attached = await _services.Sta.RunAsync(_services.Connection.TryAttach)
+                attached = await _services.Sta.RunAsync(() => _services.Connection.TryAttach(only))
                     .WaitAsync(Remaining(_limits.WaitLimit, _waited), _services.Time, cancellationToken).ConfigureAwait(false);
             }
             catch (TimeoutException)
@@ -252,16 +263,24 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             finally
             {
                 _waited += _services.Time.GetElapsedTime(started);
+                tried = true;
             }
-            if (attached)
-                return true;
 
-            stillRunning = awaited.Where(a => _services.IsRunning(a.Pid, a.Start) != false).Distinct().ToList();
-            if (stillRunning.Count == 0)
+            if (attached && _services.Connection.Instance is { } instance)
             {
-                _services.Log.Event("recovery.solidWorksGone", awaited.Count == 0 ? "no SolidWorks to wait for runs" : $"{string.Join(", ", awaited.Distinct().Select(a => $"PID {a.Pid}"))} no longer runs: nothing is left open in it");
+                if (awaited.Count == 0 || awaited.Contains((instance.Pid, instance.Started)))
+                    return true;
+                if (!awaited.Any(a => _services.IsRunning(a.Pid, a.Start) != false))
+                    return true; // what it waited for has gone; this instance has nothing of it
+                _services.Log.Event("recovery.attachedElsewhere", $"attached to SolidWorks PID {instance.Pid} started {instance.Started:O}, but the SolidWorks waited for ({string.Join(", ", stillRunning.Select(a => $"PID {a.Pid} started {a.Start:O}"))}) still runs: let go, waiting on");
+                await _services.Sta.RunAsync(_services.Connection.Detach).WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else if (awaited.Count == 0)
+            {
+                _services.Log.Event("recovery.solidWorksGone", "no SolidWorks to wait for runs");
                 return true;
             }
+
             if (!probing)
             {
                 _services.Log.Event("recovery.probing", $"SolidWorks PID {string.Join(", ", stillRunning.Select(a => a.Pid))} runs but could not be attached; probing again every {_limits.ProbeInterval.TotalMilliseconds:0} ms while waiting");
@@ -330,7 +349,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             catch (TimeoutException)
             {
                 _replayed = _limits.ReplayLimit;
-                LeftOpen(string.Create(CultureInfo.InvariantCulture, $"a replay pass did not finish within {_limits.ReplayLimit.TotalSeconds:0} s (SolidWorks stopped answering)"));
+                LeftOpen(string.Create(CultureInfo.InvariantCulture, $"replay did not finish within {_limits.ReplayLimit.TotalSeconds:0} s: a pass was still running at the deadline (SolidWorks may have stopped answering); before it: {left}"));
                 return false;
             }
 #pragma warning disable CA1031 // A pass that fails outside SolidWorks' own failures is still a pass that left something: it is retried within the deadline.

@@ -99,7 +99,16 @@ internal sealed class SolidWorksConnection : IDisposable
     /// <see cref="ConnectionState.NoSolidWorks"/>. STA thread only.
     /// </summary>
     /// <returns>Whether the connection is attached afterwards.</returns>
-    public bool TryAttach()
+    public bool TryAttach() => TryAttach(null);
+
+    /// <summary>
+    /// As <see cref="TryAttach()"/>, but looks only at the SolidWorks with process id
+    /// <paramref name="onlyPid"/> when it is given (a recovering worker waiting for its predecessor's
+    /// instance); <c>--sw-pid</c>, when set, still wins. STA thread only.
+    /// </summary>
+    /// <param name="onlyPid">The only process id to bind, or null to rank every instance.</param>
+    /// <returns>Whether the connection is attached afterwards.</returns>
+    public bool TryAttach(int? onlyPid)
     {
         RequireSta();
         lock (_gate)
@@ -109,7 +118,7 @@ internal sealed class SolidWorksConnection : IDisposable
                 return _state == ConnectionState.Attached;
         }
 
-        var (found, reason) = _finder.Find(_pinnedPid);
+        var (found, reason) = _finder.Find(_pinnedPid ?? onlyPid);
         if (found is null)
         {
             if (reason != _lastReason)

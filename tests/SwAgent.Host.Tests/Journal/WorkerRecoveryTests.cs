@@ -252,7 +252,7 @@ public sealed class WorkerRecoveryTests : IDisposable
         await RunAsync(recovering: true, new FakeReplayer(hasEntries: true));
 
         Assert.Equal("Waiting,Done", Stages);
-        Assert.Equal(4, _order.Count(o => o == "bind"));
+        Assert.Equal(3, _order.Count(o => o == "bind")); // asked before each bind: the fourth answer says it has gone
         Assert.True(_log.Has("recovery.solidWorksGone"));
     }
 
@@ -283,6 +283,47 @@ public sealed class WorkerRecoveryTests : IDisposable
 
         Assert.Equal("Waiting,Done", Stages); // PID 7 is gone: the SolidWorks in the table is not the one it waits for
         Assert.Equal([7], asked.Distinct());
+    }
+
+    [Fact]
+    public async Task A_recovering_attach_binds_only_the_solidworks_it_waits_for()
+    {
+        _finder.FailFirst = 2;
+
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true, ReplayOutcome.Done), predecessor: (42, Start));
+
+        Assert.Equal("Waiting,Replaying,Done", Stages);
+        Assert.All(_finder.Pins, p => Assert.Equal(42, p));
+    }
+
+    [Fact]
+    public async Task An_attach_to_another_solidworks_while_the_awaited_one_runs_is_let_go_and_never_done()
+    {
+        // Unpinned binds find another instance (a reused PID with another start time stands in for it).
+        var other = new AttachedInstance(42, Start.AddHours(-1), "34.0.0", new object());
+        var awaited = new AttachedInstance(42, Start, "34.0.0", new object());
+        var binds = 0;
+        _finder.AnswerFor = _ => Interlocked.Increment(ref binds) <= 2 ? other : awaited;
+        var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
+
+        await RunAsync(recovering: true, replayer, predecessor: (42, Start));
+
+        Assert.Equal("Waiting,Replaying,Done", Stages);
+        Assert.Equal(2, _log.Lines.Count(l => l.StartsWith("recovery.attachedElsewhere", StringComparison.Ordinal)));
+        Assert.Same(awaited, _connection.Instance);
+        Assert.Equal(1, replayer.Replays);
+    }
+
+    [Fact]
+    public async Task An_attach_elsewhere_that_never_reaches_the_awaited_solidworks_ends_left_open_not_done()
+    {
+        var other = new AttachedInstance(42, Start.AddHours(-1), "34.0.0", new object());
+        _finder.AnswerFor = _ => other;
+
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) }, predecessor: (42, Start));
+
+        Assert.Equal("Waiting,LeftOpen", Stages);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
     }
 
     [Fact]
@@ -392,9 +433,18 @@ public sealed class WorkerRecoveryTests : IDisposable
         /// <summary>How many binds fail before <see cref="Answer"/> is given (a SolidWorks that runs but does not answer yet).</summary>
         public int FailFirst { get; set; }
 
+        /// <summary>When set, the answer for each pinned process id (overrides <see cref="Answer"/>).</summary>
+        public Func<int?, AttachedInstance?>? AnswerFor { get; set; }
+
+        /// <summary>The process id each bind was pinned to.</summary>
+        public ConcurrentQueue<int?> Pins { get; } = new();
+
         public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
         {
             order.Enqueue("bind");
+            Pins.Enqueue(pinnedPid);
+            if (AnswerFor is { } answerFor)
+                return answerFor(pinnedPid) is { } pinned ? (pinned, "scripted") : (null, "not answering (scripted)");
             Block?.Wait(Generous);
             if (FailFirst > 0)
             {

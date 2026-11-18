@@ -299,6 +299,12 @@ internal sealed class WorkerHost
     /// <c>done</c> (SPEC/01 §5.4, §6). Called on the STA thread, inside the attach; the replay runs
     /// off it and queues its passes behind the attach.
     /// </summary>
+    private bool ReplayRunning()
+    {
+        lock (_gate)
+            return !_laterRecovery.IsCompleted;
+    }
+
     private void ReplayAtAttach(AttachedInstance instance)
     {
         if (!_replayer.HasEntries(instance))
@@ -391,7 +397,7 @@ internal sealed class WorkerHost
             {
                 // The bridge stops sending jobs on the replay's first stage; this one crossed it.
                 _services.Log.Event("job.refused", $"{run.JobId}: a replay is running");
-                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment."), JobTiming.Zero));
+                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), JobTiming.Zero));
                 return;
             }
             if (_active is { } busy)
@@ -417,6 +423,7 @@ internal sealed class WorkerHost
                 _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
             {
                 Queries = _services.Queries,
+                ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             });
             result = await runner.RunAsync(run, job.Cancel.Token).ConfigureAwait(false);
         }
