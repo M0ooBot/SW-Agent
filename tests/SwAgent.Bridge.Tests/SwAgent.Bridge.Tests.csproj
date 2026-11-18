@@ -20,14 +20,31 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SwAgent.Bridge\SwAgent.Bridge.csproj" />
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
-    <!-- Copied next to the tests (with its runtimeconfig) so the supervisor tests can start it. -->
-    <ProjectReference Include="..\SwAgent.Bridge.FakeWorker\SwAgent.Bridge.FakeWorker.csproj" />
+    <!-- Built first, not referenced: SwAgentCopyFakeWorker below puts it in worker\, as the product's worker. -->
+    <ProjectReference Include="..\SwAgent.Bridge.FakeWorker\SwAgent.Bridge.FakeWorker.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- The hand-made fixture package, copied byte for byte (its API-LEDGER.md keeps CRLF). -->
     <None Update="Knowledge\Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!--
+    The fake worker (assembly SwAgent.Host) with everything it runs with, copied to worker\ under the
+    tests' output: the layout the bridge starts the real worker from (BridgeConfig.WorkerExePath).
+  -->
+  <Target Name="SwAgentCopyFakeWorker" AfterTargets="Build">
+    <MSBuild Projects="..\SwAgent.Bridge.FakeWorker\SwAgent.Bridge.FakeWorker.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);Platform=$(Platform)">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwAgentFakeWorkerTarget" />
+    </MSBuild>
+    <PropertyGroup>
+      <_SwAgentFakeWorkerDir>@(_SwAgentFakeWorkerTarget->'%(RootDir)%(Directory)')</_SwAgentFakeWorkerDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SwAgentFakeWorkerFiles Include="$(_SwAgentFakeWorkerDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SwAgentFakeWorkerFiles)" DestinationFiles="@(_SwAgentFakeWorkerFiles->'$(OutDir)worker\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
   <ItemGroup>
     <!-- The repository root, for knowledge.pin, tests/knowledge-questions.json and artifacts/knowledge/. -->

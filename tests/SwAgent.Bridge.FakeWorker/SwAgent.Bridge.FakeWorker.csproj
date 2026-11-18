@@ -3,11 +3,14 @@
     A stand-in for SwAgent.Host in the bridge's tests: it speaks the private-pipe protocol
     (SPEC/01 §5.1) with scripted behaviour (crash at start, never ready, recovery stages, slow or
     hanging jobs, a stack-overflow exit code, a recycle request) and touches no SolidWorks. The real
-    worker needs the SolidWorks interop, which CI cannot build (DESIGN.md §20 Q2).
+    worker needs the SolidWorks interop, which CI cannot build (DESIGN.md §20 Q2). Its assembly is
+    named SwAgent.Host, so SwAgent.Bridge.Tests runs it from where the bridge runs the real worker:
+    worker\SwAgent.Host.exe under the bridge's folder.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>SwAgent.FakeWorker</RootNamespace>
+    <AssemblyName>SwAgent.Host</AssemblyName>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 

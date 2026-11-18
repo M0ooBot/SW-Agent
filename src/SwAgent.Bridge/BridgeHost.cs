@@ -197,8 +197,19 @@ internal sealed record BridgeConfig(
     DispatcherOptions Dispatcher,
     bool UseJobObject = true)
 {
-    /// <summary>The worker executable next to the bridge.</summary>
+    /// <summary>The worker's file name.</summary>
     public const string WorkerFileName = "SwAgent.Host.exe";
+
+    /// <summary>
+    /// The worker's folder under the bridge's: the worker is a self-contained app with its own
+    /// runtime set, which must not share files with the bridge's (SPEC/01 §3, §10).
+    /// </summary>
+    public const string WorkerFolderName = "worker";
+
+    /// <summary>The worker executable for a bridge in <paramref name="bridgeDirectory"/>: <c>worker\SwAgent.Host.exe</c> under it.</summary>
+    /// <param name="bridgeDirectory">The bridge's folder.</param>
+    /// <returns>The path.</returns>
+    public static string WorkerExePath(string bridgeDirectory) => Path.Combine(bridgeDirectory, WorkerFolderName, WorkerFileName);
 
     /// <summary>The product's configuration for these options.</summary>
     /// <param name="options">The command line.</param>
@@ -214,7 +225,7 @@ internal sealed record BridgeConfig(
             Endpoints.AgentPipeName(CurrentUser.Sid(), options.Instance),
             ToolCatalog.ForBridge(options.TestSleepJob),
             new SupervisorOptions(
-                new WorkerLaunch(Path.Combine(AppContext.BaseDirectory, WorkerFileName), options.WorkerArguments()),
+                new WorkerLaunch(WorkerExePath(AppContext.BaseDirectory), options.WorkerArguments()),
                 KillGate.Spike1Settled),
             KnowledgeService.ForPinnedPackage(dataRoot),
             KitHelp.NextToBridge(drives),

@@ -74,8 +74,11 @@ internal sealed class FakePort : IWorkerPort
 /// <summary>Helpers for tests that start fake worker processes.</summary>
 internal static class FakeWorkers
 {
-    /// <summary>The fake worker executable copied next to the tests.</summary>
-    public static string ExePath { get; } = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.FakeWorker.exe");
+    /// <summary>
+    /// The fake worker, where the product's worker is relative to the bridge: worker\SwAgent.Host.exe
+    /// under the tests' folder (the test project copies it there).
+    /// </summary>
+    public static string ExePath { get; } = BridgeConfig.WorkerExePath(AppContext.BaseDirectory);
 
     /// <summary>Supervisor options with short times for tests.</summary>
     public static SupervisorOptions Options(bool killEnabled, params string[] args) =>

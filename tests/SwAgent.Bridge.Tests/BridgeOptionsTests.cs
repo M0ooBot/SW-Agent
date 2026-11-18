@@ -1,3 +1,4 @@
+using SwAgent.Bridge.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -12,6 +13,17 @@ public sealed class BridgeOptionsTests
         Assert.Null(options.DumpToolsPath);
         Assert.Null(options.Instance);
         Assert.Empty(options.WorkerArguments());
+    }
+
+    [Fact]
+    public void The_product_starts_the_worker_from_the_worker_folder()
+    {
+        var config = BridgeConfig.ForProduct(new BridgeOptions(Instance: FakeWorkers.NewInstance()), new MemoryLog());
+        using var knowledge = config.Knowledge;
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "worker", "SwAgent.Host.exe"), config.Supervisor.Launch.ExePath);
+        // The tests' fake worker sits in that same place.
+        Assert.Equal(config.Supervisor.Launch.ExePath, FakeWorkers.ExePath);
+        Assert.True(File.Exists(FakeWorkers.ExePath), FakeWorkers.ExePath);
     }
 
     [Fact]

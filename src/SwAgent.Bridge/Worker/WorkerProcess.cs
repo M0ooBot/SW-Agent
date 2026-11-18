@@ -8,7 +8,7 @@ using SwAgent.Core.Ipc;
 namespace SwAgent.Bridge.Worker;
 
 /// <summary>How to start a worker: its executable and the arguments it gets besides <c>--pipe</c>.</summary>
-/// <param name="ExePath">The worker executable (<c>SwAgent.Host.exe</c> next to the bridge; a fake in tests).</param>
+/// <param name="ExePath">The worker executable (<c>worker\SwAgent.Host.exe</c> under the bridge's folder; a fake in the same place in tests).</param>
 /// <param name="Arguments">More arguments: the forwarded test switches.</param>
 internal sealed record WorkerLaunch(string ExePath, IReadOnlyList<string> Arguments);
 
