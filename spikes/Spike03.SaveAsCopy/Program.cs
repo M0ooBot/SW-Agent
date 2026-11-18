@@ -41,8 +41,10 @@ Console.CancelKeyPress += (_, e) =>
 {
     if (cts.IsCancellationRequested)
     {
-        // A second Ctrl+C ends the process at once; the SolidWorks it started may be left running (README).
+        // A second Ctrl+C ends the process when this handler returns: a hidden open in progress gets a moment to give
+        // document visibility back, or the user is warned loudly. The SolidWorks it started may be left running (README).
         log.Event("run.abortedByUser");
+        PendingRestore.WaitOrWarn(TimeSpan.FromSeconds(30));
         return;
     }
     e.Cancel = true; // let the finally blocks close SolidWorks
@@ -50,6 +52,8 @@ Console.CancelKeyPress += (_, e) =>
     Console.Error.WriteLine("Cancelling: closing the SolidWorks this run started (Ctrl+C again to abandon it).");
     cts.Cancel();
 };
+
+AppDomain.CurrentDomain.ProcessExit += (_, _) => PendingRestore.WaitOrWarn(TimeSpan.FromSeconds(10));
 
 await Console.Error.WriteLineAsync($"Spike 3 (SaveAs copy and replace), run {runId}. Log: {runDir}");
 using var sta = new Sta("spike03-sta", log, TimeSpan.FromSeconds(10));

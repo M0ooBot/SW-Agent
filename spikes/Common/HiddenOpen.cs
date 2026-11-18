@@ -14,6 +14,9 @@ namespace SwAgent.Spikes;
 /// </summary>
 public static class HiddenOpen
 {
+    private const string What = "document visibility";
+    private const string Consequence = "files opened in it may open INVISIBLY.";
+
     /// <summary>What <see cref="OnSta"/> did: the open (null if it threw), the values to give back, the types whose
     /// restore failed, and the open's exception.</summary>
     public sealed record Outcome(OpenResult? Result, IReadOnlyDictionary<int, bool> Before, IReadOnlyList<string> RestoreFailures, Exception? Error);
@@ -37,6 +40,7 @@ public static class HiddenOpen
         var before = Snap.DocTypes.ToDictionary(t => t.Type, t => app.GetDocumentVisible(t.Type)); // nothing changed yet if this throws
         OpenResult? result = null;
         Exception? error = null;
+        PendingRestore.Begin(app.GetProcessID(), What, Consequence);
         try
         {
             foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(false, type);
@@ -55,6 +59,7 @@ public static class HiddenOpen
                 failures.Add($"type {type}: 0x{ex.HResult:X8} {ex.Message}");
             }
         }
+        if (failures.Count == 0) PendingRestore.End(What);
         return new Outcome(result, before, failures, error);
     }
 
@@ -67,8 +72,7 @@ public static class HiddenOpen
         if (outcome.RestoreFailures.Count > 0)
         {
             log.Event("hiddenOpen.restoreFailed", new { path, failures = outcome.RestoreFailures });
-            await Restore.WithRetry(session, log, "document visibility",
-                "files opened in it may open INVISIBLY.",
+            await Restore.WithRetry(session, log, What, Consequence,
                 app =>
                 {
                     foreach (var (type, visible) in outcome.Before)
@@ -77,6 +81,7 @@ public static class HiddenOpen
                         if (app.GetDocumentVisible(type) != visible) throw new InvalidOperationException($"DocumentVisible({type}) did not take.");
                     }
                 }).ConfigureAwait(false);
+            PendingRestore.End(What); // back, or warned about loudly by WithRetry
         }
         if (outcome.Error is not null) ExceptionDispatchInfo.Throw(outcome.Error);
         return outcome.Result!;

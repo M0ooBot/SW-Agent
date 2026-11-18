@@ -47,6 +47,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     public const string SummaryFile = "spike02-summary.json";
     private const string Marker = "SwAgentSpike02";
     private const string SecondConfiguration = "SwAgentSpike02";
+    private const string SettingsWhat = "graphics updates, the feature tree and CommandInProgress";
+    private const string SettingsConsequence = "its views may stop redrawing, its feature tree may stop updating, and it may skip rebuilds.";
 
     private static readonly Mode[] Modes =
     [
@@ -238,15 +240,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             if (rec.RestoreFailures.Count > 0)
             {
                 log.Event("R.restoreFailed", new { title, mode = mode.Name, rec.RestoreFailures });
-                await Restore.WithRetry(Sw, log, "graphics updates, the feature tree and CommandInProgress",
-                    "its views may stop redrawing, its feature tree may stop updating, and it may skip rebuilds.",
-                    app => RestoreSettings(app, title, rec.Previous));
+                await Restore.WithRetry(Sw, log, SettingsWhat, SettingsConsequence, app => RestoreSettings(app, title, rec.Previous));
             }
             return rec;
         }
         finally
         {
-            ChangedSettings.Restored();
+            PendingRestore.End(SettingsWhat);
         }
     }
 
@@ -265,7 +265,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         object? applied = null;
         string? editError = null;
         var failures = new List<string>();
-        ChangedSettings.Changing(Sw.Pid);
+        PendingRestore.Begin(Sw.Pid, SettingsWhat, SettingsConsequence);
         try
         {
             if (mode.UpdatesOff)

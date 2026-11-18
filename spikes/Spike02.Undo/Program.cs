@@ -53,7 +53,7 @@ Console.CancelKeyPress += (_, e) =>
         // A second Ctrl+C ends the process when this handler returns: a recording scenario that has settings changed
         // gets a moment to give them back, or the user is warned loudly. The SolidWorks may be left running (README).
         log.Event("run.abortedByUser");
-        ChangedSettings.WaitOrWarn(TimeSpan.FromSeconds(30));
+        PendingRestore.WaitOrWarn(TimeSpan.FromSeconds(30));
         return;
     }
     e.Cancel = true; // let the finally blocks close SolidWorks
@@ -61,7 +61,7 @@ Console.CancelKeyPress += (_, e) =>
     Console.Error.WriteLine("Cancelling: closing the SolidWorks this run started (Ctrl+C again to abandon it).");
     cts.Cancel();
 };
-AppDomain.CurrentDomain.ProcessExit += (_, _) => ChangedSettings.WaitOrWarn(TimeSpan.FromSeconds(10));
+AppDomain.CurrentDomain.ProcessExit += (_, _) => PendingRestore.WaitOrWarn(TimeSpan.FromSeconds(10));
 
 await Console.Error.WriteLineAsync($"Spike 2 (undo), run {runId}. Log: {runDir}");
 using var sta = new Sta("spike02-sta", log, TimeSpan.FromSeconds(10));
