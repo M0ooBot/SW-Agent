@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Tests.Query;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests;

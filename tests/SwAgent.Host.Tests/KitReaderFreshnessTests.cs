@@ -1,6 +1,6 @@
-using System.Reflection;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Tests.Query;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests;
@@ -79,42 +79,5 @@ public sealed class KitReaderFreshnessTests : IDisposable
             ("get_ActiveDoc", _ => null),
             ("GetDocuments", _ => new object[] { doc }),
             ("GetDocumentDependencies2", _ => Dependencies));
-    }
-}
-
-/// <summary>A Kit runtime over a stand-in SolidWorks.</summary>
-internal sealed class StandInRuntime(ISldWorks app) : IKitRuntime
-{
-    public ISldWorks App { get; } = app;
-
-    public CancellationToken Cancel => TestContext.Current.CancellationToken;
-
-    public CallerContext Caller => CallerContext.Windows;
-
-    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
-        throw new InvalidOperationException("The stand-in has every document open.");
-}
-
-/// <summary>An interface answered by name (a stand-in for a SolidWorks interop object); anything else throws.</summary>
-#pragma warning disable CA1852 // DispatchProxy derives from it at run time.
-internal class StandIn : DispatchProxy
-#pragma warning restore CA1852
-{
-    private Dictionary<string, Func<object?[], object?>> _answers = new(StringComparer.Ordinal);
-
-    public static T Create<T>(params (string Member, Func<object?[], object?> Answer)[] answers)
-        where T : class
-    {
-        var proxy = DispatchProxy.Create<T, StandIn>();
-        ((StandIn)(object)proxy)._answers = answers.ToDictionary(a => a.Member, a => a.Answer, StringComparer.Ordinal);
-        return proxy;
-    }
-
-    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-    {
-        ArgumentNullException.ThrowIfNull(targetMethod);
-        return _answers.TryGetValue(targetMethod.Name, out var answer)
-            ? answer(args ?? [])
-            : throw new NotSupportedException($"The stand-in does not answer {targetMethod.DeclaringType?.Name}.{targetMethod.Name}.");
     }
 }
