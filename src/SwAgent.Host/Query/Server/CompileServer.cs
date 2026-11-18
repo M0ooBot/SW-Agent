@@ -161,7 +161,7 @@ internal static class CompileServer
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            response = new CompileResponse.Exhausted($"the compiler failed ({ex.GetType().Name}: {ex.Message})", Costly: false);
+            response = new CompileResponse.Exhausted($"{ex.GetType().Name}: {ex.Message}", Costly: false);
             exhausted = true;
         }
         return (response with { ServerElapsed = Stopwatch.GetElapsedTime(started) }, exhausted);

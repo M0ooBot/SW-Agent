@@ -129,7 +129,7 @@ internal sealed class QueryCompiler : IDisposable
             case CompileResponse.Exhausted { Costly: true } costly:
                 return QueryCompileResult.Failed(QueryError.Compile("the query is too costly to compile: " + costly.Reason + "; simplify it"), Stopwatch.GetElapsedTime(started), response.ServerElapsed);
             case CompileResponse.Exhausted failed:
-                return QueryCompileResult.Failed(QueryError.Compile("the query could not be compiled: " + failed.Reason + "; try again"), Stopwatch.GetElapsedTime(started), response.ServerElapsed);
+                return QueryCompileResult.Failed(QueryError.Compile("the query could not be compiled: the compiler failed: " + failed.Reason), Stopwatch.GetElapsedTime(started), response.ServerElapsed);
             default:
                 throw new UnreachableException();
         }

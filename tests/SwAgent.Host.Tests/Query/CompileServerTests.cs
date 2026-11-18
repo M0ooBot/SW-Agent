@@ -177,7 +177,7 @@ public sealed class CompileServerTests
         using var compiler = new QueryCompiler(serverExecutable: Path.Combine(AppContext.BaseDirectory, "no-such-compile-server.exe"));
         using var result = compiler.Compile("1 + 1", Token);
         Assert.False(result.Succeeded);
-        Assert.Contains("the query could not be compiled: the compiler could not be started", result.Error.Message, StringComparison.Ordinal);
+        Assert.Contains("the query could not be compiled: the compiler failed: it could not be started", result.Error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -202,6 +202,61 @@ public sealed class CompileServerTests
         Assert.ThrowsAny<OperationCanceledException>(() => compiler.Compile("1 + 1", cancel.Token));
         Assert.True(waited.Elapsed < TimeSpan.FromSeconds(3), $"the cancelled wait took {waited.Elapsed}");
         Assert.Contains("took longer than 6 s", await slow, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Servers_started_at_once_inherit_only_their_own_pipes()
+    {
+        // The reviewer's repro: 8 clients at once, each server dying inside a frame. With inheritable
+        // pipe ends, one server could inherit another's and keep its pipe open, so a death looked
+        // like a compilation running to the wall clock ("too costly").
+        Assert.SkipUnless(WorkerOptions.TestSwitchesAllowed, "Fault injection exists in Debug builds only.");
+        var limits = new QueryLimits { ServerWallClockLimit = TimeSpan.FromSeconds(15) };
+        var messages = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(
+            () =>
+            {
+                using var compiler = new QueryCompiler(limits, serverArguments: [CompileServer.FaultSwitch, nameof(CompileServer.Fault.DieMidFrame)]);
+                using var result = compiler.Compile(string.Create(CultureInfo.InvariantCulture, $"{i} + 1"), Token);
+                return result.Error?.Message ?? "compiled";
+            },
+            Token)));
+        Assert.All(messages, m => Assert.Contains("the query could not be compiled: the compiler failed: it stopped with exit code 0x00000005", m, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Disposing_the_compiler_during_a_compilation_is_a_compile_error()
+    {
+        var compiler = new QueryCompiler(new QueryLimits
+        {
+            MaxLambdaNesting = 10,
+            MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
+            CompileBudget = TimeSpan.FromSeconds(5),
+            ServerWallClockLimit = TimeSpan.FromSeconds(20),
+        });
+        compiler.Warm();
+        var pid = compiler.Server.ServerProcessId!.Value;
+        var slow = Task.Run(() =>
+        {
+            using var result = compiler.Compile(NestedSums(7), Token);
+            return result.Error?.Message;
+        }, Token);
+        await Task.Delay(500, Token);
+        compiler.Dispose();
+        var message = await slow;
+        Assert.Contains("the query could not be compiled: the compiler failed: it was shut down", message, StringComparison.Ordinal);
+        Assert.True(HasExited(pid));
+        Assert.Throws<ObjectDisposedException>(() => compiler.Compile("1 + 1", Token));
+    }
+
+    [Theory]
+    [InlineData(new[] { "a" }, "x a")]
+    [InlineData(new[] { "a b" }, "x \"a b\"")]
+    [InlineData(new[] { "" }, "x \"\"")]
+    [InlineData(new[] { "say \"hi\"" }, "x \"say \\\"hi\\\"\"")]
+    [InlineData(new[] { @"C:\dir with space\" }, @"x ""C:\dir with space\\""")]
+    public void The_server_command_line_quotes_as_the_C_runtime_parses(string[] arguments, string expected)
+    {
+        Assert.Equal(expected, ServerProcess.CommandLine("x", arguments));
     }
 
     [Fact]

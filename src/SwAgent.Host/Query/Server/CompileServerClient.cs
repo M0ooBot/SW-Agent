@@ -24,6 +24,9 @@ internal sealed class CompileServerClient : IDisposable
     private const int EOutOfMemory = unchecked((int)0x8007000E);
     private const int StatusNoMemory = unchecked((int)0xC0000017);
 
+    /// <summary>The reason given when the client is disposed while a compilation waits or runs.</summary>
+    private const string ShutDown = "it was shut down";
+
     private readonly string _executable;
     private readonly IReadOnlyList<string> _extraArguments;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -68,6 +71,8 @@ internal sealed class CompileServerClient : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _server ??= StartServer(limits);
+            if (_disposed && _server is { } started)
+                Kill(started); // disposed while it started
         }
         finally
         {
@@ -96,13 +101,21 @@ internal sealed class CompileServerClient : IDisposable
             try
             {
                 server = _server ??= StartServer(limits);
+                if (_disposed)
+                {
+                    // Disposed while it started: it must not outlive the client.
+                    Kill(server);
+                    return new CompileResponse.Exhausted(ShutDown, Costly: false);
+                }
                 server.Job.SetMemoryLimit(limits.ServerMemoryLimitBytes);
             }
-            catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
+            catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or ObjectDisposedException)
             {
                 if (_server is { } broken)
                     Kill(broken);
-                return new CompileResponse.Exhausted($"the compiler could not be started ({ex.Message})", Costly: false);
+                if (_disposed)
+                    return new CompileResponse.Exhausted(ShutDown, Costly: false);
+                return new CompileResponse.Exhausted($"it could not be started ({ex.Message})", Costly: false);
             }
 
             var exchange = Task.Run(
@@ -138,6 +151,12 @@ internal sealed class CompileServerClient : IDisposable
             }
 
             var response = exchange.Status == TaskStatus.RanToCompletion ? exchange.Result : null;
+            if (response is null && _disposed)
+            {
+                Kill(server);
+                Observe(exchange);
+                return new CompileResponse.Exhausted(ShutDown, Costly: false);
+            }
             if (response is null)
             {
                 // Faulted (a broken pipe, an unreadable answer, a stream that ended inside a frame)
@@ -166,59 +185,33 @@ internal sealed class CompileServerClient : IDisposable
 
     private RunningServer StartServer(QueryLimits limits)
     {
-        // The protocol's own pipes: the server inherits their client ends.
-        var toServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
-        var fromServer = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
-        var start = new ProcessStartInfo(_executable)
+        // The protocol's own pipes. Not inheritable: ServerProcess hands the child exactly their
+        // client ends, and nothing else, so no other child can hold them open.
+        var toServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+        var fromServer = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+        List<string> arguments = [CompileServer.Switch, toServer.GetClientHandleAsString(), fromServer.GetClientHandleAsString(), .. _extraArguments];
+        // The process joins its job before it runs, so the runtime sizes its heap from the job's
+        // limit; the explicit GC limit says the same, and is what the server would get anyway.
+        var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
+            ["DOTNET_GCHeapHardLimit"] = "0x" + (limits.ServerMemoryLimitBytes / 4 * 3).ToString("X", CultureInfo.InvariantCulture),
         };
-        start.ArgumentList.Add(CompileServer.Switch);
-        start.ArgumentList.Add(toServer.GetClientHandleAsString());
-        start.ArgumentList.Add(fromServer.GetClientHandleAsString());
-        foreach (var argument in _extraArguments)
-            start.ArgumentList.Add(argument);
-        // The GC fails a costly compilation with OutOfMemoryException, which the server reports,
-        // before the job's harder limit kills the process (the job is joined just after start, too
-        // late for the runtime to size its heap from it).
-        start.Environment["DOTNET_GCHeapHardLimit"] = "0x" + (limits.ServerMemoryLimitBytes / 4 * 3).ToString("X", CultureInfo.InvariantCulture);
 
         JobObject? job = null;
-        Process? process = null;
+        ServerProcess? process = null;
         try
         {
             job = JobObject.Create(limits.ServerMemoryLimitBytes);
-            process = Process.Start(start) ?? throw new InvalidOperationException("The compile server did not start.");
+            process = ServerProcess.Start(_executable, arguments, environment, [toServer.ClientSafePipeHandle, fromServer.ClientSafePipeHandle], job);
             toServer.DisposeLocalCopyOfClientHandle();
             fromServer.DisposeLocalCopyOfClientHandle();
-            job.Assign(process.SafeHandle);
-            var server = new RunningServer(process, job, toServer, fromServer);
-            process.StandardInput.Close(); // it reads nothing there
-            process.OutputDataReceived += static (_, _) => { }; // drained, ignored: not the protocol
-            process.ErrorDataReceived += server.OnError;
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
             Interlocked.Increment(ref _starts);
-            return server;
+            return new RunningServer(process, job, toServer, fromServer);
         }
         catch
         {
-            if (process is not null)
-            {
-                try
-                {
-                    process.Kill();
-                }
-                catch (InvalidOperationException)
-                {
-                    // already gone
-                }
-                process.Dispose();
-            }
+            job?.Terminate();
+            process?.Dispose();
             job?.Dispose();
             toServer.Dispose();
             fromServer.Dispose();
@@ -229,8 +222,24 @@ internal sealed class CompileServerClient : IDisposable
     /// <summary>Why a server stopped answering: its exit code first, then its memory peak, else what broke.</summary>
     private static (string Reason, bool Costly) Died(RunningServer server, QueryLimits limits, Exception? failure)
     {
-        var exited = server.Process.WaitForExit(TimeSpan.FromSeconds(2));
-        var exitCode = exited ? server.Process.ExitCode : (int?)null;
+        try
+        {
+            return DiedUnguarded(server, limits, failure);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            return (ShutDown, false); // the client was disposed while the compilation ran
+        }
+    }
+
+    private static (string Reason, bool Costly) DiedUnguarded(RunningServer server, QueryLimits limits, Exception? failure)
+    {
+        // A server that answered something unreadable is alive but out of step: no point waiting
+        // for it to exit; it is killed at once. One whose stream ended is given a moment to exit.
+        var exited = failure is InvalidDataException
+            ? server.Process.HasExited
+            : server.Process.WaitForExit(TimeSpan.FromSeconds(2));
+        var exitCode = exited ? server.Process.ExitCode : null;
         if (exitCode is EOutOfMemory or StatusNoMemory)
             return (MemoryReason(limits), true);
         // The GC heap is held to three quarters of the limit; a peak past seven tenths is a memory
@@ -240,7 +249,7 @@ internal sealed class CompileServerClient : IDisposable
         var detail = exitCode is { } code
             ? string.Create(CultureInfo.InvariantCulture, $"it stopped with exit code 0x{code:X8}")
             : failure is null ? "it stopped answering" : $"it answered something that could not be read ({failure.GetType().Name}: {failure.Message})";
-        return ($"the compiler failed: {detail}{(server.LastError is { } line ? "; " + line : "")}", false);
+        return (detail + (server.Process.LastError is { } line ? "; " + line : ""), false);
     }
 
     private void Kill(RunningServer server)
@@ -252,26 +261,17 @@ internal sealed class CompileServerClient : IDisposable
     private static void Observe(Task task) => _ = task.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     /// <summary>A started server: its process, its job and the protocol's pipes.</summary>
-    private sealed class RunningServer(Process process, JobObject job, AnonymousPipeServerStream input, AnonymousPipeServerStream output) : IDisposable
+    private sealed class RunningServer(ServerProcess process, JobObject job, AnonymousPipeServerStream input, AnonymousPipeServerStream output) : IDisposable
     {
         private int _disposed;
 
-        internal Process Process { get; } = process;
+        internal ServerProcess Process { get; } = process;
 
         internal JobObject Job { get; } = job;
 
         internal Stream Input { get; } = input;
 
         internal Stream Output { get; } = output;
-
-        /// <summary>The last line the server wrote on its standard error (the runtime's last words).</summary>
-        internal string? LastError { get; private set; }
-
-        internal void OnError(object sender, DataReceivedEventArgs e)
-        {
-            if (!string.IsNullOrWhiteSpace(e.Data))
-                LastError = e.Data.Length > 200 ? e.Data[..200] : e.Data;
-        }
 
         /// <summary>Ends the process (the job kills it and anything it started) and releases everything; idempotent.</summary>
         public void Dispose()

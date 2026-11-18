@@ -32,7 +32,8 @@ internal abstract record CompileResponse
 }
 
 /// <summary>
-/// The compile server's wire format, on its standard input and output: frames of a 4-byte
+/// The compile server's wire format, on two anonymous pipes of its own (never its standard input or
+/// output, which nothing here reads or writes): frames of a 4-byte
 /// little-endian length then the payload, written with <see cref="BinaryWriter"/> (UTF-8 strings).
 /// One request, then its response, at a time.
 /// </summary>
