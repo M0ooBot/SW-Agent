@@ -12,8 +12,9 @@
        into a clean temporary folder. Plain 'git archive' applies the working-tree CRLF
        conversion of a clone with core.autocrlf=true, which would change the package's bytes.
     4. Runs that commit's tools/build_package.py --version 0.0.0+<sha7> --out <tmp>.
-    5. Extracts the zip to <SkillsDir>\0.0.0+<sha7>\ (through a staging folder, so a failed run
-       never leaves a half-extracted package behind).
+    5. Extracts the zip into a staging folder beside the skills folder (<SkillsDir>.staging\, on
+       the same volume) and moves it to <SkillsDir>\0.0.0+<sha7>\ only when complete, so nothing
+       that reads the skills folder ever sees a half-extracted package.
 
     Safe to re-run: an already extracted package is left alone unless -Force is given.
     The package folder is never written after extraction; the bridge builds its search index
@@ -87,7 +88,10 @@ if (-not $found) {
 }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('swagent-knowledge-' + [guid]::NewGuid().ToString('N'))
-$staging = "$dest.partial-" + [guid]::NewGuid().ToString('N')
+$stagingRoot = $SkillsDir.TrimEnd('\', '/') + '.staging'
+$runId = [guid]::NewGuid().ToString('N')
+$staging = Join-Path $stagingRoot "$version-$runId"
+$replaced = Join-Path $stagingRoot "$version-$runId-replaced"
 try {
     $src = Join-Path $temp 'src'
     $out = Join-Path $temp 'out'
@@ -107,14 +111,19 @@ try {
         throw "build_package.py did not produce $zip."
     }
 
-    New-Item -ItemType Directory -Path $SkillsDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $SkillsDir, $stagingRoot -Force | Out-Null
     Expand-Archive -LiteralPath $zip -DestinationPath $staging
     if (Test-Path -LiteralPath $dest) {
-        Remove-Item -LiteralPath $dest -Recurse -Force
+        # -Force: move the old package out of the skills folder first, delete it afterwards.
+        Move-Item -LiteralPath $dest -Destination $replaced
     }
-    Rename-Item -LiteralPath $staging -NewName (Split-Path -Leaf $dest)
+    Move-Item -LiteralPath $staging -Destination $dest
     Write-Host "Knowledge package $version extracted to $dest"
 } finally {
-    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
-    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+    foreach ($leftover in @($staging, $replaced, $temp)) {
+        if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Recurse -Force }
+    }
+    if ((Test-Path -LiteralPath $stagingRoot) -and -not (Get-ChildItem -LiteralPath $stagingRoot -Force)) {
+        Remove-Item -LiteralPath $stagingRoot -Force
+    }
 }
