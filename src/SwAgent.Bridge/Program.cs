@@ -20,7 +20,7 @@ internal static class Program
 {
     /// <summary>Runs the bridge.</summary>
     /// <param name="args">The command line (<see cref="BridgeOptions"/>).</param>
-    /// <returns>0, or 1 when the bridge could not run, or 2 for a bad command line.</returns>
+    /// <returns>0, or 1 when the bridge could not run (or lost its pipe), or 2 for a bad command line.</returns>
     [STAThread]
     private static int Main(string[] args)
     {
@@ -72,6 +72,7 @@ internal static class Program
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var pipe = host.Start();
+        int exitCode;
         using (new TrayIcon(host, options.Instance, app.Shutdown))
         {
             _ = pipe.ContinueWith(
@@ -83,12 +84,12 @@ internal static class Program
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default);
-            app.Run();
+            exitCode = app.Run();
         }
 
         // Off the UI thread: the stop awaits work that may post back to it.
         Task.Run(async () => await host.DisposeAsync().ConfigureAwait(false)).GetAwaiter().GetResult();
-        log.Event("bridge.exit");
-        return 0;
+        log.Event("bridge.exit", $"code={exitCode}");
+        return exitCode;
     }
 }

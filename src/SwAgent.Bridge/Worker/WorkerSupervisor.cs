@@ -28,7 +28,7 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// <summary>How long a started worker has to connect to its pipe.</summary>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>How long a started worker has to send <c>ready</c>, not counting recovery <c>waiting</c> and <c>replaying</c>.</summary>
+    /// <summary>How long a started worker has to send <c>ready</c>, not counting recovery <c>waiting</c> and <c>replaying</c> (nor <c>left_open</c>, which lasts until Retry or another SolidWorks).</summary>
     public TimeSpan ReadyTimeout { get; init; } = TimeSpan.FromSeconds(60);
 
     /// <summary>How long a worker asked to shut down has to exit.</summary>
@@ -627,7 +627,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     SetStateLocked(BridgeState.Recovering, recovery.Since);
                     break;
                 case RecoveryStage.LeftOpen:
-                    _startClock?.Resume(now);
+                    // left_open lasts until another SolidWorks attaches or Retry: not a slow start.
+                    _startClock?.Pause(now);
                     _leftOpen = true;
                     _leftOpenInstance = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? (pid, start) : null;
                     SetStateLocked(BridgeState.LeftOpen, recovery.Since);
