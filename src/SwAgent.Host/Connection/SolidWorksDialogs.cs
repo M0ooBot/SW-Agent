@@ -38,9 +38,11 @@ internal interface IDialogDetector
 /// process (its frame), and whose root owner is disabled: Windows disables the owner of a modal
 /// dialog, message box or task dialog while it is up, and never that of a modeless one (the
 /// FeatureManager's floating panes, the welcome screen), which must not hold replay for 30 minutes.
-/// Needs verification on SolidWorks 2026: that its "save?" boxes and the box a dead call raised
-/// (spike 1 step 5: a task dialog owned by the frame) disable the frame; the worker logs every
-/// window the process shows when a hold starts, so a run shows what the rule saw.
+/// Checked on SolidWorks 2026 (Smoke, 2026-11-18): the box <c>SendMsgToUser2</c> raises, the kind a
+/// dead call leaves up (spike 1 step 5), is a <c>#32770</c> task dialog owned by the frame, and the
+/// frame is disabled while it is up; with no box up, the frame and SolidWorks' other top-level window
+/// are enabled. Not yet seen: SolidWorks' own "save?" boxes. The worker logs every window the
+/// process shows when replay starts and when a hold starts, so a run shows what the rule saw.
 /// </summary>
 internal sealed class Win32DialogDetector : IDialogDetector
 {

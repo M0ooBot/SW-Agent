@@ -78,7 +78,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
 
         // Nothing in the journal for the instance: nothing to undo, so nothing to hold for (a dead call's
         // own dialog stays up for the user either way).
-        if (_services.Connection.Instance is { } instance && await OnStaAsync(() => replayer.HasEntries(instance), cancellationToken).ConfigureAwait(false))
+        if (_services.Connection.Instance is { } instance && await HasEntriesAsync(instance, cancellationToken).ConfigureAwait(false))
         {
             if (!await ReplayAsync(instance, cancellationToken).ConfigureAwait(false))
                 return;
@@ -87,6 +87,21 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         {
             log.Event("recovery.done", string.Create(CultureInfo.InvariantCulture, $"waited {_waited.TotalSeconds:0.0} s, replayed {_replayed.TotalSeconds:0.0} s"));
             Send(RecoveryStage.Done);
+        }
+    }
+
+    private async Task<bool> HasEntriesAsync(AttachedInstance instance, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await OnStaAsync(() => replayer.HasEntries(instance), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A journal that can be neither read nor set aside: nothing can be replayed from it. Every
+            // hidden read meets the same failure and says so; the worker does not stop over it.
+            _services.Log.Event("recovery.journalFailed", $"{ex.GetType().Name}: {ex.Message}; nothing replayed");
+            return false;
         }
     }
 
