@@ -21,7 +21,8 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "The C# method body or single expression."
+            "description": "The C# method body or single expression.",
+            "maxLength": 65536
           },
           "timeoutSeconds": {
             "type": "integer",
@@ -47,11 +48,13 @@
         "properties": {
           "file": {
             "type": "string",
-            "description": "The model file: a Windows path, or from WSL a POSIX path."
+            "description": "The model file: a Windows path, or from WSL a POSIX path.",
+            "maxLength": 32767
           },
           "filter": {
             "type": "string",
-            "description": "Keep only features whose name or type matches this text."
+            "description": "Keep only features whose name or type matches this text.",
+            "maxLength": 1000
           },
           "detail": {
             "type": "string",
@@ -80,7 +83,8 @@
         "properties": {
           "file": {
             "type": "string",
-            "description": "The model file: a Windows path, or from WSL a POSIX path."
+            "description": "The model file: a Windows path, or from WSL a POSIX path.",
+            "maxLength": 32767
           },
           "traverse": {
             "type": "string",
@@ -114,7 +118,8 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "A type or member name; leave it out for the overview."
+            "description": "A type or member name; leave it out for the overview.",
+            "maxLength": 200
           }
         }
       },
@@ -125,19 +130,21 @@
     {
       "name": "sw_change",
       "title": "Wait for a pending call",
-      "description": "The state or final result of a call that returned {pending: true, id}. Waits up to waitSeconds (default 45) for it to finish, then answers the final result or its current stage (queued, compiling, opening-document, running, serialising). Finished results are kept for an hour.",
+      "description": "The state or final result of a call that returned {pending: true, id}. Waits up to waitSeconds (default 45, at most 300) for it to finish, then answers the final result or its current stage (queued, compiling, opening-document, running, serialising). Finished results are kept for an hour.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job id from the pending answer."
+            "description": "The job id from the pending answer.",
+            "maxLength": 64
           },
           "waitSeconds": {
             "type": "integer",
             "default": 45,
             "minimum": 0,
-            "description": "How long to wait for the call to finish, in seconds; default 45."
+            "description": "How long to wait for the call to finish, in seconds; default 45, at most 300.",
+            "maximum": 300
           }
         },
         "required": [
@@ -157,7 +164,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job id from the pending answer."
+            "description": "The job id from the pending answer.",
+            "maxLength": 64
           }
         },
         "required": [
@@ -205,7 +213,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "An entry id from db_search."
+            "description": "An entry id from db_search.",
+            "maxLength": 200
           }
         },
         "required": [
@@ -225,7 +234,8 @@
         "properties": {
           "member": {
             "type": "string",
-            "description": "A member name, or Interface.Member, such as OpenDoc6 or IModelDoc2.GetTitle."
+            "description": "A member name, or Interface.Member, such as OpenDoc6 or IModelDoc2.GetTitle.",
+            "maxLength": 200
           }
         },
         "required": [
@@ -246,9 +256,11 @@
           "members": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 200
             },
-            "description": "API member names, or Interface.Member, such as [\"OpenDoc6\", \"IModelDoc2.Save3\"]."
+            "description": "API member names, or Interface.Member, such as [\"OpenDoc6\", \"IModelDoc2.Save3\"].",
+            "maxItems": 50
           },
           "topic": {
             "type": "string",

@@ -41,6 +41,7 @@ public sealed class ToolArgumentsTests
     [InlineData("gotchas_for", """{"members":["a",1]}""", "array of strings")]
     [InlineData("db_search", """{"k":3}""", "'query' is required")]
     [InlineData("sw_status", """{"x":1}""", "It takes: no arguments")]
+    [InlineData("sw_change", """{"id":"j_x","waitSeconds":301}""", "at most 300")]
     public void Arguments_outside_the_definition_are_refused_by_name(string tool, string json, string expected)
     {
         var ex = Assert.Throws<ToolArgumentException>(() => Bind(tool, json));
@@ -53,6 +54,24 @@ public sealed class ToolArgumentsTests
     {
         var ex = Assert.Throws<ToolArgumentException>(() => Bind("db_search", JsonSerializer.Serialize(new { query = new string('a', 2001) })));
         Assert.Contains("at most 2000", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Query_code_up_to_the_compiler_limit_is_accepted_and_longer_is_refused()
+    {
+        Assert.Equal(65536, Bind("sw_query", JsonSerializer.Serialize(new { code = new string('1', 65536) })).String("code")!.Length);
+        var ex = Assert.Throws<ToolArgumentException>(() => Bind("sw_query", JsonSerializer.Serialize(new { code = new string('1', 65537) })));
+        Assert.Contains("at most 65536", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Member_lists_are_capped_in_count_and_length()
+    {
+        var many = Assert.Throws<ToolArgumentException>(() => Bind("gotchas_for", JsonSerializer.Serialize(new { members = Enumerable.Repeat("OpenDoc6", 51) })));
+        Assert.Contains("at most 50", many.Message, StringComparison.Ordinal);
+        var longOne = Assert.Throws<ToolArgumentException>(() => Bind("gotchas_for", JsonSerializer.Serialize(new { members = new[] { "OpenDoc6", new string('a', 201) } })));
+        Assert.Contains("at most 200", longOne.Message, StringComparison.Ordinal);
+        Assert.Equal(["OpenDoc6"], Bind("gotchas_for", """{"members":["OpenDoc6"]}""").Strings("members"));
     }
 
     [Fact]

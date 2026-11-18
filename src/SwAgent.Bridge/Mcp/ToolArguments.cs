@@ -21,8 +21,10 @@ internal sealed class ToolArguments
     private static readonly HashSet<string> RootKeywords = new(StringComparer.Ordinal) { "type", "properties", "required" };
     private static readonly HashSet<string> PropertyKeywords = new(StringComparer.Ordinal)
     {
-        "type", "description", "enum", "default", "minimum", "maximum", "maxLength", "items",
+        "type", "description", "enum", "default", "minimum", "maximum", "maxLength", "items", "maxItems",
     };
+
+    private static readonly HashSet<string> ItemKeywords = new(StringComparer.Ordinal) { "type", "maxLength" };
 
     private readonly string _tool;
     private readonly JsonElement _properties;
@@ -89,6 +91,14 @@ internal sealed class ToolArguments
                 throw new InvalidOperationException($"Tool {tool.Name}: '{property.Name}' has type '{type}', which the argument checker does not support.");
             if (type == "array" && (!property.Value.TryGetProperty("items", out var items) || items.GetProperty("type").GetString() != "string"))
                 throw new InvalidOperationException($"Tool {tool.Name}: '{property.Name}' is an array of something other than strings.");
+            if (property.Value.TryGetProperty("items", out var itemSchema))
+            {
+                foreach (var keyword in itemSchema.EnumerateObject())
+                {
+                    if (!ItemKeywords.Contains(keyword.Name))
+                        throw new InvalidOperationException($"Tool {tool.Name}: the argument checker does not know the keyword '{keyword.Name}' on the items of '{property.Name}'.");
+                }
+            }
         }
     }
 
@@ -184,6 +194,11 @@ internal sealed class ToolArguments
             case "array":
                 if (value.ValueKind != JsonValueKind.Array || value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String))
                     throw Bad(tool, name, "must be an array of strings");
+                if (schema.TryGetProperty("maxItems", out var maxItems) && value.GetArrayLength() > maxItems.GetInt32())
+                    throw Bad(tool, name, string.Create(CultureInfo.InvariantCulture, $"has {value.GetArrayLength()} items; at most {maxItems.GetInt32()} are accepted"));
+                if (schema.GetProperty("items").TryGetProperty("maxLength", out var itemLength)
+                    && value.EnumerateArray().FirstOrDefault(v => v.GetString()!.Length > itemLength.GetInt32()) is { ValueKind: JsonValueKind.String } tooLong)
+                    throw Bad(tool, name, string.Create(CultureInfo.InvariantCulture, $"has an item {tooLong.GetString()!.Length} characters long; at most {itemLength.GetInt32()} are accepted"));
                 break;
             default:
                 throw new InvalidOperationException($"{tool}: '{name}' has the unsupported type '{type}'.");
