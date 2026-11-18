@@ -4,14 +4,16 @@ A local **SolidWorks bridge** for AI coding agents. It is the one process that t
 SolidWorks, and it gives Claude Code or Codex the tools to work with it through an MCP server — in
 any terminal.
 
-Status: **planning.** No code yet; the design is being written up.
+Status: **planning.** No code yet; the draft design is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## What it will do
 
 - **Own the SolidWorks connection.** All COM calls run on one dedicated STA thread. No other app
   (SW File Manager included) drives SolidWorks directly once the bridge is running; they become
   clients of it.
-- **Serve MCP tools** over streamable HTTP on `127.0.0.1`, with a per-run bearer token.
+- **Serve MCP tools** through a tiny shim executable that agents launch over stdio; the shim
+  relays to the always-running tray bridge over a per-user named pipe. Works from WSL with no
+  networking setup.
 - **Query tool.** A read-only C# script tool: the agent writes one short script that makes many
   reads and returns only what it needs, instead of many separate tool calls. The same idea as
   Claude Code's Code Mode, on the server side, so it works with every engine.
