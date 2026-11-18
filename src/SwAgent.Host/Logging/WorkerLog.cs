@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using SwAgent.Core.Logging;
 
 namespace SwAgent.Host.Logging;
 
@@ -14,7 +15,7 @@ internal interface IWorkerLog
 
 /// <summary>
 /// The worker's log file, <c>&lt;data root&gt;\logs\worker-&lt;yyyy-MM-dd&gt;.log</c>: one line per event,
-/// <c>&lt;UTC time&gt; [&lt;process id&gt;] &lt;name&gt; &lt;detail&gt;</c>. The worker has no window and no console,
+/// <c>&lt;UTC time&gt; [&lt;process id&gt;] &lt;name&gt; &lt;detail&gt;</c> (<see cref="LogLine"/>). The worker has no window and no console,
 /// so this is where the answers to "needs verification" questions are read after a run. Writing
 /// never throws: a log that cannot be written must not fail a job.
 /// </summary>
@@ -42,7 +43,7 @@ internal sealed class FileWorkerLog : IWorkerLog
     public void Event(string name, string detail = "")
     {
         var now = _time.GetUtcNow();
-        var line = string.Create(CultureInfo.InvariantCulture, $"{now.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffZ} [{_pid}] {name} {detail}").TrimEnd() + Environment.NewLine;
+        var line = LogLine.Format(now, _pid, name, detail);
         try
         {
             lock (_gate)

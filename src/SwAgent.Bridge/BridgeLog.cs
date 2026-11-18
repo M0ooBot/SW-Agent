@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using SwAgent.Core.Logging;
 
 namespace SwAgent.Bridge;
 
@@ -15,7 +16,7 @@ internal interface IBridgeLog
 
 /// <summary>
 /// The bridge's log file, <c>&lt;data root&gt;\logs\bridge-&lt;yyyy-MM-dd&gt;.log</c>: one line per event,
-/// <c>&lt;UTC time&gt; [&lt;process id&gt;] &lt;name&gt; &lt;detail&gt;</c>, the same form as the worker's log. The
+/// <c>&lt;UTC time&gt; [&lt;process id&gt;] &lt;name&gt; &lt;detail&gt;</c> (<see cref="LogLine"/>), the same form as the worker's log. The
 /// bridge is a tray app without a console, so this is where a run is read afterwards. Writing never
 /// throws: a log that cannot be written must not fail a call.
 /// </summary>
@@ -40,7 +41,7 @@ internal sealed class FileBridgeLog : IBridgeLog
     public void Event(string name, string detail = "")
     {
         var now = _time.GetUtcNow();
-        var line = string.Create(CultureInfo.InvariantCulture, $"{now.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffZ} [{_pid}] {name} {detail}").TrimEnd() + Environment.NewLine;
+        var line = LogLine.Format(now, _pid, name, detail);
         try
         {
             lock (_gate)
