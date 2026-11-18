@@ -9,7 +9,8 @@ namespace SwAgent.Internal;
 /// hidden through <see cref="IKitRuntime.WithHidden{T}"/>; references are read without opening.
 /// Every wrapper a read obtains is released before it returns (a wrapper left alive keeps
 /// SolidWorks from closing a hidden document). The job's cancellation is checked before each
-/// SolidWorks call.
+/// SolidWorks call. Every method returns a list it built for this call (SPEC/01 §8.1: never a
+/// cached one), so a query that downcasts and changes it changes nothing the next call sees.
 /// </summary>
 internal static class KitReader
 {
