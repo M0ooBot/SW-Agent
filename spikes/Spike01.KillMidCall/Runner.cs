@@ -54,6 +54,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
         finally
         {
+            // The spike's own box first (Ctrl+C during step 4 or 5): while it is up, SolidWorks cannot answer the
+            // calls Stop makes to check for foreign documents and close the spike's own.
+            await DismissLeftoverBox();
             foreach (var child in _children.Where(c => !c.HasExited)) child.Kill();
             if (_sw is not null)
             {
@@ -83,6 +86,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             ["rebuild"] = medians["rebuild"]!.GetValue<double>(),
         };
         _summary["step1"] = new JsonObject { ["tMs"] = JsonLog.ToNode(t), ["calibration"] = done["result"]!.DeepClone() };
+        _summary["tMsPerCall"] = JsonLog.ToNode(t); // open-hidden, open-visible, rebuild: the T each step 2 kill is a fraction of
         log.Event("step1.done", new { tMs = t });
         return t;
     }
@@ -98,8 +102,34 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         foreach (var call in o.Calls)
         {
             foreach (var fraction in o.Fractions)
-                trials.Add(await Guarded($"step 2 {call} at {fraction:0.##} T", () => KillTrial(fx, call, fraction, t[call])));
+                trials.Add(await CountedTrial(fx, call, fraction, t[call]));
         }
+    }
+
+    /// <summary>
+    /// One kill point, repeated (up to <see cref="Options.UncountedRetries"/> more times) while the call returned
+    /// before the kill landed: such an attempt says nothing about a kill inside the call. Every attempt is kept.
+    /// </summary>
+    private async Task<JsonObject> CountedTrial(FixtureSet fx, string call, double fraction, double tMs)
+    {
+        var attempts = new JsonArray();
+        bool counted = false;
+        for (int attempt = 1; attempt <= 1 + o.UncountedRetries && !counted; attempt++)
+        {
+            var result = await Guarded($"step 2 {call} at {fraction:0.##} T, attempt {attempt}", () => KillTrial(fx, call, fraction, tMs));
+            result["attempt"] = attempt;
+            attempts.Add(result);
+            counted = result["counted"]?.GetValue<bool>() == true;
+            log.Event("step2.attempt", new { call, fraction, attempt, counted });
+        }
+        return new JsonObject
+        {
+            ["call"] = call,
+            ["fraction"] = fraction,
+            ["tMs"] = tMs,
+            ["counted"] = counted,
+            ["attempts"] = attempts,
+        };
     }
 
     private async Task<JsonObject> KillTrial(FixtureSet fx, string call, double fraction, double tMs)
@@ -244,39 +274,45 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     }
 
     /// <summary>As step 4 with the heartbeat, then the child is killed with the box up: does the box stay, and does
-    /// SolidWorks answer a new client before and after the box is dismissed?</summary>
+    /// SolidWorks answer a new client before and after the box is dismissed? One deadline, <see cref="Options.Step5BoxSeconds"/>
+    /// after the call entered, bounds everything before the dismissal, so the box is up no longer than its text says.</summary>
     private async Task Step5KillBehindDialog() =>
         _summary["step5"] = await Guarded("step 5", KillBehindDialog);
 
     private async Task<JsonObject> KillBehindDialog()
     {
-        log.Event("step5.begin");
+        log.Event("step5.begin", new { boxSeconds = o.Step5BoxSeconds, killAfterSeconds = o.Step5KillAfterSeconds });
         var w = await Worker("dialog");
-        int id = w.Send("dialog", new { text = DialogText("step 5", o.Step5KillAfterSeconds + o.Step5ProbeBeforeDismissSeconds + 10), heartbeat = "Window" });
-        await w.WaitFor(e => ChildProcess.IdOf(e) == id && ChildProcess.Ev(e) is "call.entered" or "cmd.failed", TimeSpan.FromMinutes(2), failOn: true, ct);
-        var seen = await WaitForDialog(TimeSpan.FromSeconds(30));
-        await Task.Delay(TimeSpan.FromSeconds(o.Step5KillAfterSeconds), ct);
-        var killedAt = w.Kill();
-        await w.WaitForExit(TimeSpan.FromSeconds(30));
+        int id = w.Send("dialog", new { text = DialogText("step 5", o.Step5BoxSeconds), heartbeat = "Window" });
+        var entered = Time(await w.WaitFor(e => ChildProcess.IdOf(e) == id && ChildProcess.Ev(e) is "call.entered" or "cmd.failed",
+            TimeSpan.FromMinutes(2), failOn: true, ct));
+        var deadline = entered + TimeSpan.FromSeconds(o.Step5BoxSeconds);
+        TimeSpan Left() => deadline - DateTime.UtcNow is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
 
-        await Task.Delay(TimeSpan.FromSeconds(1), ct);
+        var seen = await WaitForDialog(Min(TimeSpan.FromSeconds(30), Left()));
+        var killAt = entered + TimeSpan.FromSeconds(o.Step5KillAfterSeconds);
+        if (killAt > DateTime.UtcNow) await Task.Delay(killAt - DateTime.UtcNow, ct);
+        var killedAt = w.Kill();
+        await w.WaitForExit(Min(TimeSpan.FromSeconds(30), Left()));
+
+        await Task.Delay(Min(TimeSpan.FromSeconds(1), Left()), ct);
         var after1s = Dialogs.Find(Sw.Pid);
-        await Task.Delay(TimeSpan.FromSeconds(4), ct);
+        await Task.Delay(Min(TimeSpan.FromSeconds(4), Left()), ct);
         var after5s = Dialogs.Find(Sw.Pid);
 
         // The new client: does it attach and answer while the box is still up? Its probe is sent without waiting, so
-        // an attempt that blocks (rather than being rejected) cannot keep the box up longer than planned.
+        // an attempt that blocks (rather than being rejected) cannot keep the box up past the deadline.
         var probe = await Worker("probe", retryWindow: TimeSpan.Zero, waitAttached: false);
-        var beforeLimit = TimeSpan.FromSeconds(o.Step5ProbeBeforeDismissSeconds);
-        var attached = await TryWaitAttached(probe, beforeLimit);
+        var attached = await TryWaitAttached(probe, Left());
         int? probeId = null;
         if (attached is not null && ChildProcess.Ev(attached) == "attach.done")
         {
-            probeId = probe.Send("probe", new { intervalMs = 250, maxSeconds = o.Step5ProbeBeforeDismissSeconds, stopOnAnswer = true });
-            await TryWaitDone(probe, probeId.Value, beforeLimit + TimeSpan.FromSeconds(2));
+            probeId = probe.Send("probe", new { intervalMs = 250, maxSeconds = (int)Math.Ceiling(Left().TotalSeconds), stopOnAnswer = true });
+            await TryWaitDone(probe, probeId.Value, Left());
         }
 
         bool stillUp = Dialogs.Find(Sw.Pid).Count > 0;
+        log.Event("step5.dismissing", new { stillUp, secondsAfterEntered = (DateTime.UtcNow - entered).TotalSeconds });
         JsonNode? dismiss = stillUp ? await DismissOrAskUser(null, null) : null;
         var dismissedAt = DateTime.UtcNow;
 
@@ -316,6 +352,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             ["dismissedAt"] = Iso(dismissedAt),
             ["probeAfterDismiss"] = probeAfter,
             ["probeAttempts"] = attempts,
+            ["boxUpSeconds"] = (dismissedAt - entered).TotalSeconds,
+            ["solidWorksExited"] = Sw.HasExited,
         };
         if (attachedOk)
         {
@@ -326,7 +364,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         else
         {
             probe.Kill();
-            await Restart("step 5: the new client never attached");
+            await Restart(Sw.HasExited ? "step 5: SolidWorks exited" : "step 5: the new client never attached");
         }
         log.Event("step5.done", result.DeepClone());
         return result;
@@ -407,10 +445,14 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var attached = await TryWaitAttached(probe, limit);
         if (attached is null || ChildProcess.Ev(attached) != "attach.done")
         {
+            // SolidWorks dying after the kill is a finding, not a harness failure: record it, then restart.
+            bool exited = Sw.HasExited;
             result["answered"] = false;
+            result["solidWorksExited"] = exited;
             result["attach"] = attached?.DeepClone();
+            log.Event("probe.noAnswer", new { solidWorksExited = exited, pid = Sw.Pid });
             probe.Kill();
-            await Restart($"the new client got no answer within {limit.TotalMinutes} min");
+            await Restart(exited ? "SolidWorks exited after the kill" : $"the new client got no answer within {limit.TotalMinutes} min");
             return result;
         }
 
@@ -421,6 +463,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var revision = await probe.Request("probe", new { intervalMs = 250, maxSeconds = (int)limit.TotalSeconds, stopOnAnswer = true }, limit + TimeSpan.FromMinutes(1), ct);
         var first = revision["result"]!["firstAnswer"]?.GetValue<string>();
         result["answered"] = first is not null;
+        result["solidWorksExited"] = false;
         result["attachPhasesMsAfterKill"] = JsonLog.ToNode(phases);
         result["firstRevisionAnswerMsAfterKill"] = first is null ? null : (Time(first) - killedAt).TotalMilliseconds;
         result["probe"] = revision["result"]!.DeepClone();
@@ -430,14 +473,23 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         return result;
     }
 
-    /// <summary>Has the worker close everything and restore DocumentVisible; restarts SolidWorks if that fails.</summary>
+    /// <summary>
+    /// Has the worker close the harness's own documents and restore DocumentVisible; restarts SolidWorks if that
+    /// fails. A document the harness did not make (the worker leaves it alone) stops the run until the user has
+    /// closed it themselves: it would both be at risk in a restart and spoil the next measurement.
+    /// </summary>
     private async Task<JsonNode?> Cleanup(ChildProcess worker)
     {
         try
         {
             var done = await worker.Request("cleanup", null, TimeSpan.FromMinutes(3), ct);
             var result = done["result"]!.DeepClone();
-            if (result["clean"]?.GetValue<bool>() != true) await Restart("cleanup left documents open or DocumentVisible off");
+            if (result["foreign"] is JsonArray { Count: > 0 } && !await Sw.WaitUntilNoForeignDocuments("between spike steps"))
+            {
+                await Restart("SolidWorks exited while the user was asked about their documents");
+                return result;
+            }
+            if (result["clean"]?.GetValue<bool>() != true) await Restart("cleanup left the spike's documents open or DocumentVisible off");
             return result;
         }
         catch (Exception ex) when (ex is ChildCommandException or TimeoutException)
@@ -518,6 +570,20 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         node["userClosedAfterSeconds"] = clock.Elapsed.TotalSeconds;
         log.Event("dialog.closedByUser", new { seconds = clock.Elapsed.TotalSeconds });
         return node;
+    }
+
+    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private async Task DismissLeftoverBox()
+    {
+        if (_sw is null || _sw.HasExited) return;
+        try
+        {
+            if (Dialogs.Find(_sw.Pid).Count == 0) return;
+            log.Event("run.dismissingLeftoverBox", new { pid = _sw.Pid });
+            await Dialogs.Dismiss(_sw.Pid, log, TimeSpan.FromSeconds(10));
+        }
+        catch (Exception ex) { log.Event("run.leftoverBoxFailed", new { error = ex.Message }); }
     }
 
     private static string DialogText(string what, int seconds) =>

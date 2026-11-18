@@ -1,7 +1,7 @@
 using System.Globalization;
 using SwAgent.Spikes;
 
-// FixtureTool create     [--version 2026] [--out <folder>] [--heavy-target-seconds 5] [--run-beside-existing-solidworks]
+// FixtureTool create     [--version 2026] [--out <folder>] [--heavy-target-seconds 3] [--run-beside-existing-solidworks]
 // FixtureTool older-part [--out <folder>] [--run-beside-existing-solidworks]
 //
 // Starts SolidWorks (2026 by default; 2024 for older-part), builds the fixtures through the API, and closes that
@@ -20,7 +20,7 @@ string mode = args[0];
 var policy = ForeignInstancePolicy.Refuse;
 var version = mode == "older-part" ? SwVersion.Sw2024 : SwVersion.Sw2026;
 string? output = null;
-double heavySeconds = 5;
+double heavySeconds = new FixtureOptions().HeavyTargetSeconds;
 for (int i = 1; i < args.Length; i++)
 {
     string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -44,17 +44,37 @@ if (mode == "older-part" && version != SwVersion.Sw2024)
 string runId = SpikePaths.NewRunId(mode == "create" ? "fixtures" : "older-part");
 output ??= SpikePaths.FixturesFolder(runId);
 using var log = new JsonLog("fixture-tool").To(Console.Out).ToFile(Path.Combine(SpikePaths.RunFolder(runId), "fixtures.jsonl"));
+using var cts = new CancellationTokenSource();
+Console.CancelKeyPress += (_, e) =>
+{
+    if (cts.IsCancellationRequested)
+    {
+        log.Event("run.abortedByUser"); // a second Ctrl+C ends the process at once
+        return;
+    }
+    e.Cancel = true; // let the finally block close SolidWorks
+    log.Event("run.cancelRequested");
+    Console.Error.WriteLine("Cancelling: closing the SolidWorks this run started (Ctrl+C again to abandon it).");
+    cts.Cancel();
+};
+
 using var sta = new Sta("fixture-tool-sta", log, TimeSpan.FromSeconds(10));
 SwSession? sw = null;
 try
 {
-    sw = await SwSession.Start(sta, log, policy, runId, version);
+    sw = await SwSession.Start(sta, log, policy, runId, version, ct: cts.Token);
     if (mode == "create")
-        await Fixtures.Create(sw, output, log, new FixtureOptions { HeavyTargetSeconds = heavySeconds });
+        await Fixtures.Create(sw, output, log, new FixtureOptions { HeavyTargetSeconds = heavySeconds }, cts.Token);
     else
         await Fixtures.CreateOlderVersionPart(sw, output, log);
     await Console.Error.WriteLineAsync($"Fixtures in {output}");
     return 0;
+}
+catch (OperationCanceledException)
+{
+    log.Event("run.cancelled");
+    await Console.Error.WriteLineAsync("Cancelled.");
+    return 130;
 }
 catch (SolidWorksAlreadyRunningException ex)
 {
@@ -70,5 +90,10 @@ catch (Exception ex)
 }
 finally
 {
-    if (sw is not null) await sw.Stop();
+    if (sw is not null)
+    {
+        try { await sw.Stop(); }
+        catch (Exception ex) { log.Event("sw.stopFailed", new { pid = sw.Pid, error = ex.Message }); }
+    }
+    await Console.Error.WriteLineAsync(SessionReport.LeftRunning(runId, log));
 }

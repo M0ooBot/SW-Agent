@@ -64,16 +64,24 @@ internal sealed class Commands(SwSession session, JsonLog log)
         }
 
         int errors = 0, warnings = 0;
-        log.Event("call.entered", new { id, call = "OpenDoc6", path, hidden });
-        var clock = Stopwatch.StartNew();
-        var doc = app.OpenDoc6(path, DocType(path), hidden ? HiddenOptions : OpenOptions, "", ref errors, ref warnings);
-        double ms = clock.Elapsed.TotalMilliseconds;
-        log.Event("call.returned", new { id, call = "OpenDoc6", ms, errors, warnings, opened = doc is not null });
-
-        if (before is not null)
+        ModelDoc2? doc;
+        double ms;
+        try
         {
-            foreach (var (name, type) in Snap.DocTypes) app.DocumentVisible(before[name], type);
-            log.Event("docVisible.restored", new { id, before });
+            log.Event("call.entered", new { id, call = "OpenDoc6", path, hidden });
+            var clock = Stopwatch.StartNew();
+            doc = app.OpenDoc6(path, DocType(path), hidden ? HiddenOptions : OpenOptions, "", ref errors, ref warnings);
+            ms = clock.Elapsed.TotalMilliseconds;
+            log.Event("call.returned", new { id, call = "OpenDoc6", ms, errors, warnings, opened = doc is not null });
+        }
+        finally
+        {
+            // Also when OpenDoc6 throws: only a kill (the case under study) may leave DocumentVisible off.
+            if (before is not null)
+            {
+                foreach (var (name, type) in Snap.DocTypes) app.DocumentVisible(before[name], type);
+                log.Event("docVisible.restored", new { id, before });
+            }
         }
         if (doc is null) throw new InvalidOperationException($"OpenDoc6 opened nothing (errors {errors}, warnings {warnings}).");
         string title = doc.GetTitle();
@@ -285,8 +293,11 @@ internal sealed class Commands(SwSession session, JsonLog log)
     }
 
     /// <summary>
-    /// What a journal replay would do after a kill (DESIGN.md §7.5): close every document (QuitDoc, no save) and set
-    /// DocumentVisible back to true for every type. Only ever run in the harness's own instance.
+    /// What a journal replay would do after a kill (DESIGN.md §7.5): close the harness's own documents (QuitDoc, no
+    /// save) and set DocumentVisible back to true for every type. Only ever run in the harness's own instance, and
+    /// only documents under the spikes' folder are closed: anything else open there (a user's file an Explorer
+    /// double-click sent to this instance) is left exactly as it is and reported as <c>foreign</c>, for the parent to
+    /// ask the user about.
     /// </summary>
     private async Task<object> Cleanup()
     {
@@ -299,17 +310,19 @@ internal sealed class Commands(SwSession session, JsonLog log)
             foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(true, type);
             for (int pass = 0; pass < 3; pass++)
             {
-                var open = Snap.Of(app).Documents;
-                if (open.Count == 0) break;
-                foreach (var d in open.OrderByDescending(d => d.Type == (int)swDocumentTypes_e.swDocDRAWING)
-                                      .ThenByDescending(d => d.Type == (int)swDocumentTypes_e.swDocASSEMBLY))
+                var own = Snap.Of(app).Documents.Where(OwnDocuments.IsOwn).ToList();
+                if (own.Count == 0) break;
+                foreach (var d in own.OrderByDescending(d => d.Type == (int)swDocumentTypes_e.swDocDRAWING)
+                                     .ThenByDescending(d => d.Type == (int)swDocumentTypes_e.swDocASSEMBLY))
                 {
                     try { app.QuitDoc(d.Title); }
                     catch (COMException ex) { log.Event("cleanup.quitDocFailed", new { d.Title, hresult = ComErrors.Hex(ex.HResult) }); }
                 }
             }
             var after = Snap.Of(app);
-            return new { before, after, clean = after.Documents.Count == 0 && after.DocumentVisible.Values.All(v => v == true) };
+            var foreign = OwnDocuments.Foreign(after);
+            bool clean = after.Documents.All(d => !OwnDocuments.IsOwn(d)) && after.DocumentVisible.Values.All(v => v == true);
+            return new { before, after, foreign, clean };
         });
     }
 

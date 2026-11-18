@@ -31,8 +31,15 @@ using var log = new JsonLog("parent").To(Console.Out).ToFile(Path.Combine(runDir
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
+    if (cts.IsCancellationRequested)
+    {
+        // A second Ctrl+C ends the process at once; the SolidWorks it started may be left running (said below).
+        log.Event("run.abortedByUser");
+        return;
+    }
     e.Cancel = true; // let the finally blocks close SolidWorks
     log.Event("run.cancelRequested");
+    Console.Error.WriteLine("Cancelling: closing the SolidWorks this run started (Ctrl+C again to abandon it).");
     cts.Cancel();
 };
 
@@ -54,7 +61,7 @@ catch (SolidWorksAlreadyRunningException ex)
 catch (OperationCanceledException)
 {
     log.Event("run.cancelled");
-    await Console.Error.WriteLineAsync("Cancelled; the SolidWorks this run started was closed.");
+    await Console.Error.WriteLineAsync("Cancelled.");
     return 130;
 }
 catch (Exception ex)
@@ -62,4 +69,8 @@ catch (Exception ex)
     log.Event("run.failed", new { error = ex.Message, type = ex.GetType().FullName, stack = ex.ToString() });
     await Console.Error.WriteLineAsync($"Spike 1 failed: {ex.Message}");
     return 1;
+}
+finally
+{
+    await Console.Error.WriteLineAsync(SessionReport.LeftRunning(runId, log));
 }

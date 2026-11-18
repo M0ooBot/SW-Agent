@@ -16,12 +16,15 @@ internal sealed record Options
     public int CalibrationRuns { get; init; } = 10;
 
     /// <summary>The heavy fixture's target rebuild time.</summary>
-    public double HeavyTargetSeconds { get; init; } = 5;
+    public double HeavyTargetSeconds { get; init; } = new FixtureOptions().HeavyTargetSeconds;
 
     /// <summary>Step 2: the calls killed, and at which fractions of their T.</summary>
     public IReadOnlyList<string> Calls { get; init; } = ["open-hidden", "open-visible", "rebuild"];
 
     public IReadOnlyList<double> Fractions { get; init; } = [0.1, 0.5, 0.9];
+
+    /// <summary>Step 2: how many more times a kill point is tried when the call returned before the kill.</summary>
+    public int UncountedRetries { get; init; } = 3;
 
     /// <summary>Step 2: how long the new client probes before the trial counts as "no answer" and SolidWorks is
     /// restarted.</summary>
@@ -34,13 +37,14 @@ internal sealed record Options
     public int DialogSeconds { get; init; } = 60;
 
     /// <summary>Step 4: heartbeat variants run, in order ("window", "thread", "none").</summary>
-    public IReadOnlyList<HeartbeatTarget> HeartbeatRuns { get; init; } = [HeartbeatTarget.Window, HeartbeatTarget.None];
+    public IReadOnlyList<HeartbeatTarget> HeartbeatRuns { get; init; } = [HeartbeatTarget.Window, HeartbeatTarget.Thread, HeartbeatTarget.None];
 
-    /// <summary>Step 5: how long the dialog is up before the child is killed, and how long the new client probes
-    /// before the dialog is dismissed.</summary>
+    /// <summary>Step 5: when the child is killed, in seconds after its call entered (the box is up by then).</summary>
     public int Step5KillAfterSeconds { get; init; } = 10;
 
-    public int Step5ProbeBeforeDismissSeconds { get; init; } = 20;
+    /// <summary>Step 5: the box is dismissed at the latest this many seconds after the call entered; everything
+    /// before the dismissal (the kill, the checks, the new client's probe) fits inside it, and the box says so.</summary>
+    public int Step5BoxSeconds { get; init; } = 40;
 
     public const string Usage = """
         Spike01.KillMidCall [options]
@@ -51,13 +55,14 @@ internal sealed record Options
           --version 2026|2025|2024          SolidWorks to start (default 2026, the test target).
           --steps 1,2,3,4,5                 Steps to run (default all; 2 needs 1's T; 1-3 build fresh fixtures first).
           --calibration-runs N              Step 1 samples per call (default 10).
-          --heavy-target-seconds S          Heavy part's rebuild time to aim for (default 5).
+          --heavy-target-seconds S          Heavy part: open and rebuild should each take about S s or more (default 3).
+          --uncounted-retries N             Step 2: retries of a kill point whose call returned first (default 3).
           --calls open-hidden,open-visible,rebuild   Step 2 calls (default all three).
           --fractions 0.1,0.5,0.9           Step 2 kill points as fractions of T.
           --probe-limit-minutes M           Step 2 new-client probe limit (default 10).
           --hold-minutes M                  Step 3 close retries (default 15).
           --dialog-seconds S                Step 4 time behind the dialog (default 60).
-          --heartbeats window,none          Step 4 runs (window, thread, none; default window,none).
+          --heartbeats window,thread,none   Step 4 runs, in order (default all three).
         """;
 
     public static Options Parse(string[] args)
@@ -74,6 +79,7 @@ internal sealed record Options
                 "--steps" => o with { Steps = Ints(Next()).ToHashSet() },
                 "--calibration-runs" => o with { CalibrationRuns = Ints(Next())[0] },
                 "--heavy-target-seconds" => o with { HeavyTargetSeconds = Doubles(Next())[0] },
+                "--uncounted-retries" => o with { UncountedRetries = Ints(Next())[0] },
                 "--calls" => o with { Calls = Words(Next()) },
                 "--fractions" => o with { Fractions = Doubles(Next()) },
                 "--probe-limit-minutes" => o with { ProbeLimitMinutes = Ints(Next())[0] },
