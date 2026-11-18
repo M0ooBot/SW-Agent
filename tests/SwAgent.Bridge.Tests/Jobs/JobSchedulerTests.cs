@@ -1,0 +1,230 @@
+using System.Text.Json;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Tools;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Jobs;
+
+/// <summary>The job queue (SPEC/01 §5.3) against an in-memory worker.</summary>
+public sealed class JobSchedulerTests : IDisposable
+{
+    private static readonly JsonElement NoArguments = JsonDocument.Parse("{}").RootElement.Clone();
+    private readonly TempFolder _temp = new();
+    private readonly FakePort _port = new();
+    private readonly MemoryLog _log = new();
+
+    public void Dispose() => _temp.Dispose();
+
+    private JobScheduler Scheduler(TimeSpan? queueWait = null, TimeSpan? retention = null) => new(
+        _port, _log, null, new ResultCut(Path.Combine(_temp.Path, "results"), null), TimeProvider.System,
+        new SchedulerOptions(queueWait ?? TimeSpan.FromSeconds(5), retention ?? TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(20)));
+
+    private static JobRequest Request(string session = "s1", string tool = "sw_feature_tree", JobKind kind = JobKind.Tool, JobDeadlines? deadlines = null) =>
+        new(session, tool, kind, NoArguments, CallerInfo.Windows, deadlines ?? new JobDeadlines(30_000, 600_000));
+
+    private static ResultMessage Rows(SwAgent.Core.Jobs.JobId id) =>
+        ResultMessage.Success(id, JsonDocument.Parse("""{"summary":"2 features","columns":["name"],"rows":[["a"],["b"]],"total":2}""").RootElement.Clone(), new JobTiming(0, 10, 1, 12));
+
+    [Fact]
+    public async Task Jobs_go_to_the_worker_one_at_a_time_in_order()
+    {
+        using var scheduler = Scheduler();
+        var first = scheduler.Submit(Request());
+        var second = scheduler.Submit(Request());
+
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "first dispatch");
+        Assert.Equal(first.Id, _port.Sent.Single().JobId);
+        Assert.Equal(JobStage.Running, first.Stage);
+        Assert.Equal(JobStage.Queued, second.Stage);
+
+        _port.Result(Rows(first.Id));
+        await FakeWorkers.Until(() => _port.Sent.Count == 2, TimeSpan.FromSeconds(5), "second dispatch");
+        Assert.True(first.IsDone);
+        Assert.True(first.Result!.Ok);
+        Assert.Equal("2 features", first.Result.ToJson()["summary"]!.GetValue<string>());
+        Assert.Equal(2, first.Result.ToJson()["rows"]!.AsArray().Count);
+        Assert.Equal(second.Id, _port.Sent.Last().JobId);
+    }
+
+    [Fact]
+    public async Task A_call_that_cannot_reach_the_worker_in_time_is_sw_busy_naming_the_running_call()
+    {
+        using var scheduler = Scheduler(queueWait: TimeSpan.FromMilliseconds(200));
+        var running = scheduler.Submit(Request(tool: "sw_query", kind: JobKind.Query));
+        var waiting = scheduler.Submit(Request(session: "s2"));
+
+        await FakeWorkers.Until(() => waiting.IsDone, TimeSpan.FromSeconds(5), "the queue wait to expire");
+        var error = waiting.Result!.ToJson()["error"]!;
+        Assert.Equal("sw_busy", error["code"]!.GetValue<string>());
+        Assert.Contains(running.Id.Value, error["what"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.NotNull(error["since"]);
+        Assert.False(running.IsDone);
+        Assert.Single(_port.Sent);
+    }
+
+    [Fact]
+    public async Task A_waitable_worker_that_becomes_ready_within_the_wait_takes_the_call()
+    {
+        _port.SetAvailability(new WorkerAvailability(false, true, "the SolidWorks worker is starting", DateTimeOffset.UtcNow));
+        using var scheduler = Scheduler(queueWait: TimeSpan.FromSeconds(5));
+        var job = scheduler.Submit(Request());
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Empty(_port.Sent);
+
+        _port.SetAvailability(WorkerAvailability.ReadyNow(DateTimeOffset.UtcNow));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch once ready");
+        Assert.Equal(job.Id, _port.Sent.Single().JobId);
+    }
+
+    [Fact]
+    public void A_worker_that_cannot_come_back_by_itself_answers_sw_busy_at_once()
+    {
+        var since = DateTimeOffset.UtcNow.AddMinutes(-3);
+        _port.SetAvailability(new WorkerAvailability(false, false, "worker failed to start", since));
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+
+        Assert.True(job.IsDone);
+        var error = job.Result!.ToJson()["error"]!;
+        Assert.Equal("sw_busy", error["code"]!.GetValue<string>());
+        Assert.Equal("worker failed to start", error["what"]!.GetValue<string>());
+        Assert.Equal(since, DateTimeOffset.Parse(error["since"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task Cancel_is_for_the_owner_removes_a_queued_call_and_asks_the_worker_for_a_running_one()
+    {
+        using var scheduler = Scheduler();
+        var running = scheduler.Submit(Request());
+        var queued = scheduler.Submit(Request());
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+
+        Assert.Equal(ErrorCode.NotOwner, scheduler.Cancel(running.Id, "s2").Error);
+        Assert.Equal(ErrorCode.NotFound, scheduler.Cancel(SwAgent.Core.Jobs.JobId.New(), "s1").Error);
+
+        Assert.True(scheduler.Cancel(queued.Id, "s1").Ok);
+        Assert.True(queued.IsDone);
+        Assert.Equal(ErrorCode.Cancelled, queued.Result!.Error);
+
+        Assert.True(scheduler.Cancel(running.Id, "s1").Ok);
+        Assert.Equal(running.Id, _port.Cancelled.Single());
+        _port.Result(ResultMessage.Failure(running.Id, new JobError(ErrorCode.Cancelled, "The job was cancelled."), JobTiming.Zero));
+        await FakeWorkers.Until(() => running.IsDone, TimeSpan.FromSeconds(5), "the cancelled result");
+        Assert.Equal(ErrorCode.Cancelled, running.Result!.Error);
+        Assert.True(scheduler.Cancel(running.Id, "s1").Ok); // already finished: nothing to do
+    }
+
+    [Fact]
+    public async Task A_deadline_is_reported_once_and_a_job_stopped_for_it_ends_timeout()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(tool: "sw_query", kind: JobKind.Query, deadlines: new JobDeadlines(150, 600_000)));
+        await FakeWorkers.Until(() => !_port.Deadlines.IsEmpty, TimeSpan.FromSeconds(5), "the deadline");
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        Assert.Single(_port.Deadlines);
+        Assert.Equal(job.Id, _port.Deadlines.Single().Id);
+        Assert.Contains("deadline", _port.Deadlines.Single().What, StringComparison.Ordinal);
+
+        // With the kill gated the port asks the job to cancel; the cancelled answer is a timeout.
+        _port.Result(ResultMessage.Failure(job.Id, new JobError(ErrorCode.Cancelled, "The job was cancelled."), JobTiming.Zero));
+        await FakeWorkers.Until(() => job.IsDone, TimeSpan.FromSeconds(5), "the result");
+        Assert.Equal(ErrorCode.Timeout, job.Result!.Error);
+    }
+
+    [Fact]
+    public async Task Time_opening_a_document_does_not_count_against_the_compute_deadline()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(deadlines: new JobDeadlines(300, 5_000)));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.Phase(job.Id, JobPhase.OpeningDocument);
+        await Task.Delay(700, TestContext.Current.CancellationToken);
+        Assert.Empty(_port.Deadlines);
+        Assert.Equal(JobStage.OpeningDocument, job.Stage);
+
+        _port.Phase(job.Id, JobPhase.Running);
+        await FakeWorkers.Until(() => !_port.Deadlines.IsEmpty, TimeSpan.FromSeconds(5), "the compute deadline");
+    }
+
+    [Fact]
+    public async Task An_open_past_its_own_deadline_is_reported()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(deadlines: new JobDeadlines(60_000, 200)));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.Phase(job.Id, JobPhase.OpeningDocument);
+        await FakeWorkers.Until(() => !_port.Deadlines.IsEmpty, TimeSpan.FromSeconds(5), "the open deadline");
+        Assert.Contains("opening a document", _port.Deadlines.Single().What, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_worker_that_ends_mid_query_with_a_stack_overflow_says_so()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(tool: "sw_query", kind: JobKind.Query));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.End(new WorkerEnd(WorkerEndKind.Exited, WorkerEnd.StackOverflowExitCode, "it exited"));
+
+        Assert.True(job.IsDone);
+        Assert.Equal(ErrorCode.QueryFailed, job.Result!.Error);
+        Assert.Contains("probably overflowed the stack", job.Result.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_deadline_kill_ends_the_job_timeout_and_a_crash_ends_it_with_the_exit_code()
+    {
+        using var scheduler = Scheduler();
+        var killed = scheduler.Submit(Request());
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.End(new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "killed"));
+        Assert.Equal(ErrorCode.Timeout, killed.Result!.Error);
+
+        var crashed = scheduler.Submit(Request());
+        await FakeWorkers.Until(() => _port.Sent.Count == 2, TimeSpan.FromSeconds(5), "dispatch");
+        _port.End(new WorkerEnd(WorkerEndKind.Exited, 3, "it exited"));
+        Assert.Equal(ErrorCode.QueryFailed, crashed.Result!.Error);
+        Assert.Contains("0x00000003", crashed.Result.ToJsonString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_job_the_worker_could_not_take_goes_back_to_the_head_of_the_queue()
+    {
+        _port.RefuseSends = true;
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request());
+        await FakeWorkers.Until(() => _log.Has("job.requeued"), TimeSpan.FromSeconds(5), "the requeue");
+        Assert.Equal(JobStage.Queued, job.Stage);
+
+        _port.RefuseSends = false;
+        _port.SetAvailability(WorkerAvailability.ReadyNow(DateTimeOffset.UtcNow));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+    }
+
+    [Fact]
+    public async Task Finished_jobs_are_kept_for_the_retention_time_only()
+    {
+        using var scheduler = Scheduler(retention: TimeSpan.FromMilliseconds(200));
+        var job = scheduler.Submit(Request());
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.Result(Rows(job.Id));
+        Assert.Same(job, scheduler.Find(job.Id));
+        await Task.Delay(400, TestContext.Current.CancellationToken);
+        Assert.Null(scheduler.Find(job.Id));
+    }
+
+    [Fact]
+    public async Task A_truncated_worker_result_names_its_file_for_the_caller()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request() with { Caller = CallerInfo.Wsl("Ubuntu") });
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.Result(ResultMessage.Success(job.Id, JsonDocument.Parse("""{"summary":"many","columns":["a"],"rows":[[1]],"total":900}""").RootElement.Clone(), JobTiming.Zero, @"C:\Users\me\AppData\Local\SwAgentData\results\x.json"));
+        var json = job.Result!.ToJson();
+        Assert.True(json["truncated"]!.GetValue<bool>());
+        Assert.Equal("/mnt/c/Users/me/AppData/Local/SwAgentData/results/x.json", json["fullResultPath"]!.GetValue<string>());
+    }
+}

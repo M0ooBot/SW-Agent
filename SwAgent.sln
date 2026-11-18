@@ -26,6 +26,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SwAgent.Bridge.Tests", "tes
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SwAgent.Shim.Tests", "tests\SwAgent.Shim.Tests\SwAgent.Shim.Tests.csproj", "{188C93AD-B732-4671-AA05-9BBA38F14D68}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SwAgent.Bridge.FakeWorker", "tests\SwAgent.Bridge.FakeWorker\SwAgent.Bridge.FakeWorker.csproj", "{6D3A1F2E-8B47-4C59-9E21-3F0B7A5C8D14}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -72,6 +74,10 @@ Global
 		{188C93AD-B732-4671-AA05-9BBA38F14D68}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{188C93AD-B732-4671-AA05-9BBA38F14D68}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{188C93AD-B732-4671-AA05-9BBA38F14D68}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6D3A1F2E-8B47-4C59-9E21-3F0B7A5C8D14}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6D3A1F2E-8B47-4C59-9E21-3F0B7A5C8D14}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6D3A1F2E-8B47-4C59-9E21-3F0B7A5C8D14}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6D3A1F2E-8B47-4C59-9E21-3F0B7A5C8D14}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -87,5 +93,6 @@ Global
 		{0CB5816B-83CC-49AE-A3E7-E5F8D3F11A96} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{188C93AD-B732-4671-AA05-9BBA38F14D68} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{6D3A1F2E-8B47-4C59-9E21-3F0B7A5C8D14} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

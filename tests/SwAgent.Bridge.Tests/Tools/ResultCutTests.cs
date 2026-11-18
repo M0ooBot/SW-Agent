@@ -1,0 +1,89 @@
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Tools;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Paths;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Tools;
+
+/// <summary>The 20,000-character cap on every result (SPEC/01 §7.1).</summary>
+public sealed class ResultCutTests : IDisposable
+{
+    private readonly TempFolder _temp = new();
+
+    public void Dispose() => _temp.Dispose();
+
+    private string ResultsDir => Path.Combine(_temp.Path, "results");
+
+    private ResultCut Cut(int cap = ResultText.MaxResultChars) => new(ResultsDir, null, cap);
+
+    private static ToolResult Rows(int count, int width) =>
+        ToolResult.List($"{count} rows.", ["name", "n"], Enumerable.Range(0, count).Select(i => new JsonNode?[] { new string('x', width), i }));
+
+    [Fact]
+    public void A_result_within_the_cap_is_left_alone()
+    {
+        var result = Rows(10, 10);
+        Assert.Same(result, Cut().Apply(result, "j_1", CallerInfo.Windows));
+        Assert.False(Directory.Exists(ResultsDir));
+    }
+
+    [Fact]
+    public void Rows_are_cut_to_the_cap_and_the_whole_result_is_written_for_the_caller()
+    {
+        var result = Rows(2000, 40);
+        var cut = Cut().Apply(result, "j_cut", CallerInfo.Wsl("Ubuntu"));
+        var json = cut.ToJson();
+        var text = cut.ToJsonString();
+
+        Assert.True(text.Length <= ResultText.MaxResultChars, $"{text.Length} characters");
+        Assert.True(text.Length > ResultText.MaxResultChars - 100, "the cut keeps as many rows as fit");
+        Assert.True(json["truncated"]!.GetValue<bool>());
+        var kept = json["rows"]!.AsArray().Count;
+        Assert.InRange(kept, 1, 1999);
+        Assert.Contains($"Cut to {kept} of 2000 rows", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal(["name", "n"], json["columns"]!.AsArray().Select(c => c!.GetValue<string>()));
+
+        var file = Path.Combine(ResultsDir, "j_cut.json");
+        Assert.Equal(result.ToJsonString(), File.ReadAllText(file));
+        Assert.Equal(PathTranslator.ToCaller(file, CallerInfo.Wsl("Ubuntu")), json["fullResultPath"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_path_the_result_already_names_is_kept_and_nothing_is_written()
+    {
+        var result = ToolResult.Success("big", ("rows", new JsonArray([.. Enumerable.Range(0, 3000).Select(i => (JsonNode?)i)])), ("truncated", true), ("fullResultPath", "/mnt/c/whole.json"));
+        var json = Cut(5_000).Apply(result, "j_kept", CallerInfo.Windows).ToJson();
+        Assert.Equal("/mnt/c/whole.json", json["fullResultPath"]!.GetValue<string>());
+        Assert.False(Directory.Exists(ResultsDir));
+    }
+
+    [Fact]
+    public void A_query_value_list_is_cut_by_items()
+    {
+        var result = ToolResult.Success("The query returned a list.", ("value", new JsonArray([.. Enumerable.Range(0, 5000).Select(i => (JsonNode?)("item " + i))])));
+        var json = Cut(2_000).Apply(result, "j_value", CallerInfo.Windows).ToJson();
+        Assert.True(json.ToJsonString().Length <= 2_000);
+        Assert.Contains("items", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.NotEmpty(json["value"]!.AsArray());
+    }
+
+    [Fact]
+    public void A_result_with_nothing_to_cut_keeps_its_summary_and_the_path()
+    {
+        var result = ToolResult.Success("One huge object.", ("value", new JsonObject { ["text"] = new string('y', 30_000) }));
+        var cut = Cut().Apply(result, "j_obj", CallerInfo.Windows);
+        var json = cut.ToJson();
+        Assert.Null(json["value"]);
+        Assert.True(json["truncated"]!.GetValue<bool>());
+        Assert.StartsWith("One huge object.", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.True(File.Exists(json["fullResultPath"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void Failures_are_never_cut()
+    {
+        var failure = ToolResult.Failure(ErrorCode.QueryFailed, new string('z', 30_000));
+        Assert.Same(failure, Cut().Apply(failure, "j_f", CallerInfo.Windows));
+    }
+}

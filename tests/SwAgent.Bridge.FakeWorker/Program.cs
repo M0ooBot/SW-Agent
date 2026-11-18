@@ -1,0 +1,226 @@
+using System.Globalization;
+using System.IO.Pipes;
+using System.Text.Json;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+
+namespace SwAgent.FakeWorker;
+
+/// <summary>
+/// The fake worker. Takes <c>--pipe &lt;name&gt;</c> as the real one does, ignores the forwarded test
+/// switches (except <c>--test-crash-at-start</c>, which exits 70 as the real worker does), and these:
+/// <list type="bullet">
+/// <item><c>--fake-starts &lt;file&gt;</c>: append a line per start (tests count starts).</item>
+/// <item><c>--fake-exit &lt;code&gt;</c>: exit at once with that code.</item>
+/// <item><c>--fake-no-ready</c>: connect, never send ready.</item>
+/// <item><c>--fake-recovery &lt;stages&gt;</c>: before ready, send recovery stages, comma-separated
+/// <c>stage:ms</c> (waiting, replaying, left_open, done), each held for ms.</item>
+/// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
+/// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
+/// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
+/// </list>
+/// Jobs: <c>test_sleep {seconds}</c> sleeps; <c>sw_feature_tree {file}</c> returns rows (<c>file</c>
+/// containing "big": 2,000 long rows, uncut); <c>sw_references {file}</c> opens for the ms in the file
+/// name (<c>open-&lt;ms&gt;</c>) with opening-document phases; queries run <c>code</c>: <c>hang</c>,
+/// <c>sleep:&lt;ms&gt;</c>, <c>crash</c>, <c>overflow</c> (exits 0xC00000FD), <c>recycle</c>, else
+/// <c>[1,2,3]</c>.
+/// </summary>
+internal static class Program
+{
+    private static readonly Lock Gate = new();
+    private static readonly string[] ReferenceColumns = ["path", "type", "exists"];
+    private static readonly string[] FeatureColumns = ["name", "type", "suppressed", "error"];
+    private static readonly int[] QueryValue = [1, 2, 3];
+    private static FramedChannel? _channel;
+    private static (JobId Id, CancellationTokenSource Cancel)? _job;
+    private static bool _ignoreCancel;
+
+    private static int Main(string[] args)
+    {
+        string? pipe = null;
+        string? starts = null;
+        int? exit = null;
+        var noReady = false;
+        string? recovery = null;
+        int? attached = null;
+        var ignoreShutdown = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe": pipe = args[++i]; break;
+                case "--fake-starts": starts = args[++i]; break;
+                case "--fake-exit": exit = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--test-crash-at-start": exit ??= 70; break;
+                case "--fake-no-ready": noReady = true; break;
+                case "--fake-recovery": recovery = args[++i]; break;
+                case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-ignore-cancel": _ignoreCancel = true; break;
+                case "--fake-ignore-shutdown": ignoreShutdown = true; break;
+                case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
+                default: break;
+            }
+        }
+        if (starts is not null)
+            File.AppendAllText(starts, Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + Environment.NewLine);
+        if (exit is { } code)
+            return code;
+        if (pipe is null)
+            return 2;
+
+        using var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        stream.Connect(10_000);
+        _channel = new FramedChannel(stream, leaveOpen: true);
+
+        foreach (var step in (recovery ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = step.Split(':');
+            var stage = parts[0] switch
+            {
+                "waiting" => RecoveryStage.Waiting,
+                "replaying" => RecoveryStage.Replaying,
+                "left_open" => RecoveryStage.LeftOpen,
+                _ => RecoveryStage.Done,
+            };
+            Send(new RecoveryMessage(stage, DateTimeOffset.UtcNow));
+            if (parts.Length > 1)
+                Thread.Sleep(int.Parse(parts[1], CultureInfo.InvariantCulture));
+        }
+
+        if (!noReady)
+        {
+            Send(new ReadyMessage("0.1.0", attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
+            if (attached is { } pid)
+            {
+                Send(new StateMessage(ConnectionState.Attached, pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.0.0"));
+                Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default")));
+            }
+        }
+
+        while (true)
+        {
+            IpcMessage? message;
+            try
+            {
+                message = _channel.ReceiveAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is IOException or IpcProtocolException or IpcChannelFaultedException or ObjectDisposedException)
+            {
+                message = null;
+            }
+            switch (message)
+            {
+                case null:
+                case ShutdownMessage:
+                    if (!ignoreShutdown)
+                        return 0;
+                    Thread.Sleep(Timeout.Infinite);
+                    return 0;
+                case RunMessage run:
+                    var cancel = new CancellationTokenSource();
+                    lock (Gate)
+                        _job = (run.JobId, cancel);
+                    _ = Task.Run(() => RunJob(run, cancel.Token));
+                    break;
+                case CancelMessage c:
+                    lock (Gate)
+                    {
+                        if (_job is { } job && job.Id == c.JobId && !_ignoreCancel)
+                            job.Cancel.Cancel();
+                    }
+                    break;
+            }
+        }
+    }
+
+    private static void RunJob(RunMessage run, CancellationToken cancel)
+    {
+        Send(new PhaseMessage(run.JobId, JobPhase.Running));
+        ResultMessage result;
+        try
+        {
+            result = run.Kind == JobKind.Query ? Query(run, cancel) : Tool(run, cancel);
+        }
+        catch (OperationCanceledException)
+        {
+            result = ResultMessage.Failure(run.JobId, new JobError(ErrorCode.Cancelled, "The job was cancelled."), new JobTiming(0, 1, 0, 1));
+        }
+        lock (Gate)
+            _job = null;
+        Send(result);
+    }
+
+    private static ResultMessage Tool(RunMessage run, CancellationToken cancel)
+    {
+        switch (run.Tool)
+        {
+            case "test_sleep":
+                var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
+                Sleep(seconds * 1000, cancel);
+                return Value(run, new { summary = $"slept {seconds} s" });
+            case "sw_references":
+                var file = run.Payload.GetProperty("file").GetString()!;
+                var ms = int.Parse(file[(file.IndexOf("open-", StringComparison.Ordinal) + 5)..].Split('.')[0], CultureInfo.InvariantCulture);
+                Send(new PhaseMessage(run.JobId, JobPhase.OpeningDocument));
+                Sleep(ms, cancel);
+                Send(new PhaseMessage(run.JobId, JobPhase.Running));
+                return Value(run, new { summary = "1 reference", columns = ReferenceColumns, rows = new[] { new object[] { @"C:\Work\a.SLDPRT", "part", true } }, total = 1 });
+            default:
+                var big = run.Payload.TryGetProperty("file", out var f) && f.GetString()!.Contains("big", StringComparison.Ordinal);
+                var count = big ? 2000 : 3;
+                var rows = Enumerable.Range(0, count).Select(i => new object[] { $"Feature{i}" + (big ? new string('x', 40) : ""), "Extrusion", false, 0 }).ToArray();
+                return Value(run, new { summary = $"{count} features", columns = FeatureColumns, rows, total = count });
+        }
+    }
+
+    private static ResultMessage Query(RunMessage run, CancellationToken cancel)
+    {
+        var code = run.Payload.GetProperty("code").GetString()!;
+        switch (code)
+        {
+            case "hang":
+                while (true)
+                    Thread.Sleep(50);
+            case "crash":
+                Environment.Exit(3);
+                return null!;
+            case "overflow":
+                Environment.Exit(unchecked((int)0xC00000FD));
+                return null!;
+            case "recycle":
+                Send(new RecycleMessage("a query compilation ignored its budget (fake)"));
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.CompileError, "The compilation took too long."), JobTiming.Zero);
+            default:
+                if (code.StartsWith("sleep:", StringComparison.Ordinal))
+                    Sleep(int.Parse(code[6..], CultureInfo.InvariantCulture), cancel);
+                return Value(run, QueryValue);
+        }
+    }
+
+    private static void Sleep(int ms, CancellationToken cancel)
+    {
+        if (_ignoreCancel)
+        {
+            Thread.Sleep(ms);
+            return;
+        }
+        cancel.WaitHandle.WaitOne(ms);
+        cancel.ThrowIfCancellationRequested();
+    }
+
+    private static ResultMessage Value(RunMessage run, object value) =>
+        ResultMessage.Success(run.JobId, JsonSerializer.SerializeToElement(value), new JobTiming(0, 5, 1, 6));
+
+    private static void Send(IpcMessage message)
+    {
+        try
+        {
+            _channel!.SendAsync(message).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is IOException or IpcChannelFaultedException or ObjectDisposedException)
+        {
+            Environment.Exit(0);
+        }
+    }
+}

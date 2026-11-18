@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A stand-in for SwAgent.Host in the bridge's tests: it speaks the private-pipe protocol
+    (SPEC/01 §5.1) with scripted behaviour (crash at start, never ready, recovery stages, slow or
+    hanging jobs, a stack-overflow exit code, a recycle request) and touches no SolidWorks. The real
+    worker needs the SolidWorks interop, which CI cannot build (DESIGN.md §20 Q2).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.FakeWorker</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+</Project>

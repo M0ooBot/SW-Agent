@@ -7,7 +7,8 @@
       "src\\SwAgent.Shim\\SwAgent.Shim.csproj",
       "tests\\SwAgent.Core.Tests\\SwAgent.Core.Tests.csproj",
       "tests\\SwAgent.Bridge.Tests\\SwAgent.Bridge.Tests.csproj",
-      "tests\\SwAgent.Shim.Tests\\SwAgent.Shim.Tests.csproj"
+      "tests\\SwAgent.Shim.Tests\\SwAgent.Shim.Tests.csproj",
+      "tests\\SwAgent.Bridge.FakeWorker\\SwAgent.Bridge.FakeWorker.csproj"
     ]
   }
 }
