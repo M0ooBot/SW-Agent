@@ -111,6 +111,21 @@ public static class PathTranslator
     /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
     public static string NormalizeWindows(string windowsPath) => WindowsPath.Parse(windowsPath).ToString();
 
+    /// <summary>
+    /// Whether an absolute Windows path is on the WSL file system: a UNC path whose server is
+    /// <c>wsl.localhost</c> or <c>wsl$</c>, in any spelling Windows accepts (forward slashes, the
+    /// <c>\\?\UNC\</c> and <c>\\.\UNC\</c> forms, any case). Lexical only: a drive mapped or linked to
+    /// such a share is found by its canonical identity, not here (DESIGN.md §9).
+    /// </summary>
+    /// <param name="windowsPath">An absolute Windows path.</param>
+    /// <returns>True when the path names the WSL file system.</returns>
+    /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
+    public static bool IsOnWslFileSystem(string windowsPath)
+    {
+        var parsed = WindowsPath.Parse(windowsPath);
+        return parsed.IsUnc && IsWslHost(parsed.Server);
+    }
+
     /// <summary>Whether a UNC server name is the WSL host (<c>wsl.localhost</c> or <c>wsl$</c>).</summary>
     /// <param name="server">The server part of a UNC path.</param>
     /// <returns>True for a WSL host name.</returns>

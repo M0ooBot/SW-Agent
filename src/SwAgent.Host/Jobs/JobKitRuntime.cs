@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Documents;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -40,10 +41,16 @@ internal sealed class JobKitRuntime : IKitRuntime
     public CallerContext Caller { get; }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Refuses a document on the WSL file system again before anything is asked of SolidWorks: Kit's
+    /// path resolution refuses it first, and this is the backstop for any path that reaches a hidden
+    /// open another way (DESIGN.md §9).
+    /// </remarks>
     public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(read);
+        KitPaths.RequireNotOnWslFileSystem(path, Caller);
         return _hiddenDoc(App).With(path.WindowsPath, read, Cancel);
     }
 }

@@ -402,4 +402,36 @@ public sealed class PathTranslatorTests
         Assert.Equal(@"C:\Users\me\a.sldprt", PathTranslator.ToCaller(windows, Windows));
         Assert.Equal(windows, PathTranslator.ToWindows(PathTranslator.ToCaller(windows, Windows), Windows));
     }
+
+    // ---- The WSL file system (DESIGN.md §9, spike 8): told apart from every other Windows path ----
+
+    [Theory]
+    [InlineData(@"\\wsl.localhost\Ubuntu\home\me\a.sldprt")]
+    [InlineData(@"\\wsl$\Ubuntu\home\me\a.sldasm")]
+    [InlineData(@"\\WSL.LOCALHOST\Ubuntu\home\me\a.slddrw")]
+    [InlineData(@"\\Wsl$\Debian\a.SLDPRT")]
+    [InlineData(@"//wsl.localhost/Ubuntu/home/me/a.sldprt")]
+    [InlineData(@"\\?\UNC\wsl.localhost\Ubuntu\home\me\a.sldprt")]
+    [InlineData(@"\\.\UNC\wsl$\Ubuntu\a.sldprt")]
+    [InlineData(@"\\wsl.localhost\Ubuntu")]
+    public void Paths_on_the_wsl_file_system_are_recognised(string path) =>
+        Assert.True(PathTranslator.IsOnWslFileSystem(path));
+
+    [Theory]
+    [InlineData(@"C:\Work\a.sldprt")]
+    [InlineData(@"\\server\share\a.sldprt")]
+    [InlineData(@"\\wsl.localhost.example\share\a.sldprt")]
+    [InlineData(@"\\wsl\share\a.sldprt")]
+    [InlineData(@"\\?\C:\wsl.localhost\a.sldprt")]
+    [InlineData(@"C:\wsl$\Ubuntu\a.sldprt")]
+    public void Other_paths_are_not_on_the_wsl_file_system(string path) =>
+        Assert.False(PathTranslator.IsOnWslFileSystem(path));
+
+    [Fact]
+    public void A_wsl_callers_home_path_translates_onto_the_wsl_file_system() =>
+        Assert.True(PathTranslator.IsOnWslFileSystem(PathTranslator.ToWindows("/home/me/a.sldprt", Ubuntu)));
+
+    [Fact]
+    public void A_wsl_callers_drive_path_is_not_on_the_wsl_file_system() =>
+        Assert.False(PathTranslator.IsOnWslFileSystem(PathTranslator.ToWindows("/mnt/c/Work/a.sldprt", Ubuntu)));
 }

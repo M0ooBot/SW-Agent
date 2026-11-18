@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Paths;
 
 namespace SwAgent.Internal;
 
@@ -254,6 +255,7 @@ internal static class KitReader
     {
         if (DocTypes.FromPath(path.WindowsPath) == DocType.Other)
             throw new KitArgumentException($"'{path.ToString(runtime.Caller)}' is not a SolidWorks part, assembly or drawing (.sldprt, .sldasm, .slddrw).", nameof(path));
+        KitPaths.RequireNotOnWslFileSystem(path, runtime.Caller);
         return path.WindowsPath;
     }
 
@@ -415,9 +417,34 @@ internal static class KitReader
         string.IsNullOrEmpty(pathName) ? "title:" + title : "path:" + pathName;
 }
 
-/// <summary>Paths SolidWorks reports, as <see cref="SwPath"/> values.</summary>
+/// <summary>Paths SolidWorks reports, as <see cref="SwPath"/> values, and the paths Kit refuses.</summary>
 internal static class KitPaths
 {
+    /// <summary>
+    /// Refuses a SolidWorks document on the WSL file system (DESIGN.md §9, spike 8): an assembly
+    /// opened from <c>\\wsl.localhost\…</c> loaded its components from same-named files in another
+    /// folder and a save re-pointed its references there, so no document there is opened, read or
+    /// saved, before anything is asked of SolidWorks. Kit's path resolution calls this for every path
+    /// argument that becomes a document, and the worker's hidden open again as a backstop.
+    /// </summary>
+    /// <param name="path">The document's path.</param>
+    /// <param name="caller">The job's caller: the path and the advice are rendered in its style.</param>
+    /// <exception cref="KitArgumentException">The path is on the WSL file system (<c>invalid_argument</c>).</exception>
+    public static void RequireNotOnWslFileSystem(SwPath path, CallerContext caller)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(caller);
+        if (path.WslFileSystemLocation is not { } location)
+            return;
+        var leadsThere = string.Equals(location, path.WindowsPath, StringComparison.OrdinalIgnoreCase) ? "" : $" (it leads to '{location}')";
+        var windowsDrive = PathTranslator.ToCaller(@"C:\", caller.ToCallerInfo()).TrimEnd('/', '\\');
+        throw new KitArgumentException(
+            $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks resolves references wrongly there " +
+            "(an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
+            $"read or save SolidWorks documents on it. Copy the files to a Windows drive (for example under {windowsDrive}{(caller.Kind == CallerKind.Wsl ? "/" : "\\")}) and use that path.",
+            nameof(path));
+    }
+
     /// <summary>A path SolidWorks reported (a Windows path), or null for none.</summary>
     /// <param name="windowsPath">The path; empty for a document never saved.</param>
     /// <returns>The path, or null when empty.</returns>

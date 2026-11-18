@@ -67,6 +67,29 @@ public sealed class SwPath : IEquatable<SwPath>
         }
     }
 
+    /// <summary>
+    /// Where this path lies on the WSL file system (<c>\\wsl.localhost\…</c> or <c>\\wsl$\…</c>): the path
+    /// itself when it is written so, or its canonical identity when a drive mapping, a <c>subst</c>
+    /// drive or a link leads there; null when it is not on the WSL file system. Never throws.
+    /// </summary>
+    internal string? WslFileSystemLocation
+    {
+        get
+        {
+            if (PathTranslator.IsOnWslFileSystem(WindowsPath))
+                return WindowsPath;
+            var canonical = Canonical;
+            try
+            {
+                return PathTranslator.IsOnWslFileSystem(canonical) ? canonical : null;
+            }
+            catch (PathFormatException)
+            {
+                return null; // an identity that is no path (it never is): not on the WSL file system
+            }
+        }
+    }
+
     /// <summary>Reads a path written by <paramref name="caller"/>.</summary>
     /// <param name="path">The path in any accepted form. Relative paths are refused.</param>
     /// <param name="caller">Who wrote it.</param>
