@@ -1,0 +1,719 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAgent.Spikes.Spike02;
+
+/// <summary>What one read of the test document holds: tree, stamp, the probe dimension and the marker property.</summary>
+internal sealed record DocRead(string Title, IReadOnlyList<FeatureRow> Tree, DocStamp Stamp, double? ProbeMm, string? Marker);
+
+/// <summary>How a recorded edit runs: recorded or not, with updates off (graphics and feature tree), with
+/// CommandInProgress (DESIGN.md §12.3: one undo recording around one Kit.Batch).</summary>
+internal sealed record Mode(string Name, bool Recorded, bool UpdatesOff, bool CommandInProgress);
+
+/// <summary>An edit made through the API; returns what it did, for the log.</summary>
+internal sealed record EditCase(string Name, Func<ModelDoc2, object?> Apply);
+
+/// <summary>The settings a mode changed, as they were before (null: not changed).</summary>
+internal sealed record Settings(bool? GraphicsUpdate, bool? FeatureTree, bool? CommandInProgress);
+
+/// <summary>One recorded (or deliberately unrecorded) edit: the document before and after, what the recording calls
+/// answered, the settings read back while changed, and any setting whose restore failed (retried afterwards).</summary>
+internal sealed record Recording(
+    string Name, DocRead Before, DocRead After, object? Applied, string? EditError, bool? Finished, bool Rebuilt,
+    Settings Previous, Settings WhileChanged, IReadOnlyList<string> RestoreFailures);
+
+/// <summary>
+/// Spike 2 (SPEC/00 spike 2) on the ten-feature fixture part, in the SolidWorks the spike started:
+/// <list type="bullet">
+/// <item>Before anything: every API member that could read the undo list, from the interop and from the running
+/// SolidWorks' type information (<see cref="UndoApi"/>).</item>
+/// <item>R: <c>StartRecordingUndoObject</c> / <c>FinishRecordingUndoObject2</c> around five edits (a rename, a dimension
+/// change, a sketch and boss, a custom property, all of them at once) in five modes (plain, updates off,
+/// CommandInProgress, both, unrecorded as the control); then <c>EditUndo2(1)</c> until the part reads as before (at
+/// most five), each on a freshly opened part. With the user, they also read SolidWorks' own undo list once.</item>
+/// <item>U: update stamp, feature count and save flag before and after each of a list of edits, made by the API as a
+/// stand-in and/or by the user (each result says which).</item>
+/// <item>T: recordings open on the part and on part-b at once; each undone, without and then with activating it.</item>
+/// <item>S: a recorded step followed by a rebuild, a forced rebuild, a configuration switch, or a save; then undo.</item>
+/// </list>
+/// Every reopen and save goes through <see cref="OwnOnly"/>. Settings a mode changes are given back in the same STA work
+/// item; a restore that fails is retried and, if it never succeeds, the user is warned loudly (<see cref="Restore"/>).
+/// </summary>
+internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, string runDir, CancellationToken ct)
+{
+    public const string SummaryFile = "spike02-summary.json";
+    private const string Marker = "SwAgentSpike02";
+    private const string SecondConfiguration = "SwAgentSpike02";
+
+    private static readonly Mode[] Modes =
+    [
+        new("plain", true, false, false),
+        new("updatesOff", true, true, false),
+        new("commandInProgress", true, false, true),
+        new("updatesOffAndCommandInProgress", true, true, true),
+        new("unrecorded", false, false, false),
+    ];
+
+    private readonly JsonObject _summary = new() { ["runId"] = runId, ["started"] = JsonLog.Now() };
+    private SwSession? _sw;
+    private FixtureSet? _fx;
+    private string _probe = "";
+    private string _probeFeature = "";
+    private double _probeMm;
+    private string _renameTarget = "";
+    private string _suppressTarget = "";
+    private bool _userInvolved;
+    private bool _handsOff = true;
+
+    private SwSession Sw => _sw ?? throw new InvalidOperationException("SolidWorks is not running.");
+
+    private FixtureSet Fx => _fx ?? throw new InvalidOperationException("No fixtures yet.");
+
+    private TimeSpan CallTimeout => TimeSpan.FromMinutes(o.CallTimeoutMinutes);
+
+    private bool UserEdits => o.Edits is EditsBy.User or EditsBy.Both;
+
+    private bool ApiEdits => o.Edits is EditsBy.Api or EditsBy.Both;
+
+    public async Task<int> Run()
+    {
+        _summary["options"] = JsonLog.ToNode(o);
+        log.Event("run.begin", new { runId, runDir, options = o });
+        try
+        {
+            _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
+            _fx = await Fixtures.Create(Sw, SpikePaths.FixturesFolder(runId), log,
+                new FixtureOptions { HeavyFirstPerSide = 20, HeavyAttempts = 1 }, ct);
+            _summary["fixtures"] = JsonLog.ToNode(_fx);
+            await Restart("a fresh instance, holding nothing from the fixture build");
+            _summary["undoApi"] = await Discover();
+
+            if (o.UserInvolved) await Introduce();
+            if (o.Parts.Contains('R')) _summary["R"] = await PartR();
+            if (o.Parts.Contains('U')) _summary["U"] = await PartU();
+            if (o.Parts.Contains('T')) _summary["T"] = await PartT();
+            if (o.Parts.Contains('S')) _summary["S"] = await PartS(); // last: its save case writes the part
+            _summary["outcome"] = "completed";
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            _summary["outcome"] = $"failed: {ex.GetType().Name}: {ex.Message}";
+            throw;
+        }
+        finally
+        {
+            if (_sw is not null)
+            {
+                await AnnounceStop();
+                try { await _sw.Stop(); }
+                catch (Exception ex) { log.Event("sw.stopFailed", new { pid = _sw.Pid, error = ex.Message }); }
+            }
+            _summary["finished"] = JsonLog.Now();
+            await File.WriteAllTextAsync(Path.Combine(runDir, SummaryFile), _summary.ToJsonString(new() { WriteIndented = true }), CancellationToken.None);
+            log.Event("run.summary", new { file = Path.Combine(runDir, SummaryFile) });
+        }
+    }
+
+    // ---- discovery ------------------------------------------------------------------------------------
+
+    /// <summary>Opens the part, picks the features the edits use, and lists every undo-related API member.</summary>
+    private async Task<JsonObject> Discover()
+    {
+        var opened = await Fresh(Fx.Part);
+        var found = await Call(app =>
+        {
+            using var com = new ComScope();
+            var doc = Doc(app, opened[0], com);
+            var tree = ModelReads.Tree(doc);
+            string probeFeature = tree.FirstOrDefault(f => f.Type == "Extrusion")?.Name ?? throw new InvalidOperationException("The part has no extrude.");
+            string probe = $"D1@{probeFeature}";
+            return new
+            {
+                tree,
+                probeFeature,
+                probe,
+                probeMm = (ModelReads.Dimension(doc, probe) ?? throw new InvalidOperationException($"No {probe}.")) * 1000,
+                // Not the probe's feature: renaming that one would rename the probe dimension.
+                renameTarget = tree.LastOrDefault(f => f.Type == "Extrusion" && f.Name != probeFeature)?.Name
+                               ?? throw new InvalidOperationException("The part has only one extrude."),
+                suppressTarget = tree.LastOrDefault(f => f.Type == "ICE")?.Name ?? throw new InvalidOperationException("The part has no cut."),
+                runtime = new[]
+                {
+                    UndoApi.Runtime(app, "ISldWorks"),
+                    UndoApi.Runtime(doc, "ModelDoc2 (a part)"),
+                    UndoApi.Runtime(com.Add(doc.Extension), "ModelDocExtension"),
+                },
+            };
+        });
+        (_probeFeature, _probe, _probeMm, _renameTarget, _suppressTarget) =
+            (found.probeFeature, found.probe, found.probeMm, found.renameTarget, found.suppressTarget);
+        var result = new JsonObject
+        {
+            ["interop"] = JsonLog.ToNode(UndoApi.Interop()),
+            ["runtime"] = JsonLog.ToNode(found.runtime),
+            ["part"] = JsonLog.ToNode(new { found.tree, found.probe, found.probeMm, found.renameTarget, found.suppressTarget }),
+        };
+        log.Event("undoApi", result.DeepClone());
+        return result;
+    }
+
+    // ---- R: recordings and EditUndo2 ----------------------------------------------------------------
+
+    private EditCase[] Edits =>
+    [
+        new("rename", doc => ModelEdits.Rename(doc, _renameTarget, "SwAgentRenamed")),
+        new("dimension", doc => ModelEdits.SetDimension(doc, _probe, (_probeMm + 5) / 1000, rebuild: false)),
+        new("sketchAndBoss", doc => ModelEdits.AddSketchAndBoss(doc, 0, 60, 5, 10)),
+        new("customProperty", doc => ModelEdits.SetCustomProperty(doc, Marker, "R")),
+        new("all", doc => new
+        {
+            rename = ModelEdits.Rename(doc, _renameTarget, "SwAgentRenamed"),
+            dimension = ModelEdits.SetDimension(doc, _probe, (_probeMm + 5) / 1000, rebuild: false),
+            sketchAndBoss = ModelEdits.AddSketchAndBoss(doc, 0, 60, 5, 10),
+            customProperty = ModelEdits.SetCustomProperty(doc, Marker, "R"),
+        }),
+    ];
+
+    private async Task<JsonObject> PartR()
+    {
+        var r = new JsonObject();
+        var all = Edits.Single(e => e.Name == "all");
+        if (o.UserInvolved && UserEdits)
+        {
+            // Once, with the user: what SolidWorks' own undo list shows for a named recording.
+            await HandsOff("R-look", "The spike now opens its test part afresh and makes one recorded change through the API.");
+            var opened = await Fresh(Fx.Part);
+            var rec = await Record(opened[0], all, Modes[0], "SW-Agent: spike 2 look");
+            _handsOff = false;
+            string undoList = await UserPrompt.Answer(log, "R-undo-list",
+                $"""
+                In the spike's SolidWorks (PID {Sw.Pid}), the test part has one change the spike recorded as one named step.
+                Click the small arrow next to the Undo button (top toolbar) to open SolidWorks' undo list. Type its entries,
+                top first, separated by ";" (or "none"). Then press Esc in SolidWorks to close the list; change nothing.
+                """, ct);
+            var undo = await Call(app => UndoUntilBack(app, opened[0], rec.Before));
+            r["look"] = JsonLog.ToNode(new { recording = rec, undoListSeenByUser = undoList, undo });
+        }
+
+        await HandsOff("R-matrix",
+            $"The spike now opens, changes, undoes and closes its test part {Edits.Length * Modes.Length} times, through the API (a few minutes).");
+        var scenarios = new JsonArray();
+        foreach (var edit in Edits)
+        {
+            foreach (var mode in Modes)
+            {
+                var opened = await Fresh(Fx.Part);
+                var rec = await Record(opened[0], edit, mode, $"SW-Agent: spike 2 {edit.Name} {mode.Name}");
+                var undo = await Call(app => UndoUntilBack(app, opened[0], rec.Before));
+                var node = new JsonObject
+                {
+                    ["edit"] = edit.Name,
+                    ["mode"] = mode.Name,
+                    ["changed"] = !Same(rec.Before, rec.After),
+                    ["recording"] = JsonLog.ToNode(rec),
+                    ["undo"] = JsonLog.ToNode(undo),
+                };
+                log.Event("R.scenario", node.DeepClone());
+                scenarios.Add(node);
+            }
+        }
+        r["scenarios"] = scenarios;
+        return r;
+    }
+
+    /// <summary>
+    /// One edit in one mode, all in one STA work item: read, start the recording, change the mode's settings, edit,
+    /// give each setting back on its own, rebuild once (as Kit.Batch ends), finish the recording, read. A setting whose
+    /// restore failed is retried afterwards and warned about loudly if it never comes back.
+    /// </summary>
+    private async Task<Recording> Record(string title, EditCase edit, Mode mode, string stepName)
+    {
+        try
+        {
+            var rec = await Call(app => RecordOnSta(app, title, edit, mode, stepName));
+            if (rec.RestoreFailures.Count > 0)
+            {
+                log.Event("R.restoreFailed", new { title, mode = mode.Name, rec.RestoreFailures });
+                await Restore.WithRetry(Sw, log, "graphics updates, the feature tree and CommandInProgress",
+                    "its views may stop redrawing, its feature tree may stop updating, and it may skip rebuilds.",
+                    app => RestoreSettings(app, title, rec.Previous));
+            }
+            return rec;
+        }
+        finally
+        {
+            ChangedSettings.Restored();
+        }
+    }
+
+    private Recording RecordOnSta(ISldWorks app, string title, EditCase edit, Mode mode, string stepName)
+    {
+        using var com = new ComScope();
+        var doc = Doc(app, title, com);
+        var ext = com.Add(doc.Extension);
+        var before = Read(doc);
+        if (mode.Recorded) ext.StartRecordingUndoObject();
+
+        ModelView? view = null;
+        FeatureManager? features = null;
+        bool? graphics = null, tree = null, command = null;
+        Settings whileChanged = new(null, null, null);
+        object? applied = null;
+        string? editError = null;
+        var failures = new List<string>();
+        ChangedSettings.Changing(Sw.Pid);
+        try
+        {
+            if (mode.UpdatesOff)
+            {
+                view = com.Add(doc.ActiveView) as ModelView ?? throw new InvalidOperationException($"{title} has no active view.");
+                features = com.Add(doc.FeatureManager);
+                graphics = view.EnableGraphicsUpdate;
+                view.EnableGraphicsUpdate = false;
+                tree = features.EnableFeatureTree;
+                features.EnableFeatureTree = false;
+            }
+            if (mode.CommandInProgress)
+            {
+                command = app.CommandInProgress;
+                app.CommandInProgress = true;
+            }
+            whileChanged = new Settings(view?.EnableGraphicsUpdate, features?.EnableFeatureTree, mode.CommandInProgress ? app.CommandInProgress : null);
+            try { applied = edit.Apply(doc); }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException) { editError = $"{ex.GetType().Name}: {ex.Message}"; }
+        }
+        finally
+        {
+            // Each on its own, so one failure does not keep the others changed; a failure is retried by the caller.
+            if (command is { } c) TryRestore(failures, "CommandInProgress", () => app.CommandInProgress = c);
+            if (tree is { } t) TryRestore(failures, "EnableFeatureTree", () => features!.EnableFeatureTree = t);
+            if (graphics is { } g) TryRestore(failures, "EnableGraphicsUpdate", () => view!.EnableGraphicsUpdate = g);
+        }
+        // Past this point the settings are back (or their failure is in the list): an error is recorded, not thrown, so
+        // the caller always sees the list and retries what failed.
+        bool rebuilt = false;
+        bool? finished = null;
+        try
+        {
+            rebuilt = doc.EditRebuild3();
+            finished = mode.Recorded ? ext.FinishRecordingUndoObject2(stepName, false) : null;
+        }
+        catch (COMException ex)
+        {
+            editError = (editError is null ? "" : editError + "; ") + $"rebuild or finish: 0x{ex.HResult:X8} {ex.Message}";
+        }
+        var after = Read(doc);
+        return new Recording(stepName, before, after, applied, editError, finished, rebuilt, new Settings(graphics, tree, command), whileChanged, failures);
+    }
+
+    private static void TryRestore(List<string> failures, string what, Action restore)
+    {
+        try { restore(); }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException) { failures.Add($"{what}: 0x{ex.HResult:X8} {ex.Message}"); }
+    }
+
+    /// <summary>Gives back every changed setting and reads each back; throws if one did not take (retried by
+    /// <see cref="Restore.WithRetry"/>).</summary>
+    private static void RestoreSettings(ISldWorks app, string title, Settings previous)
+    {
+        if (previous.CommandInProgress is { } c)
+        {
+            app.CommandInProgress = c;
+            if (app.CommandInProgress != c) throw new InvalidOperationException("CommandInProgress did not take.");
+        }
+        if (previous.GraphicsUpdate is null && previous.FeatureTree is null) return;
+        using var com = new ComScope();
+        var doc = Doc(app, title, com);
+        if (previous.FeatureTree is { } t)
+        {
+            var features = com.Add(doc.FeatureManager);
+            features.EnableFeatureTree = t;
+            if (features.EnableFeatureTree != t) throw new InvalidOperationException("EnableFeatureTree did not take.");
+        }
+        if (previous.GraphicsUpdate is { } g && com.Add(doc.ActiveView) is ModelView view)
+        {
+            view.EnableGraphicsUpdate = g;
+            if (view.EnableGraphicsUpdate != g) throw new InvalidOperationException("EnableGraphicsUpdate did not take.");
+        }
+    }
+
+    /// <summary><c>EditUndo2(1)</c> until the document reads as <paramref name="before"/> (tree, probe dimension, marker),
+    /// at most five times; each undo's read is kept. The active document is logged: EditUndo2 may act on it.</summary>
+    private object UndoUntilBack(ISldWorks app, string title, DocRead before, int max = 5)
+    {
+        using var com = new ComScope();
+        var doc = Doc(app, title, com);
+        var steps = new List<object>();
+        for (int k = 1; k <= max; k++)
+        {
+            string? active = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle();
+            doc.EditUndo2(1);
+            var now = Read(doc);
+            bool back = Same(before, now);
+            steps.Add(new { undo = k, activeDocument = active, back, diff = TreeDiff.Of(before.Tree, now.Tree), now.ProbeMm, now.Marker, now.Stamp });
+            if (back) return new { undosToGetBack = (int?)k, steps };
+        }
+        return new { undosToGetBack = (int?)null, steps };
+    }
+
+    // ---- U: which edits move stamp, count and save flag ------------------------------------------------
+
+    private async Task<JsonObject> PartU()
+    {
+        var u = new JsonObject();
+        if (ApiEdits)
+        {
+            await HandsOff("U-api", "The spike now opens its test part afresh and makes a series of edits through the API.");
+            var opened = await Fresh(Fx.Part);
+            var results = new JsonArray();
+            foreach (var edit in ApiStandIns())
+            {
+                var result = await Call(app =>
+                {
+                    using var com = new ComScope();
+                    var doc = Doc(app, opened[0], com);
+                    var before = Read(doc);
+                    object? applied;
+                    string? error = null;
+                    try { applied = edit.Apply(doc); }
+                    catch (Exception ex) when (ex is COMException or InvalidOperationException) { applied = null; error = ex.Message; }
+                    return Moved(edit.Name, "api", before, Read(doc), new { applied, error });
+                });
+                log.Event("U.edit", result);
+                results.Add(JsonLog.ToNode(result));
+            }
+            u["api"] = results;
+        }
+        if (UserEdits)
+        {
+            await HandsOff("U-user", "The spike now opens its test part afresh for your edits.");
+            var opened = await Fresh(Fx.Part);
+            _handsOff = false;
+            var results = new JsonArray();
+            foreach (var (name, instructions) in UserEditSteps())
+            {
+                var before = await Call(app => ReadByTitle(app, opened[0]));
+                string report = await UserPrompt.Step(log, $"U-{name}",
+                    $"In the spike's SolidWorks (PID {Sw.Pid}), on {opened[0]}: {instructions}\nDo not save.", askWhatYouSaw: true, ct);
+                var after = await Call(app => ReadByTitle(app, opened[0]));
+                var result = Moved(name, "user", before, after, new { report });
+                log.Event("U.edit", result);
+                results.Add(JsonLog.ToNode(result));
+            }
+            u["user"] = results;
+            u["undoListSeenByUser"] = await UserPrompt.Answer(log, "U-undo-list",
+                """
+                Click the small arrow next to the Undo button to open SolidWorks' undo list. Type its entries, top first,
+                separated by ";" (or "none"). Then press Esc in SolidWorks; change nothing.
+                """, ct);
+        }
+        return u;
+    }
+
+    private IEnumerable<EditCase> ApiStandIns() =>
+    [
+        new("nothing", _ => null),
+        new("rename", doc => ModelEdits.Rename(doc, _renameTarget, "SwAgentRenamedU")),
+        new("customProperty", doc => ModelEdits.SetCustomProperty(doc, Marker, "U")),
+        new("suppress", doc => ModelEdits.Suppress(doc, _suppressTarget, suppress: true)),
+        new("unsuppress", doc => ModelEdits.Suppress(doc, _suppressTarget, suppress: false)),
+        new("dimensionWithoutRebuild", doc => ModelEdits.SetDimension(doc, _probe, (_probeMm + 5) / 1000, rebuild: false)),
+        new("editRebuild3", doc => doc.EditRebuild3()),
+        new("forceRebuild3", doc => doc.ForceRebuild3(false)),
+        new("addSketch", doc => ModelEdits.AddSketch(doc, 0, -60, 5)),
+        new("selectPlane", doc =>
+        {
+            using var com = new ComScope();
+            var plane = com.Add(doc.FirstFeature() as Feature);
+            while (plane is not null && plane.GetTypeName2() != "RefPlane") plane = com.Add(plane.GetNextFeature() as Feature);
+            return plane?.Select2(false, 0);
+        }),
+        new("clearSelection", doc =>
+        {
+            doc.ClearSelection2(true);
+            return true;
+        }),
+        new("rotateView", doc =>
+        {
+            using var com = new ComScope();
+            if (com.Add(doc.ActiveView) is not ModelView view) return "no active view";
+            view.RotateAboutCenter(0.3, 0.2);
+            return true;
+        }),
+    ];
+
+    private (string Name, string Instructions)[] UserEditSteps() =>
+    [
+        ("nothing", "Look at the model for a moment; change nothing."),
+        ("rotateView", "Rotate the view: drag with the middle mouse button (or press the arrow keys with the model selected)."),
+        ("select", "Click one face of the model to select it, then press Esc to clear the selection."),
+        ("rename", "In the FeatureManager tree, select a feature (not the first extrude), press F2, type a new name, press Enter."),
+        ("customProperty", "File > Properties..., Custom tab: add a property named UserTest with the value 1; OK."),
+        ("suppress", "Right-click a cut feature in the tree and choose Suppress (the down-arrow icon)."),
+        ("unsuppress", "Right-click the feature you just suppressed and choose Unsuppress (the up-arrow icon)."),
+        ("dimension", $"Double-click {_probeFeature} in the tree; double-click its depth dimension in the model; type 30; press Enter. If the model did not update, press Ctrl+B."),
+        ("addSketch", "Select Front Plane in the tree, click Sketch, draw a circle anywhere, then exit the sketch (the icon at the top right of the view)."),
+        ("rebuild", "Press Ctrl+Q (forced rebuild)."),
+    ];
+
+    private static object Moved(string edit, string by, DocRead before, DocRead after, object detail) => new
+    {
+        edit,
+        by,
+        stampMoved = before.Stamp.UpdateStamp != after.Stamp.UpdateStamp,
+        featureCountMoved = before.Stamp.FeatureCount != after.Stamp.FeatureCount,
+        saveFlagMoved = before.Stamp.Dirty != after.Stamp.Dirty,
+        treeDiff = TreeDiff.Of(before.Tree, after.Tree),
+        before = before.Stamp,
+        after = after.Stamp,
+        detail,
+    };
+
+    // ---- T: two documents at once ------------------------------------------------------------------------
+
+    private async Task<JsonObject> PartT()
+    {
+        await HandsOff("T", "The spike now opens its test part and part-b afresh and records a change on each at once.");
+        var opened = await Fresh(Fx.Part, Fx.PartB);
+        var (a, b) = (opened[0], opened[1]);
+        var recorded = await Call(app =>
+        {
+            using var com = new ComScope();
+            var docA = Doc(app, a, com);
+            var docB = Doc(app, b, com);
+            var extA = com.Add(docA.Extension);
+            var extB = com.Add(docB.Extension);
+            var beforeA = Read(docA);
+            var beforeB = Read(docB);
+            // Interleaved: both recordings open before either edit, both edits before either finish.
+            extA.StartRecordingUndoObject();
+            extB.StartRecordingUndoObject();
+            bool renamedA = ModelEdits.Rename(docA, _renameTarget, "SwAgentTwoDocsA");
+            bool renamedB = ModelEdits.Rename(docB, _renameTarget, "SwAgentTwoDocsB");
+            bool finishedA = extA.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents A", false);
+            bool finishedB = extB.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents B", false);
+            return new
+            {
+                beforeA, beforeB, renamedA, renamedB, finishedA, finishedB,
+                afterA = Read(docA), afterB = Read(docB),
+                active = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle(),
+            };
+        });
+        var t = new JsonObject
+        {
+            ["recorded"] = JsonLog.ToNode(recorded),
+            ["undoA"] = JsonLog.ToNode(await UndoOne(a, b, recorded.beforeA)),
+            ["undoB"] = JsonLog.ToNode(await UndoOne(b, a, recorded.beforeB)),
+        };
+        log.Event("T.result", t.DeepClone());
+        return t;
+    }
+
+    /// <summary>EditUndo2(1) on <paramref name="target"/> without activating it; if it did not get back, activate it
+    /// (ActivateDoc3) and undo once more. Both documents are read each time.</summary>
+    private async Task<object> UndoOne(string target, string other, DocRead before) => await Call(app =>
+    {
+        using var com = new ComScope();
+        var doc = Doc(app, target, com);
+        string? activeBefore = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle();
+        doc.EditUndo2(1);
+        var now = ReadByTitle(app, target);
+        var otherNow = ReadByTitle(app, other);
+        var first = new { activeBefore, back = Same(before, now), diff = TreeDiff.Of(before.Tree, now.Tree), otherTree = otherNow.Tree.Select(f => f.Name) };
+        if (first.back) return (object)new { withoutActivating = first };
+        int errors = 0;
+        com.Add(app.ActivateDoc3(target, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors));
+        doc.EditUndo2(1);
+        now = ReadByTitle(app, target);
+        otherNow = ReadByTitle(app, other);
+        return new
+        {
+            withoutActivating = first,
+            afterActivating = new { activateErrors = errors, back = Same(before, now), diff = TreeDiff.Of(before.Tree, now.Tree), otherTree = otherNow.Tree.Select(f => f.Name) },
+        };
+    });
+
+    // ---- S: save, rebuild, configuration switch after a recorded step ---------------------------------------
+
+    private async Task<JsonObject> PartS()
+    {
+        await HandsOff("S", "The spike now opens its test part afresh four times, records a change, then rebuilds, switches configuration, or saves the part.");
+        var rename = Edits.Single(e => e.Name == "rename");
+        var s = new JsonObject();
+        foreach (string op in new[] { "editRebuild3", "forceRebuild3", "configurationSwitch", "save" })
+        {
+            var opened = await Fresh(Fx.Part);
+            string title = opened[0];
+            object? prepared = null;
+            if (op == "configurationSwitch")
+            {
+                prepared = await Call(app =>
+                {
+                    using var com = new ComScope();
+                    var doc = Doc(app, title, com);
+                    string original = ModelReads.Stamp(doc).Configuration ?? "";
+                    com.Add(doc.AddConfiguration3(SecondConfiguration, "", "", 0));
+                    bool back = doc.ShowConfiguration2(original);
+                    return new { original, added = SecondConfiguration, backToOriginal = back, active = ModelReads.Stamp(doc).Configuration };
+                });
+            }
+            var rec = await Record(title, rename, Modes[0], $"SW-Agent: spike 2 before {op}");
+            object? did = op switch
+            {
+                "editRebuild3" => await Call(app =>
+                {
+                    using var com = new ComScope();
+                    return Doc(app, title, com).EditRebuild3();
+                }),
+                "forceRebuild3" => await Call(app =>
+                {
+                    using var com = new ComScope();
+                    return Doc(app, title, com).ForceRebuild3(false);
+                }),
+                "configurationSwitch" => await Call(app =>
+                {
+                    using var com = new ComScope();
+                    var doc = Doc(app, title, com);
+                    string original = ModelReads.Stamp(doc).Configuration ?? "";
+                    bool away = doc.ShowConfiguration2(SecondConfiguration);
+                    string? there = ModelReads.Stamp(doc).Configuration;
+                    // GOTCHAS §23: the return is False when the configuration is already active; the name read back counts.
+                    bool back = doc.ShowConfiguration2(original);
+                    return new { away, there, back, active = ModelReads.Stamp(doc).Configuration };
+                }),
+                _ => await Own("spike 2 saving its test part after a recorded step", app =>
+                {
+                    using var com = new ComScope();
+                    var doc = Doc(app, title, com);
+                    int errors = 0, warnings = 0;
+                    bool ok = doc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                    return new { ok, errors, warnings, dirty = doc.GetSaveFlag() };
+                }),
+            };
+            var afterOp = await Call(app => ReadByTitle(app, title));
+            var undo = await Call(app => UndoUntilBack(app, title, rec.Before));
+            var node = new JsonObject
+            {
+                ["prepared"] = JsonLog.ToNode(prepared),
+                ["recording"] = JsonLog.ToNode(rec),
+                ["operation"] = JsonLog.ToNode(did),
+                ["afterOperation"] = JsonLog.ToNode(afterOp),
+                ["undo"] = JsonLog.ToNode(undo),
+            };
+            log.Event("S.result", new { op, result = node.DeepClone() });
+            s[op] = node;
+        }
+        return s;
+    }
+
+    // ---- the user ------------------------------------------------------------------------------------------
+
+    private async Task Introduce()
+    {
+        _userInvolved = true;
+        _handsOff = false;
+        await UserPrompt.Step(log, "intro",
+            $"""
+            The spike's SolidWorks {(int)o.Version} is running, minimised: PID {Sw.Pid}. Bring it up yourself from the
+            taskbar (the spike never moves the mouse or the focus). If more than one SolidWorks button is in the taskbar,
+            this one is the SolidWorks {(int)o.Version} started last. Open nothing in it yourself; the spike opens its
+            own test part:
+              {Fx.Part}
+            """, askWhatYouSaw: false, ct);
+    }
+
+    /// <summary>Before the spike works in its SolidWorks after the user has: says what it will do, waits for Enter,
+    /// and asks for hands off until it asks again. Nothing when the user is not involved or already asked.</summary>
+    private async Task HandsOff(string what, string text)
+    {
+        if (!_userInvolved || _handsOff) return;
+        await UserPrompt.Step(log, what,
+            text + "\nIt closes the open test documents without saving first. Please keep your hands off SolidWorks until the spike asks for you again.",
+            askWhatYouSaw: false, ct);
+        _handsOff = true;
+    }
+
+    private async Task AnnounceStop()
+    {
+        if (!_userInvolved || _sw is null || _sw.HasExited) return;
+        if (ct.IsCancellationRequested)
+        {
+            await Console.Error.WriteLineAsync($"Stopping: the spike now closes its SolidWorks (PID {_sw.Pid}) without saving its test files.");
+            return;
+        }
+        try
+        {
+            await UserPrompt.Step(log, "stop",
+                $"The spike is done with its SolidWorks (PID {_sw.Pid}) and will close it now, discarding any change to its " +
+                "test files. If you opened a file of your own in it, save and close it first.", askWhatYouSaw: false, ct);
+        }
+        catch (OperationCanceledException) { /* Ctrl+C at the prompt: close anyway, as asked */ }
+        catch (EndOfStreamException)
+        {
+            // Nobody can answer. Stop closes only the spike's own documents and asks about anything else.
+            await Console.Error.WriteLineAsync($"The terminal's input ended: the spike closes its SolidWorks (PID {_sw.Pid}) without the announcement.");
+        }
+    }
+
+    // ---- SolidWorks work --------------------------------------------------------------------------------------
+
+    private Task<T> Call<T>(Func<ISldWorks, T> work) => Sw.Run(work).WaitAsync(CallTimeout, ct);
+
+    private Task<T> Own<T>(string context, Func<ISldWorks, T> act) => OwnOnly.Run(Sw, context, act, CallTimeout, ct);
+
+    private async Task Restart(string reason)
+    {
+        log.Event("sw.restart", new { reason });
+        var old = _sw;
+        _sw = null;
+        if (old is not null) await old.Stop();
+        ct.ThrowIfCancellationRequested();
+        _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
+    }
+
+    /// <summary>Closes every test document without saving, then opens <paramref name="paths"/> visibly (silent), so each
+    /// scenario starts from the files on disk with an empty undo list. Returns the titles, in order.</summary>
+    private async Task<IReadOnlyList<string>> Fresh(params string[] paths) =>
+        await Own("spike 2 reopening its test documents", app =>
+        {
+            var left = OwnOnly.CloseUnder(app, Fx.Folder);
+            if (left.Count > 0) throw new InvalidOperationException($"Could not close {string.Join(", ", left)}.");
+            var titles = new List<string>();
+            foreach (var path in paths)
+            {
+                var opened = Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent);
+                if (!opened.Ok || opened.Title is null) throw new InvalidOperationException($"Could not open {path} (errors {opened.Errors}, warnings {opened.Warnings}).");
+                titles.Add(opened.Title);
+            }
+            return (IReadOnlyList<string>)titles;
+        });
+
+    private static ModelDoc2 Doc(ISldWorks app, string title, ComScope com) =>
+        com.Add(app.GetOpenDocumentByName(title)) as ModelDoc2 ?? throw new InvalidOperationException($"{title} is not open.");
+
+    private DocRead Read(ModelDoc2 doc)
+    {
+        double? probe = ModelReads.Dimension(doc, _probe);
+        return new DocRead(doc.GetTitle(), ModelReads.Tree(doc), ModelReads.Stamp(doc), probe * 1000, ModelReads.CustomProperty(doc, Marker));
+    }
+
+    private DocRead ReadByTitle(ISldWorks app, string title)
+    {
+        using var com = new ComScope();
+        return Read(Doc(app, title, com));
+    }
+
+    private static bool Same(DocRead a, DocRead b) =>
+        TreeDiff.Of(a.Tree, b.Tree).Same
+        && (a.ProbeMm, b.ProbeMm) switch
+        {
+            (null, null) => true,
+            ({ } x, { } y) => Math.Abs(x - y) < 1e-6,
+            _ => false,
+        }
+        && a.Marker == b.Marker;
+}

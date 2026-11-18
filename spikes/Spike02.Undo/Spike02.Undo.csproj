@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 2, "Undo" (SPEC/00-phase0-spikes.md): named undo recordings out of process, with and without updates off
+       and CommandInProgress; every API route to the undo list; which edits move the update stamp, feature count and
+       save flag (the API as a stand-in, and the user); whether save, rebuild and a configuration switch keep a recorded
+       step; recordings on two documents at once. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike02</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>

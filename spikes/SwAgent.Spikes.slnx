@@ -6,6 +6,7 @@
   <Project Path="FixtureTool/FixtureTool.csproj" />
   <Project Path="Spike01.Worker/Spike01.Worker.csproj" />
   <Project Path="Spike01.KillMidCall/Spike01.KillMidCall.csproj" />
+  <Project Path="Spike02.Undo/Spike02.Undo.csproj" />
   <Project Path="Spike03.SaveAsCopy/Spike03.SaveAsCopy.csproj" />
   <Project Path="Spike05.HiddenDocs/Spike05.HiddenDocs.csproj" />
   <Project Path="Spike07.Shared/Spike07.Shared.csproj" />
