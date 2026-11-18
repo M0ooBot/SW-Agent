@@ -1,16 +1,18 @@
 using System.IO;
 using System.IO.Pipes;
+using SwAgent.Bridge.Pipes;
 using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Mcp;
 
 /// <summary>
-/// The agent pipe (DESIGN.md §6.2, SPEC/01 §11): <c>\\.\pipe\SwAgent-&lt;SID&gt;[-&lt;instance&gt;]</c>, created
-/// with <see cref="PipeOptions.CurrentUserOnly"/> (the pipe's ACL admits only the current user, and the
-/// client is checked to be that user), the first instance with <see cref="PipeOptions.FirstPipeInstance"/>
-/// so no other process can own the name. Each connection opens with the hello, read byte by byte up to
-/// its newline; the bridge answers <c>{ok:true}</c> or <c>{ok:false, reason}</c>, then hands the raw
-/// stream to the connection's MCP session. Connections are served concurrently.
+/// The agent pipe (DESIGN.md §6.2, SPEC/01 §11): <c>\\.\pipe\SwAgent-&lt;SID&gt;[-&lt;instance&gt;]</c>, made by
+/// <see cref="SecurePipe"/>: remote clients rejected, a DACL that admits the current user's SID only
+/// (NETWORK denied), the first instance exclusive so no other process can own the name. Each
+/// connection opens with the hello, read byte by byte up to its newline; the client is then checked to
+/// run as the current user (by impersonating it) and dropped otherwise; the bridge answers
+/// <c>{ok:true}</c> or <c>{ok:false, reason}</c>, then hands the raw stream to the connection's MCP
+/// session. Connections are served concurrently.
 /// </summary>
 /// <param name="pipeName">The pipe name (<see cref="Endpoints.AgentPipeName"/>).</param>
 /// <param name="serve">Serves one accepted connection's MCP session until it ends.</param>
@@ -34,12 +36,7 @@ internal sealed class AgentPipeServer(string pipeName, Func<AgentSession, Stream
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                var pipe = new NamedPipeServerStream(
-                    pipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None));
+                var pipe = SecurePipe.CreateServer(pipeName, SecurePipe.UnlimitedInstances, firstInstance: first);
                 first = false;
                 try
                 {
@@ -103,6 +100,12 @@ internal sealed class AgentPipeServer(string pipeName, Func<AgentSession, Stream
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
             log.Event("session.noHello", ex.GetType().Name);
+            return;
+        }
+
+        if (!SecurePipe.ClientIsCurrentUser(pipe))
+        {
+            log.Event("session.otherUser", $"session {hello.SessionId}: the client does not run as the bridge's user; dropped");
             return;
         }
 
