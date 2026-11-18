@@ -86,7 +86,7 @@ internal sealed record WorkerOptions(
                 case "--test-delay-open":
                     var secondsText = Value(args, ref i, name);
                     if (!double.TryParse(secondsText, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds is <= 0 or > 3600)
-                        throw new ArgumentException($"--test-delay-open must be seconds from 0 to 3600 (got '{secondsText}').");
+                        throw new ArgumentException($"--test-delay-open must be more than 0 and at most 3600 seconds (got '{secondsText}').");
                     delay = TimeSpan.FromSeconds(seconds);
                     break;
                 case "--test-sleep-job":

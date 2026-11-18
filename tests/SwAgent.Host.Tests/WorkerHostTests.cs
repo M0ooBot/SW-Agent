@@ -67,6 +67,20 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_solidworks_that_does_not_answer_does_not_hold_ready_back()
+    {
+        using var release = new ManualResetEventSlim(false);
+        _finder.Block = release;
+        _finder.Next(FakeFinder.Instance());
+        await StartAsync(startAttachWait: TimeSpan.FromMilliseconds(200));
+
+        Assert.Equal(ConnectionState.NoSolidWorks, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        release.Set();
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<StateMessage>(await ReceiveAsync()).State); // the state follows
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task A_job_gets_its_phases_and_its_result()
     {
         await StartAsync();
@@ -158,7 +172,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(TimeSpan? startAttachWait = null)
     {
         await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
         var dataRoot = new DataRoot(_root);
@@ -177,6 +191,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         {
             PollInterval = TimeSpan.FromMilliseconds(50),
             StatusInterval = TimeSpan.FromMilliseconds(100),
+            StartAttachWait = startAttachWait ?? Generous,
         };
         _worker = new WorkerHost(services).RunAsync(_client, Ct);
         _bridge = new FramedChannel(_server, leaveOpen: true);

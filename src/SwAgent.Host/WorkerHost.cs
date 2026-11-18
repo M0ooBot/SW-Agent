@@ -40,6 +40,13 @@ internal sealed record WorkerServices(
     /// <summary>How long shutdown waits for the job in flight to end after cancelling it.</summary>
     public TimeSpan ShutdownJobWait { get; init; } = TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// How long the start waits for the first attach before sending <c>ready</c> anyway. A
+    /// SolidWorks that does not answer must not keep the worker from reporting that it started;
+    /// the attach goes on and its state follows.
+    /// </summary>
+    public TimeSpan StartAttachWait { get; init; } = TimeSpan.FromSeconds(20);
+
     /// <summary>How long the exit waits for the last messages to be written.</summary>
     public TimeSpan FlushWait { get; init; } = TimeSpan.FromSeconds(5);
 }
@@ -105,7 +112,11 @@ internal sealed class WorkerHost(WorkerServices services)
     {
         try
         {
-            await services.Sta.RunAsync(services.Connection.TryAttach).ConfigureAwait(false);
+            await services.Sta.RunAsync(services.Connection.TryAttach).WaitAsync(services.StartAttachWait).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            services.Log.Event("attach.slow", $"no answer within {services.StartAttachWait.TotalSeconds:0} s; ready is sent now and the state follows");
         }
         catch (Exception ex) when (ex is not ObjectDisposedException)
         {

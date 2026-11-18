@@ -27,12 +27,16 @@ internal sealed class FakeFinder : ISolidWorksFinder
 
     public int Calls => Asked.Count;
 
+    /// <summary>When set, every look waits for it first (a SolidWorks that does not answer).</summary>
+    public ManualResetEventSlim? Block { get; set; }
+
     /// <summary>The next answers; when none is queued the answer is "none".</summary>
     public void Next(AttachedInstance? instance) => _answers.Enqueue(instance);
 
     public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
     {
         Asked.Enqueue(pinnedPid);
+        Block?.Wait(TimeSpan.FromSeconds(30));
         return _answers.TryDequeue(out var next) && next is not null ? (next, "fake") : (null, "no SolidWorks (fake)");
     }
 
