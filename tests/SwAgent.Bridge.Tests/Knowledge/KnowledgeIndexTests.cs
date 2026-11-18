@@ -140,6 +140,35 @@ public sealed class KnowledgeIndexTests : IDisposable
         Assert.Equal([_indexPath], Directory.GetFiles(Path.GetDirectoryName(_indexPath)!));
     }
 
+    [Fact]
+    public void When_the_move_fails_but_a_current_index_is_there_it_is_used()
+    {
+        // Another bridge finished the index while this one was building; this one's move then fails.
+        var elsewhere = Path.Combine(_temp.Path, "elsewhere.db");
+        using (KnowledgeIndex.OpenOrBuild(elsewhere, _package))
+        {
+        }
+        SqliteConnection.ClearAllPools();
+
+        using var index = KnowledgeIndex.OpenOrBuild(_indexPath, _package, (temp, path) =>
+        {
+            File.Copy(elsewhere, path, overwrite: true);
+            throw new IOException("The index is in use by another process.");
+        });
+
+        Assert.False(index.Built);
+        Assert.Equal(["reading-01-read-the-title"], index.SearchEntries(FtsQuery.Build("GetTitle")!, 5));
+        Assert.Equal([_indexPath], Directory.GetFiles(Path.GetDirectoryName(_indexPath)!));
+    }
+
+    [Fact]
+    public void When_the_move_fails_and_no_current_index_is_there_the_error_stands()
+    {
+        var error = Assert.Throws<IOException>(() => KnowledgeIndex.OpenOrBuild(_indexPath, _package, (_, _) => throw new IOException("Disk full.")));
+        Assert.Equal("Disk full.", error.Message);
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_indexPath)!));
+    }
+
     private static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadOnly)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false }.ToString());

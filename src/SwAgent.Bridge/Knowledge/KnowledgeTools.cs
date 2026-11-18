@@ -107,7 +107,7 @@ internal sealed class KnowledgeTools
         var fullPath = PathTranslator.ToCaller(_package.EntryFilePath(entry), caller, _drives);
         return ResultText.Fit(entry.Markdown, (markdown, truncated) =>
         {
-            var summary = $"Entry {entry.Id}: {entry.Title} ({entry.Status}); {NoRecipeNote}.";
+            var summary = $"Entry {OneLine(entry.Id)}: {OneLine(entry.Title)} ({OneLine(entry.Status)}); {NoRecipeNote}.";
             List<(string, JsonNode?)> fields =
             [
                 ("id", entry.Id),
@@ -215,6 +215,10 @@ internal sealed class KnowledgeTools
     }
 
     private static JsonNode?[] GotchaRow(Gotcha g) => [g.Number, g.Title, g.Text];
+
+    /// <summary>Package text made fit for a one-line summary: each line break becomes a space.</summary>
+    internal static string OneLine(string text) =>
+        text.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ');
 
     private static ToolResult? CheckText(string? text, string name)
     {

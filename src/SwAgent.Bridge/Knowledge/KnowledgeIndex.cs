@@ -48,21 +48,30 @@ internal sealed class KnowledgeIndex : IDisposable
     /// <summary>The index file.</summary>
     public string Path { get; }
 
-    /// <summary>Whether <see cref="OpenOrBuild"/> built the file (rather than finding a current one).</summary>
+    /// <summary>Whether <see cref="OpenOrBuild(string, KnowledgePackage)"/> built the file (rather than finding a current one, or one another process built).</summary>
     public bool Built { get; private init; }
 
     /// <summary>Opens the index of a package, building it first when it is missing or not current.</summary>
     /// <param name="path">The index file, <c>&lt;data root&gt;\index\&lt;version&gt;.db</c>.</param>
     /// <param name="package">The package it indexes.</param>
     /// <returns>The index.</returns>
-    public static KnowledgeIndex OpenOrBuild(string path, KnowledgePackage package)
+    public static KnowledgeIndex OpenOrBuild(string path, KnowledgePackage package) =>
+        OpenOrBuild(path, package, static (temp, index) => File.Move(temp, index, overwrite: true));
+
+    /// <summary><see cref="OpenOrBuild(string, KnowledgePackage)"/> with the final move given, so tests can make it fail.</summary>
+    /// <param name="path">The index file.</param>
+    /// <param name="package">The package it indexes.</param>
+    /// <param name="replace">Moves the finished temporary file (first argument) over the index (second).</param>
+    /// <returns>The index.</returns>
+    internal static KnowledgeIndex OpenOrBuild(string path, KnowledgePackage package, Action<string, string> replace)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(package);
+        ArgumentNullException.ThrowIfNull(replace);
         path = System.IO.Path.GetFullPath(path);
         if (IsCurrent(path, package))
             return new KnowledgeIndex(path);
-        var built = Build(path, package);
+        var built = Build(path, package, replace);
         return new KnowledgeIndex(path) { Built = built };
     }
 
@@ -142,7 +151,7 @@ internal sealed class KnowledgeIndex : IDisposable
 
     /// <summary>Builds the index into a temporary file and moves it into place.</summary>
     /// <returns>True when this call's file is the index; false when the move failed but a current index was already there (built by another process).</returns>
-    private static bool Build(string path, KnowledgePackage package)
+    private static bool Build(string path, KnowledgePackage package, Action<string, string> replace)
     {
         var folder = System.IO.Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(folder);
@@ -169,7 +178,7 @@ internal sealed class KnowledgeIndex : IDisposable
             }
             try
             {
-                File.Move(temp, path, overwrite: true);
+                replace(temp, path);
             }
             catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && IsCurrent(path, package))
             {

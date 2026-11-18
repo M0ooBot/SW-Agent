@@ -143,6 +143,27 @@ public sealed class KnowledgeToolsTests : IDisposable
     }
 
     [Fact]
+    public void Line_breaks_in_package_text_become_spaces_in_a_summary()
+    {
+        Assert.Equal("a b c d", KnowledgeTools.OneLine("a\r\nb\rc\nd"));
+
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        var dir = root.SkillsVersionDir(TestPaths.FixtureVersion);
+        TempFolder.Copy(TestPaths.FixturePackage, dir);
+        var manifestPath = Path.Combine(dir, "skills", "sw-macro-database", "manifest.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!;
+        manifest["entries"]![2]!["title"] = "Fillet\nthe edges";
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        var result = Ok(service.DbEntry("features-01-fillet", CallerInfo.Windows));
+
+        Assert.StartsWith("Entry features-01-fillet: Fillet the edges (", (string?)result["summary"], StringComparison.Ordinal);
+        Assert.Equal("Fillet\nthe edges", (string?)result["title"]);
+    }
+
+    [Fact]
     public void A_package_of_another_version_is_reported()
     {
         using var temp = new TempFolder();

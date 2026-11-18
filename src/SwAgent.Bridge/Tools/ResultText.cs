@@ -44,9 +44,9 @@ internal static class ResultText
 
     /// <summary>
     /// The longest start of a markdown text of at most <paramref name="maxLength"/> characters that
-    /// ends at a boundary: before a heading, else at a paragraph break (both outside fenced code, and
-    /// only if they keep at least half the allowance), else at a line end, else anywhere that does
-    /// not split a surrogate pair.
+    /// ends at a boundary: before a heading, else at a paragraph break (both outside fenced code),
+    /// else at a line end. A boundary counts only if it keeps at least half the allowance; without
+    /// one the text is cut at the allowance, never splitting a surrogate pair.
     /// </summary>
     /// <param name="text">Markdown text (LF or CRLF).</param>
     /// <param name="maxLength">The most characters to keep.</param>
@@ -88,7 +88,7 @@ internal static class ResultText
         var half = maxLength / 2;
         var cutAt = heading >= half && heading > 0 ? heading
             : paragraph >= half && paragraph > 0 ? paragraph
-            : line > 0 ? line
+            : line >= half && line > 0 ? line
             : maxLength;
         if (cutAt == maxLength && cutAt > 0 && char.IsHighSurrogate(text[cutAt - 1]))
             cutAt--;

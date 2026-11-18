@@ -45,6 +45,13 @@ public sealed class ResultTextTests
     }
 
     [Fact]
+    public void A_line_end_before_half_the_allowance_is_not_used()
+    {
+        var text = "short\n" + new string('a', 100);
+        Assert.Equal(text[..40], ResultText.CutAtBoundary(text, 40));
+    }
+
+    [Fact]
     public void Text_without_line_ends_is_cut_without_splitting_a_surrogate_pair()
     {
         Assert.Equal("abc", ResultText.CutAtBoundary("abcdef", 3));

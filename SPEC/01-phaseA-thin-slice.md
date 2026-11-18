@@ -225,7 +225,8 @@ As D§10.1: JSON with `ok`, `summary`, tool fields, `asOf` on status-like result
 `{columns, rows}`; past 20,000 characters the rows are cut, `truncated: true`, and the full result
 path returned (§5.1). A result whose bulk is one text rather than rows (`db_entry`'s markdown)
 is cut instead at the last heading before the cap (else a paragraph break, else a line end;
-headings inside fenced code do not count), with `truncated: true` and `fullResultPath` naming a
+headings inside fenced code do not count; a boundary counts only if it keeps at least half the
+allowance, else the text is cut at the allowance without splitting a surrogate pair), with `truncated: true` and `fullResultPath` naming a
 file that holds the whole text: for `db_entry`, the entry's own file in the package, rendered for
 the caller (no copy is written). A failure carries a one-line `summary` too. Paths are `SwPath` values rendered in the caller's style (D§9); a model path
 on the WSL filesystem gets a one-line note (D§9). Every tool carries `readOnlyHint: true`.
