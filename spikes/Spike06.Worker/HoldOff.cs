@@ -27,6 +27,7 @@ internal abstract class HoldOff : IDisposable
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<HoldOffEnd> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<object> _samples = new();
+    private readonly List<string> _hotKeysRefused = [];
     private readonly TimeSpan _duration;
     private readonly Stopwatch _clock = new();
     private Thread? _thread;
@@ -50,6 +51,14 @@ internal abstract class HoldOff : IDisposable
     public TimeSpan Duration => _duration;
 
     public Task<HoldOffEnd> Ended => _ended.Task;
+
+    /// <summary>The release-key registrations Windows refused (another program holds the combination), read after
+    /// <see cref="Start"/>. The hook mechanisms see the key themselves; the window ones then end only by time or
+    /// command.</summary>
+    public IReadOnlyList<string> HotKeysRefused => _hotKeysRefused;
+
+    /// <summary>What <see cref="Setup"/> made (handles, bounds), for the command's answer: Setup logs nothing.</summary>
+    public object? Details { get; protected set; }
 
     protected JsonLog Log { get; }
 
@@ -124,14 +133,17 @@ internal abstract class HoldOff : IDisposable
         {
             Volatile.Write(ref _threadId, GetCurrentThreadId());
             _clock.Start();
-            Setup();
+            // The guards first, then the mechanism last: nothing is logged once a hook may be waiting on this thread.
             // Ctrl+Break arrives as VK_CANCEL; some keyboards send Pause. Either with Ctrl+Alt ends the hold-off.
-            if (RegisterHotKey(IntPtr.Zero, HotKeyCancel, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_CANCEL)) hotKeys.Add(HotKeyCancel);
-            else Log.Event("holdOff.hotKeyRefused", new { key = "Ctrl+Alt+Break (VK_CANCEL)", win32Error = Marshal.GetLastWin32Error() });
-            if (RegisterHotKey(IntPtr.Zero, HotKeyPause, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_PAUSE)) hotKeys.Add(HotKeyPause);
-            else Log.Event("holdOff.hotKeyRefused", new { key = "Ctrl+Alt+Pause (VK_PAUSE)", win32Error = Marshal.GetLastWin32Error() });
+            foreach (var (id, vk, name) in new[] { (HotKeyCancel, VK_CANCEL, "Ctrl+Alt+Break (VK_CANCEL)"), (HotKeyPause, VK_PAUSE, "Ctrl+Alt+Pause (VK_PAUSE)") })
+            {
+                if (RegisterHotKey(IntPtr.Zero, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)vk)) hotKeys.Add(id);
+                else _hotKeysRefused.Add($"{name}: Win32 error {Marshal.GetLastWin32Error()}");
+            }
+            if (_hotKeysRefused.Count > 0) Log.Event("holdOff.hotKeyRefused", new { refused = _hotKeysRefused });
             timer = SetTimer(IntPtr.Zero, UIntPtr.Zero, 100, IntPtr.Zero);
             if (timer == UIntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetTimer failed: the hold-off could not bound its own duration.");
+            Setup();
         }
         catch (Exception ex)
         {

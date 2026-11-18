@@ -13,7 +13,7 @@ namespace SwAgent.Spikes.Spike06.Worker;
 /// </list>
 /// One hold-off at a time.
 /// </summary>
-internal sealed class Commands(JsonLog log, int swPid, IntPtr frame)
+internal sealed class Commands(JsonLog log, int swPid, IntPtr frame, bool dpiAware)
 {
     private HoldOff? _active;
     private Sta? _sta;
@@ -28,6 +28,12 @@ internal sealed class Commands(JsonLog log, int swPid, IntPtr frame)
                 if (_active is { Ended.IsCompleted: false }) throw new InvalidOperationException("A hold-off is already on.");
                 string mechanism = cmd["mechanism"]?.GetValue<string>() ?? throw new ArgumentException("holdOff needs a mechanism.");
                 int seconds = cmd["seconds"]?.GetValue<int>() ?? 30;
+                if (!dpiAware && mechanism.StartsWith("window", StringComparison.Ordinal))
+                {
+                    // Without per-monitor DPI awareness, window coordinates are scaled and the window would not lie
+                    // exactly over the frame: it could cover something else, or leave part of the frame open.
+                    throw new InvalidOperationException("This worker is not per-monitor DPI aware, so it refuses the window mechanisms.");
+                }
                 HoldOff hold = mechanism switch
                 {
                     "window" => new BlockingWindow(log, swPid, frame, seconds, ownedByFrame: true),
@@ -50,6 +56,10 @@ internal sealed class Commands(JsonLog log, int swPid, IntPtr frame)
                     mechanism,
                     seconds = hold.Duration.TotalSeconds,
                     hwnd = (hold as BlockingWindow)?.Hwnd,
+                    details = hold.Details,
+                    hotKeysRefused = hold.HotKeysRefused,
+                    // The hooks see Ctrl+Alt+Break themselves; a window hold-off has only the registered hot key.
+                    releaseKeyWorks = hold is InputHook || hold.HotKeysRefused.Count == 0,
                     foregroundBefore,
                     foregroundAfter = Win32Windows.Foreground(),
                 };

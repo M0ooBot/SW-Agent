@@ -48,7 +48,7 @@ internal sealed class BlockingWindow(JsonLog log, int swPid, IntPtr frame, int s
         if (!SetLayeredWindowAttributes(_hwnd, 0, 1, LWA_ALPHA))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "SetLayeredWindowAttributes failed.");
         Place(show: true);
-        Log.Event("holdOff.window", new { hwnd = Hwnd, owner = Mechanism == "window" ? Frame.ToInt64() : 0, bounds = Bounds(r) });
+        Details = new { hwnd = Hwnd, owner = Mechanism == "window" ? Frame.ToInt64() : 0, bounds = Bounds(r) };
     }
 
     protected override void Tick() => Place(show: false);

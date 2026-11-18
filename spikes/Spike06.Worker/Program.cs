@@ -29,8 +29,10 @@ if (swPid == 0)
 using var output = ChildProtocol.OpenOutput();
 using var log = new JsonLog($"worker:{role}#{Environment.ProcessId}").To(output);
 // Window positions and the hook's points in physical pixels, as SolidWorks' own (it is DPI-aware).
-bool dpiAware = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-log.Event("worker.started", new { role, swPid, dpiAware });
+bool dpiSet = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+// Set already (by a manifest, say) also counts, if it is per-monitor; anything else refuses the window mechanisms.
+bool dpiAware = GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) == DPI_AWARENESS_PER_MONITOR_AWARE;
+log.Event("worker.started", new { role, swPid, dpiSet, dpiAware });
 
 IntPtr frame;
 try
@@ -49,7 +51,7 @@ catch (Exception ex) when (ex is InvalidOperationException)
 }
 log.Event("worker.ready", new { swPid, frame = frame.ToInt64() });
 
-var commands = new Commands(log, swPid, frame);
+var commands = new Commands(log, swPid, frame, dpiAware);
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = true;

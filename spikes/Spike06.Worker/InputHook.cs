@@ -29,11 +29,15 @@ internal sealed class InputHook(JsonLog log, int swPid, IntPtr frame, int second
         _mouseProc = MouseProc;
         _keyProc = KeyProc;
         IntPtr module = GetModuleHandle(null);
+        object? timeout = HookTimeoutSetting();
+        string scope = Mechanism == "hook" ? "frame" : "process";
+        // Logged before the hooks go in: once they are in, this thread does no I/O until they are out.
+        Log.Event("holdOff.hooking", new { scope, lowLevelHooksTimeoutMs = timeout });
         _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, module, 0);
         if (_mouseHook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowsHookEx(WH_MOUSE_LL) failed.");
         _keyHook = SetWindowsHookEx(WH_KEYBOARD_LL, _keyProc, module, 0);
         if (_keyHook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowsHookEx(WH_KEYBOARD_LL) failed.");
-        Log.Event("holdOff.hooks", new { mouse = _mouseHook.ToInt64(), keyboard = _keyHook.ToInt64(), scope = Mechanism == "hook" ? "frame" : "process", lowLevelHooksTimeoutMs = HookTimeoutSetting() });
+        Details = new { mouseHook = _mouseHook.ToInt64(), keyboardHook = _keyHook.ToInt64(), scope, lowLevelHooksTimeoutMs = timeout };
     }
 
     /// <summary>Whether a window belongs to what is held off: the frame (scope "frame") or the process.</summary>
