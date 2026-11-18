@@ -1,0 +1,145 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+namespace SwAgent.Smoke;
+
+/// <summary>
+/// <c>SwAgent.Smoke --timing-report</c> (SPEC/01 §12): reads the bridge's timing log
+/// (<c>&lt;data root&gt;\logs\timing-&lt;date&gt;.jsonl</c>, one JSON line per tool call) and prints, per tool,
+/// the number of calls, their outcomes and the median of each part of the time, then the slowest
+/// calls. Reads files only: no SolidWorks, no bridge.
+/// </summary>
+internal static class TimingReport
+{
+    /// <summary>The parts of a call's time a line may carry, in the order they are printed.</summary>
+    private static readonly (string Field, string Heading)[] Parts =
+    [
+        ("totalMs", "total"),
+        ("queueWaitMs", "queue"),
+        ("compileMs", "compile"),
+        ("solidWorksMs", "run"),
+        ("serialiseMs", "serialise"),
+        ("workerMs", "worker"),
+    ];
+
+    /// <summary>Prints the report for the timing logs in <paramref name="logsDir"/>.</summary>
+    /// <param name="logsDir">The data root's logs folder.</param>
+    /// <param name="slowest">How many of the slowest calls to list.</param>
+    /// <returns>The exit code: 0, or 1 when there is no timing log to read.</returns>
+    public static int Run(string logsDir, int slowest)
+    {
+        var files = Directory.Exists(logsDir) ? Directory.GetFiles(logsDir, "timing-*.jsonl").Order(StringComparer.Ordinal).ToList() : [];
+        if (files.Count == 0)
+        {
+            Console.Error.WriteLine($"No timing log in {logsDir} (timing-<date>.jsonl, written by the bridge).");
+            return 1;
+        }
+        var lines = files.SelectMany(File.ReadLines);
+        Console.Write(Render(lines, slowest, out var skipped));
+        Console.WriteLine($"From {files.Count} file(s) in {logsDir}{(skipped > 0 ? $"; {skipped} line(s) could not be read and were skipped" : "")}.");
+        return 0;
+    }
+
+    /// <summary>The report for timing-log lines.</summary>
+    /// <param name="lines">JSON lines, as the bridge writes them.</param>
+    /// <param name="slowest">How many of the slowest calls to list.</param>
+    /// <param name="skipped">How many lines could not be read.</param>
+    /// <returns>The report text.</returns>
+    internal static string Render(IEnumerable<string> lines, int slowest, out int skipped)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        var calls = new List<Call>();
+        skipped = 0;
+        foreach (var line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+            if (Call.TryRead(line) is { } call)
+                calls.Add(call);
+            else
+                skipped++;
+        }
+
+        var text = new StringBuilder();
+        if (calls.Count == 0)
+            return text.AppendLine("No calls in the timing log.").ToString();
+
+        text.AppendLine(CultureInfo.InvariantCulture, $"{calls.Count} calls, {calls.Min(c => c.Time):yyyy-MM-dd HH:mm} to {calls.Max(c => c.Time):yyyy-MM-dd HH:mm}");
+        text.AppendLine();
+        text.AppendLine("Medians in ms (calls that carry the part); outcomes as counts.");
+        text.Append(CultureInfo.InvariantCulture, $"{"tool",-28} {"calls",6}");
+        foreach (var (_, heading) in Parts)
+            text.Append(CultureInfo.InvariantCulture, $" {heading,9}");
+        text.AppendLine("  outcomes");
+        foreach (var group in calls.GroupBy(c => c.Label).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            text.Append(CultureInfo.InvariantCulture, $"{group.Key,-28} {group.Count(),6}");
+            foreach (var (field, _) in Parts)
+            {
+                var values = group.Select(c => c.Part(field)).OfType<long>().ToList();
+                text.Append(CultureInfo.InvariantCulture, $" {(values.Count == 0 ? "-" : Median(values).ToString("0", CultureInfo.InvariantCulture)),9}");
+            }
+            text.Append("  ").AppendLine(string.Join(", ", group.GroupBy(c => c.Outcome).OrderByDescending(o => o.Count()).ThenBy(o => o.Key, StringComparer.Ordinal).Select(o => $"{o.Key} {o.Count()}")));
+        }
+
+        if (slowest > 0)
+        {
+            text.AppendLine();
+            text.AppendLine(CultureInfo.InvariantCulture, $"The {Math.Min(slowest, calls.Count)} slowest calls:");
+            foreach (var call in calls.OrderByDescending(c => c.TotalMs).ThenBy(c => c.Time).Take(slowest))
+            {
+                var parts = string.Join(", ", Parts.Skip(1).Where(p => call.Part(p.Field) is not null).Select(p => $"{p.Heading} {call.Part(p.Field)}"));
+                text.AppendLine(CultureInfo.InvariantCulture, $"  {call.TotalMs,7} ms  {call.Time:yyyy-MM-dd HH:mm:ss}  {call.Label}  {call.Outcome}{(call.JobId is null ? "" : "  " + call.JobId)}{(parts.Length == 0 ? "" : "  (" + parts + ")")}");
+            }
+        }
+        return text.ToString();
+    }
+
+    private static double Median(List<long> values)
+    {
+        values.Sort();
+        var middle = values.Count / 2;
+        return values.Count % 2 == 1 ? values[middle] : (values[middle - 1] + values[middle]) / 2.0;
+    }
+
+    /// <summary>One line of the timing log.</summary>
+    private sealed record Call(DateTimeOffset Time, string Label, string Outcome, long TotalMs, string? JobId, Dictionary<string, long> Parts)
+    {
+        public long? Part(string field) => Parts.TryGetValue(field, out var value) ? value : null;
+
+        /// <summary>Reads a line; null when it is not a timing record (a torn last line, say).</summary>
+        public static Call? TryRead(string line)
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(line);
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("tool", out var tool) || tool.ValueKind != JsonValueKind.String
+                    || !root.TryGetProperty("totalMs", out var total) || !total.TryGetInt64(out var totalMs)
+                    || !root.TryGetProperty("time", out var time) || !time.TryGetDateTimeOffset(out var at))
+                {
+                    return null;
+                }
+                var outcome = root.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String ? o.GetString()! : "?";
+                // sw_change delivers another call's result: label it with the job's tool.
+                var label = root.TryGetProperty("jobTool", out var jobTool) && jobTool.ValueKind == JsonValueKind.String
+                    ? $"{tool.GetString()} ({jobTool.GetString()})"
+                    : tool.GetString()!;
+                var jobId = root.TryGetProperty("jobId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+                var parts = new Dictionary<string, long>(StringComparer.Ordinal);
+                foreach (var (field, _) in TimingReport.Parts)
+                {
+                    if (root.TryGetProperty(field, out var value) && value.TryGetInt64(out var ms))
+                        parts[field] = ms;
+                }
+                return new Call(at, label, outcome, totalMs, jobId, parts);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
+}

@@ -39,7 +39,7 @@ internal sealed record TimingRecord(
 /// The timing log (SPEC/01 §12, DESIGN.md §13.1): one JSON line per tool call to
 /// <c>&lt;data root&gt;\logs\timing-&lt;date&gt;.jsonl</c> (local date). A call that answers <c>pending</c>
 /// is one line; the <c>sw_change</c> call that delivers the job's result is another, carrying the job's
-/// worker times. <c>SwAgent.Smoke --timing-report</c> summarises the files (a later step). Writing never
+/// worker times. <c>SwAgent.Smoke --timing-report</c> summarises the files. Writing never
 /// throws: the log must not fail a call.
 /// </summary>
 /// <param name="dataRoot">The data root.</param>

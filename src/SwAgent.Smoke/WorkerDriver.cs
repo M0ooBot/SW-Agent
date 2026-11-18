@@ -70,21 +70,56 @@ internal sealed class WorkerDriver : IAsyncDisposable
         return ready;
     }
 
+    /// <summary>Whether the worker process has ended.</summary>
+    public bool HasExited => _process.HasExited;
+
     /// <summary>Runs one tool job and returns its result and the phases it went through.</summary>
     public async Task<(ResultMessage Result, IReadOnlyList<JobPhase> Phases)> RunToolAsync(string tool, object payload, CallerInfo caller, TimeSpan timeout)
     {
         var run = new RunMessage(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(payload), caller, new JobDeadlines(30_000, 600_000), tool);
         await _channel.SendAsync(run).ConfigureAwait(false);
+        return await ResultAsync(run.JobId, timeout).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends one <c>sw_query</c> job, as the bridge does (payload <c>{code}</c>), without waiting for it.</summary>
+    public async Task<JobId> SendQueryAsync(string code, CallerInfo caller, int computeMs = 30_000)
+    {
+        var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code }), caller, new JobDeadlines(computeMs, 600_000));
+        await _channel.SendAsync(run).ConfigureAwait(false);
+        return run.JobId;
+    }
+
+    /// <summary>Runs one <c>sw_query</c> job and returns its result and the phases it went through.</summary>
+    public async Task<(ResultMessage Result, IReadOnlyList<JobPhase> Phases)> RunQueryAsync(string code, CallerInfo caller, TimeSpan timeout) =>
+        await ResultAsync(await SendQueryAsync(code, caller).ConfigureAwait(false), timeout).ConfigureAwait(false);
+
+    /// <summary>Waits for a job's result, collecting the phases it reports on the way.</summary>
+    public async Task<(ResultMessage Result, IReadOnlyList<JobPhase> Phases)> ResultAsync(JobId job, TimeSpan timeout)
+    {
         var phases = new List<JobPhase>();
         var deadline = Stopwatch.StartNew();
         while (true)
         {
-            var message = await NextAsync<IpcMessage>(m => m is PhaseMessage p && p.JobId == run.JobId || m is ResultMessage r && r.JobId == run.JobId, timeout - deadline.Elapsed).ConfigureAwait(false);
+            var message = await NextAsync<IpcMessage>(m => m is PhaseMessage p && p.JobId == job || m is ResultMessage r && r.JobId == job, timeout - deadline.Elapsed).ConfigureAwait(false);
             if (message is PhaseMessage phase)
                 phases.Add(phase.Phase);
             else
                 return ((ResultMessage)message, phases);
         }
+    }
+
+    /// <summary>Waits until a job reports <paramref name="phase"/>.</summary>
+    public Task<PhaseMessage> PhaseAsync(JobId job, JobPhase phase, TimeSpan timeout) =>
+        NextAsync<PhaseMessage>(p => p.JobId == job && p.Phase == phase, timeout);
+
+    /// <summary>Sends <c>cancel</c> for a job, as the bridge does for <c>sw_cancel</c> and, while the kill is gated, at a deadline.</summary>
+    public Task CancelAsync(JobId job) => _channel.SendAsync(new CancelMessage(job));
+
+    /// <summary>Ends the worker process at once (what the bridge's deadline kill does once the gate opens).</summary>
+    public void Kill()
+    {
+        if (!_process.HasExited)
+            _process.Kill(entireProcessTree: true);
     }
 
     /// <summary>Asks the worker to shut down and waits for it to exit.</summary>

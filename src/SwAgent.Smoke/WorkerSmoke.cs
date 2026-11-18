@@ -57,7 +57,8 @@ internal sealed record SessionSnapshot(IReadOnlyList<string> Documents, IReadOnl
 /// </summary>
 internal static class WorkerSmoke
 {
-    private const string Instance = "smoke";
+    /// <summary>The worker's test instance name (its data root, logs and journal).</summary>
+    internal const string Instance = "smoke";
 
     /// <summary>What the worker assumes about SolidWorks that this run does not exercise yet; each needs a real run.</summary>
     private static readonly string[] NotYetChecked =
@@ -68,12 +69,27 @@ internal static class WorkerSmoke
         "a DocumentVisible restore that fails, and is set back by the next read",
         "how often in-context documents are left open by the close rules (reads failing with documents left open)",
     ];
-    private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(5);
+    /// <summary>How long one job may take before the run calls it a failure.</summary>
+    internal static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(5);
 
-    public static async Task<int> RunAsync(SmokeOptions options)
+    /// <summary><c>SwAgent.Smoke worker</c>.</summary>
+    public static Task<int> RunAsync(SmokeOptions options) => RunAsync(options, RunChecksAsync, NotYetChecked);
+
+    /// <summary>
+    /// The harness every command that needs SolidWorks shares: the user's consent, Smoke's own
+    /// SolidWorks 2026 (another one running is never touched), fresh fixtures, the command's checks,
+    /// and the pass/fail table; SolidWorks is closed whatever happens.
+    /// </summary>
+    /// <param name="options">The command line.</param>
+    /// <param name="run">The command's checks.</param>
+    /// <param name="notYetChecked">What the command assumes but does not exercise yet, listed after the table.</param>
+    /// <returns>The exit code.</returns>
+    internal static async Task<int> RunAsync(SmokeOptions options, Func<OwnSolidWorks, SmokeFixtureSet, string, Checks, Task> run, IReadOnlyList<string> notYetChecked)
     {
-        Console.WriteLine("""
-            SwAgent.Smoke worker
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(run);
+        Console.WriteLine($"""
+            SwAgent.Smoke {options.Command}
               Starts SolidWorks 2026 minimised (a taskbar button appears; its splash may show briefly),
               builds a part and an assembly in a new folder under %TEMP%\SwAgentSmoke, runs the worker
               (SwAgent.Host) against that SolidWorks only, then closes it. About 2-4 minutes.
@@ -107,7 +123,7 @@ internal static class WorkerSmoke
         {
             var fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, folder)).ConfigureAwait(false);
             Say($"fixtures in {folder}");
-            await RunChecksAsync(sw, fixtures, workerExe, checks).ConfigureAwait(false);
+            await run(sw, fixtures, workerExe, checks).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A smoke run reports what broke instead of crashing.
         catch (Exception ex)
@@ -123,7 +139,7 @@ internal static class WorkerSmoke
         checks.Print();
         Console.WriteLine();
         Console.WriteLine("Not checked by this run yet (later Smoke steps, or by hand on Smoke's own SolidWorks):");
-        foreach (var open in NotYetChecked)
+        foreach (var open in notYetChecked)
             Console.WriteLine("  - " + open);
         Console.WriteLine($"Worker log: {DataRoot.ForCurrentUser(Instance).LogsDir}");
         return checks.AllPassed ? 0 : 1;
@@ -231,7 +247,8 @@ internal static class WorkerSmoke
         checks.Check("shutdown: the worker exits with 0", exitCode == 0, exitCode is null ? "killed after 30 s" : $"exit code {exitCode}");
     }
 
-    private static string WslForm(string windowsPath) =>
+    /// <summary>A Windows path on a fixed drive as a WSL caller writes it (default automount).</summary>
+    internal static string WslForm(string windowsPath) =>
         "/mnt/" + char.ToLowerInvariant(windowsPath[0]) + windowsPath[2..].Replace('\\', '/');
 
     private static bool Confirm(string question)
@@ -242,13 +259,15 @@ internal static class WorkerSmoke
         return string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void Say(string line) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {line}");
+    /// <summary>A progress line with the time.</summary>
+    internal static void Say(string line) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {line}");
 }
 
 /// <summary>The pass/fail table.</summary>
 internal sealed class Checks
 {
     private readonly List<(string Name, bool Passed, string Detail)> _rows = [];
+    private readonly List<(string Name, string Detail)> _notes = [];
 
     public bool AllPassed => _rows.Count > 0 && _rows.TrueForAll(r => r.Passed);
 
@@ -260,11 +279,20 @@ internal sealed class Checks
 
     public void Fail(string name, string detail) => Check(name, false, detail);
 
+    /// <summary>Something the run observed that is neither a pass nor a failure: a known limit, a measurement.</summary>
+    public void Note(string name, string detail)
+    {
+        _notes.Add((name, detail));
+        Console.WriteLine($"NOTE  {name}  {detail}");
+    }
+
     public void Print()
     {
         Console.WriteLine();
         foreach (var (name, passed, _) in _rows)
             Console.WriteLine($"{(passed ? "PASS" : "FAIL")}  {name}");
+        foreach (var (name, detail) in _notes)
+            Console.WriteLine($"NOTE  {name}  {detail}");
         Console.WriteLine($"{_rows.Count(r => r.Passed)} of {_rows.Count} passed");
     }
 }
