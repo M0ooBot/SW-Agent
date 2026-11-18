@@ -5,7 +5,7 @@ Deliverable: agents in Claude Code (WSL and Windows-native) query a running Soli
 a worker process. Read-only: nothing in Phase A writes a model file.
 
 `DESIGN.md` is the overview and wins on intent; this spec adds what an agent needs to build Phase A.
-Section references (§N) are to `DESIGN.md`.
+References written **D§N** are to `DESIGN.md`; **§N** are to this spec.
 
 **Gate:** spike 1 (`SPEC/00-phase0-spikes.md`) is finished, and `DESIGN.md` states its outcome,
 before Phase A code that kills workers or replays the journal is merged. Everything else in Phase A
@@ -13,152 +13,163 @@ can start at once.
 
 ## Out of scope (later phases)
 
-Reconnecting shim, session grace, `tools.json`, scheduled-task start, `RegisterApplicationRestart`
-(B); watchdog, `Unresponsive`/`ModalDialog` states and the dialog rules (B); worker recycle (B);
-instance pinning and elevation diagnosis (B); `status.json` (B); package install, update, review and
+Reconnecting shim, session grace, scheduled-task start, `RegisterApplicationRestart` (B); watchdog,
+`Unresponsive`/`ModalDialog` states and the dialog rules (B); worker recycle (B); instance pinning in
+the tray and the elevation diagnosis (B); `status.json` (B); package install, update, review and
 digest checks (C); snapshots, `Kit.Select`, the SW File Manager mutex (D); every write tool (E1+);
 monitor, WezTerm profile, tray agent setup (F); installer, signing (G).
 
 ## 1. Prerequisites
 
 - **.NET 10 SDK** on Windows (`winget install Microsoft.DotNet.SDK.10`); today only 8.0.425 is there.
+- **Claude Code on Windows** (native) as well as in WSL, for acceptance 1.
 - **SolidWorks 2024 SP5** (`C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\`, revision 32.5.0) for
-  every SolidWorks test. 2025 and 2026 are installed too; tests close them first or refuse to run.
-- **Interop DLLs for the build (`DESIGN.md` §20 Q2), settled as the first task of Phase A.**
-  Preferred: if SolidWorks' API redistribution terms allow it (needs verification: read the terms
-  that ship with the API SDK), commit `SolidWorks.Interop.sldworks.dll` and `swconst.dll` from the
-  2024 `api\redist` folder to `lib/swinterop/32.5/` in this private repo, so CI builds everything.
-  Otherwise the projects reference `$(SwInteropDir)` (default: the 2024 `api\redist` folder), CI
-  builds only the projects without interop, and a self-hosted runner on this machine builds the
-  rest. Record the decision in `DESIGN.md` §20.
+  every SolidWorks test. 2025 and 2026 are installed too.
+- **Interop DLLs for the build (D§20 Q2), settled as the first task of Phase A.** Preferred: if
+  SolidWorks' API redistribution terms allow it (needs verification: read the terms that ship with
+  the API SDK), commit `SolidWorks.Interop.sldworks.dll` and `SolidWorks.Interop.swconst.dll` from
+  the 2024 `api\redist` folder to `lib/swinterop/32.5/` in this private repo, so CI builds
+  everything. Otherwise the projects reference `$(SwInteropDir)` (default: the 2024 `api\redist`
+  folder), CI builds only the projects without interop, and a self-hosted runner on this machine
+  builds the rest. Record the decision in D§20.
 
-## 2. Solution layout
+## 2. Test safety
+
+Tests drive a real SolidWorks on the user's machine, so:
+
+- **No test ever closes, attaches to or touches a SolidWorks it did not start.** `SwAgent.Smoke`
+  launches its own 2024 instance (minimized, without activation) and passes its PID to the worker
+  with the test-only `--sw-pid <pid>` switch, which overrides D§7.2's ordering. Without that switch
+  the worker attaches by the ordering, which in a dev session may be the user's own 2024.
+- If a SolidWorks the test did not start is running, `SwAgent.Smoke` says so and asks before going
+  on; it never closes it.
+- Every Smoke run that shows windows or dialogs is announced to the user first (the same rule as the
+  spikes).
+- **Test switches** (`--test-crash-at-start`, `--test-delay-open <s>`, `--test-sleep-job`) exist only
+  in Debug builds and are rejected by Release builds.
+
+## 3. Solution layout
 
 ```
 SwAgent.sln
 Directory.Build.props          net10.0-windows (x64) by default, Nullable, TreatWarningsAsErrors, analyzers
+Directory.Packages.props       pinned package versions
 src/SwAgent.Core/              shared: IPC messages, paths and SwPath, error codes, job ids, journal schema (no COM, no UI)
-src/SwAgent.Kit/               Kit.Read and its data types, ScriptContext stub; references the interop
-src/SwAgent.Host/              the worker: STA runner, connection, HiddenDoc, query compiler, journal
+src/SwAgent.Kit/               Kit.Read, its record types, SwPath re-export, ScriptContext, IKitRuntime; references the interop
+src/SwAgent.Host/              the worker: STA runner, connection, HiddenDoc, query compiler, journal; implements IKitRuntime
 src/SwAgent.Bridge/            WPF tray app: pipe server, MCP sessions, jobs, worker lifecycle, knowledge tools
 src/SwAgent.Shim/              Native AOT console (net10.0, win-x64); no interop, no WPF
-src/SwAgent.Smoke/             tests and measurements against a live SolidWorks 2024
+src/SwAgent.Smoke/             tests and measurements against a SolidWorks 2024 it starts itself
 tests/SwAgent.Core.Tests/      unit tests (xUnit), no SolidWorks
 tests/SwAgent.Host.Tests/      unit tests of the query analyzer and compiler, no SolidWorks
-plugin/                        Claude Code plugin source (§9)
+plugin/                        Claude Code plugin source (§10)
 tools/dev-install.ps1          the dev install script (§10)
+knowledge.pin                  the SW-Macro-Database commit Phase A uses (one line: 40-hex sha)
 ```
 
-- All projects that touch the interop reference it with `EmbedInteropTypes = false` (§4.1).
+- Dependencies: Core ← Kit ← Host; Core ← Bridge; Core ← Shim (AOT-safe subset). **Kit never
+  references Host.** Kit defines `IKitRuntime` (§8.1); Host implements it and installs it for each
+  job on the STA thread.
+- `SwPath` is defined in `SwAgent.Kit` (Core holds the translation logic it uses), so a query
+  compilation that references only the framework and Kit can bind it.
+- All projects that touch the interop reference it with `EmbedInteropTypes = false` (D§4.1).
 - `SwAgent.Host` is `OutputType = WinExe` with no window, self-contained, **not** single-file and
-  **not** trimmed (§4.1 worker build).
-- Package choices (pin exact versions in `Directory.Packages.props` when work starts):
-  `ModelContextProtocol` (the official MCP C# SDK), `Microsoft.CodeAnalysis.CSharp`,
-  `Microsoft.Data.Sqlite` (its bundled SQLite includes FTS5), a reference-assembly package for
-  compiling queries against .NET 10 (`Basic.Reference.Assemblies`, or the shared framework's
-  reference pack if that package has no .NET 10 build: needs verification), xUnit.
+  **not** trimmed (D§4.1 worker build).
+- Packages (pin exact versions when work starts): `ModelContextProtocol` (the official MCP C# SDK),
+  `Microsoft.CodeAnalysis.CSharp`, `Microsoft.Data.Sqlite` (its bundled SQLite includes FTS5), a
+  reference-assembly package for compiling queries against .NET 10 (`Basic.Reference.Assemblies`,
+  or the shared framework's reference pack if that package has no .NET 10 build: needs
+  verification), xUnit.
 
-## 3. Reused code
+## 4. Reused code
 
-From SW File Manager `src/SwFm.Core/Sw/` and SW-Macro-Database `code/csharp/`, moved to .NET 10 and
-the `SwAgent.Host` namespace:
+From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host` namespace:
 
 | File | Use | Change |
 |---|---|---|
-| `StaComRunner.cs` | the worker's STA thread | add the message filter registration (§5) |
+| `StaComRunner.cs` | the worker's STA thread | it is a `BlockingCollection` loop with no Win32 message pump; add a pump (`MsgWaitForMultipleObjectsEx` while waiting for work) and the message filter (§5.2) |
 | `ComActivation.cs` | ROT enumeration | as is |
-| `HiddenDoc.cs` | open-use-close of closed files | journal the visibility toggle and the open (§6) before acting; no `SwConnector` dependency |
-| `ReferenceScanner.cs` | `sw_references`, `Read.References` | read paths only; no index database |
-| `SwConnector.cs` | — | **rewritten** (§4.2): ROT by moniker only, no ProgID, no launch |
+| `HiddenDoc.cs` | open-use-close of closed files | journal each `DocumentVisible` toggle and each open (§6); bring over the `OpResult`, `SwFileTypes` and disconnect-check helpers it uses; its close sweep stays as is (it closes everything new since `openBefore`, which is right for a normal close) |
+| `SwConnector.cs` | only its dependency reading (`GetDocumentDependencies2`, lines ~150–190) for `Read.References` | everything else is **rewritten** (§5.2): ROT by moniker only, no ProgID, no launch |
 
-## 4. Bridge and worker
+## 5. Bridge and worker
 
-### 4.1 Processes
+### 5.1 Processes and IPC
 
 - **Bridge:** single instance per user (named mutex `Local\SwAgent.Bridge.<SID>`); tray icon with a
   WinForms `NotifyIcon` (WPF has none); menu: one status line, **Retry** (only after the restart
   cap), **Open data folder**, **Quit**. Starts the worker at launch.
 - **Worker:** started by the bridge inside a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
-  with the private pipe name on its command line. Never shows a window.
+  with the private pipe name (and, in tests, `--sw-pid`) on its command line. Never shows a window.
 - **Private pipe:** `\\.\pipe\SwAgent-worker-<guid>`, `PipeOptions.CurrentUserOnly`. Frames are a
-  4-byte little-endian length then UTF-8 JSON. Messages are C# records in `SwAgent.Core` serialised
-  with System.Text.Json source generation, one `type` field each.
+  4-byte little-endian length (at most 64 MiB; larger is a protocol error that kills the worker) then
+  UTF-8 JSON. Messages are C# records in `SwAgent.Core` with System.Text.Json source generation and a
+  `type` discriminator.
 
-| Message | Phase A fields |
+| Message | Fields |
 |---|---|
 | `ready` | `kitVersion`, `state` |
 | `state` | `state` (`NoSolidWorks` / `Attached` / `Lost`), `swPid`, `swStart`, `revision` |
-| `run` | `jobId`, `kind` (`tool`, `query`, `replay`), `tool`, `payload` (JSON), `caller` (kind, distro, automount), `deadlines` |
+| `status` | `activeDocument {path, type, configuration}?`, `openDocuments`, `asOf`; sent after every job and at most every 5 s while idle and attached |
+| `run` | `jobId`, `kind` (`tool`, `query`, `replay`), `tool`, `payload` (JSON), `caller {kind, distro, automount}`, `deadlines {computeMs, openMs}` |
 | `cancel` | `jobId` |
-| `progress` | `jobId`, `line` |
-| `heartbeat` | `jobId?` (every second, from a non-STA thread; `inComCallSince` arrives in Phase B) |
 | `phase` | `jobId`, `phase` (`compiling`, `opening-document`, `running`, `serialising`) |
-| `result` | `jobId`, `ok`, `value` or `error {code, message}`, `timing` |
+| `result` | `jobId`, `ok`, `value` or `error {code, message}`, `timing`, `truncated`, `fullResultPath?` |
 | `shutdown` | — |
 
-### 4.2 Connection (worker)
+The worker writes `<data root>\results\<jobId>.json` for a truncated result and returns its path.
+Results older than 7 days are pruned by the bridge at start. Heartbeats and progress lines arrive in
+Phase B with their consumers.
 
-- States `NoSolidWorks`, `Attached`, `Lost` (§7.1); the others arrive in Phase B.
+### 5.2 Connection (worker)
+
+- States `NoSolidWorks`, `Attached`, `Lost` (D§7.1); the others arrive in Phase B.
 - **Attach:** enumerate the ROT for monikers `SolidWorks_PID_<pid>`, ask each `RevisionNumber`, keep
-  majors ≥ 32, rank by §7.2 (an active document first, then highest revision, then longest-running
-  process), attach to the first. Poll every 2 s while `NoSolidWorks`.
+  majors ≥ 32, rank by D§7.2 (an active document first, then highest revision, then longest-running
+  process), attach to the first; `--sw-pid` overrides the ranking. Poll every 2 s while
+  `NoSolidWorks`.
 - **Lost:** watch the attached process (`Process.Exited`) and treat `RPC_E_DISCONNECTED` /
   `RPC_S_SERVER_UNAVAILABLE` as lost. The job in flight gets `sw_lost`; then `sw_not_running`.
-- **Message filter** (`IMessageFilter` on the STA): `RetryRejectedCall` retries with backoff for up to
-  10 s, then the call fails as `sw_rejected`.
+- **Message filter** (`IMessageFilter` registered on the STA): `RetryRejectedCall` retries with
+  backoff for up to 10 s, then the call fails as `sw_rejected`.
 
-### 4.3 Jobs and queue (bridge)
+### 5.3 Jobs and queue (bridge)
 
-As §10.2, for reads:
+As D§10.2, for reads:
 
 - Every SolidWorks-touching tool call is a job with an id (`j_` + ULID). One job at a time goes to
   the worker; a call that cannot reach the worker within 5 s returns `sw_busy {what, since}`.
-- **Inline window 20 s:** the result, or `{ok: true, pending: true, id, stage}`.
+- **Inline window 20 s:** the result, or `{ok: true, pending: true, id, stage}` with `stage` one of
+  `queued`, `compiling`, `opening-document`, `running`, `serialising`.
 - `sw_change(id, waitSeconds = 45)` long-polls a job; finished results are kept in memory 1 hour.
-- `sw_cancel(id)`: owning session only; sets the worker's cancellation token.
+- `sw_cancel(id)`: owning session only; never queued; the bridge sends `cancel`, and the worker sets
+  the job's cancellation token, which every `Kit.Read` call checks.
 - **Deadlines:** read tools and `sw_query` compute 30 s (`timeoutSeconds` on `sw_query`, ≤ 300);
   opening a document 10 min per open, counted separately using `phase` messages.
-- **Progress:** when a request has a `progressToken`, MCP progress notifications carry `progress`
-  lines and a heartbeat every 10 s.
+- **A second session is unaffected** means: while one session's job hangs and is killed, a second
+  session's `db_*` calls answer at once and its SolidWorks calls queue and then succeed.
 
-### 4.4 Deadline kill, restart cap, replay
+### 5.4 Deadline kill, restart cap, recovery states
+
+Phase A has no watchdog: a deadline kill happens **even when a SolidWorks dialog is holding the
+call** (D§7.3's rule arrives in Phase B).
 
 - Past a deadline the bridge kills the worker (`Process.Kill(entireProcessTree: true)`), returns
-  `timeout` for that job and starts a new worker. Other queued jobs wait for it.
-- **Wait for SolidWorks** (§7.4 step 3): the new worker probes `RevisionNumber` every 250 ms before
-  replaying; the tray says so after 2 minutes; after 30 minutes the outcome is `left_open` and the
-  tray says "SolidWorks was left with documents open or settings changed; restart SolidWorks".
-- **Replay** the journal (§6), with a 60 s deadline; on failure, `left_open`.
-- **Restart cap:** three attempts with 2 s, 10 s, 30 s backoff; then the tray shows an error with
-  **Retry**, and tools return `sw_busy {what: "worker failed to start"}`.
+  `timeout` for that job and starts a new worker.
+- **Start timeout:** a worker that does not send `ready` within 60 s of start (excluding the wait
+  for SolidWorks below, which it reports with `state`) counts as a failed start.
+- **Restart cap:** three failed starts with 2 s, 10 s, 30 s backoff; then the tray shows an error
+  with **Retry**.
+- **States the bridge reports** while a worker is not ready:
 
-## 5. Shim
+| State | Entered | Tools that need SolidWorks return | Cleared by |
+|---|---|---|---|
+| `recovering` | a kill or crash | `sw_busy {what: "recovering after a stopped call"}` | the new worker's `ready` |
+| `waiting_for_solidworks` | the new worker's probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`; the tray says the same after 2 minutes | an answer (then replay), or 30 minutes (then `left_open`) |
+| `left_open` | replay failed or SolidWorks never answered | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, or tray **Retry** |
+| `start_failed` | the restart cap | `sw_busy {what: "worker failed to start"}` | tray **Retry** |
 
-- Native AOT, `win-x64`. Arguments: `--caller wsl --distro <name> --automount <root>` or
-  `--caller windows`; without `--caller` it prints usage and exits 2.
-- **Session id:** a GUID generated at start.
-- **Connect once at start** to `\\.\pipe\SwAgent-<user SID>` (SID from the process token). On
-  success it writes the hello as one JSON line, then relays stdin ↔ pipe ↔ stdout byte for byte until
-  either side closes:
-
-  ```json
-  {"role":"agent","protocol":1,"client":"0.1.0","caller":"wsl","distro":"Ubuntu","automount":"/mnt","sessionId":"…"}
-  ```
-
-- **No bridge at start:** the shim serves MCP itself on stdio (newline-delimited JSON-RPC):
-  `initialize` answered with the protocol version negotiated against the client's request from the
-  versions the bridge supports, `serverInfo`, and instructions saying SW-Agent is not running;
-  `tools/list` from a tool list embedded at build time (generated from the bridge's tool
-  definitions, so it cannot drift); every `tools/call` returns a tool error `bridge_unavailable`. It
-  does not retry; `/mcp` → reconnect starts a new shim.
-- Exits when stdin closes.
-- **WSL launcher** `~/.local/bin/sw-agent-shim` (written by the dev install script):
-
-  ```sh
-  #!/bin/sh
-  root=$(sed -n 's/^[[:space:]]*root[[:space:]]*=[[:space:]]*//p' /etc/wsl.conf 2>/dev/null | tail -n1)
-  exec "<data root as /mnt path>/bin/SwAgent.Shim.exe" --caller wsl --distro "$WSL_DISTRO_NAME" --automount "${root:-/mnt/}"
-  ```
+Knowledge tools answer in every state.
 
 ## 6. Journal (Phase A subset)
 
@@ -169,23 +180,29 @@ are dropped.
 | Entry | Written before | Replay |
 |---|---|---|
 | `documentVisible {type, old}` | each `DocumentVisible` toggle | set the old value |
-| `hiddenOpen {path, openBefore[]}` | each hidden open | close, with `QuitDoc`, every document not in `openBefore` that is invisible and not referenced by a visible document; sweep newest first until a pass closes nothing (as `HiddenDoc.Close`) |
+| `hiddenOpen {path, openBefore[]}` | each hidden open | close, with `QuitDoc`, every document not in `openBefore` that is invisible and not referenced by a visible document; sweep newest first until a pass closes nothing; release every pointer at once (as `HiddenDoc.IsOpen`) |
 
-An entry is removed when `HiddenDoc` finishes normally. Replay runs in every new worker before it
-reports `ready`. If spike 1 shows a killed client's documents cannot be closed until SolidWorks
-restarts, replay ends `left_open` instead of retrying.
+An entry is removed when `HiddenDoc` finishes normally. Replay runs in every new worker after
+SolidWorks answers and before it reports `ready`, with a retry window set by spike 1: if a killed
+client's documents close only after N minutes, replay retries for N plus a margin; if never, it ends
+`left_open`.
 
 ## 7. Tools
 
-Results follow §10.1: JSON with `ok`, `summary`, tool fields; lists as `{columns, rows}`; past
-20,000 characters the rows are cut, `truncated: true`, and the full result is written to
-`<data root>\results\<jobId>.json` with its path returned. Paths are `SwPath` values rendered in the
-caller's style (§9). Every tool carries `readOnlyHint: true`. Descriptions stay under 2,048
-characters.
+### 7.1 Results
+
+As D§10.1: JSON with `ok`, `summary`, tool fields, `asOf` on status-like results; lists as
+`{columns, rows}`; past 20,000 characters the rows are cut, `truncated: true`, and the full result
+path returned (§5.1). Paths are `SwPath` values rendered in the caller's style (D§9); a model path
+on the WSL filesystem gets a one-line note (D§9). Every tool carries `readOnlyHint: true`.
+Descriptions and the server instructions stay under 2,048 characters. Server instructions: what
+SW-Agent is, start with `sw_status`, use `sw_query` for reads, on `pending` poll `sw_change`.
+
+### 7.2 Tools
 
 | Tool | Input | Output |
 |---|---|---|
-| `sw_status()` | — | connection state, SolidWorks revision and PID, active document (path, type, configuration), open-document count, caller kind and distro, bridge / protocol / `Kit` / package versions. Answered by the bridge from the last worker `state` and a cheap job when attached. |
+| `sw_status()` | — | from the bridge's cache only, never queued: connection or recovery state (§5.4), SolidWorks revision and PID, active document, open-document count, `asOf` (the worker's last `status`), caller kind and distro, bridge / protocol / `Kit` / package versions |
 | `sw_query(code, timeoutSeconds?)` | C# (§8) | the query's value as JSON |
 | `sw_feature_tree(file, filter?, detail = "summary")` | path; `filter` matches name or type | columns name, type, suppressed, error; capped at 500 rows unless `detail: "full"` |
 | `sw_references(file, traverse = "direct", search = false)` | path | columns path, type, exists |
@@ -194,163 +211,269 @@ characters.
 | `sw_cancel(id)` | job id | `ok` |
 | `db_search(query, k = 5)` | text | id, title, status, `verified_on`, answers |
 | `db_entry(id)` | entry id | the whole entry markdown, marked "no C# recipe; translation needed" |
-| `api_status(member)` | member or `Interface.Member` | ledger rows: section, member (call form), status, purpose |
-| `gotchas_for(members[] \| topic)` | — | matching gotchas: number, title, text |
+| `api_status(member)` | member or `Interface.Member` | ledger rows: section, member (call form), status, purpose, `on` where present |
+| `gotchas_for(members?, topic?)` | exactly one of `members` (string array) or `topic` (string) | matching gotchas: number, title, text |
 | `scripts_list()` | — | id, title, params, effects, irreversible, status |
 
-Error codes used in Phase A (§10.5): `bridge_unavailable`, `sw_not_running`, `sw_lost`, `sw_busy`,
-`sw_rejected`, `timeout`, `cancelled`, `compile_error`, `rejected_symbol`, `not_found`, `not_owner`,
-`left_open` (as an outcome in `sw_busy`'s `what`).
+Error codes used in Phase A (D§10.5): `bridge_unavailable`, `sw_not_running`, `sw_lost`, `sw_busy`,
+`sw_rejected`, `timeout`, `cancelled`, `compile_error`, `rejected_symbol`, `not_found`, `not_owner`.
 
 ## 8. `Kit.Read` and `sw_query`
 
-### 8.1 `Kit.Read`
-
-Static methods returning records (plain data, never COM objects). Paths in any §9 form.
+### 8.1 `Kit`
 
 ```csharp
-public static class Read
-{
-    IReadOnlyList<DocInfo>     OpenDocuments();
-    IReadOnlyList<RefInfo>     References(string path, Traverse traverse = Traverse.Direct, bool search = false);
-    IReadOnlyList<FeatureInfo> FeatureTree(string path, string? filter = null);
-    IReadOnlyList<PropInfo>    Properties(string path, string? configuration = null);
-    IReadOnlyList<ConfigInfo>  Configurations(string path);
-}
+namespace SwAgent;
+public static class Kit { public static class Read { /* below */ } }   // Kit.Read.X() and, with
+                                                                        // `using static`, Read.X()
+// Kit.Read
+IReadOnlyList<DocInfo>     OpenDocuments();
+IReadOnlyList<RefInfo>     References(SwPath path, Traverse traverse = Traverse.Direct, bool search = false);
+IReadOnlyList<FeatureInfo> FeatureTree(SwPath path, string? filter = null);
+IReadOnlyList<PropInfo>    Properties(SwPath path, string? configuration = null);
+IReadOnlyList<ConfigInfo>  Configurations(SwPath path);
+
 record DocInfo(SwPath? Path, string Title, DocType Type, bool Visible, bool Dirty, string? ActiveConfiguration, bool IsActive);
 record RefInfo(SwPath Path, DocType Type, bool Exists);
 record FeatureInfo(string Name, string Type, bool Suppressed, int ErrorCode, int Depth);
 record PropInfo(string Name, string Value, string Evaluated, string? Configuration);
 record ConfigInfo(string Name, bool IsActive, string? Parent);
+enum DocType { Part, Assembly, Drawing, Other }
+enum Traverse { Direct, All }
+
+// SwPath: an immutable value with an implicit conversion from string (any D§9 form, translated
+// with the job's caller) and to string (the Windows path); renders in the caller's style when
+// serialised. ToString() gives the Windows path.
+
+// The runtime seam: Kit calls only this; Host installs one per job on the STA thread.
+public interface IKitRuntime
+{
+    ISldWorks App { get; }
+    CancellationToken Cancel { get; }
+    CallerContext Caller { get; }
+    T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read);   // HiddenDoc + journal
+}
+public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it for the v0 reference assembly, no host behind it yet */ }
 ```
 
-- A path that is open is read in place; a closed one is opened through `HiddenDoc` for that call
-  and closed after (§8.3). `References` on a closed file uses `GetDocumentDependencies2` without
-  opening it.
-- Every method checks the job's cancellation token before each SolidWorks call.
+- An open document is read in place; a closed one is read through `IKitRuntime.WithHidden`
+  (open-use-close). `References` on a closed file uses `GetDocumentDependencies2` without opening it.
+- Every method checks `Cancel` before each SolidWorks call.
 - XML doc comments on every public member feed `kit_help` and the `sw_query` description.
 
-### 8.2 Compilation
+### 8.2 Compilation and the read-only check
 
-- **Wrapper:** `static object Run()` in a generated class, `using` `System`, `System.Linq`,
-  `System.Collections.Generic`, `SwAgent.Kit` and `static SwAgent.Kit.Read`. A single expression is
-  wrapped as `return (…);`; otherwise the code is statements ending in `return`.
-- **Compile:** `CSharpCompilation` (regular parse, so `#r` and `#load` are errors), references = the
-  .NET 10 reference assemblies + `SwAgent.Kit`, no metadata or source resolvers. Emit to memory, load
-  into a collectible `AssemblyLoadContext`; LRU cache of 200 keyed by SHA-256 of code + `Kit`
-  version; an evicted context is unloaded.
-- **Allowlist analyzer:** a walk over every symbol the semantic model binds (invocations, member
-  access, object creation, conversions, `foreach` enumerators, lambdas' targets). The allowlist is
-  `src/SwAgent.Host/Query/allowlist.txt`, one documentation-comment id per line (`T:` types whose
-  every member is allowed, `M:`/`P:` single members). Starting set: `SwAgent.Kit.Read` and its record
-  types; `System.Linq.Enumerable`; `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, arrays,
-  `IEnumerable<T>`, `KeyValuePair`, tuples, anonymous types; primitives, `string`, `Math`,
-  `StringComparison`, `Regex` (instance and static match members only). Anything not listed is
-  rejected with `rejected_symbol` naming it; `dynamic`, `unsafe` and `System.Linq.Expressions` are
-  rejected before the walk.
-- **Run:** on the STA thread; the returned value is materialised (enumerables to lists, recursively)
-  and serialised there, inside the deadline. `AppContext` `REGEX_DEFAULT_MATCH_TIMEOUT` is 2 s.
+- **Shape check first:** the agent's code is parsed **on its own** as a method body (statements, or
+  one expression). It is rejected unless it parses with no errors as that shape: so it cannot close
+  `Run()` and declare its own types. Then it is placed in the wrapper: `static object Run()` in a
+  generated class with `using System; using System.Linq; using System.Collections.Generic; using
+  SwAgent; using static SwAgent.Kit.Read;`. A single expression becomes `return (…);`.
+- **Rejected before analysis:** `extern`, any attribute (so no `[DllImport]` local functions),
+  `unsafe`, `fixed`, `stackalloc`, function pointers, `__arglist`, `__makeref`, `__reftype`,
+  `__refvalue`, `dynamic`, `typeof`, `nameof` on non-local symbols, `System.Linq.Expressions`.
+- **Allowlist walk over the IOperation tree** (not the syntax tree), so implicitly bound members
+  are seen: LINQ query clauses, `foreach` `GetEnumerator`/`MoveNext`/`Current`, collection-
+  initializer `Add`, interpolated-string handlers, implicit conversions, deconstruction. Every method,
+  property, field, event, constructor and operator reached is checked by its **original
+  definition's containing type** (so `"x".GetType()` is `object.GetType`, which is not allowed even
+  though `string` is). Lambdas and local functions declared in the query are walked, not exempted.
+- **Allowlist file** `src/SwAgent.Host/Query/allowlist.txt`: one documentation-comment id per line
+  (`T:` all members **declared by** that type, `M:`/`P:`/`F:` single members). Starting set:
+  `SwAgent.Kit.Read`, its record and enum types, `SwAgent.SwPath`; `System.Linq.Enumerable`;
+  `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, arrays, `IEnumerable<T>`, `IEnumerator<T>`,
+  `KeyValuePair`, `ValueTuple`, anonymous types; primitives, `string`, `Math`, `StringComparison`,
+  `DefaultInterpolatedStringHandler`, `Regex` and `Match`/`Group` (match members only).
+  Anything else: `rejected_symbol` naming it.
+- **Compile:** `CSharpCompilation`, references = .NET 10 reference assemblies + `SwAgent.Kit`, no
+  metadata or source resolvers. Emit to memory, load into a collectible `AssemblyLoadContext`; LRU of
+  50 keyed by SHA-256 of code + `Kit` version; an evicted context is unloaded. Roslyn is warmed at
+  worker start by compiling a trivial query, so the first real query meets D§13.1's 1 s target.
+- **Run:** on the STA thread. The value is converted to a `JsonNode` by a custom walker (records,
+  anonymous types, enumerables to arrays, recursively; `string` is not treated as a sequence;
+  `SwPath` rendered for the caller; the 20,000-character cut applied by rows), inside the deadline.
+  No reflection-based serializer options are shared across jobs, so nothing keeps a collectible
+  context alive. `AppContext` `REGEX_DEFAULT_MATCH_TIMEOUT` is 2 s.
 
 ## 9. Knowledge (read-only, schema-1 package)
 
-- **Package:** the dev install script builds the SW-Macro-Database package from a pinned commit with
-  that repo's own `tools/build_package.py` (98 entries today; the v1.0.0 release has 77), and
-  extracts it to `<data root>\skills\<version>\`. No digest checks or updates until Phase C.
-- **Index:** at bridge start, if missing, build `<data root>\index\<version>.db` with Microsoft.Data.Sqlite:
+- **Package:** the dev install script builds the SW-Macro-Database package from the commit in
+  `knowledge.pin` (98 entries today; the v1.0.0 release has 77): `git archive <sha>` into a clean
+  temporary folder (so line endings are the repository's, not a CRLF working tree), then that repo's
+  `tools/build_package.py --version 0.0.0+<short-sha> --out <tmp>` with Windows Python 3.12, and
+  extracts the zip to `<data root>\skills\0.0.0+<short-sha>\`. No digest checks or updates until
+  Phase C.
+- **Index:** at bridge start, if missing, build `<data root>\index\<version>.db` (outside the
+  package folder, which stays byte-identical; D§5 is corrected to say so) with Microsoft.Data.Sqlite:
 
   ```sql
   CREATE VIRTUAL TABLE entries USING fts5(id UNINDEXED, title, answers, keywords, api, body);
   CREATE VIRTUAL TABLE gotchas USING fts5(number UNINDEXED, title, body);
-  -- ranking
-  SELECT id, bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0) AS r FROM entries WHERE entries MATCH ? ORDER BY r LIMIT ?;
+  SELECT id, bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0) AS r FROM entries WHERE entries MATCH $q ORDER BY r LIMIT $k;
   ```
 
-  The query text is reduced to word tokens joined with `OR`, each as a prefix match. These weights
-  start here and move to the package's `search.sql` in v2.0.0.
+  `keywords` and `api` arrays are joined with spaces. **Query text:** split on whitespace and
+  punctuation the same way the `unicode61` tokenizer does (`_` and `.` separate tokens), drop empty
+  tokens, wrap each in double quotes (doubling any quote inside) with a trailing `*`, join with
+  ` OR `. Quoting keeps `AND`, `OR`, `NOT`, `NEAR` as plain words. No tokens: return an empty list
+  without querying. These weights move to the package's `search.sql` in v2.0.0.
 - `db_entry` returns the entry file; `scripts_list` reads `scripts/*/script.json`.
-- `api_status` parses `API-LEDGER.md`: `##` headings are sections; table rows give member (call
-  form), status, purpose (and `On` where present); matching is case-insensitive on the member name,
-  with or without its interface.
-- `gotchas_for` splits `GOTCHAS.md` on its `## N. Title` headings; `members[]` matches gotchas whose
-  text names a member; `topic` searches the `gotchas` table. `topic: "always"` returns `not_found`
-  with "the always-list arrives with package v2".
+- **`api_status` parsing `API-LEDGER.md`** (normalise CRLF first): `##` headings are section names
+  (they are not always interfaces: "Geometry interrogation", "INote, IAnnotation and ICenterMark");
+  table rows split on `|` not preceded by `\`, with `\|` unescaped; the header row names the
+  columns (`Member`, `Status`, `Purpose`, and `On` where present). A cell can hold several
+  backticked members and qualifiers; every backticked identifier in the Member cell is indexed.
+  Matching: the query's member name (with or without `Interface.`) equals an indexed identifier's
+  member part, case-insensitively; whole-identifier match, not substring.
+- **`gotchas_for`** splits `GOTCHAS.md` on `## N. Title` headings. `members`: gotchas whose text has
+  the member as a whole backticked identifier or `Interface.Member` (not a substring, so `Name` does
+  not match everything). `topic`: the `gotchas` table, same query building. `topic: "always"`
+  returns `not_found` with "the always-list arrives with package v2".
 
 ## 10. Plugin and dev install
 
-**Plugin** (`plugin/`), generated into `<data root>\plugin\windows\` and `…\plugin\wsl\`:
-`.claude-plugin/plugin.json` (name `sw-agent`), `.mcp.json` (server key `swagent`: the shim with
-`--caller windows`, or `sh -c 'exec "$HOME/.local/bin/sw-agent-shim"'`), a `PreToolUse` hook on
-`Read|Edit|Write` that denies paths ending `.sldprt`, `.sldasm`, `.slddrw` (a POSIX `sh` script in the
-WSL build; the shim's `--deny-check` mode in the Windows build), and a stub `sw-agent` skill (start
-with `sw_status`; use `sw_query` for reads; look things up with `db_*` first; keep calls
-self-contained; on `pending` poll `sw_change`).
+**Plugin** (`plugin/`), generated into two local marketplaces, `<data root>\plugin\windows\` and
+`…\plugin\wsl\`, each:
 
-**`tools/dev-install.ps1`** (run on Windows; idempotent):
-1. `dotnet publish` bridge, worker (self-contained, not trimmed) and shim (AOT) into the install
-   folder `%LOCALAPPDATA%\SwAgent\app\`; copy the shim to `<data root>\bin\`.
-2. Create the data root `%LOCALAPPDATA%\SwAgentData\` (§5 of `DESIGN.md`).
-3. Build the knowledge package from the pinned SW-Macro-Database commit (`knowledge.pin` in this
-   repo) and extract it.
-4. Register the `HKCU\…\Run` entry for the bridge; start it.
-5. Generate both plugin folders; run `claude plugin marketplace add` and `claude plugin install` on
-   Windows, and inside each chosen WSL distro through `wsl.exe -d <distro> -- bash -lc`, locating
-   `claude` as §14.5 describes; write the WSL launcher.
+```
+.claude-plugin/marketplace.json   {"name":"sw-agent-local","owner":{"name":"SW-Agent"},"plugins":[{"name":"sw-agent","source":"./sw-agent"}]}
+sw-agent/.claude-plugin/plugin.json   {"name":"sw-agent","version":"<bridge version>"}
+sw-agent/.mcp.json                server key "swagent": the shim with --caller windows, or sh -c 'exec "$HOME/.local/bin/sw-agent-shim"'
+sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|Write" → the deny check
+sw-agent/skills/sw-agent/SKILL.md stub: start with sw_status; sw_query for reads; db_* first; calls self-contained; on pending poll sw_change
+```
 
-## 11. Timing log
+(Exact schemas follow the Claude Code plugin documentation at build time.)
+
+**Deny check:** reads the hook's JSON on stdin, takes `tool_input.file_path` (and `path`), and
+denies when it ends in `.sldprt`, `.sldasm` or `.slddrw` **ignoring case**: it prints
+`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}`
+and exits 0. Windows build: the shim's `--deny-check` mode (the one mode that needs no `--caller`).
+WSL build: a POSIX `sh` script that extracts the path with `sed` (no `jq` dependency) and matches the
+extension with a case-insensitive pattern.
+
+**`tools/dev-install.ps1`** (run on Windows; safe to re-run):
+1. Stop a running bridge (its Quit path) and wait for it to exit.
+2. Create the data root `%LOCALAPPDATA%\SwAgentData\` (D§5).
+3. `dotnet publish` bridge, worker (self-contained, not trimmed) and shim (AOT) into
+   `%LOCALAPPDATA%\SwAgent\app\`. Copy the shim to `<data root>\bin\SwAgent.Shim.exe` by rename-swap:
+   rename a running copy aside, write the new one, delete old copies that are no longer locked.
+4. Build and extract the knowledge package (§9).
+5. Register the `HKCU\…\Run` entry; start the bridge **detached** (`Start-Process`, no inherited
+   console), never as a child of a WSL-launched shell.
+6. Generate both plugin marketplaces; run `claude plugin marketplace add` and `claude plugin install`
+   on Windows, and inside each chosen WSL distro through `wsl.exe -d <distro> -- bash -lc`, locating
+   `claude` as D§14.5 describes. Write the WSL launcher (§11) with the data root's WSL path from
+   `wslpath -u`.
+
+## 11. Shim
+
+- Native AOT, `win-x64`. Modes: `--caller wsl --distro <name> --automount <root>`, `--caller
+  windows`, `--deny-check`. Anything else prints usage and exits 2.
+- **Session id:** a GUID generated at start.
+- **Connect once at start** to `\\.\pipe\SwAgent-<user SID>` (SID from the process token) with a
+  2 s timeout. Then the **handshake**:
+  - shim → bridge, one JSON line ending `\n`:
+    `{"role":"agent","protocol":1,"client":"0.1.0","caller":"wsl","distro":"Ubuntu","automount":"/mnt","sessionId":"…"}`;
+  - bridge → shim, one JSON line: `{"ok":true}` or `{"ok":false,"reason":"…"}`.
+
+  The bridge reads the hello **byte by byte up to `\n`** (never through a buffered reader, which
+  would swallow the start of `initialize`), answers, then hands the raw pipe stream to the MCP SDK's
+  stream transport. On `ok:false` the shim falls back to no-bridge mode with the reason.
+- **Relay:** after the handshake, stdin ↔ pipe ↔ stdout byte for byte. If the pipe drops, the shim
+  exits, so `/mcp` → reconnect starts a fresh one. Exits when stdin closes.
+- **No-bridge mode** (no pipe, or refused): the shim is a minimal MCP server on stdio
+  (newline-delimited JSON-RPC 2.0):
+  - `initialize`: `protocolVersion` = the client's requested version if it is one the bridge
+    supports (a list compiled in), else the newest one; `capabilities`: `{"tools":{}}` only;
+    `serverInfo`; `instructions`: "SW-Agent is not running. Start it, then /mcp → reconnect.";
+  - `ping` → `{}`; notifications are ignored; unknown methods → error -32601;
+  - `tools/list` → the embedded list (below);
+  - `tools/call` → a `CallToolResult` with `isError: true` and text
+    `{"ok":false,"error":{"code":"bridge_unavailable","message":"…"}}`.
+- **Embedded tool list:** the bridge has `--dump-tools <file>`, which writes its `tools/list` result;
+  the build runs it and embeds the file in the shim as a resource, so the list cannot drift. (Build
+  order: bridge before shim.)
+- **WSL launcher** `~/.local/bin/sw-agent-shim`, written by the dev install script:
+
+  ```sh
+  #!/bin/sh
+  root=$(awk -F= '
+    /^[[:space:]]*\[/ { sec = tolower($0); next }
+    sec ~ /\[automount\]/ && $1 ~ /^[[:space:]]*root[[:space:]]*$/ {
+      v = $2; sub(/[[:space:]]*#.*/, "", v); gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); print v }' /etc/wsl.conf 2>/dev/null | tail -n1)
+  root=${root:-/mnt}; root=${root%/}
+  exec "<data root WSL path>/bin/SwAgent.Shim.exe" --caller wsl --distro "$WSL_DISTRO_NAME" --automount "$root"
+  ```
+
+## 12. Timing log
 
 One JSON line per call to `<data root>\logs\timing-<date>.jsonl`: time, session, tool, job id, queue
 wait, compile, SolidWorks, serialise and total milliseconds, result characters, outcome.
 `SwAgent.Smoke --timing-report` prints per-tool medians and the slowest calls.
 
-## 12. Tests
+## 13. Tests
 
-- **Unit (CI):** path translation for every §9 form both ways; message round-trips; the allowlist
-  (one test per excluded construct, by name, and the §11.1 example accepted); compilation cache and
-  unloading; FTS tokenising; ledger and gotcha parsing on the pinned package.
-- **`SwAgent.Smoke` (SolidWorks 2024, this machine):** builds fixtures through the API (as the spike
-  harness), then runs every tool through a real bridge and shim, and the kill, cap and replay cases.
-  `--acceptance` runs §13 in order and prints a pass/fail table.
+- **Unit (CI):** path translation for every D§9 form both ways (including canonical identity:
+  case, `subst` drives, junctions, mapped drive ↔ UNC); message round-trips and frame limits; the
+  shape check and every rejected construct, by name; allowlist cases (`"x".GetType()`, a LINQ query
+  clause, `foreach` over an allowed type, an `extern` local function, a lambda calling a disallowed
+  member); compilation cache and unloading; FTS query building (`OR`, quotes, empty, underscores);
+  ledger and gotcha parsing against the pinned package (escaped pipes, multi-member cells, the
+  `On` column, CRLF).
+- **`SwAgent.Smoke` (SolidWorks 2024 it starts itself, §2):** builds fixtures through the API (as the
+  spike harness, including a heavy part and, if one can be produced, a file saved by an older
+  version, to see whether closing it raises GOTCHAS §22's box on 2024), then runs every tool through
+  a real bridge and shim, and the kill, cap, recovery and replay cases. `--acceptance` runs §14 in
+  order and prints a pass/fail table.
 - **Questions file** `tests/knowledge-questions.json`: at least 20 questions an agent would ask, each
   with the entry id expected in the top 5.
-- **Through Claude Code:** `claude -p` in WSL and in Windows, with the plugin installed, asked to call
-  each tool; the run's JSON output is kept as evidence.
+- **Through Claude Code:** `claude -p` in WSL and in Windows, with the plugin installed and
+  `--allowedTools "mcp__plugin_sw-agent_swagent__*"`, asked to call each tool; the run's JSON output
+  is kept as evidence.
 
-## 13. Acceptance
+## 14. Acceptance
 
-From `DESIGN.md` §19 Phase A, with how each is checked:
+From D§19 Phase A, with how each is checked:
 
 1. Claude Code from WSL **and** Windows-native lists and calls every Phase A tool (`claude -p` runs).
 2. Each tool has a passing `SwAgent.Smoke` test against SolidWorks 2024.
-3. The §11.1 example runs; every excluded construct is rejected by name (unit tests).
-   `while(true){}` ends at its deadline and the next query runs; a second session's calls are
-   unaffected. `sw_cancel` on a running query stops it.
+3. The D§11.1 example runs; every rejected construct is rejected by name (unit tests).
+   `while(true){}` ends at its deadline and the next query runs; a second session is unaffected
+   (§5.3). `sw_cancel` on a running query stops it.
 4. A read of a closed file leaves no hidden document (open documents and `DocumentVisible` equal
    before and after).
-5. Killing the worker during a hidden open of the fixture assembly leaves `DocumentVisible` restored
-   and no hidden document, its references included, after replay; or, if spike 1 took its fallback,
-   ends `left_open` with the tray message.
-6. A worker that crashes at start (a test switch) stops after three attempts with the tray error,
-   and **Retry** starts it again.
-7. A document that takes minutes to open (a large assembly, or a test switch that delays the open)
-   returns `pending` and completes; a synthetic 3-minute job completes under a client with a 60 s
-   tool timeout.
+5. Killing the worker inside a hidden open of the fixture assembly (`--test-delay-open` holds the
+   open so the kill lands inside it) leaves `DocumentVisible` restored and no hidden document, its
+   references included, after replay; or ends `left_open` with its message, as spike 1 decided.
+6. A worker that crashes at start (`--test-crash-at-start`) stops after three attempts with the tray
+   error, and **Retry** starts it again.
+7. A document that takes minutes to open (`--test-delay-open`) returns `pending` and completes; a
+   synthetic 3-minute job (`--test-sleep-job`) completes under a client with a 60 s tool timeout.
 8. With no bridge running, a session starts, lists the tools and gets `bridge_unavailable`.
 9. Every question in the questions file finds its entry in the top 5 of `db_search`.
-10. Memory of the worker is flat (within 10%) over 1,000 distinct queries.
-11. `Read` of a `.sldprt` is denied by the hook, on both sides.
-12. Every path form of §9 round-trips (unit tests).
-13. With two SolidWorks 2024 sessions, the §7.2 ordering picks the one with the active document.
+10. Worker memory is flat: the managed heap after a forced full GC at query 1,000 is within 10% of
+    the same measure at query 300 (the cache is full by then).
+11. `Read`, `Edit` and `Write` of `part.sldprt` and `PART.SLDPRT` are denied by the hook, on both
+    sides.
+12. Every path form of D§9 round-trips (unit tests).
+13. With two SolidWorks 2024 instances started by the test, the D§7.2 ordering picks the one with an
+    active document.
+14. The public releases-only repo exists, and the v0 `Kit` reference assembly (`Kit.Read`, its
+    types, `SwPath`, `ScriptContext`) and the script-wrapper template are published there.
 
-## 14. Build order
+## 15. Build order
 
 Each step is one or more PRs, reviewed before merge; `main` stays green.
 
 1. Interop decision (§1); solution skeleton, `Directory.Build.props`, CI.
-2. `SwAgent.Core`: paths, `SwPath`, messages, error codes.
-3. Worker: STA runner, connection and message filter, `Kit.Read`, `HiddenDoc` with the journal.
-4. Query compiler and allowlist analyzer.
-5. Bridge: pipe server, MCP sessions, jobs, worker lifecycle, tools, timing log.
-6. Shim and the WSL launcher.
+2. `SwAgent.Core` and `SwAgent.Kit`'s types: paths, `SwPath`, messages, error codes, `IKitRuntime`.
+3. Worker: STA runner with pump, connection and message filter, `Kit.Read`, `HiddenDoc` with the
+   journal (kill and replay code waits for spike 1).
+4. Query shape check, analyzer and compiler.
+5. Bridge: pipe server and handshake, MCP sessions, jobs, worker lifecycle and recovery states,
+   tools, timing log, `--dump-tools`.
+6. Shim (embeds the bridge's tool list) and the WSL launcher.
 7. Knowledge tools and the index.
-8. Plugin and `dev-install.ps1`.
-9. `SwAgent.Smoke --acceptance`; fix until §13 passes.
+8. Plugin, deny check and `dev-install.ps1`.
+9. Public releases-only repo; publish the v0 `Kit` reference assembly and wrapper template.
+10. `SwAgent.Smoke --acceptance`; fix until §14 passes.

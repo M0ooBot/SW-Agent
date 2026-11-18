@@ -178,7 +178,8 @@ uninstall replaces or removes whole.
 | `results\` | full results of truncated calls (§10.1) | pruned after 7 days |
 | `logs\timing-<date>.jsonl` | timing log and flags (§13) | kept |
 | `contrib\` | contribution captures (§17) | kept until dismissed |
-| `skills\<version>\`, `current.json` | installed knowledge packages + search index (§14.1) | current and previous kept |
+| `skills\<version>\`, `current.json` | installed knowledge packages, byte-identical to the release (§14.1) | current and previous kept |
+| `index\<version>.db` | the search index built from a package | rebuilt when missing |
 | `plugin\windows\`, `plugin\wsl\` | local Claude Code marketplaces the bridge generates (§14.3) | rebuilt on bridge or package update |
 | `tools.json` | the bridge's current `initialize` result and `tools/list` response, for the shim when the bridge is down | rewritten at bridge start |
 | `status.json` | live status for status bars (§13.2) | rewritten on events |
@@ -636,7 +637,7 @@ Read.OpenDocuments()
   (a tight loop) is ended by the hard deadline, which costs a worker restart and nothing else.
   Result cap and truncation as §10.1.
 - **Description.** The tool description is generated from the `Kit.Read` assembly documentation,
-  trimmed to the 4,096-character limit; the full reference is `kit_help` and the skill.
+  trimmed to the 2,048-character limit; the full reference is `kit_help` and the skill.
 
 ### 11.2 Script host
 

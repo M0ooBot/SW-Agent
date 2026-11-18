@@ -17,8 +17,10 @@ the product, deleted or frozen once the phase that needed it has shipped.
 
 - The development machine: Windows with SolidWorks **2024 SP5 (32.5.0)** installed in
   `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\`. 2025 (33.3, `SOLIDWORKS`) and 2026 (34.0,
-  `SOLIDWORKS (3)`) are also installed and **must not be running** during a spike, unless the spike
-  says so; the harness refuses to start while one runs.
+  `SOLIDWORKS (3)`) are also installed.
+- **The harness never closes, attaches to or touches a SolidWorks it did not start.** If any
+  SolidWorks is already running, it stops and asks the user to close it themselves (or to confirm
+  that the spike may run beside it, touching only its own instance by PID).
 - **.NET 10 SDK** on Windows (today only 8.0.425 is installed): `winget install Microsoft.DotNet.SDK.10`.
 - Code is edited from WSL and built and run on Windows: `cmd.exe /c "cd /d C:\… && dotnet run"`
   from WSL interop, or the user runs it in a Windows terminal. The repo is reached from Windows as
@@ -29,34 +31,44 @@ the product, deleted or frozen once the phase that needed it has shipped.
 
 One small class library every spike references (`net10.0-windows`, x64, `Nullable` on):
 
-- **Interop references:** `SolidWorks.Interop.sldworks` and `swconst` from
+- **Interop references:** `SolidWorks.Interop.sldworks.dll` and `SolidWorks.Interop.swconst.dll` from
   `…\SOLIDWORKS (2)\api\redist\`, `EmbedInteropTypes = false` (as SW File Manager's csproj).
-- **`SwSession.Start2024()`:** launches `SLDWORKS.exe` from the 2024 folder, visible, and waits until
-  its `SolidWorks_PID_<pid>` moniker appears in the Running Object Table and `RevisionNumber` starts
-  with `32.`. Returns the PID and an attach function. `SwSession.Attach(pid)` attaches by moniker (no
-  ProgID).
-- **`Sta.Run(...)`:** a dedicated STA thread with a message loop, registering an `IMessageFilter`
-  that logs every `RetryRejectedCall` and `MessagePending` with timestamps.
+- **`SwSession.Start2024()`:** launches `SLDWORKS.exe` from the 2024 folder minimized and without
+  activation (`STARTUPINFO` `SW_SHOWMINNOACTIVE`; whether SolidWorks honours it needs
+  verification), and waits up to 3 minutes for its `SolidWorks_PID_<pid>` moniker in the Running
+  Object Table and a `RevisionNumber` starting `32.`. On timeout it reports any window SolidWorks
+  shows (licence, first-run, recovery) by title and stops; it never answers one. Returns the PID.
+  `SwSession.Attach(pid)` attaches by moniker (no ProgID), and refuses a PID it did not start.
+  `SwSession.Stop()` closes only that instance.
+- **`Sta.Run(...)`:** a dedicated STA thread **with a Win32 message pump** (`GetMessage` /
+  `DispatchMessage`, unlike SW File Manager's `StaComRunner`, which is a `BlockingCollection` loop),
+  registering an `IMessageFilter` (`CoRegisterMessageFilter`) that logs every `RetryRejectedCall` and
+  `MessagePending` with timestamps.
 - **`ChildProcess`:** runs a second spike executable as the "worker" so a spike can kill it with
   `Process.Kill(entireProcessTree: true)` at a chosen moment, and talks to it over stdin/stdout lines.
-- **`Fixtures.Create(folder)`:** builds test models **through the API**, never by copying binaries
-  around with generic tools: a part with ten features, an assembly of three of those parts (one
-  in-context), a drawing of the assembly. Fixtures go under `C:\SwAgentSpikes\fixtures\<run>\`, made
-  fresh per run.
-- **`Dialogs.Raise(app, text)`:** `ISldWorks.SendMsgToUser2` from a thread of the worker child,
-  which blocks that call behind a modal box, the standard way to put a call "behind a dialog".
-  `Dialogs.Dismiss(pid)`: finds the modal owned by the SolidWorks frame through Win32 and sends it
-  `BM_CLICK` on its OK button (no keyboard, no focus change).
+- **`Fixtures.Create(folder)`:** builds test models **through the API**, with the 2024 install's
+  templates named explicitly (GOTCHAS §25): a part with ten features, an assembly of three of those
+  parts (one in-context), a drawing of the assembly, and a **heavy part** whose open or rebuild takes
+  several seconds (a pattern of thousands of instances), calibrated per run. Fixtures go under
+  `C:\SwAgentSpikes\fixtures\<run>\`, made fresh per run. Model files are never edited by generic
+  tools; spike 3's file copies only move whole files as a backup or restore would.
+- **`Dialogs.Raise(app, text)`:** `ISldWorks.SendMsgToUser2` from the worker child, which blocks that
+  call behind a modal box, the standard way to put a call "behind a dialog". The box text says
+  "SW-Agent spike: do not answer". `Dialogs.Dismiss(pid)`: finds the modal owned by the test
+  instance's frame through Win32 and sends `BM_CLICK` to its OK button (no keyboard, no focus
+  change). Both refuse a PID the harness did not start.
 - **`Snap.Of(app)`:** open documents (path or title, visible, dirty), `DocumentVisible` per type,
   active document; printed as JSON before and after each step.
 - Every spike prints a JSON log of what it did and observed; the finding quotes it.
 
-## Manual steps
+## Consent and manual steps
 
-Some questions are about what the **user** sees or does. Those steps are marked **(user)** below
-and are done by the user, or by the agent only after asking the user, because driving the GUI
-while the user works sends their typing into it. A spike never moves the mouse, sends keys or
-changes focus on its own.
+- **Every spike run starts only after asking the user**, stating what will appear on screen (a
+  SolidWorks window, a dialog box) and for how long. Even unattended steps put windows in front of
+  the user, and a key they press can answer a box.
+- Steps marked **(user)** are done by the user, because they are about what the user sees or does.
+- A spike never moves the mouse, sends keys or changes focus. `BM_CLICK` to a dialog the spike
+  itself raised in its own instance is the one exception.
 
 ## Spikes
 
@@ -70,36 +82,44 @@ soon; whether a message posted to the STA thread every second makes `MessagePend
 call is blocked behind a dialog.
 
 Method:
-1. **Long call.** The child opens the fixture assembly with `OpenDoc6` (visible, then repeated
-   hidden), and the parent kills it 0.2 s, 1 s and 3 s into the call. After each kill a new client
-   attaches and probes `ISldWorks.RevisionNumber` every 250 ms. Record: time until the probe
-   answers; whether the document ends up open, visible, hidden; whether `DocumentVisible` is still
-   false.
-2. **Held reference.** The child opens the assembly hidden and keeps the `ModelDoc2` (and a few
-   `Feature` objects), then is killed. A new client tries `QuitDoc` on the assembly and on each
-   dragged-in component immediately, then every 10 s for 10 minutes. Record when each close
-   succeeds. Repeat with the child calling `Marshal.ReleaseComObject` on everything before the kill
-   to confirm that releasing is what the close waits for.
-3. **Blocked behind a dialog.** The child calls `Dialogs.Raise` (blocked inside
-   `SendMsgToUser2`). A second thread in the child posts a no-op message to the STA thread every
-   second and logs each `MessagePending`. Run 60 s, then `Dialogs.Dismiss`. Record: whether
-   `MessagePending` fired about once per second throughout; whether `RetryRejectedCall` fired.
-   Repeat with no posted messages (does it ever fire on its own?).
-4. **Kill behind a dialog.** As 3, then kill the child with the dialog up. Record: whether the
-   dialog stays, whether SolidWorks answers a new client before and after `Dialogs.Dismiss`.
+1. **Calibrate.** Time `OpenDoc6` (hidden and visible) and `ForceRebuild3` of the heavy part ten
+   times; take the median as T.
+2. **Kill inside the call.** The child starts the call; the parent kills it at 10%, 50% and 90% of
+   T. The child logs "call entered" and "call returned"; a kill counts only if "returned" never
+   appears. After each kill a new client attaches and probes `RevisionNumber` every 250 ms. Record:
+   time until the probe answers; whether the document ends up open, visible, hidden; whether
+   `DocumentVisible` is still false.
+3. **Held reference.** The child opens the fixture assembly hidden, keeps the `ModelDoc2` and a few
+   `Feature` objects, and is killed. A new client tries `QuitDoc` on the assembly and each
+   dragged-in component at once, then every 10 s for 15 minutes. Success is checked with
+   `GetOpenDocumentByName` and the returned pointer is released at once (as `HiddenDoc.IsOpen`), so
+   the probe never holds what it is waiting to close. Record when each close succeeds. Repeat with
+   the child releasing everything before the kill.
+4. **Blocked behind a dialog.** The child calls `Dialogs.Raise`. A second thread in the child posts
+   a no-op message to the STA thread every second (one outstanding at a time) and logs each
+   `MessagePending`. Run 60 s, then `Dialogs.Dismiss`. Record whether `MessagePending` fired about
+   once per second, and whether `RetryRejectedCall` fired. Repeat with no posted messages.
+5. **Kill behind a dialog.** As 4, then kill the child with the dialog up. Record whether the
+   dialog stays, and whether SolidWorks answers a new client before and after `Dialogs.Dismiss`.
 
-Decision: if a held document closes within about a minute of the kill, §7.4's order stands and
-Phase A's replay closes it; if it never closes until SolidWorks restarts, the outcome is
-`left_open` and Phase A's acceptance takes that path. If `MessagePending` fires reliably with
-posted messages, §7.3's refinement is allowed; otherwise the rule stays "suspend every deadline
-while a dialog is up".
+Decision, three outcomes for the held reference:
+- **closes within about a minute:** §7.4's order stands; replay retries for about a minute;
+- **closes after N minutes** (COM releasing a dead client's references late): replay retries for
+  N plus a margin, and the tray says it is waiting;
+- **never closes until SolidWorks restarts:** `left_open`.
+
+If `MessagePending` fires reliably with posted messages, §7.3's refinement is allowed; otherwise
+the rule stays "suspend every deadline while a dialog is up".
 
 ### 2 — Undo
 
 Questions: whether `IModelDocExtension.StartRecordingUndoObject` / `FinishRecordingUndoObject2`
 (named) from an out-of-process client give one undo step that `EditUndo2` reverts; whether
-recording survives graphics/FeatureManager updates off and `CommandInProgress`; whether the undo
-list (names) can be read out of process; which user edits move the update stamp
+recording survives updates off (`IModelView.EnableGraphicsUpdate = false`,
+`IFeatureManager.EnableFeatureTree = false`) and `CommandInProgress`; whether the undo list (names)
+can be read out of process (look for any API member that returns undo history, for example
+`IModelDoc2.GetUndoList` or its extension equivalent: needs verification; if none exists, the
+answer is simply "no"); which user edits move the update stamp
 (`GetUpdateStamp`), feature count and save flag; whether save, rebuild or a configuration switch
 clear the undo stack; whether recordings can be open on several documents at once.
 
@@ -124,8 +144,8 @@ replaced file; whether `ReloadOrReplace` with a read-only toggle can replace a c
 without closing the user's assembly.
 
 Method: dirty each fixture through the API, SaveAs-copy it to `C:\SwAgentSpikes\backup\`, then read
-path, title, `GetSaveFlag` and references. Try `File.Copy` over, and `File.Delete` of, an open
-document's file; record the error. Close → replace with an earlier copy → reopen, then open the
+path, title, `GetSaveFlag` and references. Try to overwrite (`File.Copy` with overwrite) and to
+delete an open document's file, whole-file only, as a backup restore would; record the error. Close → replace with an earlier copy → reopen, then open the
 referencing assembly and drawing and read their rebuild errors. With the assembly open, call
 `ReloadOrReplace` on a component (read-only toggle first), replace the file, reload.
 
@@ -152,10 +172,14 @@ assembly using it; whether it is read-only for them; whether a later `QuitDoc` t
 whether references dragged in by a read-only hidden open are read-only for the user; whether a
 document the user opens from Explorer during a `DocumentVisible(false)` window opens invisible.
 
-Method: open the fixture part hidden and read-only (as `HiddenDoc`). **(user)** opens the same
-part from File > Open, then the assembly. Record what the user sees, `GetReadOnlyState`, and what
-`QuitDoc` does afterwards. For the race: the spike holds `DocumentVisible(false)` for 30 s while
-**(user)** double-clicks a different fixture in Explorer; record whether it opened invisible.
+Method: open the fixture part hidden and read-only (as `HiddenDoc`) in the test instance.
+**(user)** opens the same part with File > Open **in the test instance**, then the assembly. Record
+what the user sees, `GetReadOnlyState`, and what `QuitDoc` does afterwards. For the race: the spike
+holds `DocumentVisible(false)` for 30 s while **(user)** opens a different fixture (a) with File >
+Open in the test instance and (b) by double-clicking it in Explorer. For (b), record which
+SolidWorks PID received the file (with three versions installed the launcher may route it to
+another version or start a new instance); a run that missed the test instance is discarded and
+repeated after the user sets the file association to 2024 for the run.
 
 Decision: whether open-use-close needs extra guards; the shortest safe visibility window; input for
 the later cache (§8.3).
@@ -167,8 +191,12 @@ windows on its own message-loop thread, keeps the user out of SolidWorks during 
 apps untouched, lets SolidWorks' own dialogs be answered, and vanishes when the worker is killed.
 
 Method **(user)**: the spike turns each mechanism on for 30 s; the user tries to click and type in
-SolidWorks, in another app, and in a `SendMsgToUser2` dialog raised meanwhile. Then the spike's
-process is killed with the hold-off on, and the user checks SolidWorks takes input again.
+SolidWorks, in another app, and in a `SendMsgToUser2` dialog raised meanwhile. A hook filters to the
+test instance's windows only, runs on its own thread with a message loop, and has a hard-coded
+release key (Ctrl+Alt+Break) as the user's way out. Then the spike's process is killed with the
+hold-off on, and the user checks SolidWorks takes input again. Also: with `CommandInProgress = true`
+set and nothing else, the user tries to click, type, sketch and save; record what, if anything, it
+blocks (`DESIGN.md` §20 Q5).
 
 Decision: which mechanism §8.4 uses, or the stamp-diff fallback.
 
@@ -182,7 +210,12 @@ dies.
 Method: a stand-in "bridge" (a console app that logs its parent, token elevation, session id and
 working directory, then waits) registered as an on-demand task from explicit XML (§6.4 settings).
 A Native AOT stand-in "shim", started from WSL, triggers it (a) through the Task Scheduler COM API
-and (b) through `schtasks /run` started detached. Record whether the WSL command returns at once,
+using source-generated COM interop (`[GeneratedComInterface]` / `ComWrappers`; the built-in COM
+interop is not available under Native AOT) for `ITaskService.Connect` → `GetFolder` → `GetTask` →
+`IRegisteredTask.Run` (its `VARIANT` argument passed by hand), and (b) through `schtasks /run`
+started with P/Invoke `CreateProcess`, handle inheritance off and `DETACHED_PROCESS |
+CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB` (`Process.Start` cannot guarantee no inherited
+handles). Record whether the WSL command returns at once,
 whether the bridge's stdio is clean, its token and working directory. Then start the shim from a
 WSL shell, kill that shell (and separately the WSL process tree), and record whether the Windows
 shim exits and how fast.
@@ -215,8 +248,8 @@ The same PR edits `DESIGN.md` where the finding forces it.
 ## Acceptance
 
 1. Spike 1's finding exists, and `DESIGN.md` §7.3–§7.5 and Phase A state its outcome, before Phase A
-   code is merged.
+   code that kills workers or replays the journal is merged (the rest of Phase A may merge before).
 2. Every spike's finding answers every question listed for it, with evidence from SolidWorks 2024.
 3. Every fallback taken is reflected in `DESIGN.md`, and §20's open questions are updated.
-4. No spike left SolidWorks in a changed state for the user: each run ends with `Snap.Of` equal to
-   its start, or says why not.
+4. Every run was announced to the user first, touched only the instance it started, and closed
+   that instance at the end; no user document or SolidWorks session was touched.
