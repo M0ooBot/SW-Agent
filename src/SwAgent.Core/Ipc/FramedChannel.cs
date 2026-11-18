@@ -8,8 +8,14 @@ namespace SwAgent.Core.Ipc;
 /// A frame larger than the limit (64 MiB) is a protocol error.
 /// </summary>
 /// <remarks>
-/// Sends may come from several threads (the worker's STA thread and its heartbeat thread); they
-/// are serialised so frames never interleave. Receives are for a single reader.
+/// <para>Sends may come from several threads (the worker's STA thread and its heartbeat thread);
+/// they are serialised so frames never interleave. A send honours its cancellation token only while
+/// it waits for its turn; once it starts writing, the whole frame is written in one call, so a
+/// cancellation can never leave half a frame on the pipe.</para>
+/// <para>Receives are for a single reader. A receive that is cancelled, or fails in any way, faults
+/// the channel: the stream position inside the frame is unknown, so every later call throws
+/// <see cref="InvalidOperationException"/>. The same holds for a send whose write fails. A faulted
+/// channel is finished: close the pipe (on the worker pipe, the bridge kills the worker).</para>
 /// </remarks>
 public sealed class FramedChannel : IAsyncDisposable, IDisposable
 {
@@ -23,6 +29,7 @@ public sealed class FramedChannel : IAsyncDisposable, IDisposable
     private readonly int _maxFrameBytes;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly byte[] _header = new byte[HeaderBytes];
+    private Exception? _fault;
 
     /// <summary>Frames messages on <paramref name="stream"/>.</summary>
     /// <param name="stream">A connected duplex stream (the pipe).</param>
@@ -38,27 +45,38 @@ public sealed class FramedChannel : IAsyncDisposable, IDisposable
         _maxFrameBytes = maxFrameBytes;
     }
 
+    /// <summary>Whether a failed or cancelled operation has ended the channel.</summary>
+    public bool IsFaulted => Volatile.Read(ref _fault) is not null;
+
     /// <summary>Sends one message as one frame.</summary>
     /// <param name="message">The message.</param>
-    /// <param name="cancellationToken">Cancels the send.</param>
+    /// <param name="cancellationToken">Cancels the wait for the send lock only; a frame being written is always finished.</param>
     /// <returns>A task that completes when the frame is written and flushed.</returns>
-    /// <exception cref="IpcProtocolException">The message is larger than the frame limit; nothing was written.</exception>
+    /// <exception cref="IpcProtocolException">The message is invalid or larger than the frame limit; nothing was written.</exception>
+    /// <exception cref="InvalidOperationException">The channel is faulted.</exception>
     public async Task SendAsync(IpcMessage message, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(message);
+        ThrowIfFaulted();
         var payload = IpcSerializer.Serialize(message);
         if (payload.Length > _maxFrameBytes)
             throw new IpcProtocolException($"A {payload.Length}-byte message exceeds the {_maxFrameBytes}-byte frame limit.");
 
-        var header = new byte[HeaderBytes];
-        BinaryPrimitives.WriteUInt32LittleEndian(header, (uint)payload.Length);
+        var frame = new byte[HeaderBytes + payload.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)payload.Length);
+        payload.CopyTo(frame, HeaderBytes);
 
         await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
-            await _stream.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
-            await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            ThrowIfFaulted();
+            await _stream.WriteAsync(frame, CancellationToken.None).ConfigureAwait(false);
+            await _stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not InvalidOperationException)
+        {
+            Fault(ex);
+            throw;
         }
         finally
         {
@@ -67,10 +85,41 @@ public sealed class FramedChannel : IAsyncDisposable, IDisposable
     }
 
     /// <summary>Receives the next message.</summary>
-    /// <param name="cancellationToken">Cancels the receive.</param>
+    /// <param name="cancellationToken">Cancels the receive, and with it the channel (see remarks).</param>
     /// <returns>The message, or null when the stream ended cleanly between frames.</returns>
-    /// <exception cref="IpcProtocolException">An empty or oversized frame, a frame cut short, or JSON that is not a message.</exception>
+    /// <exception cref="IpcProtocolException">An empty or oversized frame, a frame cut short, or JSON that is not a valid message.</exception>
+    /// <exception cref="InvalidOperationException">The channel is faulted.</exception>
     public async Task<IpcMessage?> ReceiveAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfFaulted();
+        try
+        {
+            return await ReceiveCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Fault(ex);
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        if (!_leaveOpen)
+            await _stream.DisposeAsync().ConfigureAwait(false);
+        _sendLock.Dispose();
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        if (!_leaveOpen)
+            _stream.Dispose();
+        _sendLock.Dispose();
+    }
+
+    private async Task<IpcMessage?> ReceiveCoreAsync(CancellationToken cancellationToken)
     {
         var read = await _stream.ReadAtLeastAsync(_header, HeaderBytes, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
         if (read == 0)
@@ -96,19 +145,11 @@ public sealed class FramedChannel : IAsyncDisposable, IDisposable
         return IpcSerializer.Deserialize(payload);
     }
 
-    /// <inheritdoc/>
-    public async ValueTask DisposeAsync()
-    {
-        if (!_leaveOpen)
-            await _stream.DisposeAsync().ConfigureAwait(false);
-        _sendLock.Dispose();
-    }
+    private void Fault(Exception cause) => Interlocked.CompareExchange(ref _fault, cause, null);
 
-    /// <inheritdoc/>
-    public void Dispose()
+    private void ThrowIfFaulted()
     {
-        if (!_leaveOpen)
-            _stream.Dispose();
-        _sendLock.Dispose();
+        if (Volatile.Read(ref _fault) is { } fault)
+            throw new InvalidOperationException("The channel is faulted by an earlier failed or cancelled operation; close it.", fault);
     }
 }

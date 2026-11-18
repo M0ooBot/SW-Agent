@@ -171,5 +171,143 @@ public sealed class FramedChannelTests
         await Task.WhenAll(sends);
     }
 
+    [Fact]
+    public async Task Frame_is_written_in_one_call()
+    {
+        using var inner = new MemoryStream();
+        await using var counting = new CountingStream(inner);
+        await using var channel = new FramedChannel(counting, leaveOpen: true);
+        await channel.SendAsync(new ReadyMessage("0.1.0", ConnectionState.Attached), Ct);
+        Assert.Equal(1, counting.Writes);
+    }
+
+    [Fact]
+    public async Task Cancelled_receive_inside_a_frame_faults_the_channel()
+    {
+        var name = Endpoints.NewWorkerPipeName();
+        await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await Task.WhenAll(server.WaitForConnectionAsync(Ct), client.ConnectAsync(Ct));
+
+        // A header announcing 100 bytes, then only 10 of them: the receive waits inside the frame.
+        var partial = new byte[4 + 10];
+        BinaryPrimitives.WriteUInt32LittleEndian(partial, 100);
+        // Pipes have no buffer here: the write completes as the receiver reads it, so it is not awaited first.
+        var write = client.WriteAsync(partial, Ct).AsTask();
+
+        await using var receiver = new FramedChannel(server, leaveOpen: true);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cancel.CancelAfter(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => receiver.ReceiveAsync(cancel.Token));
+        await write;
+
+        Assert.True(receiver.IsFaulted);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => receiver.ReceiveAsync(Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => receiver.SendAsync(new ShutdownMessage(), Ct));
+    }
+
+    [Fact]
+    public async Task Protocol_error_faults_the_channel()
+    {
+        using var stream = new MemoryStream(new byte[4]);
+        await using var channel = new FramedChannel(stream);
+        await Assert.ThrowsAsync<IpcProtocolException>(() => channel.ReceiveAsync(Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => channel.ReceiveAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Send_cancelled_while_waiting_for_its_turn_writes_nothing_and_leaves_the_channel_usable()
+    {
+        using var inner = new MemoryStream();
+        await using var gate = new GatedStream(inner);
+        await using var channel = new FramedChannel(gate, leaveOpen: true);
+
+        var first = channel.SendAsync(new ReadyMessage("first", ConnectionState.Attached), Ct); // holds the lock inside Write
+        await gate.Entered.WaitAsync(Ct);
+
+        using var cancel = new CancellationTokenSource();
+        var second = channel.SendAsync(new ReadyMessage("second", ConnectionState.Attached), cancel.Token);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second);
+
+        gate.Release.Release();
+        await first;
+        Assert.False(channel.IsFaulted);
+        await channel.SendAsync(new ShutdownMessage(), Ct);
+
+        inner.Position = 0;
+        await using var reader = new FramedChannel(inner, leaveOpen: true);
+        Assert.Equal("first", Assert.IsType<ReadyMessage>(await reader.ReceiveAsync(Ct)).KitVersion);
+        Assert.IsType<ShutdownMessage>(await reader.ReceiveAsync(Ct));
+        Assert.Null(await reader.ReceiveAsync(Ct));
+    }
+
     private static int IpcSerializerSize(IpcMessage message) => IpcSerializer.Serialize(message).Length;
+
+    private sealed class CountingStream(Stream inner) : DelegatingStream(inner)
+    {
+        public int Writes { get; private set; }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Writes++;
+            return base.WriteAsync(buffer, cancellationToken);
+        }
+    }
+
+    /// <summary>Blocks the first write until released, so a second send has to wait for the lock.</summary>
+    private sealed class GatedStream(Stream inner) : DelegatingStream(inner)
+    {
+        private int _writes;
+
+        public SemaphoreSlim Entered { get; } = new(0);
+
+        public SemaphoreSlim Release { get; } = new(0);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _writes) == 1)
+            {
+                Entered.Release();
+                await Release.WaitAsync(CancellationToken.None);
+            }
+            await base.WriteAsync(buffer, cancellationToken);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Entered.Dispose();
+                Release.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    private abstract class DelegatingStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+
+        public override bool CanSeek => inner.CanSeek;
+
+        public override bool CanWrite => inner.CanWrite;
+
+        public override long Length => inner.Length;
+
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+
+        public override void Flush() => inner.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => inner.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.WriteAsync(buffer, cancellationToken);
+    }
 }

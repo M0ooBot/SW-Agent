@@ -101,6 +101,95 @@ public sealed class IpcMessageTests
         Assert.Equal(new CancelMessage(Job), m);
     }
 
+    [Fact]
+    public void Ok_result_may_carry_a_json_null_value()
+    {
+        var json = $$"""{"type":"result","jobId":"{{Job.Value}}","ok":true,"timing":{"compileMs":0,"runMs":0,"serialiseMs":0,"totalMs":0},"value":null,"truncated":false}""";
+        var result = Assert.IsType<ResultMessage>(IpcSerializer.Deserialize(Encoding.UTF8.GetBytes(json)));
+        Assert.Equal(JsonValueKind.Null, result.Value!.Value.ValueKind);
+        Assert.Equal(json, Encoding.UTF8.GetString(IpcSerializer.Serialize(result)));
+    }
+
+    public static TheoryData<string, string> InvalidMessages => new()
+    {
+        { "integer enum", """{"type":"state","state":7}""" },
+        { "integer enum in range", """{"type":"state","state":0}""" },
+        { "numeric string enum", """{"type":"state","state":"1"}""" },
+        { "integer error code", Result("""false,"error":{"code":99,"message":"x"}""") },
+        { "unknown error code", Result("""false,"error":{"code":"sw_exploded","message":"x"}""") },
+        { "ok without value", Result("true") },
+        { "ok with error", Result("""true,"value":1,"error":{"code":"timeout","message":"x"}""") },
+        { "failure without error", Result("false") },
+        { "failure with value", Result("""false,"value":1,"error":{"code":"timeout","message":"x"}""") },
+        { "failure with empty message", Result("""false,"error":{"code":"timeout","message":" "}""") },
+        { "truncated without path", Result("""true,"value":[],"truncated":true""") },
+        { "path without truncated", Result("""true,"value":[],"fullResultPath":"C:\\r.json" """) },
+        { "negative timing", WithJob("""{"type":"result","jobId":"JOBID","ok":true,"value":1,"timing":{"compileMs":-1,"runMs":0,"serialiseMs":0,"totalMs":0}}""") },
+        { "wsl caller without distro", Run("""{"kind":"wsl"}""", "\"tool\":\"sw_status\"") },
+        { "integer caller kind", Run("""{"kind":1,"distro":"Ubuntu"}""", "\"tool\":\"sw_status\"") },
+        { "relative automount", Run("""{"kind":"wsl","distro":"Ubuntu","automount":"mnt"}""", "\"tool\":\"sw_status\"") },
+        { "tool job without tool", Run("""{"kind":"windows"}""", "\"x\":0") },
+        { "query job with tool", RunQuery("\"tool\":\"sw_status\"") },
+        { "payload not an object", WithJob("""{"type":"run","jobId":"JOBID","kind":"query","payload":[],"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1}}""") },
+        { "zero deadline", WithJob("""{"type":"run","jobId":"JOBID","kind":"query","payload":{},"caller":{"kind":"windows"},"deadlines":{"computeMs":0,"openMs":1}}""") },
+        { "attached without pid", """{"type":"state","state":"Attached"}""" },
+        { "negative open documents", """{"type":"status","openDocuments":-1,"asOf":"2026-11-18T08:00:00Z"}""" },
+        { "integer phase", WithJob("""{"type":"phase","jobId":"JOBID","phase":2}""") },
+        { "empty kit version", """{"type":"ready","kitVersion":"","state":"Attached"}""" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidMessages))]
+    public void Invalid_messages_are_protocol_errors(string why, string json)
+    {
+        var ex = Assert.Throws<IpcProtocolException>(() => IpcSerializer.Deserialize(Encoding.UTF8.GetBytes(json)));
+        Assert.False(string.IsNullOrEmpty(ex.Message), why);
+    }
+
+    [Fact]
+    public void Invalid_messages_are_not_sent()
+    {
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.Serialize(new StateMessage((ConnectionState)7)));
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.Serialize(new ResultMessage(Job, true, JobTiming.Zero)));
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.Serialize(ResultMessage.Failure(Job, new JobError((ErrorCode)99, "x"), JobTiming.Zero)));
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.Serialize(new CancelMessage(default)));
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.Serialize(
+            new RunMessage(Job, JobKind.Query, Element("{}"), new CallerInfo(CallerPlatform.Wsl), new JobDeadlines(1, 1))));
+    }
+
+    [Theory]
+    [InlineData("""{"role":5,"protocol":1,"client":"0.1.0","sessionId":"s","caller":"windows"}""")]
+    [InlineData("""{"role":"agent","protocol":1,"client":"0.1.0","sessionId":"s","caller":2}""")]
+    [InlineData("""{"role":"agent","protocol":1,"client":"0.1.0","sessionId":"s"}""")]
+    [InlineData("""{"role":"agent","protocol":1,"client":"0.1.0","sessionId":"s","caller":"wsl"}""")]
+    [InlineData("""{"role":"agent","protocol":1,"client":"0.1.0","sessionId":"s","caller":"windows","distro":"Ubuntu"}""")]
+    [InlineData("""{"role":"agent","protocol":0,"client":"0.1.0","sessionId":"s","caller":"windows"}""")]
+    [InlineData("""{"role":"agent","protocol":1,"client":"0.1.0","sessionId":"","caller":"windows"}""")]
+    public void Invalid_hellos_are_protocol_errors(string json) =>
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.DeserializeHello(Encoding.UTF8.GetBytes(json)));
+
+    [Theory]
+    [InlineData("""{"ok":false}""")]
+    [InlineData("""{"ok":true,"reason":"why"}""")]
+    [InlineData("""{"ok":1}""")]
+    public void Invalid_hello_replies_are_protocol_errors(string json) =>
+        Assert.Throws<IpcProtocolException>(() => IpcSerializer.DeserializeHelloReply(Encoding.UTF8.GetBytes(json)));
+
+    private static string WithJob(string json) => json.Replace("JOBID", Job.Value, StringComparison.Ordinal);
+
+    private static string Result(string okAndRest) =>
+        WithJob("""{"type":"result","jobId":"JOBID","timing":{"compileMs":0,"runMs":0,"serialiseMs":0,"totalMs":0},"ok":OKREST}""")
+            .Replace("OKREST", okAndRest, StringComparison.Ordinal);
+
+    private static string Run(string caller, string extra) =>
+        WithJob("""{"type":"run","jobId":"JOBID","kind":"tool","payload":{},"caller":CALLER,"deadlines":{"computeMs":1,"openMs":1},EXTRA}""")
+            .Replace("CALLER", caller, StringComparison.Ordinal)
+            .Replace("EXTRA", extra, StringComparison.Ordinal);
+
+    private static string RunQuery(string extra) =>
+        WithJob("""{"type":"run","jobId":"JOBID","kind":"query","payload":{},"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1},EXTRA}""")
+            .Replace("EXTRA", extra, StringComparison.Ordinal);
+
     [Theory]
     [InlineData("""{"type":"launch"}""")]
     [InlineData("""{"kitVersion":"0.1.0","state":"Attached"}""")]

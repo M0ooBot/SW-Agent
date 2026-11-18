@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SwAgent.Core.Ipc;
 
 namespace SwAgent.Core.Errors;
 
@@ -7,8 +8,10 @@ namespace SwAgent.Core.Errors;
 /// snake_case name (<see cref="ErrorCodes.ToWire"/>). Phase A uses <see cref="BridgeUnavailable"/>,
 /// <see cref="SwNotRunning"/>, <see cref="SwLost"/>, <see cref="SwBusy"/>, <see cref="SwRejected"/>,
 /// <see cref="Timeout"/>, <see cref="Cancelled"/>, <see cref="CompileError"/>,
-/// <see cref="RejectedSymbol"/>, <see cref="NotFound"/> and <see cref="NotOwner"/> (SPEC/01 §7.2).
+/// <see cref="RejectedSymbol"/>, <see cref="QueryFailed"/>, <see cref="InvalidArgument"/>,
+/// <see cref="NotFound"/> and <see cref="NotOwner"/> (SPEC/01 §7.2).
 /// </summary>
+[JsonConverter(typeof(StrictStringEnumConverter<ErrorCode>))]
 public enum ErrorCode
 {
     /// <summary>The shim cannot reach a compatible bridge.</summary>
@@ -83,6 +86,14 @@ public enum ErrorCode
     [JsonStringEnumMemberName("rejected_symbol")]
     RejectedSymbol,
 
+    /// <summary>A query threw at run time; the message carries the exception type and message, and no stack frames beyond the query's own.</summary>
+    [JsonStringEnumMemberName("query_failed")]
+    QueryFailed,
+
+    /// <summary>An argument was refused, such as a relative path (DESIGN.md §9); the message names it and says why.</summary>
+    [JsonStringEnumMemberName("invalid_argument")]
+    InvalidArgument,
+
     /// <summary>Cancel or undo of another session's job or change.</summary>
     [JsonStringEnumMemberName("not_owner")]
     NotOwner,
@@ -118,6 +129,8 @@ public static class ErrorCodes
         ErrorCode.StaleChange => "stale_change",
         ErrorCode.CompileError => "compile_error",
         ErrorCode.RejectedSymbol => "rejected_symbol",
+        ErrorCode.QueryFailed => "query_failed",
+        ErrorCode.InvalidArgument => "invalid_argument",
         ErrorCode.NotOwner => "not_owner",
         ErrorCode.NotFound => "not_found",
         _ => throw new ArgumentOutOfRangeException(nameof(code), code, "Unknown error code."),

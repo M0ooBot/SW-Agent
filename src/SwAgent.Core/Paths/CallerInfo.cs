@@ -1,8 +1,10 @@
 using System.Text.Json.Serialization;
+using SwAgent.Core.Ipc;
 
 namespace SwAgent.Core.Paths;
 
 /// <summary>Where an agent session runs, which decides how paths are read and written (DESIGN.md §6.1, §9).</summary>
+[JsonConverter(typeof(StrictStringEnumConverter<CallerPlatform>))]
 public enum CallerPlatform
 {
     /// <summary>A Windows-native client: paths are Windows paths (Git Bash drive paths are accepted too).</summary>

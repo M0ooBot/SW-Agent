@@ -37,14 +37,45 @@ public sealed record AgentHello(
         caller.Validate();
         return caller;
     }
+
+    /// <summary>Checks the hello: a defined role, a protocol version, a session id, and for an agent a complete caller.</summary>
+    /// <exception cref="IpcProtocolException">The hello is not valid.</exception>
+    public void Validate()
+    {
+        Wire.Defined(Role, "hello.role");
+        Wire.Require(Protocol >= 1, "hello: protocol must be 1 or more.");
+        Wire.Require(!string.IsNullOrWhiteSpace(Client), "hello: client is empty.");
+        Wire.Require(!string.IsNullOrWhiteSpace(SessionId), "hello: sessionId is empty.");
+        Wire.Require(Role != ClientRole.Agent || Caller is not null, "hello: an agent names its caller.");
+        Wire.Require(Caller == CallerPlatform.Wsl || (Distro is null && Automount is null), "hello: distro and automount belong to a WSL caller.");
+        if (Caller is { } platform)
+        {
+            Wire.Defined(platform, "hello.caller");
+            try
+            {
+                _ = ToCallerInfo();
+            }
+            catch (ArgumentException ex)
+            {
+                throw new IpcProtocolException("hello: " + ex.Message, ex);
+            }
+        }
+    }
 }
 
 /// <summary>The bridge's answer to a hello: one JSON line.</summary>
 /// <param name="Ok">Whether the connection is accepted.</param>
 /// <param name="Reason">Why not, when refused.</param>
-public sealed record HelloReply(bool Ok, string? Reason = null);
+public sealed record HelloReply(bool Ok, string? Reason = null)
+{
+    /// <summary>Checks the reply: a refusal gives a reason, an acceptance none.</summary>
+    /// <exception cref="IpcProtocolException">The reply is not valid.</exception>
+    public void Validate() =>
+        Wire.Require(Ok ? Reason is null : !string.IsNullOrWhiteSpace(Reason), "hello reply: a refusal, and only a refusal, gives a reason.");
+}
 
 /// <summary>Who connects to the agent pipe (DESIGN.md §6.2).</summary>
+[JsonConverter(typeof(StrictStringEnumConverter<ClientRole>))]
 public enum ClientRole
 {
     /// <summary>An agent session through the shim.</summary>
