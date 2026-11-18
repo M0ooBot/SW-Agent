@@ -38,4 +38,61 @@ public static class UserPrompt
             await Console.Error.WriteLineAsync("Thank you; the spike goes on.").ConfigureAwait(false);
         }
     }
+
+    // ---- steps the user does: instructions, Enter, and what they saw --------------------------------------
+
+    private static readonly Lock LineGate = new();
+    private static Task<string?>? _pendingLine;
+
+    /// <summary>
+    /// A <b>(user)</b> step (SPEC/00): prints <paramref name="instructions"/> to stderr, waits for Enter (as long as it
+    /// takes), and returns the user's one-line account of what they saw when <paramref name="askWhatYouSaw"/> is set
+    /// (empty when they just press Enter). Logged as <c>user.step</c> and <c>user.stepDone</c>.
+    /// </summary>
+    public static async Task<string> Step(JsonLog log, string what, string instructions, bool askWhatYouSaw, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        ArgumentNullException.ThrowIfNull(instructions);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        log.Event("user.step", new { what, instructions });
+        await Console.Error.WriteLineAsync().ConfigureAwait(false);
+        await Console.Error.WriteLineAsync($"*** SW-Agent spike: your step ({what}) ***").ConfigureAwait(false);
+        await Console.Error.WriteLineAsync(instructions).ConfigureAwait(false);
+        await Console.Error.WriteLineAsync("Press Enter here when done (Ctrl+C stops the spike).").ConfigureAwait(false);
+        _ = await ReadLine(ct).ConfigureAwait(false);
+        string report = "";
+        if (askWhatYouSaw)
+        {
+            await Console.Error.WriteLineAsync("What did you see? One line (messages, the title bar, windows that opened or closed), then Enter:")
+                .ConfigureAwait(false);
+            report = (await ReadLine(ct).ConfigureAwait(false))?.Trim() ?? "";
+        }
+        log.Event("user.stepDone", new { what, report, seconds = Math.Round(clock.Elapsed.TotalSeconds, 1) });
+        return report;
+    }
+
+    /// <summary>A yes/no question; true only for an answer starting with y.</summary>
+    public static async Task<bool> YesNo(JsonLog log, string what, string question, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        await Console.Error.WriteLineAsync($"{question} [y/N]").ConfigureAwait(false);
+        string answer = (await ReadLine(ct).ConfigureAwait(false))?.Trim() ?? "";
+        bool yes = answer.StartsWith('y') || answer.StartsWith('Y');
+        log.Event("user.answer", new { what, question, answer, yes });
+        return yes;
+    }
+
+    /// <summary>
+    /// One line from the console, abandoned (not lost: the next call picks it up) when <paramref name="ct"/> is
+    /// cancelled. A single read is outstanding at a time, so two prompts never compete for the same line.
+    /// </summary>
+    public static async Task<string?> ReadLine(CancellationToken ct)
+    {
+        Task<string?> line;
+        lock (LineGate) line = _pendingLine ??= Task.Run(Console.In.ReadLine, CancellationToken.None);
+        await Task.WhenAny(line, Task.Delay(Timeout.Infinite, ct)).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested(); // also when Ctrl+C itself ended the read with null
+        lock (LineGate) _pendingLine = null;
+        return await line.ConfigureAwait(false);
+    }
 }
