@@ -90,6 +90,8 @@ internal static class StatusTool
             fields.Add(("problem", snapshot.Problem));
         if (snapshot.Notice is not null)
             fields.Add(("notice", snapshot.Notice));
+        if (snapshot.RecoveryReport is not null)
+            fields.Add(("recoveryReport", snapshot.RecoveryReport));
         fields.Add(("caller", new JsonObject { ["kind"] = caller.Kind == CallerPlatform.Wsl ? "wsl" : "windows", ["distro"] = caller.Distro }));
         fields.Add(("versions", new JsonObject
         {

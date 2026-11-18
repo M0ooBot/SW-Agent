@@ -12,12 +12,15 @@ namespace SwAgent.FakeWorker;
 /// switches (except <c>--test-crash-at-start</c>, which exits 70 as the real worker does), and these:
 /// <list type="bullet">
 /// <item><c>--fake-starts &lt;file&gt;</c>: append a line per start, its pid and, when the bridge passed
-/// <c>--recovering</c>, the word <c>recovering</c> (tests count starts and read how each was started).</item>
+/// <c>--recovering</c>, the word <c>recovering</c>, and with <c>--recovering-instance</c>, <c>instance=&lt;value&gt;</c>
+/// (tests count starts and read how each was started).</item>
 /// <item><c>--fake-exit &lt;code&gt;</c>: exit at once with that code.</item>
 /// <item><c>--fake-no-ready</c>: connect, never send ready.</item>
 /// <item><c>--fake-recovery &lt;stages&gt;</c>: before ready, send recovery stages, comma-separated
 /// <c>stage:ms</c> (waiting, replaying, left_open, done), each held for ms; <c>waiting=&lt;title&gt;</c>
-/// names a dialog replay holds for; <c>crash</c> exits with code 3 there.</item>
+/// names a dialog replay holds for, <c>done=&lt;text&gt;</c> and <c>left_open=&lt;text&gt;</c> carry a report;
+/// <c>crash</c> exits with code 3 there.</item>
+/// <item><c>--fake-after-ready &lt;stages&gt;</c>: the same, sent after ready (a replay at a later attach).</item>
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
@@ -52,6 +55,8 @@ internal static class Program
         int? exitAfterReady = null;
         var noConnect = false;
         var recovering = false;
+        string? recoveringInstance = null;
+        string? afterReady = null;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -68,12 +73,14 @@ internal static class Program
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-no-connect": noConnect = true; break;
                 case "--recovering": recovering = true; break;
+                case "--recovering-instance": recoveringInstance = args[++i]; break;
+                case "--fake-after-ready": afterReady = args[++i]; break;
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
         }
         if (starts is not null)
-            AppendStart(starts, recovering);
+            AppendStart(starts, recovering, recoveringInstance);
         if (exit is { } code)
             return code;
         if (pipe is null)
@@ -88,23 +95,8 @@ internal static class Program
         stream.Connect(10_000);
         _channel = new FramedChannel(stream, leaveOpen: true);
 
-        foreach (var step in (recovery ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var parts = step.Split(':');
-            var name = parts[0].Split('=', 2);
-            if (name[0] == "crash")
-                return 3;
-            var stage = name[0] switch
-            {
-                "waiting" => RecoveryStage.Waiting,
-                "replaying" => RecoveryStage.Replaying,
-                "left_open" => RecoveryStage.LeftOpen,
-                _ => RecoveryStage.Done,
-            };
-            Send(new RecoveryMessage(stage, DateTimeOffset.UtcNow, name.Length > 1 ? name[1] : null));
-            if (parts.Length > 1)
-                Thread.Sleep(int.Parse(parts[1], CultureInfo.InvariantCulture));
-        }
+        if (SendStages(recovery))
+            return 3;
 
         if (!noReady)
         {
@@ -113,6 +105,14 @@ internal static class Program
             {
                 Send(new StateMessage(ConnectionState.Attached, pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.0.0"));
                 Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default")));
+            }
+            if (afterReady is not null)
+            {
+                _ = Task.Run(() =>
+                {
+                    if (SendStages(afterReady))
+                        Environment.Exit(3);
+                });
             }
             if (exitAfterReady is { } ms)
             {
@@ -165,9 +165,35 @@ internal static class Program
     /// shared for reading, one write per line. Writers take turns: another fake's open fails while
     /// one holds the file, and is retried.
     /// </summary>
-    private static void AppendStart(string path, bool recovering)
+    // Sends recovery stages (see the class remarks); true when a step says to crash.
+    private static bool SendStages(string? stages)
     {
-        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + (recovering ? " recovering" : "") + "\n");
+        foreach (var step in (stages ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = step.Split(':');
+            var name = parts[0].Split('=', 2);
+            if (name[0] == "crash")
+                return true;
+            var stage = name[0] switch
+            {
+                "waiting" => RecoveryStage.Waiting,
+                "replaying" => RecoveryStage.Replaying,
+                "left_open" => RecoveryStage.LeftOpen,
+                _ => RecoveryStage.Done,
+            };
+            var text = name.Length > 1 ? name[1] : null;
+            Send(stage == RecoveryStage.Waiting
+                ? new RecoveryMessage(stage, DateTimeOffset.UtcNow, text)
+                : new RecoveryMessage(stage, DateTimeOffset.UtcNow, Report: stage == RecoveryStage.Replaying ? null : text));
+            if (parts.Length > 1)
+                Thread.Sleep(int.Parse(parts[1], CultureInfo.InvariantCulture));
+        }
+        return false;
+    }
+
+    private static void AppendStart(string path, bool recovering, string? recoveringInstance)
+    {
+        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + (recovering ? " recovering" : "") + (recoveringInstance is null ? "" : " instance=" + recoveringInstance) + "\n");
         for (var attempt = 1; ; attempt++)
         {
             try

@@ -36,7 +36,7 @@ public sealed class StatusToolTests
     [Theory]
     [InlineData(nameof(BridgeState.Recovering), "recovering: recovering after a stopped call")]
     [InlineData(nameof(BridgeState.NotAnswering), "starting: SolidWorks is not answering")]
-    [InlineData(nameof(BridgeState.WaitingForSolidWorks), "waiting_for_solidworks: waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No")]
+    [InlineData(nameof(BridgeState.WaitingForSolidWorks), "waiting_for_solidworks: waiting for SolidWorks to respond")]
     [InlineData(nameof(BridgeState.LeftOpen), "left_open: SolidWorks was left with documents open or settings changed; restart SolidWorks")]
     [InlineData(nameof(BridgeState.StartFailed), "start_failed: worker failed to start")]
     public void A_worker_that_is_not_ready_is_reported_by_its_state(string stateName, string summary)

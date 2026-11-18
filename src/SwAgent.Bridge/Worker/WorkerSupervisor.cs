@@ -48,6 +48,9 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 
     /// <summary>A start that is not recovering and has sent nothing this long after it started is reported <c>starting</c>, "SolidWorks is not answering" (SPEC/01 §5.4).</summary>
     public TimeSpan NotAnsweringAfter { get; init; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>For this long after waiting for SolidWorks begins, a call waits (its 5 s) instead of being answered <c>sw_busy</c> at once: most waits end in milliseconds.</summary>
+    public TimeSpan WaitingWaitableFor { get; init; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>What the bridge knows of the worker, for <c>sw_status</c> and the tray.</summary>
@@ -61,6 +64,7 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 /// <param name="Connection">The last <c>state</c>, with the SolidWorks process and revision.</param>
 /// <param name="Status">The last <c>status</c>.</param>
 /// <param name="Dialog">While waiting for SolidWorks: the dialog replay is holding for, as the worker saw it.</param>
+/// <param name="RecoveryReport">What the last recovery found and left alone on purpose (documents that look stray, entries too old), for the user; null when nothing.</param>
 internal sealed record SupervisorSnapshot(
     BridgeState State,
     DateTimeOffset Since,
@@ -71,7 +75,8 @@ internal sealed record SupervisorSnapshot(
     ConnectionState? ConnectionState,
     StateMessage? Connection,
     StatusMessage? Status,
-    string? Dialog = null)
+    string? Dialog = null,
+    string? RecoveryReport = null)
 {
     /// <summary>What the state means for the agent and the tray: the <c>what</c> of <c>sw_busy</c>, naming the dialog replay holds for.</summary>
     public string What => WhatOf(State, Dialog);
@@ -123,6 +128,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private DateTimeOffset _startedAt;
     private RecoveryStage? _recoveryStage;
     private string? _waitingDialog;
+    private string? _recoveryReport;
+    private (int Pid, DateTimeOffset Start)? _lastAttached;
+    private volatile bool _killedAtStop;
 
     /// <summary>A supervisor; <see cref="Start"/> starts the first worker.</summary>
     /// <param name="options">The settings.</param>
@@ -161,9 +169,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             lock (_gate)
             {
                 var state = EffectiveStateLocked();
-                return state == BridgeState.Ready
-                    ? WorkerAvailability.ReadyNow(_since)
-                    : new WorkerAvailability(false, state.IsWaitable(), SupervisorSnapshot.WhatOf(state, _waitingDialog), _since);
+                if (state == BridgeState.Ready)
+                    return WorkerAvailability.ReadyNow(_since);
+                var waitable = state.IsWaitable()
+                    || (state == BridgeState.WaitingForSolidWorks && _waitingDialog is null && _time.GetUtcNow() - _since < _options.WaitingWaitableFor);
+                return new WorkerAvailability(false, waitable, SupervisorSnapshot.WhatOf(state, _waitingDialog), _since);
             }
         }
     }
@@ -176,7 +186,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             var state = EffectiveStateLocked();
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
-                state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null);
+                state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport);
         }
     }
 
@@ -187,6 +197,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             throw new InvalidOperationException("The supervisor is already started.");
         _loop = Task.Run(RunAsync);
     }
+
+    /// <summary>Whether Quit had to kill the worker (it did not exit when asked): a quit report may be due (SPEC/01 §6).</summary>
+    public bool KilledAtStop => _killedAtStop;
 
     /// <summary>Tray Retry (SPEC/01 §5.1): in <c>start_failed</c>, start again; in <c>left_open</c>, replace the worker, which waits and replays again.</summary>
     public void Retry() => _commands.Writer.TryWrite(Command.Retry);
@@ -320,7 +333,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     // Killed or crashed while running a job: its call may still keep SolidWorks busy,
                     // and whatever it changed is in the journal. An idle end is not recovery (entries
                     // it left are found by the next worker's journal check).
-                    recoverNext = outcome.End!.Kind == WorkerEndKind.DeadlineKill || outcome.HadJob;
+                    recoverNext = outcome.End!.Kind == WorkerEndKind.DeadlineKill || outcome.HadJob
+                        || outcome.Stage is RecoveryStage.Waiting or RecoveryStage.Replaying or RecoveryStage.LeftOpen; // a replay after ready (a later attach) or one left open
                     // A crash with a job in flight (a query that overflowed the stack, say) or a kill
                     // for a deadline is the job's doing, not a failed start; only an idle worker that
                     // keeps dying soon after ready counts towards the cap.
@@ -357,10 +371,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     private async Task<Outcome> RunWorkerAsync(bool recovering)
     {
+        (int Pid, DateTimeOffset Start)? predecessor;
+        lock (_gate)
+            predecessor = _lastAttached;
         WorkerProcess worker;
         try
         {
-            worker = WorkerProcess.Start(_options.Launch, _job, recovering);
+            worker = WorkerProcess.Start(_options.Launch, _job, recovering, recovering ? predecessor : null);
         }
         catch (WorkerStartException ex)
         {
@@ -383,7 +400,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _connection = null;
             _status = null;
         }
-        _log.Event("worker.started", $"pid={worker.Pid} recovering={recovering} exe={_options.Launch.ExePath}");
+        _log.Event("worker.started", $"pid={worker.Pid} recovering={recovering}{(recovering && predecessor is { } p ? $" for SolidWorks PID {p.Pid}" : "")} exe={_options.Launch.ExePath}");
         try
         {
             var outcome = await ServeAsync(worker).ConfigureAwait(false);
@@ -514,7 +531,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (await WaitForExitAsync(worker, _options.ShutdownWait).ConfigureAwait(false))
                     _log.Event("worker.exited", $"code={ExitText(await worker.Exited.ConfigureAwait(false))}");
                 else if (_options.KillEnabled)
+                {
+                    _log.Event("worker.kill", $"pid={worker.Pid}: it did not exit within {_options.ShutdownWait.TotalSeconds:0} s of shutdown");
+                    _killedAtStop = true;
                     worker.Kill();
+                }
                 else
                     _log.Event("worker.killGated", "the worker did not exit after shutdown; it ends with the bridge (kill-on-close job)");
                 return new Outcome(OutcomeKind.Stopped);
@@ -650,6 +671,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     _connection = state;
+                    if (state is { State: ConnectionState.Attached, SwPid: { } attachedPid, SwStart: { } attachedStart })
+                        _lastAttached = (attachedPid, attachedStart);
                     if (state.State != ConnectionState.Attached)
                         _status = null;
                     cleared = UpdateLeftOpenLocked(state);
@@ -718,15 +741,25 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     break;
                 case RecoveryStage.Done:
                     _startClock?.Resume(now);
-                    // Recovered; ready follows (the compiler's warm-up may still be going on).
-                    if (_state == BridgeState.WaitingForSolidWorks)
+                    // Recovered: nothing is left open, whatever an earlier recovery left (SPEC/01 §5.4).
+                    // Before ready, ready follows (the compiler's warm-up may still be going on); after
+                    // it (a replay at a later attach), the worker takes jobs again.
+                    if (_leftOpen)
+                        _log.Event("worker.leftOpenCleared", "a replay finished: nothing is left open");
+                    _leftOpen = false;
+                    _leftOpenInstance = null;
+                    if (_ready)
+                        SetStateLocked(BridgeState.Ready, recovery.Since);
+                    else if (_state == BridgeState.WaitingForSolidWorks)
                         SetStateLocked(BridgeState.Recovering, recovery.Since);
                     break;
             }
+            if (recovery.Report is { } report)
+                _recoveryReport = report;
             _recoveryStage = recovery.Stage;
             _waitingDialog = recovery.Stage == RecoveryStage.Waiting ? recovery.Dialog : null;
         }
-        _log.Event("worker.recovery", $"{recovery.Stage} since {recovery.Since:O}{(recovery.Dialog is { } dialog ? $"; a SolidWorks dialog is up: '{dialog}'" : "")}");
+        _log.Event("worker.recovery", $"{recovery.Stage} since {recovery.Since:O}{(recovery.Dialog is { } dialog ? $"; a SolidWorks dialog is up: '{dialog}'" : "")}{(recovery.Report is { } said ? $"; reported: {said}" : "")}");
         RaiseChanged();
         RaiseAvailability();
         _commands.Writer.TryWrite(Command.Wake); // the ready clock changed

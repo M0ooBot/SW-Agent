@@ -48,9 +48,10 @@ internal sealed class WorkerProcess : IAsyncDisposable
     /// <param name="launch">What to start.</param>
     /// <param name="job">The kill-on-close job the process goes into; null only in tests that check the job object separately.</param>
     /// <param name="recovering">Its predecessor was killed or crashed while running a job or a replay: it gets <c>--recovering</c> (SPEC/01 §5.4).</param>
+    /// <param name="recoveringInstance">With <paramref name="recovering"/>: the SolidWorks the predecessor was attached to, when known (<c>--recovering-instance</c>).</param>
     /// <returns>The started worker; it has not connected yet.</returns>
     /// <exception cref="WorkerStartException">The process could not be started.</exception>
-    public static WorkerProcess Start(WorkerLaunch launch, IProcessJob? job, bool recovering = false)
+    public static WorkerProcess Start(WorkerLaunch launch, IProcessJob? job, bool recovering = false, (int Pid, DateTimeOffset Start)? recoveringInstance = null)
     {
         ArgumentNullException.ThrowIfNull(launch);
         var name = Endpoints.NewWorkerPipeName();
@@ -73,7 +74,14 @@ internal sealed class WorkerProcess : IAsyncDisposable
         info.ArgumentList.Add("--pipe");
         info.ArgumentList.Add(name);
         if (recovering)
+        {
             info.ArgumentList.Add(Endpoints.WorkerRecoveringSwitch);
+            if (recoveringInstance is { } instance)
+            {
+                info.ArgumentList.Add(Endpoints.WorkerRecoveringInstanceSwitch);
+                info.ArgumentList.Add(Endpoints.FormatInstance(instance.Pid, instance.Start));
+            }
+        }
         foreach (var argument in launch.Arguments)
             info.ArgumentList.Add(argument);
 

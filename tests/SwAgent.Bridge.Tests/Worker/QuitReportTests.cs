@@ -1,0 +1,54 @@
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core;
+using SwAgent.Core.Journal;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Worker;
+
+/// <summary>
+/// A Quit that had to kill the worker (SPEC/01 §6): when the journal still holds entries for a
+/// SolidWorks that runs, a report is written; the next bridge start reads it once and removes it.
+/// </summary>
+public sealed class QuitReportTests : IDisposable
+{
+    private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+    private readonly TempFolder _temp = new();
+    private readonly MemoryLog _log = new();
+
+    private DataRoot Root => new(_temp.Path);
+
+    [Fact]
+    public void Visibility_left_off_and_hidden_documents_in_a_running_solidworks_are_reported_and_shown_once()
+    {
+        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+            .WithEntry(42, Started, new DocumentVisibleEntry("v2", Started, 2, true))
+            .WithEntry(42, Started, new HiddenOpenEntry("open", Started, @"C:\Work\fixture.SLDASM", [])));
+
+        var written = QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (pid, start) => pid == 42 && start == Started);
+
+        Assert.NotNull(written);
+        Assert.Contains("SolidWorks PID 42", written, StringComparison.Ordinal);
+        Assert.Contains("DocumentVisible off for assemblies", written, StringComparison.Ordinal);
+        Assert.Contains("fixture.SLDASM", written, StringComparison.Ordinal);
+        Assert.True(_log.Has("quit.reported"));
+
+        Assert.Equal(written, QuitReport.Take(Root, _log));
+        Assert.Null(QuitReport.Take(Root, _log)); // shown once
+        Assert.False(File.Exists(QuitReport.PathIn(Root)));
+    }
+
+    [Fact]
+    public void Nothing_is_reported_for_a_solidworks_that_has_gone_or_an_empty_journal()
+    {
+        Assert.Null(QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true));
+
+        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+            .WithEntry(42, Started, new DocumentVisibleEntry("v1", Started, 1, true)));
+        Assert.Null(QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => false));
+        Assert.False(File.Exists(QuitReport.PathIn(Root)));
+        Assert.Null(QuitReport.Take(Root, _log));
+    }
+
+    public void Dispose() => _temp.Dispose();
+}

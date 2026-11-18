@@ -26,7 +26,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     private int Starts => StartLines.Length;
 
     /// <summary>Whether each start so far was told it is recovering (<c>--recovering</c>), in order.</summary>
-    private IReadOnlyList<bool> RecoveringStarts => [.. StartLines.Select(l => l.EndsWith(" recovering", StringComparison.Ordinal))];
+    private IReadOnlyList<bool> RecoveringStarts => [.. StartLines.Select(l => l.Contains(" recovering", StringComparison.Ordinal))];
 
     /// <summary>
     /// The fake workers' starts so far: whole lines of the starts file. A fake worker may be appending
@@ -280,13 +280,51 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-recovery", "waiting:4000,replaying:300,done") with
         {
             ReadyTimeout = TimeSpan.FromSeconds(3),
+            WaitingWaitableFor = TimeSpan.Zero,
         });
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.WaitingForSolidWorks, Wait, "waiting_for_solidworks");
         var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
-        Assert.True(busy.IsDone); // answered at once: waiting can last minutes
-        Assert.Contains("a SolidWorks dialog may be waiting", busy.Result!.ToJsonString(), StringComparison.Ordinal);
+        Assert.True(busy.IsDone); // answered at once past its first seconds: waiting can last minutes
+        Assert.Equal("waiting for SolidWorks to respond", busy.Result!.ToJson()["error"]!["what"]!.GetValue<string>()); // no dialog seen: none named
         await Ready();
         Assert.Equal(1, Starts);
+    }
+
+    [Fact]
+    public async Task A_call_in_the_first_seconds_of_waiting_waits_for_the_worker()
+    {
+        var supervisor = Start("--fake-recovery", "waiting:800,done");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.WaitingForSolidWorks, Wait, "waiting_for_solidworks");
+        var job = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
+        Assert.False(job.IsDone); // most waits end in milliseconds: the call waits its 5 s
+        Assert.True((await Done(job)).Result!.Ok);
+    }
+
+    [Fact]
+    public async Task A_replay_that_finishes_after_ready_ends_left_open_and_its_report_is_kept()
+    {
+        var supervisor = Start("--fake-recovery", "left_open", "--fake-attached", "777", "--fake-after-ready", "waiting:1500,replaying:200,done=b.SLDPRT-left-open");
+        await FakeWorkers.Until(() => _log.Has("worker.leftOpenCleared"), Wait, "the late replay's done");
+        await Ready(); // nothing is left open
+
+        Assert.Equal(["LeftOpen", "Waiting", "Replaying", "Done"], _log.Lines.Where(l => l.StartsWith("worker.recovery ", StringComparison.Ordinal)).Select(l => l.Split(' ')[1]));
+        Assert.Equal("b.SLDPRT-left-open", supervisor.Snapshot().RecoveryReport);
+        Assert.True((await Done(Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}"""))).Result!.Ok);
+        Assert.Equal(1, Starts);
+    }
+
+    [Fact]
+    public async Task A_worker_that_dies_during_a_later_replay_is_followed_by_a_recovering_one_for_that_solidworks()
+    {
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "777", "--fake-after-ready", "replaying:300,crash") with
+        {
+            RestartBackoff = [TimeSpan.FromMilliseconds(50)],
+        });
+        await FakeWorkers.Until(() => Starts >= 2, Wait, "the next worker");
+
+        var second = StartLines[1];
+        Assert.Contains(" recovering", second, StringComparison.Ordinal);
+        Assert.Contains(" instance=777@" + new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero).UtcTicks, second, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -439,6 +477,16 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         await supervisor.StopAsync();
         await FakeWorkers.Until(() => ProcessGone(pid), Wait, "the worker to be killed");
         Assert.DoesNotContain(_log.Lines, l => l.StartsWith("worker.killGated", StringComparison.Ordinal));
+        Assert.True(supervisor.KilledAtStop); // the bridge writes the quit report
+    }
+
+    [Fact]
+    public async Task A_worker_that_shuts_down_when_asked_is_not_killed_at_stop()
+    {
+        var supervisor = Start();
+        await Ready();
+        await supervisor.StopAsync();
+        Assert.False(supervisor.KilledAtStop);
     }
 
     /// <summary>A job object that refuses every process (access denied), as a broken one would.</summary>

@@ -31,6 +31,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly AgentPipeServer _pipeServer;
     private readonly CancellationTokenSource _stop = new();
     private readonly DataRoot _dataRoot;
+    private readonly TimeProvider _time;
     private Task? _pipeTask;
     private Task? _knowledgeLoad;
     private int _stopped;
@@ -42,6 +43,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(config);
         _dataRoot = config.DataRoot;
         _log = config.Log;
+        _time = config.Time;
         _job = config.UseJobObject ? new WorkerJob() : null;
         Supervisor = new WorkerSupervisor(config.Supervisor, _job, _log, config.Time);
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
@@ -74,11 +76,15 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>The data root.</summary>
     public string DataRootPath => _dataRoot.Root;
 
+    /// <summary>What the last Quit may have left in SolidWorks when it had to kill the worker (<see cref="QuitReport"/>), read at <see cref="Start"/>; null when nothing.</summary>
+    public string? QuitReportAtStart { get; private set; }
+
     /// <summary>Starts the worker, the pipe server, and (in the background) the knowledge package.</summary>
     /// <returns>The pipe server's task: it faults when the pipe name cannot be taken.</returns>
     public Task Start()
     {
         _log.Event("bridge.start", $"version={Versions.Bridge} dataRoot={_dataRoot.Root}");
+        QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
         PruneResults();
         _knowledgeLoad = Task.Run(() =>
         {
@@ -120,6 +126,8 @@ internal sealed class BridgeHost : IAsyncDisposable
             }
         }
         await Supervisor.StopAsync().ConfigureAwait(false);
+        if (Supervisor.KilledAtStop)
+            QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
         if (_knowledgeLoad is { } load)
         {
             try

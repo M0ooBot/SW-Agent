@@ -1,0 +1,120 @@
+using System.Globalization;
+using System.IO;
+using System.Text;
+using SwAgent.Core;
+using SwAgent.Core.Journal;
+using SwAgent.Core.Processes;
+
+namespace SwAgent.Bridge.Worker;
+
+/// <summary>
+/// What a Quit that had to kill the worker may have left in SolidWorks (SPEC/01 §6): the bridge reads
+/// the journal once the worker is gone and, when it holds entries for a SolidWorks that still runs
+/// (<c>DocumentVisible</c> left off, documents opened hidden), writes
+/// <c>&lt;data root&gt;\quit-report.txt</c>; the next bridge start shows it once (the tray's balloon,
+/// the log) and removes it. The bridge never touches SolidWorks: the next worker replays the entries
+/// if that SolidWorks still runs then.
+/// </summary>
+internal static class QuitReport
+{
+    /// <summary>The report's file name under the data root.</summary>
+    public const string FileName = "quit-report.txt";
+
+    /// <summary>The report's path.</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <returns>The path.</returns>
+    public static string PathIn(DataRoot dataRoot)
+    {
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        return Path.Combine(dataRoot.Root, FileName);
+    }
+
+    /// <summary>After Quit killed the worker: writes the report when the journal holds entries for a SolidWorks that still runs (or may).</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <param name="log">The bridge log.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell); null asks Windows.</param>
+    /// <returns>The report written, or null when there was nothing to report.</returns>
+    public static string? WriteIfNeeded(DataRoot dataRoot, IBridgeLog log, TimeProvider time, Func<int, DateTimeOffset, bool?>? isRunning = null)
+    {
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        ArgumentNullException.ThrowIfNull(log);
+        ArgumentNullException.ThrowIfNull(time);
+        isRunning ??= ProcessIdentity.IsRunning;
+        JournalDocument? journal;
+        try
+        {
+            journal = new JournalStore(dataRoot.JournalPath).Load();
+        }
+        catch (IOException ex)
+        {
+            log.Event("quit.journalUnreadable", ex.Message);
+            return null;
+        }
+
+        var lines = new List<string>();
+        foreach (var instance in journal?.Instances ?? [])
+        {
+            if (isRunning(instance.SwPid, instance.SwStart) == false)
+                continue;
+            var off = instance.Entries.OfType<DocumentVisibleEntry>().Select(e => TypeName(e.Type)).Distinct().ToList();
+            var opens = instance.Entries.OfType<HiddenOpenEntry>().Select(e => Path.GetFileName(e.Path)).Distinct().ToList();
+            var left = new List<string>(2);
+            if (off.Count > 0)
+                left.Add($"DocumentVisible off for {string.Join(", ", off)} (documents opened there may open hidden)");
+            if (opens.Count > 0)
+                left.Add($"documents open hidden from opening {string.Join(", ", opens)}");
+            if (left.Count > 0)
+                lines.Add(string.Create(CultureInfo.InvariantCulture, $"SolidWorks PID {instance.SwPid} (started {instance.SwStart.ToLocalTime():g}) may have been left with {string.Join(" and ", left)}"));
+        }
+        if (lines.Count == 0)
+            return null;
+
+        var report = string.Create(CultureInfo.InvariantCulture, $"When SW-Agent was quit at {time.GetLocalNow():g}, its worker did not stop when asked and was stopped by force during a SolidWorks call. ")
+            + string.Join(". ", lines)
+            + ". If that SolidWorks still runs, SW-Agent sets this back as soon as it attaches to it; otherwise nothing is left.";
+        try
+        {
+            Directory.CreateDirectory(dataRoot.Root);
+            File.WriteAllText(PathIn(dataRoot), report, Encoding.UTF8);
+            log.Event("quit.reported", report);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Event("quit.reportFailed", $"{ex.Message}: {report}");
+        }
+        return report;
+    }
+
+    /// <summary>At bridge start: the report a forced Quit left, removed once read; null when there is none.</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <param name="log">The bridge log.</param>
+    /// <returns>The report, or null.</returns>
+    public static string? Take(DataRoot dataRoot, IBridgeLog log)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        var path = PathIn(dataRoot);
+        try
+        {
+            if (!File.Exists(path))
+                return null;
+            var report = File.ReadAllText(path, Encoding.UTF8).Trim();
+            File.Delete(path);
+            log.Event("quit.reportShown", report);
+            return report.Length == 0 ? null : report;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Event("quit.reportUnreadable", ex.Message);
+            return null;
+        }
+    }
+
+    private static string TypeName(int type) => type switch
+    {
+        1 => "parts",
+        2 => "assemblies",
+        3 => "drawings",
+        _ => string.Create(CultureInfo.InvariantCulture, $"document type {type}"),
+    };
+}

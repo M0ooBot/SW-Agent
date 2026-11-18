@@ -24,6 +24,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _waitingNotice;
     private (BridgeState State, DateTimeOffset Since)? _announced;
+    private string? _reportAnnounced;
 
     /// <summary>Shows the icon; call on the UI thread.</summary>
     /// <param name="host">The bridge.</param>
@@ -59,6 +60,8 @@ internal sealed class TrayIcon : IDisposable
         };
         _host.Supervisor.Changed += OnChanged;
         Refresh();
+        if (_host.QuitReportAtStart is { } quitReport)
+            _icon.ShowBalloonTip(15_000, "SW-Agent", Fit(quitReport, 250), ToolTipIcon.Warning);
     }
 
     /// <inheritdoc/>
@@ -100,6 +103,13 @@ internal sealed class TrayIcon : IDisposable
 
     private void Announce(SupervisorSnapshot snapshot)
     {
+        if (snapshot.RecoveryReport is { } report && report != _reportAnnounced)
+        {
+            // What replay left alone on purpose (documents that look stray, entries too old): said once.
+            _reportAnnounced = report;
+            _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("After a stopped call SolidWorks was set back; " + report + ".", 250), ToolTipIcon.Info);
+            return;
+        }
         var waitingLong = snapshot.State == BridgeState.WaitingForSolidWorks && DateTimeOffset.UtcNow - snapshot.Since >= WaitingNotice;
         if (snapshot.State is not (BridgeState.StartFailed or BridgeState.LeftOpen) && !waitingLong)
             return;
@@ -108,7 +118,9 @@ internal sealed class TrayIcon : IDisposable
         _announced = (snapshot.State, snapshot.Since);
         var text = snapshot.State == BridgeState.StartFailed && snapshot.Problem is { } problem
             ? $"The SolidWorks worker failed to start: {problem}. Use Retry in the tray menu."
-            : Capitalised(snapshot.What) + ".";
+            : waitingLong && snapshot.Dialog is null
+                ? "SolidWorks has not answered for 2 minutes; a SolidWorks dialog may be waiting: answer No."
+                : Capitalised(snapshot.What) + ".";
         _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
     }
 
