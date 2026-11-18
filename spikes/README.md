@@ -333,9 +333,10 @@ own SolidWorks:
   Ctrl+Esc and the Windows key always pass. `hook-process`: every window of that SolidWorks, its dialogs included.
 
 **The way out, always:** **Ctrl+Alt+Break** (or Ctrl+Alt+Pause) ends a hold-off at once. (For a window hold-off these
-are hot keys Windows must register; if it refuses one, because another program holds it, the terminal lists what was
-refused before the countdown and says which key still works, or that only the countdown will end it. The hooks see
-both keys themselves. A worker that is not per-monitor DPI aware refuses every mechanism, and the terminal says it
+are hot keys Windows must register. If it refuses Ctrl+Alt+Break, because another program holds it, the terminal lists
+what was refused before the countdown and says the release key will NOT end that hold-off: only the countdown will.
+Ctrl+Alt+Pause is no way out then, since on most keyboards Pause and Break are one key and Ctrl turns it into Break.
+The hooks see both keys themselves. A worker that is not per-monitor DPI aware refuses every mechanism, and the terminal says it
 skips them.) It also ends by itself after
 its time (the worker never holds longer than 60 s, whatever it is asked), when the spike tells it, when the spike
 ends or is killed (the worker is in its kill-on-close job, and Windows removes a dead process's hooks and windows),
@@ -346,7 +347,7 @@ not clear it, prints a **WARNING** with the PID and stops.
 |---|---|---|---|
 | Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
 | Introduction | **you** | Bring the spike's SolidWorks up; open your other app beside it; Enter. | 1–2 min |
-| A, per mechanism (2 by default) | **you** | Enter: the hold-off goes on for **30 s**, counted down here. Click and type in SolidWorks; click and type in your other app; at **10 s** the spike's box **"SW-Agent spike: do not answer (except now: ...)"** appears in SolidWorks: try to click OK on it; at **25 s** (the terminal says) press **Ctrl+Alt+Break**. If the box is still up afterwards, click OK on it (or the spike closes it). Then four one-line questions. | 3–4 min each |
+| A, per mechanism (2 by default) | **you** | Enter: the hold-off goes on for **30 s**, counted down here. Click and type in SolidWorks; click and type in your other app; at **10 s** the spike's box **"SW-Agent spike: do not answer (except now: ...)"** appears in SolidWorks: try to click OK on it; at **25 s** the terminal asks you to press **Ctrl+Alt+Break** and says whether it should end the hold-off. If the box is still up afterwards, click OK on it (or the spike closes it). Then four one-line questions. | 3–4 min each |
 | B, per mechanism | **you** | Enter: the hold-off goes on (asked for the worker's 60 s cap, so it is surely still on), and **5 s** later the worker is killed (`holdOffActiveAtKill` records that it was). Try SolidWorks: does it take input at once? One question. | 1–2 min each |
 | C | **you** | CommandInProgress = true and nothing else while you click, rename a feature, sketch a line, Ctrl+B and **Ctrl+S** (saving the test part is fine); Enter; it is set back. Then a worker sets it and is killed; the terminal says what it reads; you try again; it is set back. | 5–8 min |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |

@@ -127,25 +127,32 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                  a few letters, scroll the mouse wheel over the model. Do not save.
               2. Switch to your other app (click it) and click and type there as usual.
               3. At {o.BoxAfterSeconds} s a SolidWorks message box from the spike appears: try to click OK on it.
-              4. At about {o.Seconds - 5} s (the terminal says when), press Ctrl+Alt+Break: the hold-off should end at once.
+              4. At about {o.Seconds - 5} s the terminal will say which key to press (normally Ctrl+Alt+Break) and whether
+                 it should end the hold-off.
             Leave this terminal alone until the countdown ends.
             """, askWhatYouSaw: false, ct);
 
         var started = await StartHoldOff(worker, mechanism, o.Seconds);
         if (started is null) return new JsonObject { ["refused"] = true };
+        // Whether the release key can end this hold-off is decided by Ctrl+Alt+Break (VK_CANCEL) alone: on most keyboards
+        // Pause and Break are one key and Ctrl turns it into VK_CANCEL, so a Pause-only registration is no way out.
+        bool hook = mechanism.StartsWith("hook", StringComparison.Ordinal);
         bool breakWorks = Flag(started["result"]?["releaseKeys"]?["ctrlAltBreak"]);
-        bool pauseWorks = Flag(started["result"]?["releaseKeys"]?["ctrlAltPause"]);
+        bool pauseRegistered = Flag(started["result"]?["releaseKeys"]?["ctrlAltPause"]);
         if (started["result"]?["hotKeysRefused"] is JsonArray { Count: > 0 } refused)
         {
             await Console.Error.WriteLineAsync(
                 "  Windows refused these release-key registrations (another program holds them): " +
-                string.Join("; ", refused.Select(r => r?.ToString())) + ".");
+                string.Join("; ", refused.Select(r => r?.ToString())) + "." +
+                (hook ? " (The hook sees both keys itself, so they still end this hold-off.)" : ""));
         }
         if (!breakWorks)
         {
-            await Console.Error.WriteLineAsync(pauseWorks
-                ? "  Ctrl+Alt+Break will NOT end this hold-off; Ctrl+Alt+Pause will, and so will the countdown."
-                : "  Neither Ctrl+Alt+Break nor Ctrl+Alt+Pause will end this hold-off; it ends by itself when the countdown ends.");
+            await Console.Error.WriteLineAsync(
+                "  The release key will NOT end this hold-off: Ctrl+Alt+Break is not registered; only the countdown will end it." +
+                (pauseRegistered
+                    ? " Ctrl+Alt+Pause may, on a keyboard that sends Pause with Ctrl held; on most it is the same key and will not."
+                    : ""));
         }
         var ended = worker.WaitFor(e => ChildProcess.Ev(e) == "holdOff.ended", TimeSpan.FromSeconds(o.Seconds + 60), ct: ct);
         var clock = Stopwatch.StartNew();
@@ -164,10 +171,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             if (!releaseKeyAsked && left <= 5)
             {
                 releaseKeyAsked = true;
-                await Console.Error.WriteLineAsync(
-                    breakWorks ? "  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once."
-                    : pauseWorks ? "  Now press Ctrl+Alt+Pause (anywhere; Ctrl+Alt+Break is not registered): the hold-off should end at once."
-                    : "  Now press Ctrl+Alt+Break anyway (it is expected NOT to end this hold-off; the countdown will).");
+                await Console.Error.WriteLineAsync(breakWorks
+                    ? "  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once."
+                    : "  Now press Ctrl+Alt+Break anyway: it is expected NOT to end this hold-off (it is not registered); the countdown will.");
             }
             if (left % 5 == 0 && left != lastSaid)
             {
@@ -194,8 +200,15 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 "In your other app: did clicking and typing work as usual? Did the focus or the window in front ever change by itself?", ct),
             ["boxAnswer"] = await UserPrompt.Answer(log, $"A-{mechanism}-box",
                 "The spike's message box: could you click OK on it during the hold-off? Did it show in front of your windows?", ct),
+            ["releaseKeyAsked"] = releaseKeyAsked,
+            ["releaseKeyExpectedToEnd"] = breakWorks,
             ["releaseKey"] = await UserPrompt.Answer(log, $"A-{mechanism}-release-key",
-                "Did Ctrl+Alt+Break end the hold-off at once (the terminal said so)? Anything else odd (flicker, a window moving, a key stuck)?", ct),
+                (!releaseKeyAsked
+                    ? "The hold-off ended before the spike asked for the release key (the terminal said why)."
+                    : breakWorks
+                        ? "You were asked to press Ctrl+Alt+Break, which should have ended the hold-off at once: did it (the terminal said so)?"
+                        : "You were asked to press Ctrl+Alt+Break although it was not expected to end this hold-off: did it end it anyway, or only the countdown?") +
+                " Anything else odd (flicker, a window moving, a key stuck)?", ct),
         };
         log.Event("A.result", new { mechanism, result = node.DeepClone() });
         return node;
