@@ -35,6 +35,7 @@ public sealed class StatusToolTests
 
     [Theory]
     [InlineData(nameof(BridgeState.Recovering), "recovering: recovering after a stopped call")]
+    [InlineData(nameof(BridgeState.NotAnswering), "starting: SolidWorks is not answering")]
     [InlineData(nameof(BridgeState.WaitingForSolidWorks), "waiting_for_solidworks: waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No")]
     [InlineData(nameof(BridgeState.LeftOpen), "left_open: SolidWorks was left with documents open or settings changed; restart SolidWorks")]
     [InlineData(nameof(BridgeState.StartFailed), "start_failed: worker failed to start")]
@@ -46,6 +47,14 @@ public sealed class StatusToolTests
         Assert.Equal(state.ToWire(), json["state"]!.GetValue<string>());
         Assert.Equal("the worker exited with code 70", json["problem"]!.GetValue<string>());
         Assert.Equal("windows", json["caller"]!["kind"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_dialog_replay_holds_for_is_named()
+    {
+        var snapshot = Snapshot(BridgeState.WaitingForSolidWorks) with { Dialog = "SOLIDWORKS" };
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, packageLoaded: false, null).ToJson();
+        Assert.StartsWith("waiting_for_solidworks: a SolidWorks dialog is waiting: SOLIDWORKS (since ", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]

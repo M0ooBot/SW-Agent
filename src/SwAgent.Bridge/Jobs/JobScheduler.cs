@@ -23,7 +23,7 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
 /// the worker within <see cref="SchedulerOptions.QueueWait"/> ends <c>sw_busy {what, since}</c>, at
 /// once when the worker cannot come back by itself (<c>left_open</c>, <c>start_failed</c>). The
 /// running job's deadlines are watched here and reported to the port, which stops the worker (or,
-/// while the kill is gated on spike 1, asks it to cancel). Finished jobs stay readable for an hour.
+/// with the kill switched off, asks it to cancel). Finished jobs stay readable for an hour.
 /// Jobs survive their session: nothing here is per connection. Thread-safe.
 /// </summary>
 internal sealed class JobScheduler : IDisposable

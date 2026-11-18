@@ -47,9 +47,10 @@ internal sealed class WorkerProcess : IAsyncDisposable
     /// <summary>Starts a worker.</summary>
     /// <param name="launch">What to start.</param>
     /// <param name="job">The kill-on-close job the process goes into; null only in tests that check the job object separately.</param>
+    /// <param name="recovering">Its predecessor was killed or crashed while running a job or a replay: it gets <c>--recovering</c> (SPEC/01 §5.4).</param>
     /// <returns>The started worker; it has not connected yet.</returns>
     /// <exception cref="WorkerStartException">The process could not be started.</exception>
-    public static WorkerProcess Start(WorkerLaunch launch, IProcessJob? job)
+    public static WorkerProcess Start(WorkerLaunch launch, IProcessJob? job, bool recovering = false)
     {
         ArgumentNullException.ThrowIfNull(launch);
         var name = Endpoints.NewWorkerPipeName();
@@ -71,6 +72,8 @@ internal sealed class WorkerProcess : IAsyncDisposable
         };
         info.ArgumentList.Add("--pipe");
         info.ArgumentList.Add(name);
+        if (recovering)
+            info.ArgumentList.Add(Endpoints.WorkerRecoveringSwitch);
         foreach (var argument in launch.Arguments)
             info.ArgumentList.Add(argument);
 
@@ -190,8 +193,8 @@ internal sealed class WorkerProcess : IAsyncDisposable
     }
 
     /// <summary>
-    /// Ends the process and its children at once. GATE (SPEC/01, spike 1): only
-    /// <see cref="WorkerSupervisor"/> calls this, and only when <see cref="SupervisorOptions.KillEnabled"/>.
+    /// Ends the process and its children at once (SPEC/01 §5.4). Only <see cref="WorkerSupervisor"/>
+    /// calls this, and only when <see cref="SupervisorOptions.KillEnabled"/>.
     /// </summary>
     public void Kill()
     {
@@ -231,8 +234,8 @@ internal sealed class WorkerProcess : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            // Still running (the kill is gated): the job object ends it with the bridge. The process
-            // object stays undisposed, since Exited still waits on it.
+            // Still running (the kill is switched off): the job object ends it with the bridge. The
+            // process object stays undisposed, since Exited still waits on it.
         }
     }
 

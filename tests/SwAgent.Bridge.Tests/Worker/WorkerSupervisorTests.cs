@@ -23,12 +23,17 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
 
     private string StartsFile => Path.Combine(_temp.Path, "starts.txt");
 
+    private int Starts => StartLines.Length;
+
+    /// <summary>Whether each start so far was told it is recovering (<c>--recovering</c>), in order.</summary>
+    private IReadOnlyList<bool> RecoveringStarts => [.. StartLines.Select(l => l.EndsWith(" recovering", StringComparison.Ordinal))];
+
     /// <summary>
     /// The fake workers' starts so far: whole lines of the starts file. A fake worker may be appending
     /// at that moment, so the file is read with sharing (a line counts once its newline is written),
     /// and a sharing violation while one creates it is retried.
     /// </summary>
-    private int Starts
+    private string[] StartLines
     {
         get
         {
@@ -38,11 +43,12 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
                 {
                     using var stream = new FileStream(StartsFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     using var reader = new StreamReader(stream);
-                    return reader.ReadToEnd().Count(c => c == '\n');
+                    var text = reader.ReadToEnd();
+                    return text[..(text.LastIndexOf('\n') + 1)].Split('\n', StringSplitOptions.RemoveEmptyEntries);
                 }
                 catch (FileNotFoundException)
                 {
-                    return 0;
+                    return [];
                 }
                 catch (IOException) when (attempt < 100)
                 {
@@ -61,7 +67,11 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         _temp.Dispose();
     }
 
-    private WorkerSupervisor Start(bool killEnabled, params string[] args) => Start(FakeWorkers.Options(killEnabled, ["--fake-starts", StartsFile, .. args]));
+    /// <summary>A supervisor as the product has it: the kill on (<see cref="KillGate.Spike1Settled"/>).</summary>
+    private WorkerSupervisor Start(params string[] args) => Start(FakeWorkers.Options(KillGate.Spike1Settled, ["--fake-starts", StartsFile, .. args]));
+
+    /// <summary>A supervisor with the kill switched off (the mode the bridge ran in before the gate opened).</summary>
+    private WorkerSupervisor StartKillOff(params string[] args) => Start(FakeWorkers.Options(false, ["--fake-starts", StartsFile, .. args]));
 
     private WorkerSupervisor Start(SupervisorOptions options)
     {
@@ -86,7 +96,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task A_ready_worker_runs_jobs_and_reports_its_kit_version()
     {
-        var supervisor = Start(false, "--fake-attached", "4242");
+        var supervisor = Start("--fake-attached", "4242");
         await Ready();
         var snapshot = supervisor.Snapshot();
         Assert.Equal("0.1.0", snapshot.KitVersion);
@@ -101,7 +111,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task A_worker_that_crashes_at_start_stops_after_three_restarts_and_Retry_starts_it_again()
     {
-        var supervisor = Start(false, "--test-crash-at-start");
+        var supervisor = Start("--test-crash-at-start");
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
         Assert.Equal(4, Starts); // the start and three restarts (2 s, 10 s, 30 s in the product)
         Assert.Contains("exited with code 70", supervisor.Snapshot().Problem, StringComparison.Ordinal);
@@ -120,7 +130,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task A_worker_that_crashes_mid_job_fails_the_job_and_is_restarted()
     {
-        var supervisor = Start(false);
+        var supervisor = Start();
         await Ready();
         var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"crash"}"""));
         Assert.Equal(ErrorCode.QueryFailed, job.Result!.Error);
@@ -134,7 +144,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         // The review's race: ready read while the loop handled the Wake that recovery "done" sent left
         // the worker counted as never ready, so its end was a failed start and the job stayed running.
         // Fifty crashes with a job in flight, each worker fresh from recovery and ready.
-        var supervisor = Start(false, "--fake-recovery", "done");
+        var supervisor = Start("--fake-recovery", "done");
         for (var i = 1; i <= 50; i++)
         {
             await Ready();
@@ -149,7 +159,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task An_idle_worker_that_keeps_dying_soon_after_ready_reaches_the_restart_cap()
     {
-        var supervisor = Start(false, "--fake-exit-after-ready", "100");
+        var supervisor = Start("--fake-exit-after-ready", "100");
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
         Assert.Equal(4, Starts);
     }
@@ -191,7 +201,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task A_stack_overflow_during_a_query_is_named()
     {
-        Start(false);
+        Start();
         await Ready();
         var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"overflow"}"""));
         Assert.Equal(ErrorCode.QueryFailed, job.Result!.Error);
@@ -200,9 +210,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task With_the_kill_gated_a_job_past_its_deadline_is_asked_to_stop_and_ends_timeout()
+    public async Task With_the_kill_switched_off_a_job_past_its_deadline_is_asked_to_stop_and_ends_timeout()
     {
-        var supervisor = Start(false);
+        var supervisor = StartKillOff();
         await Ready();
         var notices = new System.Collections.Concurrent.ConcurrentQueue<string?>();
         supervisor.Changed += () => notices.Enqueue(supervisor.Snapshot().Notice);
@@ -221,9 +231,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task With_the_kill_gated_a_job_that_ignores_cancel_runs_on_and_the_worker_lives()
+    public async Task With_the_kill_switched_off_a_job_that_ignores_cancel_runs_on_and_the_worker_lives()
     {
-        var supervisor = Start(false, "--fake-ignore-cancel");
+        var supervisor = StartKillOff("--fake-ignore-cancel");
         await Ready();
         var job = Submit("sw_query", JobKind.Query, """{"code":"hang"}""", new JobDeadlines(200, 600_000));
         await FakeWorkers.Until(() => _log.Has("deadline.killGated"), Wait, "the gated deadline");
@@ -236,9 +246,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task With_the_kill_enabled_a_job_past_its_deadline_kills_the_worker_and_a_new_one_starts()
+    public async Task A_job_past_its_deadline_kills_the_worker_and_a_recovering_one_starts()
     {
-        var supervisor = Start(true, "--fake-ignore-cancel");
+        var supervisor = Start("--fake-ignore-cancel");
         await Ready();
         var first = supervisor.Snapshot().WorkerPid!.Value;
         var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"hang"}""", new JobDeadlines(200, 600_000)));
@@ -246,12 +256,15 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         await FakeWorkers.Until(() => Starts == 2 && supervisor.Snapshot().State == BridgeState.Ready, Wait, "the new worker");
         Assert.NotEqual(first, supervisor.Snapshot().WorkerPid);
         await FakeWorkers.Until(() => ProcessGone(first), Wait, "the killed worker to be gone");
+        Assert.Equal([false, true], RecoveringStarts); // its successor waits and replays (SPEC/01 §5.4)
+        Assert.True(_log.Has("worker.deadlineKill"));
+        Assert.Contains("SW-Agent stopped the worker", job.Result.ToJsonString(), StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task A_worker_that_never_sends_ready_is_a_failed_start()
     {
-        var supervisor = Start(FakeWorkers.Options(false, "--fake-starts", StartsFile, "--fake-no-ready") with
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-no-ready") with
         {
             ReadyTimeout = TimeSpan.FromMilliseconds(500),
             RestartBackoff = [TimeSpan.FromMilliseconds(50)],
@@ -264,7 +277,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task Recovery_stages_show_and_waiting_does_not_count_against_the_ready_timeout()
     {
-        var supervisor = Start(FakeWorkers.Options(false, "--fake-starts", StartsFile, "--fake-recovery", "waiting:4000,replaying:300,done") with
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-recovery", "waiting:4000,replaying:300,done") with
         {
             ReadyTimeout = TimeSpan.FromSeconds(3),
         });
@@ -279,7 +292,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task Left_open_answers_busy_at_once_until_Retry_replaces_the_worker()
     {
-        var supervisor = Start(false, "--fake-recovery", "left_open", "--fake-attached", "777");
+        var supervisor = Start("--fake-recovery", "left_open", "--fake-attached", "777");
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.LeftOpen && supervisor.Snapshot().KitVersion is not null, Wait, "left_open");
         var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
         Assert.True(busy.IsDone);
@@ -293,7 +306,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task Stop_asks_the_worker_to_shut_down()
     {
-        var supervisor = Start(false);
+        var supervisor = Start();
         await Ready();
         var pid = supervisor.Snapshot().WorkerPid!.Value;
         await supervisor.StopAsync();
@@ -304,11 +317,128 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task Closing_the_job_object_ends_a_worker_that_ignores_shutdown()
     {
-        var supervisor = Start(false, "--fake-ignore-shutdown");
+        var supervisor = Start("--fake-ignore-shutdown");
         await Ready();
         var pid = supervisor.Snapshot().WorkerPid!.Value;
         _job.Dispose();
         await FakeWorkers.Until(() => ProcessGone(pid), Wait, "the job object to end the worker");
+    }
+
+    [Fact]
+    public void The_product_kills_workers()
+    {
+        Assert.True(KillGate.Spike1Settled);
+        var config = BridgeConfig.ForProduct(new BridgeOptions(Instance: FakeWorkers.NewInstance()), new MemoryLog());
+        using var knowledge = config.Knowledge;
+        Assert.True(config.Supervisor.KillEnabled);
+    }
+
+    [Fact]
+    public async Task A_worker_that_crashes_mid_job_is_followed_by_a_recovering_one()
+    {
+        Start();
+        await Ready();
+        await Done(Submit("sw_query", JobKind.Query, """{"code":"crash"}"""));
+        await FakeWorkers.Until(() => Starts == 2, Wait, "the restarted worker");
+        Assert.Equal([false, true], RecoveringStarts);
+    }
+
+    [Fact]
+    public async Task An_idle_crash_or_a_failed_start_is_not_recovery()
+    {
+        // The idle worker dies soon after ready (a failed start each time), so no start is recovering:
+        // nothing was running, and entries it left are found by the next worker's own journal check.
+        var supervisor = Start("--fake-exit-after-ready", "100");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
+        Assert.All(RecoveringStarts, Assert.False);
+    }
+
+    [Fact]
+    public async Task A_worker_that_crashes_while_it_waits_or_replays_leaves_the_recovery_to_the_next()
+    {
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-recovery", "waiting:50,crash") with
+        {
+            RestartBackoff = [TimeSpan.FromMilliseconds(50)],
+        });
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
+        Assert.Equal([false, true], RecoveringStarts);
+    }
+
+    [Fact]
+    public async Task Retry_in_left_open_starts_a_recovering_worker()
+    {
+        var supervisor = Start("--fake-recovery", "left_open", "--fake-attached", "777");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.LeftOpen && supervisor.Snapshot().KitVersion is not null, Wait, "left_open");
+        supervisor.Retry();
+        await FakeWorkers.Until(() => Starts == 2, Wait, "the replacement worker");
+        Assert.Equal([false, true], RecoveringStarts);
+    }
+
+    [Fact]
+    public async Task A_start_that_reports_nothing_for_20_s_says_solidworks_is_not_answering_and_still_times_out()
+    {
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-no-ready", "--fake-ignore-shutdown") with
+        {
+            NotAnsweringAfter = TimeSpan.FromMilliseconds(300),
+            ReadyTimeout = TimeSpan.FromSeconds(3),
+            ShutdownWait = TimeSpan.FromMilliseconds(500),
+            RestartBackoff = [],
+        });
+        Assert.Equal(BridgeState.Starting, supervisor.Snapshot().State);
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.NotAnswering, Wait, "not answering");
+        var first = supervisor.Snapshot().WorkerPid!.Value;
+        Assert.Equal("starting", supervisor.Snapshot().State.ToWire());
+        var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
+        Assert.True(busy.IsDone); // answered at once
+        Assert.Equal("SolidWorks is not answering", busy.Result!.ToJson()["error"]!["what"]!.GetValue<string>());
+
+        // The 60 s start timeout (3 s here) still applies: the worker, which ignores shutdown, is killed.
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "the start timeout");
+        await FakeWorkers.Until(() => ProcessGone(first), Wait, "the killed worker to be gone");
+        Assert.True(_log.Has("worker.kill"));
+        Assert.Equal([false], RecoveringStarts); // a kill for a failed start is not recovery
+    }
+
+    [Fact]
+    public async Task A_recovering_start_is_never_reported_as_not_answering()
+    {
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-recovery", "waiting:1500,done") with
+        {
+            NotAnsweringAfter = TimeSpan.FromMilliseconds(200),
+        });
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<BridgeState>();
+        supervisor.Changed += () => seen.Enqueue(supervisor.Snapshot().State);
+        await Ready();
+        Assert.DoesNotContain(BridgeState.NotAnswering, seen);
+        Assert.Contains(BridgeState.WaitingForSolidWorks, seen);
+    }
+
+    [Fact]
+    public async Task While_replay_holds_for_a_dialog_the_busy_answer_names_it()
+    {
+        var supervisor = Start("--fake-recovery", "waiting:300,waiting=Save changes?:4000,replaying:300,done");
+        await FakeWorkers.Until(() => supervisor.Snapshot().Dialog is not null, Wait, "the dialog hold");
+        var snapshot = supervisor.Snapshot();
+        Assert.Equal(BridgeState.WaitingForSolidWorks, snapshot.State);
+        Assert.Equal("a SolidWorks dialog is waiting: Save changes?", snapshot.What);
+        var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
+        Assert.True(busy.IsDone);
+        Assert.Equal("a SolidWorks dialog is waiting: Save changes?", busy.Result!.ToJson()["error"]!["what"]!.GetValue<string>());
+
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.Recovering, Wait, "replaying");
+        Assert.Null(supervisor.Snapshot().Dialog);
+        await Ready();
+    }
+
+    [Fact]
+    public async Task Quit_kills_a_worker_that_does_not_shut_down()
+    {
+        var supervisor = Start("--fake-ignore-shutdown");
+        await Ready();
+        var pid = supervisor.Snapshot().WorkerPid!.Value;
+        await supervisor.StopAsync();
+        await FakeWorkers.Until(() => ProcessGone(pid), Wait, "the worker to be killed");
+        Assert.DoesNotContain(_log.Lines, l => l.StartsWith("worker.killGated", StringComparison.Ordinal));
     }
 
     /// <summary>A job object that refuses every process (access denied), as a broken one would.</summary>

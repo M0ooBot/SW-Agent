@@ -13,6 +13,13 @@ internal enum BridgeState
     /// <summary>A worker is ready for jobs.</summary>
     Ready,
 
+    /// <summary>
+    /// A start that is not recovering has sent nothing 20 s after it started, ready included: the
+    /// worker is waiting for SolidWorks to answer its attach. Reported as <c>starting</c> (SPEC/01 §5.4);
+    /// the 60 s start timeout still applies.
+    /// </summary>
+    NotAnswering,
+
     /// <summary>After a kill or a crash, until the new worker's <c>ready</c>.</summary>
     Recovering,
 
@@ -39,6 +46,7 @@ internal static class BridgeStates
     {
         BridgeState.Starting => "starting",
         BridgeState.Ready => "ready",
+        BridgeState.NotAnswering => "starting",
         BridgeState.Recovering => "recovering",
         BridgeState.WaitingForSolidWorks => "waiting_for_solidworks",
         BridgeState.LeftOpen => "left_open",
@@ -54,6 +62,7 @@ internal static class BridgeStates
     {
         BridgeState.Starting => "the SolidWorks worker is starting",
         BridgeState.Ready => "ready",
+        BridgeState.NotAnswering => "SolidWorks is not answering",
         BridgeState.Recovering => "recovering after a stopped call",
         BridgeState.WaitingForSolidWorks => "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No",
         BridgeState.LeftOpen => "SolidWorks was left with documents open or settings changed; restart SolidWorks",
@@ -64,7 +73,7 @@ internal static class BridgeStates
 
     /// <summary>Whether a call waits (up to 5 s) for the worker in this state rather than being answered at once.</summary>
     /// <param name="state">The state.</param>
-    /// <returns>True for the states a worker leaves by itself within seconds; waiting for SolidWorks can last 30 minutes, so it answers at once.</returns>
+    /// <returns>True for the states a worker leaves by itself within seconds; waiting for SolidWorks can last 30 minutes, and a SolidWorks not answering a start for 20 s already, so those answer at once.</returns>
     public static bool IsWaitable(this BridgeState state) =>
         state is BridgeState.Starting or BridgeState.Ready or BridgeState.Recovering;
 }

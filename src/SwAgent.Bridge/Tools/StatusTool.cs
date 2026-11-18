@@ -105,7 +105,7 @@ internal static class StatusTool
     private static string Summary(SupervisorSnapshot snapshot, StateMessage? attached, StatusMessage? status, string? activePath)
     {
         if (snapshot.State != BridgeState.Ready)
-            return $"{snapshot.State.ToWire()}: {snapshot.State.What()} (since {Time(snapshot.Since)}).";
+            return $"{snapshot.State.ToWire()}: {snapshot.What} (since {Time(snapshot.Since)}).";
         return snapshot.ConnectionState switch
         {
             ConnectionState.Attached when attached is not null =>

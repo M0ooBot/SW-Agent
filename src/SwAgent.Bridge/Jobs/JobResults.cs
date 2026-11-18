@@ -83,7 +83,7 @@ internal static class JobResults
             $"The worker ended during the call ({code}); SW-Agent is starting a new one. Check sw_status before retrying.");
     }
 
-    /// <summary>The result of a job past its deadline that stopped when asked (the kill being gated, SPEC/01 gate).</summary>
+    /// <summary>The result of a job past its deadline that stopped when asked (the kill switched off, <see cref="Worker.KillGate"/>).</summary>
     /// <param name="job">The job.</param>
     /// <returns>A <c>timeout</c> result.</returns>
     public static ToolResult DeadlineStopped(Job job)

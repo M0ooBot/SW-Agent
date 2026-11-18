@@ -108,7 +108,7 @@ internal sealed class TrayIcon : IDisposable
         _announced = (snapshot.State, snapshot.Since);
         var text = snapshot.State == BridgeState.StartFailed && snapshot.Problem is { } problem
             ? $"The SolidWorks worker failed to start: {problem}. Use Retry in the tray menu."
-            : Capitalised(snapshot.State.What()) + ".";
+            : Capitalised(snapshot.What) + ".";
         _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
     }
 
@@ -117,7 +117,7 @@ internal sealed class TrayIcon : IDisposable
         if (snapshot.Notice is { } notice)
             return notice;
         if (snapshot.State != BridgeState.Ready)
-            return Capitalised(snapshot.State.What());
+            return Capitalised(snapshot.What);
         return snapshot.Connection is { State: Core.Ipc.ConnectionState.Attached } attached
             ? $"Attached to SolidWorks {attached.Revision} (PID {attached.SwPid})"
             : snapshot.ConnectionState == Core.Ipc.ConnectionState.Lost ? "SolidWorks went away; waiting for it" : "Ready; no SolidWorks running";

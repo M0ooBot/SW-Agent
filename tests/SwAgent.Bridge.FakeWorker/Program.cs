@@ -11,11 +11,13 @@ namespace SwAgent.FakeWorker;
 /// The fake worker. Takes <c>--pipe &lt;name&gt;</c> as the real one does, ignores the forwarded test
 /// switches (except <c>--test-crash-at-start</c>, which exits 70 as the real worker does), and these:
 /// <list type="bullet">
-/// <item><c>--fake-starts &lt;file&gt;</c>: append a line per start (tests count starts).</item>
+/// <item><c>--fake-starts &lt;file&gt;</c>: append a line per start, its pid and, when the bridge passed
+/// <c>--recovering</c>, the word <c>recovering</c> (tests count starts and read how each was started).</item>
 /// <item><c>--fake-exit &lt;code&gt;</c>: exit at once with that code.</item>
 /// <item><c>--fake-no-ready</c>: connect, never send ready.</item>
 /// <item><c>--fake-recovery &lt;stages&gt;</c>: before ready, send recovery stages, comma-separated
-/// <c>stage:ms</c> (waiting, replaying, left_open, done), each held for ms.</item>
+/// <c>stage:ms</c> (waiting, replaying, left_open, done), each held for ms; <c>waiting=&lt;title&gt;</c>
+/// names a dialog replay holds for; <c>crash</c> exits with code 3 there.</item>
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
@@ -49,6 +51,7 @@ internal static class Program
         var ignoreShutdown = false;
         int? exitAfterReady = null;
         var noConnect = false;
+        var recovering = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -64,12 +67,13 @@ internal static class Program
                 case "--fake-ignore-shutdown": ignoreShutdown = true; break;
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-no-connect": noConnect = true; break;
+                case "--recovering": recovering = true; break;
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
         }
         if (starts is not null)
-            AppendStart(starts);
+            AppendStart(starts, recovering);
         if (exit is { } code)
             return code;
         if (pipe is null)
@@ -87,14 +91,17 @@ internal static class Program
         foreach (var step in (recovery ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = step.Split(':');
-            var stage = parts[0] switch
+            var name = parts[0].Split('=', 2);
+            if (name[0] == "crash")
+                return 3;
+            var stage = name[0] switch
             {
                 "waiting" => RecoveryStage.Waiting,
                 "replaying" => RecoveryStage.Replaying,
                 "left_open" => RecoveryStage.LeftOpen,
                 _ => RecoveryStage.Done,
             };
-            Send(new RecoveryMessage(stage, DateTimeOffset.UtcNow));
+            Send(new RecoveryMessage(stage, DateTimeOffset.UtcNow, name.Length > 1 ? name[1] : null));
             if (parts.Length > 1)
                 Thread.Sleep(int.Parse(parts[1], CultureInfo.InvariantCulture));
         }
@@ -158,9 +165,9 @@ internal static class Program
     /// shared for reading, one write per line. Writers take turns: another fake's open fails while
     /// one holds the file, and is retried.
     /// </summary>
-    private static void AppendStart(string path)
+    private static void AppendStart(string path, bool recovering)
     {
-        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "\n");
+        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + (recovering ? " recovering" : "") + "\n");
         for (var attempt = 1; ; attempt++)
         {
             try

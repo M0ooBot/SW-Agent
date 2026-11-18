@@ -73,7 +73,7 @@ internal interface IWorkerPort
     /// <returns>A task that completes when the message is sent (or could not be).</returns>
     Task CancelAsync(JobId jobId);
 
-    /// <summary>A job passed its hard deadline (SPEC/01 §5.4): the port stops the worker, or, while the kill is gated, asks it to cancel.</summary>
+    /// <summary>A job passed its hard deadline (SPEC/01 §5.4): the port kills the worker, or, with the kill switched off, asks it to cancel.</summary>
     /// <param name="jobId">The job.</param>
     /// <param name="what">Which deadline passed.</param>
     void DeadlinePassed(JobId jobId, string what);
