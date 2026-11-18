@@ -78,7 +78,7 @@ internal sealed partial class ForegroundWatch : IDisposable
         lock (_gate)
         {
             var seen = _windows.Count == 0
-                ? "SolidWorks never held it"
+                ? $"SolidWorks never held it (0 of {_samples} samples)"
                 : $"SolidWorks held it in {_held} of {_samples} samples, with "
                   + string.Join(", ", _windows.Take(MaxListed).Select(w => $"\"{w.Title}\" ({w.ClassName}) from {w.After.TotalSeconds:0.0} s"))
                   + (_windows.Count > MaxListed ? $" and {_windows.Count - MaxListed} more windows" : string.Empty);
