@@ -1,5 +1,6 @@
-using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Management;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Connection;
@@ -8,9 +9,10 @@ using SwAgent.Host.Sta;
 namespace SwAgent.Smoke;
 
 /// <summary>
-/// A SolidWorks 2026 that Smoke started itself (SPEC/01 §2): launched minimised without
-/// activation, attached by exactly its own process id's moniker, closed at the end only when
-/// nothing but Smoke's own documents is open in it. Smoke never touches any other SolidWorks.
+/// A SolidWorks 2026 that Smoke started itself (SPEC/01 §2): launched through WMI without
+/// activation (it shows its windows, but does not take the foreground), attached by exactly its
+/// own process id's moniker, closed at the end only when nothing but Smoke's own documents is
+/// open in it. Smoke never touches any other SolidWorks.
 /// </summary>
 internal sealed class OwnSolidWorks : IDisposable
 {
@@ -73,7 +75,7 @@ internal sealed class OwnSolidWorks : IDisposable
     }
 
     /// <summary>
-    /// Starts SolidWorks 2026 minimised without activation and waits until its own moniker answers
+    /// Starts SolidWorks 2026 without activation (<see cref="Launch"/>) and waits until its own moniker answers
     /// and it says its start-up has completed (<c>StartupProcessCompleted</c>): a SolidWorks 2026
     /// asked to do work before that showed a box hidden and stopped answering for good (spike runs,
     /// 2026-11-18). On a failure SolidWorks is left running for the user to look at.
@@ -283,88 +285,59 @@ internal sealed class OwnSolidWorks : IDisposable
     }
 
     /// <summary>
-    /// <c>CreateProcess</c> with <c>SW_SHOWMINNOACTIVE</c>: minimised and not activated
-    /// (<see cref="ProcessStartInfo"/> offers only an activating minimise), no inherited handles,
-    /// the install folder as working directory. Whether SolidWorks honours it is for the run to show.
+    /// Starts SolidWorks through WMI (<c>Win32_Process.Create</c>), asked to show minimised and not
+    /// activated (<c>SW_SHOWMINNOACTIVE</c>; SolidWorks shows its windows normally all the same, but
+    /// behind the user's), the install folder as working directory. Not as Smoke's own
+    /// child: a process started from the foreground process's chain may take the foreground, and
+    /// SolidWorks started that way held it for most of each run (Smoke runs, 2026-11-18); started by
+    /// WMI's host it has no such right. It runs as the same user in the same session, so its moniker
+    /// is in the Running Object Table Smoke and the worker read. The process id WMI returns is
+    /// opened at once and checked to be a SLDWORKS process started after the request, so a reused id
+    /// is never taken for it.
     /// </summary>
     private static Process Launch()
     {
-        var startup = new StartupInfo
+        var asked = DateTime.Now; // Process.StartTime is local time
+        uint code;
+        int pid;
+        using (var startupClass = new ManagementClass("Win32_ProcessStartup"))
+        using (var startup = startupClass.CreateInstance())
+        using (var processes = new ManagementClass("Win32_Process"))
+        using (var input = processes.GetMethodParameters("Create"))
         {
-            Size = Marshal.SizeOf<StartupInfo>(),
-            Flags = StartfUseShowWindow,
-            ShowWindow = SwShowMinNoActive,
-        };
-        var commandLine = ("\"" + Exe + "\"\0").ToCharArray();
-        if (!CreateProcess(Exe, commandLine, 0, 0, false, 0, 0, Path.GetDirectoryName(Exe), ref startup, out var info))
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), $"Could not start {Exe}.");
+            startup["ShowWindow"] = SwShowMinNoActive;
+            input["CommandLine"] = "\"" + Exe + "\"";
+            input["CurrentDirectory"] = Path.GetDirectoryName(Exe);
+            input["ProcessStartupInformation"] = startup;
+            using var output = processes.InvokeMethod("Create", input, null);
+            code = Convert.ToUInt32(output["ReturnValue"], CultureInfo.InvariantCulture);
+            pid = code == 0 ? (int)Convert.ToUInt32(output["ProcessId"], CultureInfo.InvariantCulture) : 0;
+        }
+        if (code != 0)
+            throw new InvalidOperationException($"WMI could not start {Exe}: Win32_Process.Create returned {code}.");
+
+        Process process;
         try
         {
-            var process = Process.GetProcessById(info.ProcessId);
-            _ = process.Handle; // opened while info.Process still pins the id, so this is that very process
+            process = Process.GetProcessById(pid);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new InvalidOperationException($"SolidWorks (PID {pid}) exited as soon as it started.", ex);
+        }
+        try
+        {
+            _ = process.Handle; // held from here on, so the id cannot be reused while Smoke runs
+            if (!string.Equals(process.ProcessName, "SLDWORKS", StringComparison.OrdinalIgnoreCase) || process.StartTime < asked.AddSeconds(-1))
+                throw new InvalidOperationException($"PID {pid} is {process.ProcessName}, started {process.StartTime:O}: not the SolidWorks Smoke asked WMI to start at {asked:O}.");
             return process;
         }
-        finally
+        catch
         {
-            CloseHandle(info.Thread);
-            CloseHandle(info.Process);
+            process.Dispose();
+            throw;
         }
     }
 
-    private const uint StartfUseShowWindow = 0x00000001;
     private const ushort SwShowMinNoActive = 7;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct StartupInfo
-    {
-        public int Size;
-        public string? Reserved;
-        public string? Desktop;
-        public string? Title;
-        public int X;
-        public int Y;
-        public int XSize;
-        public int YSize;
-        public int XCountChars;
-        public int YCountChars;
-        public int FillAttribute;
-        public uint Flags;
-        public ushort ShowWindow;
-        public ushort Reserved2Size;
-        public nint Reserved2;
-        public nint StdInput;
-        public nint StdOutput;
-        public nint StdError;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ProcessInformation
-    {
-        public nint Process;
-        public nint Thread;
-        public int ProcessId;
-        public int ThreadId;
-    }
-
-#pragma warning disable SYSLIB1054 // STARTUPINFO carries strings; built-in marshalling keeps it simple.
-    [DllImport("kernel32.dll", EntryPoint = "CreateProcessW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateProcess(
-        string? applicationName,
-        [In, Out] char[] commandLine,
-        nint processAttributes,
-        nint threadAttributes,
-        [MarshalAs(UnmanagedType.Bool)] bool inheritHandles,
-        uint creationFlags,
-        nint environment,
-        string? currentDirectory,
-        ref StartupInfo startupInfo,
-        out ProcessInformation processInformation);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(nint handle);
-#pragma warning restore SYSLIB1054
 }

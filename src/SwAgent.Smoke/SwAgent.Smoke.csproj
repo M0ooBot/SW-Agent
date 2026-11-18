@@ -18,6 +18,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Starts Smoke's own SolidWorks through WMI (OwnSolidWorks.Launch). -->
+    <PackageReference Include="System.Management" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
     <ProjectReference Include="..\SwAgent.Host\SwAgent.Host.csproj" />
   </ItemGroup>

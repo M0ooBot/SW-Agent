@@ -90,9 +90,10 @@ internal static class WorkerSmoke
         ArgumentNullException.ThrowIfNull(run);
         Console.WriteLine($"""
             SwAgent.Smoke {options.Command}
-              Starts SolidWorks 2026 minimised (a taskbar button appears; its splash may show briefly),
-              builds a part and an assembly in a new folder under %TEMP%\SwAgentSmoke, runs the worker
-              (SwAgent.Host) against that SolidWorks only, then closes it. About 2-4 minutes.
+              Starts SolidWorks 2026 through WMI, so it does not take the keyboard focus: its splash, main
+              window and welcome screen do appear on screen, behind the window you are working in.
+              Builds a part and an assembly in a new folder under %TEMP%\SwAgentSmoke, runs the worker
+              (SwAgent.Host) against that SolidWorks only, then closes it. About 1-2 minutes.
               It never attaches to, closes or changes any other SolidWorks.
               Please do not open SolidWorks files while it runs.
             """);

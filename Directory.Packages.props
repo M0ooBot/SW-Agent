@@ -22,5 +22,7 @@
     <PackageVersion Include="Basic.Reference.Assemblies.Net100" Version="1.8.15" />
     <!-- Tests: xUnit v3 on Microsoft.Testing.Platform (global.json selects it for dotnet test). -->
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <!-- Smoke: starts its own SolidWorks through WMI, outside the foreground process's chain. -->
+    <PackageVersion Include="System.Management" Version="10.0.15" />
   </ItemGroup>
 </Project>

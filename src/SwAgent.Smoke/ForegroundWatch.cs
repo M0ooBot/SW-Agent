@@ -11,9 +11,10 @@ internal sealed record ForegroundSighting(TimeSpan After, string Title, string C
 
 /// <summary>
 /// Watches, through Win32 only (no COM), whether Smoke's own SolidWorks holds the foreground while
-/// the run lasts, sampling every 250 ms. SPEC/01 §2 starts it minimised without activation, so the
-/// user's typing stays where it was; the spike runs (2026-11-18) saw SolidWorks 2026's welcome
-/// screen take the foreground at start anyway. Smoke reports what it saw (which windows, from
+/// the run lasts, sampling every 250 ms. SPEC/01 §2 starts it without activation, so the user's
+/// typing stays where it was; started as Smoke's own child, SolidWorks 2026 held the foreground for
+/// most of each run (splash, frame, welcome screen; 2026-11-18), which is why Smoke starts it
+/// through WMI. Smoke reports what it saw (which windows, from
 /// when, how often); it neither answers nor closes any of them.
 /// </summary>
 internal sealed partial class ForegroundWatch : IDisposable
