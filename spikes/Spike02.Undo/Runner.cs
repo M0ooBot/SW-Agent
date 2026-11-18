@@ -35,9 +35,13 @@ internal sealed record Recording(
 /// CommandInProgress, both, unrecorded as the control); then <c>EditUndo2(1)</c> until the part reads as before (at
 /// most five), each on a freshly opened part. With the user, they also read SolidWorks' own undo list once.</item>
 /// <item>U: update stamp, feature count and save flag before and after each of a list of edits, made by the API as a
-/// stand-in and/or by the user (each result says which).</item>
-/// <item>T: recordings open on the part and on part-b at once; each undone, without and then with activating it.</item>
-/// <item>S: a recorded step followed by a rebuild, a forced rebuild, a configuration switch, or a save; then undo.</item>
+/// stand-in and/or by the user (each result says which), each on a part freshly opened from disk, so the save flag is
+/// seen for every edit (the first run made them in a row on one part, which stayed dirty after the first).</item>
+/// <item>T: recordings open on the part and on part-b at once around a rebuilt dimension change on each (and the same
+/// unrecorded, as the control); each document undone, without and then with activating it.</item>
+/// <item>S: a recorded (and, as the control, an unrecorded) rebuilt dimension change followed by nothing, a rebuild, a
+/// forced rebuild, a configuration switch, or a save; then undo. (The first run's rename is never undone, so it could
+/// not show whether the step survived.)</item>
 /// </list>
 /// Every reopen and save goes through <see cref="OwnOnly"/>. Settings a mode changes are given back in the same STA work
 /// item; a restore that fails is retried and, if it never succeeds, the user is warned loudly (<see cref="Restore"/>).
@@ -161,6 +165,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var result = new JsonObject
         {
             ["interop"] = JsonLog.ToNode(UndoApi.Interop()),
+            ["interop2026"] = JsonLog.ToNode(UndoApi.InteropAt(UndoApi.Redist2026)),
             ["runtime"] = JsonLog.ToNode(found.runtime),
             ["part"] = JsonLog.ToNode(new { found.tree, found.probe, found.probeMm, found.renameTarget, found.suppressTarget }),
         };
@@ -184,6 +189,20 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             customProperty = ModelEdits.SetCustomProperty(doc, Marker, "R"),
         }),
     ];
+
+    /// <summary>
+    /// The recorded step of parts S and T: the probe dimension 5 mm deeper than it reads now, rebuilt. Relative, so it is
+    /// still a change on a part an earlier case saved; R showed one EditUndo2 reverts it, recorded or not.
+    /// </summary>
+    private EditCase DimensionRebuilt => new("dimensionRebuilt", doc => ProbeDeeper(doc));
+
+    /// <summary>The probe dimension 5 mm deeper than it reads now, rebuilt; returns SetSystemValue3's status.</summary>
+    private int ProbeDeeper(ModelDoc2 doc) =>
+        ModelEdits.SetDimension(doc, _probe, (ModelReads.Dimension(doc, _probe) ?? throw new InvalidOperationException($"No {_probe}.")) + 0.005, rebuild: true);
+
+    private static Mode Plain => Modes.Single(m => m.Name == "plain");
+
+    private static Mode Unrecorded => Modes.Single(m => m.Name == "unrecorded");
 
     private async Task<JsonObject> PartR()
     {
@@ -379,11 +398,14 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var u = new JsonObject();
         if (ApiEdits)
         {
-            await HandsOff("U-api", "The spike now opens its test part afresh and makes a series of edits through the API.");
-            var opened = await Fresh(Fx.Part);
+            await HandsOff("U-api", "The spike now opens its test part afresh for each of a series of edits through the API.");
+            string suppressed = await SuppressedVariant();
+            u["suppressedVariant"] = suppressed;
             var results = new JsonArray();
-            foreach (var edit in ApiStandIns())
+            foreach (var (edit, fromSuppressed) in ApiStandIns())
             {
+                // A fresh, clean part per edit: the save flag of each edit is seen on its own.
+                var opened = await Fresh(fromSuppressed ? suppressed : Fx.Part);
                 var result = await Call(app =>
                 {
                     using var com = new ComScope();
@@ -393,7 +415,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                     string? error = null;
                     try { applied = edit.Apply(doc); }
                     catch (Exception ex) when (ex is COMException or InvalidOperationException) { applied = null; error = ex.Message; }
-                    return Moved(edit.Name, "api", before, Read(doc), new { applied, error });
+                    return Moved(edit.Name, "api", before, Read(doc), new { file = Path.GetFileName(fromSuppressed ? suppressed : Fx.Part), applied, error });
                 });
                 log.Event("U.edit", result);
                 results.Add(JsonLog.ToNode(result));
@@ -402,17 +424,22 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
         if (UserEdits)
         {
-            await HandsOff("U-user", "The spike now opens its test part afresh for your edits.");
-            var opened = await Fresh(Fx.Part);
+            await HandsOff("U-user", "The spike now opens its test part afresh for each of your edits.");
+            string suppressed = await SuppressedVariant();
             _handsOff = false;
             var results = new JsonArray();
-            foreach (var (name, instructions) in UserEditSteps())
+            foreach (var (name, instructions, fromSuppressed) in UserEditSteps())
             {
+                var opened = await Fresh(fromSuppressed ? suppressed : Fx.Part);
                 var before = await Call(app => ReadByTitle(app, opened[0]));
                 string report = await UserPrompt.Step(log, $"U-{name}",
-                    $"In the spike's SolidWorks (PID {Sw.Pid}), on {opened[0]}: {instructions}\nDo not save.", askWhatYouSaw: true, ct);
+                    $"""
+                    In the spike's SolidWorks (PID {Sw.Pid}), on {opened[0]} (just opened afresh): {instructions}
+                    Do not save. After your answer the spike closes this part without saving and opens it afresh for the
+                    next edit; keep your hands off SolidWorks until the next prompt.
+                    """, askWhatYouSaw: true, ct);
                 var after = await Call(app => ReadByTitle(app, opened[0]));
-                var result = Moved(name, "user", before, after, new { report });
+                var result = Moved(name, "user", before, after, new { file = Path.GetFileName(fromSuppressed ? suppressed : Fx.Part), report });
                 log.Event("U.edit", result);
                 results.Add(JsonLog.ToNode(result));
             }
@@ -426,50 +453,79 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         return u;
     }
 
-    private IEnumerable<EditCase> ApiStandIns() =>
+    /// <summary>
+    /// A copy of the test part with the cut <see cref="_suppressTarget"/> suppressed, saved once as
+    /// <c>part-suppressed.SLDPRT</c> in the fixtures folder (SaveAs copy, so the test part itself stays untouched): the
+    /// clean starting point for "unsuppress", which on the test part itself would need a suppress first and so start
+    /// dirty.
+    /// </summary>
+    private async Task<string> SuppressedVariant()
+    {
+        string path = Path.Combine(Fx.Folder, "part-suppressed.SLDPRT");
+        if (File.Exists(path)) return path;
+        var opened = await Fresh(Fx.Part);
+        var made = await Own("spike 2 saving a copy of its test part with a cut suppressed", app =>
+        {
+            using var com = new ComScope();
+            var doc = Doc(app, opened[0], com);
+            bool suppressed = ModelEdits.Suppress(doc, _suppressTarget, suppress: true);
+            int errors = 0, warnings = 0;
+            bool ok = com.Add(doc.Extension).SaveAs3(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                (int)(swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent), null, null, ref errors, ref warnings);
+            return new { path, suppressed, ok, errors, warnings, exists = File.Exists(path) };
+        });
+        log.Event("U.suppressedVariant", made);
+        return File.Exists(path) ? path : throw new InvalidOperationException($"The suppressed copy {path} was not written.");
+    }
+
+    /// <summary>The API's stand-ins for the user's edits; each runs on a freshly opened part (the suppressed copy for
+    /// "unsuppress").</summary>
+    private IEnumerable<(EditCase Edit, bool FromSuppressed)> ApiStandIns() =>
     [
-        new("nothing", _ => null),
-        new("rename", doc => ModelEdits.Rename(doc, _renameTarget, "SwAgentRenamedU")),
-        new("customProperty", doc => ModelEdits.SetCustomProperty(doc, Marker, "U")),
-        new("suppress", doc => ModelEdits.Suppress(doc, _suppressTarget, suppress: true)),
-        new("unsuppress", doc => ModelEdits.Suppress(doc, _suppressTarget, suppress: false)),
-        new("dimensionWithoutRebuild", doc => ModelEdits.SetDimension(doc, _probe, (_probeMm + 5) / 1000, rebuild: false)),
-        new("editRebuild3", doc => doc.EditRebuild3()),
-        new("forceRebuild3", doc => doc.ForceRebuild3(false)),
-        new("addSketch", doc => ModelEdits.AddSketch(doc, 0, -60, 5)),
-        new("selectPlane", doc =>
+        (new("nothing", _ => null), false),
+        (new("rename", doc => ModelEdits.Rename(doc, _renameTarget, "SwAgentRenamedU")), false),
+        (new("customProperty", doc => ModelEdits.SetCustomProperty(doc, Marker, "U")), false),
+        (new("suppress", doc => ModelEdits.Suppress(doc, _suppressTarget, suppress: true)), false),
+        (new("unsuppress", doc => ModelEdits.Suppress(doc, _suppressTarget, suppress: false)), true),
+        (new("dimensionWithoutRebuild", doc => ModelEdits.SetDimension(doc, _probe, (_probeMm + 5) / 1000, rebuild: false)), false),
+        (new("dimensionWithRebuild", doc => ModelEdits.SetDimension(doc, _probe, (_probeMm + 5) / 1000, rebuild: true)), false),
+        (new("editRebuild3", doc => doc.EditRebuild3()), false),
+        (new("forceRebuild3", doc => doc.ForceRebuild3(false)), false),
+        (new("addSketch", doc => ModelEdits.AddSketch(doc, 0, -60, 5)), false),
+        (new("selectPlane", doc =>
         {
             using var com = new ComScope();
             var plane = com.Add(doc.FirstFeature() as Feature);
             while (plane is not null && plane.GetTypeName2() != "RefPlane") plane = com.Add(plane.GetNextFeature() as Feature);
             return plane?.Select2(false, 0);
-        }),
-        new("clearSelection", doc =>
+        }), false),
+        (new("clearSelection", doc =>
         {
             doc.ClearSelection2(true);
             return true;
-        }),
-        new("rotateView", doc =>
+        }), false),
+        (new("rotateView", doc =>
         {
             using var com = new ComScope();
             if (com.Add(doc.ActiveView) is not ModelView view) return "no active view";
             view.RotateAboutCenter(0.3, 0.2);
             return true;
-        }),
+        }), false),
     ];
 
-    private (string Name, string Instructions)[] UserEditSteps() =>
+    private (string Name, string Instructions, bool FromSuppressed)[] UserEditSteps() =>
     [
-        ("nothing", "Look at the model for a moment; change nothing."),
-        ("rotateView", "Rotate the view: drag with the middle mouse button (or press the arrow keys with the model selected)."),
-        ("select", "Click one face of the model to select it, then press Esc to clear the selection."),
-        ("rename", "In the FeatureManager tree, select a feature (not the first extrude), press F2, type a new name, press Enter."),
-        ("customProperty", "File > Properties..., Custom tab: add a property named UserTest with the value 1; OK."),
-        ("suppress", "Right-click a cut feature in the tree and choose Suppress (the down-arrow icon)."),
-        ("unsuppress", "Right-click the feature you just suppressed and choose Unsuppress (the up-arrow icon)."),
-        ("dimension", $"Double-click {_probeFeature} in the tree; double-click its depth dimension in the model; type 30; press Enter. If the model did not update, press Ctrl+B."),
-        ("addSketch", "Select Front Plane in the tree, click Sketch, draw a circle anywhere, then exit the sketch (the icon at the top right of the view)."),
-        ("rebuild", "Press Ctrl+Q (forced rebuild)."),
+        ("nothing", "Look at the model for a moment; change nothing.", false),
+        ("rotateView", "Rotate the view: drag with the middle mouse button (or press the arrow keys with the model selected).", false),
+        ("select", "Click one face of the model to select it, then press Esc to clear the selection.", false),
+        ("rename", "In the FeatureManager tree, select a feature (not the first extrude), press F2, type a new name, press Enter.", false),
+        ("customProperty", "File > Properties..., Custom tab: add a property named UserTest with the value 1; OK.", false),
+        ("suppress", $"Right-click {_suppressTarget} in the tree and choose Suppress (the down-arrow icon).", false),
+        ("unsuppress", $"{_suppressTarget} is suppressed in this copy (greyed in the tree): right-click it and choose Unsuppress (the up-arrow icon).", true),
+        ("dimensionWithoutRebuild", $"Double-click {_probeFeature} in the tree; double-click its depth dimension in the model; type 30; press Enter. Do NOT rebuild (if the model updated by itself, say so).", false),
+        ("dimensionWithRebuild", $"Double-click {_probeFeature} in the tree; double-click its depth dimension in the model; type 30; press Enter; then press Ctrl+B.", false),
+        ("addSketch", "Select Front Plane in the tree, click Sketch, draw a circle anywhere, then exit the sketch (the icon at the top right of the view).", false),
+        ("rebuild", "Press Ctrl+Q (forced rebuild).", false),
     ];
 
     private static object Moved(string edit, string by, DocRead before, DocRead after, object detail) => new
@@ -488,39 +544,46 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     // ---- T: two documents at once ------------------------------------------------------------------------
 
     /// <summary>
-    /// Two cases, each on a freshly opened pair (part, then part-b, so part-b is the active one) with a recording open
-    /// on both at once: undo the part (not active), then undo part-b (active). Each case starts from both documents
-    /// edited, and every undo reads both documents before and after, so a result says which document the undo
-    /// actually changed (EditUndo2 may act on the active document, whatever it is called on).
+    /// Per mode (recorded, and unrecorded as the control), two cases, each on a freshly opened pair (part, then part-b,
+    /// so part-b is the active one) with a rebuilt dimension change made on both, inside recordings open on both at once
+    /// in the recorded mode: undo the part (not active) first, then part-b; or part-b (active) first, then the part.
+    /// Every undo reads both documents before and after, so a result says which document the undo actually changed
+    /// (EditUndo2 may act on the active document, whatever it is called on).
     /// </summary>
     private async Task<JsonObject> PartT()
     {
-        await HandsOff("T", "The spike now opens its test part and part-b afresh, twice, and records a change on each at once.");
+        await HandsOff("T", "The spike now opens its test part and part-b afresh, four times, and changes both at once.");
         var t = new JsonObject();
-        foreach (var (label, targetIndex) in new[] { ("undoNotActive", 0), ("undoActive", 1) })
+        foreach (var mode in new[] { Plain, Unrecorded })
         {
-            var opened = await Fresh(Fx.Part, Fx.PartB);
-            var recorded = await Call(app => RecordBoth(app, opened[0], opened[1]));
-            string target = opened[targetIndex], other = opened[1 - targetIndex];
-            var (targetBefore, otherBefore) = targetIndex == 0 ? (recorded.BeforeA, recorded.BeforeB) : (recorded.BeforeB, recorded.BeforeA);
-            var node = new JsonObject
+            foreach (var (label, targetIndex) in new[] { ("undoNotActiveFirst", 0), ("undoActiveFirst", 1) })
             {
-                ["target"] = target,
-                ["other"] = other,
-                ["recorded"] = JsonLog.ToNode(recorded),
-                ["undo"] = JsonLog.ToNode(await Call(app => UndoOne(app, target, other, targetBefore, otherBefore))),
-            };
-            log.Event("T.result", new { label, result = node.DeepClone() });
-            t[label] = node;
+                var opened = await Fresh(Fx.Part, Fx.PartB);
+                var recorded = await Call(app => RecordBoth(app, opened[0], opened[1], mode.Recorded));
+                string first = opened[targetIndex], second = opened[1 - targetIndex];
+                var (firstBefore, secondBefore) = targetIndex == 0 ? (recorded.BeforeA, recorded.BeforeB) : (recorded.BeforeB, recorded.BeforeA);
+                var node = new JsonObject
+                {
+                    ["mode"] = mode.Name,
+                    ["first"] = first,
+                    ["second"] = second,
+                    ["recorded"] = JsonLog.ToNode(recorded),
+                    ["undoFirst"] = JsonLog.ToNode(await Call(app => UndoOne(app, first, second, firstBefore, secondBefore))),
+                    ["undoSecond"] = JsonLog.ToNode(await Call(app => UndoOne(app, second, first, secondBefore, firstBefore))),
+                };
+                log.Event("T.result", new { mode = mode.Name, label, result = node.DeepClone() });
+                t[$"{mode.Name}.{label}"] = node;
+            }
         }
         return t;
     }
 
     private sealed record TwoRecorded(
-        DocRead BeforeA, DocRead BeforeB, bool RenamedA, bool RenamedB, bool FinishedA, bool FinishedB, DocRead AfterA, DocRead AfterB, string? Active);
+        bool Recorded, DocRead BeforeA, DocRead BeforeB, int SetA, int SetB, bool? FinishedA, bool? FinishedB, DocRead AfterA, DocRead AfterB, string? Active);
 
-    /// <summary>Interleaved: both recordings open before either edit, both edits before either finish.</summary>
-    private TwoRecorded RecordBoth(ISldWorks app, string a, string b)
+    /// <summary>Interleaved: both recordings open before either edit, both edits before either finish (no recording
+    /// at all when <paramref name="recorded"/> is false).</summary>
+    private TwoRecorded RecordBoth(ISldWorks app, string a, string b, bool recorded)
     {
         using var com = new ComScope();
         var docA = Doc(app, a, com);
@@ -529,13 +592,16 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var extB = com.Add(docB.Extension);
         var beforeA = Read(docA);
         var beforeB = Read(docB);
-        extA.StartRecordingUndoObject();
-        extB.StartRecordingUndoObject();
-        bool renamedA = ModelEdits.Rename(docA, _renameTarget, "SwAgentTwoDocsA");
-        bool renamedB = ModelEdits.Rename(docB, _renameTarget, "SwAgentTwoDocsB");
-        bool finishedA = extA.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents A", false);
-        bool finishedB = extB.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents B", false);
-        return new TwoRecorded(beforeA, beforeB, renamedA, renamedB, finishedA, finishedB, Read(docA), Read(docB),
+        if (recorded)
+        {
+            extA.StartRecordingUndoObject();
+            extB.StartRecordingUndoObject();
+        }
+        int setA = ProbeDeeper(docA);
+        int setB = ProbeDeeper(docB);
+        bool? finishedA = recorded ? extA.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents A", false) : null;
+        bool? finishedB = recorded ? extB.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents B", false) : null;
+        return new TwoRecorded(recorded, beforeA, beforeB, setA, setB, finishedA, finishedB, Read(docA), Read(docB),
             (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle());
     }
 
@@ -578,12 +644,19 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     // ---- S: save, rebuild, configuration switch after a recorded step ---------------------------------------
 
+    private static readonly string[] SOperations = ["none", "editRebuild3", "forceRebuild3", "configurationSwitch", "save"];
+
+    /// <summary>
+    /// Per operation (nothing, the control; EditRebuild3; ForceRebuild3; a switch to a second configuration and back; a
+    /// save, last since it writes the part) and per mode (recorded, and unrecorded as the control): a freshly opened part,
+    /// the rebuilt dimension change, the operation, then EditUndo2(1) until the part reads as before. "Does the operation
+    /// clear the undo stack" reads as: the control gets back in one undo, the operation's case does not.
+    /// </summary>
     private async Task<JsonObject> PartS()
     {
-        await HandsOff("S", "The spike now opens its test part afresh four times, records a change, then rebuilds, switches configuration, or saves the part.");
-        var rename = Edits.Single(e => e.Name == "rename");
+        await HandsOff("S", "The spike now opens its test part afresh ten times, changes it, then rebuilds, switches configuration, or saves the part.");
         var s = new JsonObject();
-        foreach (string op in new[] { "editRebuild3", "forceRebuild3", "configurationSwitch", "save" })
+        foreach (var (op, mode) in SOperations.SelectMany(op => new[] { (op, Plain), (op, Unrecorded) }))
         {
             var opened = await Fresh(Fx.Part);
             string title = opened[0];
@@ -600,9 +673,10 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                     return new { original, added = SecondConfiguration, backToOriginal = back, active = ModelReads.Stamp(doc).Configuration };
                 });
             }
-            var rec = await Record(title, rename, Modes[0], $"SW-Agent: spike 2 before {op}");
+            var rec = await Record(title, DimensionRebuilt, mode, $"SW-Agent: spike 2 before {op}");
             object? did = op switch
             {
+                "none" => null,
                 "editRebuild3" => await Call(app =>
                 {
                     using var com = new ComScope();
@@ -637,14 +711,15 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             var undo = await Call(app => UndoUntilBack(app, title, rec.Before));
             var node = new JsonObject
             {
+                ["mode"] = mode.Name,
                 ["prepared"] = JsonLog.ToNode(prepared),
                 ["recording"] = JsonLog.ToNode(rec),
                 ["operation"] = JsonLog.ToNode(did),
                 ["afterOperation"] = JsonLog.ToNode(afterOp),
                 ["undo"] = JsonLog.ToNode(undo),
             };
-            log.Event("S.result", new { op, result = node.DeepClone() });
-            s[op] = node;
+            log.Event("S.result", new { op, mode = mode.Name, result = node.DeepClone() });
+            s[$"{op}.{mode.Name}"] = node;
         }
         return s;
     }

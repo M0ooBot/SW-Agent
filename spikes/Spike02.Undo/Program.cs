@@ -64,6 +64,14 @@ Console.CancelKeyPress += (_, e) =>
 AppDomain.CurrentDomain.ProcessExit += (_, _) => PendingRestore.WaitOrWarn(TimeSpan.FromSeconds(10));
 
 await Console.Error.WriteLineAsync($"Spike 2 (undo), run {runId}. Log: {runDir}");
+if (options.InteropOnly)
+{
+    // Offline: no SolidWorks, nothing on screen. The same search the full run logs as undoApi.interop / interop2026.
+    var found = new { interop = UndoApi.Interop(), interop2026 = UndoApi.InteropAt(UndoApi.Redist2026) };
+    log.Event("undoApi.offline", found);
+    await File.WriteAllTextAsync(Path.Combine(runDir, "spike02-interop.json"), JsonLog.Serialize(found, indented: true));
+    return 0;
+}
 using var sta = new Sta("spike02-sta", log, TimeSpan.FromSeconds(10));
 var runner = new Runner(options, log, sta, runId, runDir, cts.Token);
 try

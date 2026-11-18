@@ -24,11 +24,14 @@ internal sealed record Options
 
     public EditsBy Edits { get; init; } = EditsBy.Both;
 
+    /// <summary>Only the offline undo-list search (both interops by reflection); no SolidWorks is started.</summary>
+    public bool InteropOnly { get; init; }
+
     /// <summary>The longest one SolidWorks call may take before the spike gives up on it.</summary>
     public int CallTimeoutMinutes { get; init; } = 5;
 
     /// <summary>Whether any step needs the person at the terminal and at SolidWorks.</summary>
-    public bool UserInvolved => Edits != EditsBy.Api && (Parts.Contains('R') || Parts.Contains('U'));
+    public bool UserInvolved => !InteropOnly && Edits != EditsBy.Api && (Parts.Contains('R') || Parts.Contains('U'));
 
     public const string Usage = """
         Spike02.Undo [options]
@@ -42,6 +45,8 @@ internal sealed record Options
                                               S  save, rebuild and a configuration switch after a recorded step
           --edits api|user|both             Who makes part U's edits, and whether you look at SolidWorks' undo list in
                                             part R (default both; api runs without you).
+          --interop-only                    Only search the 2024 and 2026 interops for undo-list members, by
+                                            reflection; starts no SolidWorks (seconds).
           --call-timeout-minutes M          Give up on a SolidWorks call that takes longer (default 5).
           --run-beside-existing-solidworks  The user confirmed the spike may run while another SolidWorks is open.
           --version 2026|2025|2024          SolidWorks to start (default 2026, the test target).
@@ -60,6 +65,7 @@ internal sealed record Options
                 "--version" => o with { Version = SwInstalls.Parse(Next()) },
                 "--parts" => o with { Parts = ParseParts(Next()) },
                 "--edits" => o with { Edits = ParseEdits(Next()) },
+                "--interop-only" => o with { InteropOnly = true },
                 "--call-timeout-minutes" => o with { CallTimeoutMinutes = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },
                 _ => throw new ArgumentException($"Unknown option {a}."),
             };

@@ -212,29 +212,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike
 ```
 
 Options: `--parts R,U,T,S` (default all, run in that order), `--edits api|user|both` (default both),
-`--call-timeout-minutes M` (default 5). Log: `C:\SwAgentSpikes\runs\<run>\spike02.jsonl` (also on the console
+`--call-timeout-minutes M` (default 5), `--interop-only` (only the offline search of the 2024 and 2026 interops for
+undo-list members: no SolidWorks, seconds; written to `spike02-interop.json`). Log: `C:\SwAgentSpikes\runs\<run>\spike02.jsonl` (also on the console
 with `--edits api`); summary `spike02-summary.json`.
 
 What it does, all on the ten-feature test part `part.SLDPRT` (and `part-b.SLDPRT` in T), reopened from disk
 before every scenario so each starts with an empty undo list:
 
-- First, every API member that could read the undo list: by reflection over the interop it is built against, and from
-  the running SolidWorks' own type information for `ISldWorks`, the part and its `ModelDocExtension` (`undoApi`).
+- First, every API member that could read the undo list: by reflection over the interop it is built against (2024),
+  over SolidWorks 2026's own interop (`SOLIDWORKS (3)\api\redist`, loaded in an isolated load context; with the
+  members of `ISldWorks`, `IModelDoc2`, `IModelDocExtension` and `IFeatureManager` that 2024 lacks), and from the
+  running SolidWorks' own type information for `ISldWorks`, the part and its `ModelDocExtension` (`undoApi`).
 - **R**: `StartRecordingUndoObject` / `FinishRecordingUndoObject2("SW-Agent: spike 2 <edit> <mode>")` around 5 edits
   (rename a feature, change the first extrude's depth by 5 mm, a sketch and boss, a custom property, all four at
   once) in 5 modes (plain; `EnableGraphicsUpdate` and `EnableFeatureTree` off; `CommandInProgress`; both; and
   unrecorded, the control): 25 scenarios. Each ends with one `EditRebuild3` inside the recording, then
   `EditUndo2(1)` until the part reads as before (tree, the depth, the property), at most 5 times (`R.scenario`:
   `undosToGetBack`). With you, one recorded change first, and you read SolidWorks' own undo list.
-- **U**: update stamp, feature count and save flag before and after each edit: 12 made by the API (nothing, rename,
-  custom property, suppress, unsuppress, depth without rebuild, `EditRebuild3`, `ForceRebuild3`, a sketch, select a
-  plane, clear the selection, rotate the view), then 10 made by you (`U.edit`, each with `by`: `api` or `user`).
-- **T**: twice, on a freshly opened pair (part, then part-b, so part-b is active) with recordings open on both at once:
-  undo the part (not active), then, in the second pair, undo part-b (active); without activating it first, then (if
-  that did not change it) after `ActivateDoc3`. Every undo reads both documents before and after, so the log says which
-  one it actually changed (`T.result`: `targetChanged`, `otherChanged`).
-- **S**: a recorded rename, then `EditRebuild3`, `ForceRebuild3`, a switch to a new configuration and back, or a save
-  (the last; it writes the test part), then undo (`S.result`).
+- **U**: update stamp, feature count and save flag before and after each edit, **each on the part freshly opened from
+  disk** (so every edit's save flag is seen; "unsuppress" starts from `part-suppressed.SLDPRT`, a SaveAs copy with the
+  cut suppressed, made once): 13 made by the API (nothing, rename, custom property, suppress, unsuppress, depth
+  without and with rebuild, `EditRebuild3`, `ForceRebuild3`, a sketch, select a plane, clear the selection, rotate the
+  view), then 11 made by you (`U.edit`, each with `by`: `api` or `user`).
+- **T**: recorded, then unrecorded (the control), twice each, on a freshly opened pair (part, then part-b, so part-b is
+  active): the first extrude's depth 5 mm deeper and rebuilt on both, inside recordings open on both at once; then
+  undo the part (not active) and then part-b, or, in the second pair, part-b (active) and then the part; each without
+  activating it first, then (if that did not change it) after `ActivateDoc3`. Every undo reads both documents before
+  and after, so the log says which one it actually changed (`T.result`: `targetChanged`, `otherChanged`).
+- **S**: recorded, then unrecorded (the control), on a freshly opened part each time: the depth 5 mm deeper and rebuilt,
+  then nothing (the control), `EditRebuild3`, `ForceRebuild3`, a switch to a new configuration and back, or a save
+  (the last; it writes the test part), then undo until the part reads as before (`S.result`). (The first run's S
+  and T used a rename, which no undo reverts, so they could not answer.)
 
 | When | Who | On screen | How long |
 |---|---|---|---|
@@ -243,9 +251,9 @@ before every scenario so each starts with an empty undo list:
 | Before the spike works alone after you | **you** | It says what it will do (it closes its test documents without saving and reopens them) and waits for Enter; keep your hands off SolidWorks until it asks for you again. | a moment, 3 times with the defaults |
 | R (with you) | spike, then **you** | One recorded change; you open the small arrow next to Undo, type its entries, press Esc. | 2 min |
 | R | spike | The part opens, changes and closes 25 times in the SolidWorks window (visible if you brought it up). | 3–6 min |
-| U (API) | spike | 12 edits on the part. | under 1 min |
-| U (you) | **you** | 10 small edits, one per prompt (look, rotate the view, select a face, rename a feature, add a custom property, suppress and unsuppress a cut, change the first extrude's depth to 30, add a sketch, Ctrl+Q); **do not save**. Then the undo list again. | 10–15 min |
-| T, S | spike | Two parts open; then the part four more times, the last one saved. | 2–4 min |
+| U (API) | spike | 13 edits, the part reopened before each. | 1–2 min |
+| U (you) | **you** | 11 small edits, one per prompt, each on the part just reopened (look, rotate the view, select a face, rename a feature, add a custom property, suppress a cut, unsuppress it in the suppressed copy, change the first extrude's depth to 30 without and then with Ctrl+B, add a sketch, Ctrl+Q); **do not save**. Then the undo list again. | 10–15 min |
+| T, S | spike | Two parts open, four times; then the part ten more times, the last two saved. | 3–6 min |
 | End | spike | It announces closing its SolidWorks (Enter, if you were involved); SolidWorks closes. | under 1 min |
 
 ## Running spike 3 (SaveAs copy and replace)

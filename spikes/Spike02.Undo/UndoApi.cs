@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text.RegularExpressions;
 using SolidWorks.Interop.sldworks;
@@ -7,35 +8,120 @@ using SolidWorks.Interop.sldworks;
 namespace SwAgent.Spikes.Spike02;
 
 /// <summary>
-/// Every route the API offers to the undo list (SPEC/00 spike 2: "needs verification"), found two ways and logged:
-/// the interop assembly the spike is built against, by reflection (no SolidWorks needed), and the running SolidWorks'
-/// own type information (<c>IDispatch.GetTypeInfo</c>) for the application, a part, and its extension, so members the
-/// 2024 interop does not know are found too. Each lists the members whose names mention undo, redo or history.
+/// Every route the API offers to the undo list (SPEC/00 spike 2: "needs verification"), found three ways and logged:
+/// the interop assembly the spike is built against (2024), by reflection (no SolidWorks needed); the interop of a newer
+/// install (2026's <c>api\redist</c>), reflected in an isolated load context, since the running 2026's type information
+/// could not be read in the first run; and the running SolidWorks' own type information (<c>IDispatch.GetTypeInfo</c>)
+/// for the application, a part, and its extension. Each lists the members whose names mention undo, redo or history.
 /// </summary>
 internal static partial class UndoApi
 {
     [GeneratedRegex("undo|redo|history", RegexOptions.IgnoreCase)]
     private static partial Regex Pattern();
 
+    /// <summary>The interfaces whose new members (against the build target's interop) are listed in full: where an
+    /// undo-list reader would live.</summary>
+    private static readonly string[] Watched = ["ISldWorks", "IModelDoc2", "IModelDocExtension", "IFeatureManager"];
+
     /// <summary>Interface members and delegate types of the referenced interop assembly whose names match.</summary>
-    public static object Interop()
+    public static object Interop() => Describe(typeof(ISldWorks).Assembly).Report;
+
+    /// <summary>SolidWorks 2026's redist folder (the test target's own interop).</summary>
+    public static string Redist2026 => Path.Combine(SwInstalls.InstallDir(SwVersion.Sw2026), "api", "redist");
+
+    /// <summary>
+    /// The same search over the interop in another install's <c>api\redist</c> folder (SolidWorks 2026's, say), loaded
+    /// into its own collectible load context so it never meets the 2024 interop the spike runs on; plus every member of
+    /// the <see cref="Watched"/> interfaces that it has and the referenced interop has not. No SolidWorks needed.
+    /// </summary>
+    public static object InteropAt(string redistFolder)
     {
-        var assembly = typeof(ISldWorks).Assembly;
+        string path = Path.Combine(redistFolder, "SolidWorks.Interop.sldworks.dll");
+        if (!File.Exists(path)) return new { path, error = "not found" };
+        var context = new RedistLoadContext(redistFolder);
+        try
+        {
+            var newer = Describe(context.LoadFromAssemblyPath(path));
+            var older = Describe(typeof(ISldWorks).Assembly);
+            return new
+            {
+                interop = newer.Report,
+                comparedWith = typeof(ISldWorks).Assembly.FullName,
+                matchingNotInComparedWith = newer.Matching.Except(older.Matching, StringComparer.Ordinal).ToList(),
+                watchedMembersNotInComparedWith = Watched.ToDictionary(
+                    name => name,
+                    name => newer.Watched.GetValueOrDefault(name, []).Except(older.Watched.GetValueOrDefault(name, []), StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()),
+            };
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or ReflectionTypeLoadException)
+        {
+            return new { path, error = $"{ex.GetType().Name}: {ex.Message}" };
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    private sealed record Described(object Report, IReadOnlyList<string> Matching, IReadOnlyDictionary<string, List<string>> Watched);
+
+    private static Described Describe(Assembly assembly)
+    {
         var members = new List<string>();
         var types = new List<string>();
-        foreach (var type in assembly.GetTypes().OrderBy(t => t.Name, StringComparer.Ordinal))
+        var unreadable = new List<string>();
+        var watched = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        int interfaceMembers = 0;
+        Type[] all;
+        try { all = assembly.GetTypes(); }
+        catch (ReflectionTypeLoadException ex)
+        {
+            // A type whose dependency cannot be loaded is skipped and named; the rest are still searched.
+            all = ex.Types.OfType<Type>().ToArray();
+            unreadable.AddRange(ex.LoaderExceptions.OfType<Exception>().Select(e => e.Message).Distinct(StringComparer.Ordinal));
+        }
+        foreach (var type in all.OrderBy(t => t.Name, StringComparer.Ordinal))
         {
             if (Pattern().IsMatch(type.Name)) types.Add(type.FullName ?? type.Name);
             if (!type.IsInterface) continue;
+            List<string>? watchedList = null;
+            if (Watched.Contains(type.Name, StringComparer.Ordinal)) watched[type.Name] = watchedList = [];
             foreach (var m in type.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             {
-                if (!Pattern().IsMatch(m.Name) || m is MethodInfo { IsSpecialName: true }) continue;
-                members.Add(m is MethodInfo mi
-                    ? $"{type.Name}.{mi.Name}({string.Join(", ", mi.GetParameters().Select(p => $"{p.ParameterType.Name} {p.Name}"))}) : {mi.ReturnType.Name}"
-                    : $"{type.Name}.{m.Name} [{m.MemberType}]");
+                if (m is MethodInfo { IsSpecialName: true }) continue;
+                interfaceMembers++;
+                string text = Signature(type, m);
+                watchedList?.Add(text);
+                if (Pattern().IsMatch(m.Name)) members.Add(text);
             }
         }
-        return new { assembly = assembly.FullName, location = assembly.Location, types, members };
+        var report = new { assembly = assembly.FullName, location = assembly.Location, interfaceMembers, unreadable, types, members };
+        return new Described(report, members, watched);
+    }
+
+    /// <summary>"Type.Member(ParamType name, ...) : Return"; a member whose types cannot be resolved keeps its name.</summary>
+    private static string Signature(Type type, MemberInfo m)
+    {
+        if (m is not MethodInfo mi) return $"{type.Name}.{m.Name} [{m.MemberType}]";
+        try
+        {
+            return $"{type.Name}.{mi.Name}({string.Join(", ", mi.GetParameters().Select(p => $"{p.ParameterType.Name} {p.Name}"))}) : {mi.ReturnType.Name}";
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or TypeLoadException)
+        {
+            return $"{type.Name}.{mi.Name}(?)";
+        }
+    }
+
+    /// <summary>Resolves an interop's references (swconst, ...) from its own redist folder first, so the newer interop
+    /// is read against its own enums, not the 2024 ones the spike runs on.</summary>
+    private sealed class RedistLoadContext(string folder) : AssemblyLoadContext($"interop {folder}", isCollectible: true)
+    {
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            string candidate = Path.Combine(folder, assemblyName.Name + ".dll");
+            return File.Exists(candidate) ? LoadFromAssemblyPath(candidate) : null;
+        }
     }
 
     /// <summary>The members of a live COM object's type information (and the interfaces it inherits) whose names
