@@ -75,7 +75,7 @@ internal sealed class QuerySource
         source = null;
         if (LexicalLimitExceeded(code, options, limits) is { } reason)
         {
-            error = QueryError.Shape([new QueryProblem("limit", reason, null, null)]);
+            error = QueryError.Compile(reason);
             return false;
         }
         var lineCount = code.Split('\n').Length;
@@ -132,14 +132,17 @@ internal sealed class QuerySource
     /// <summary>Builds the wrapper for code whose shape is right, unless it is nested too deeply.</summary>
     private static bool Accept(string code, SyntaxNode parsed, bool isExpression, QueryLimits limits, out QuerySource? source, out QueryError? error)
     {
+        source = null;
         if (NestingDepth(parsed, limits.MaxNestingDepth) > limits.MaxNestingDepth)
         {
-            source = null;
-            error = QueryError.Shape([new QueryProblem(
-                "nesting",
-                string.Create(CultureInfo.InvariantCulture, $"the query is nested more than {limits.MaxNestingDepth:N0} syntax levels deep; simplify it"),
-                null,
-                null)]);
+            error = QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"the query is nested more than {limits.MaxNestingDepth:N0} syntax levels deep; simplify it"));
+            return false;
+        }
+        if (LambdaArgumentNesting(parsed) > limits.MaxLambdaNesting)
+        {
+            error = QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"lambdas passed as call arguments are nested more than {limits.MaxLambdaNesting} deep; simplify it (for example, assign an inner lambda to a local of a delegate type such as Func<int, int> first)"));
             return false;
         }
         source = Build(code, isExpression);
@@ -151,8 +154,7 @@ internal sealed class QuerySource
     /// Checks the limits that must hold before the parser runs (its cost grows faster than the
     /// code's length with some nestings), on tokens, which the lexer makes in linear time:
     /// bracket depth, and interpolated strings nested in one another (an interpolated string is
-    /// one token here, so the brackets and interpolated strings inside it are counted from its
-    /// text, conservatively: every opening bracket as if nested).
+    /// one token here, so the depth inside it is found by <see cref="InterpolatedStringScanner"/>).
     /// </summary>
     /// <returns>Why the code exceeds a limit, or null.</returns>
     private static string? LexicalLimitExceeded(string code, CSharpParseOptions options, QueryLimits limits)
@@ -173,13 +175,13 @@ internal sealed class QuerySource
                     if (!token.Kind().ToString().Contains("Interpolated", StringComparison.Ordinal))
                         break;
                     var text = token.Text;
-                    if (depth + text.Count(c => c is '(' or '[' or '{') > limits.MaxBracketDepth)
-                        return TooDeep();
                     if (NestedInterpolations(text) > limits.MaxNestedInterpolations)
                     {
                         return string.Create(CultureInfo.InvariantCulture,
                             $"an interpolated string holds more than {limits.MaxNestedInterpolations} interpolated strings; simplify it");
                     }
+                    if (depth + InterpolatedStringScanner.Depth(text) > limits.MaxBracketDepth)
+                        return TooDeep();
                     break;
             }
         }
@@ -203,6 +205,35 @@ internal sealed class QuerySource
                 nested++;
         }
         return nested;
+    }
+
+    /// <summary>
+    /// The deepest nesting of lambdas passed as call arguments (through parentheses and casts),
+    /// counted without recursion. Lambdas elsewhere (a local's initializer, a query clause) do
+    /// not count: they bind once.
+    /// </summary>
+    private static int LambdaArgumentNesting(SyntaxNode root)
+    {
+        var deepest = 0;
+        var pending = new Stack<(SyntaxNode Node, int Depth)>();
+        pending.Push((root, 0));
+        while (pending.Count > 0)
+        {
+            var (node, depth) = pending.Pop();
+            if (node is AnonymousFunctionExpressionSyntax && IsCallArgument(node))
+                deepest = Math.Max(deepest, ++depth);
+            foreach (var child in node.ChildNodes())
+                pending.Push((child, depth));
+        }
+        return deepest;
+
+        static bool IsCallArgument(SyntaxNode node)
+        {
+            var parent = node.Parent;
+            while (parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+                parent = parent.Parent;
+            return parent is ArgumentSyntax;
+        }
     }
 
     /// <summary>The depth of a syntax tree, counted without recursion, up to just past <paramref name="limit"/>.</summary>

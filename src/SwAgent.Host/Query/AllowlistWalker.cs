@@ -99,19 +99,7 @@ internal static class AllowlistWalker
         {
             cancellationToken.ThrowIfCancellationRequested();
             var operation = pending.Pop();
-            if (!handledKinds.Contains(operation.Kind))
-            {
-                Refuse(operation, problems);
-            }
-            else
-            {
-                foreach (var (member, location) in MembersReached(operation, model, problems))
-                {
-                    if (member is not null && !IsCompilersInterpolation(operation, member) && !allowlist.IsAllowed(member, own))
-                        problems.AddMember(member, location);
-                }
-                CheckTypes(operation, problems);
-            }
+            Check(operation, model, allowlist, own, problems, handledKinds);
             // nameof evaluates nothing (it is a constant string; ForbiddenConstructs limits it to
             // the query's own locals), and its argument may be a method group, which has no kind.
             if (operation.Kind == OperationKind.NameOf)
@@ -119,6 +107,35 @@ internal static class AllowlistWalker
             foreach (var child in operation.ChildOperations)
                 pending.Push(child);
         }
+    }
+
+    /// <summary>Checks one operation (not its children) with the worker's set of accepted kinds.</summary>
+    /// <param name="operation">The operation.</param>
+    /// <param name="model">The semantic model it comes from.</param>
+    /// <param name="allowlist">The allowlist.</param>
+    /// <param name="problems">Where each rejection is added.</param>
+    internal static void Check(IOperation operation, SemanticModel model, QueryAllowlist allowlist, ProblemList problems) =>
+        Check(operation, model, allowlist, model.Compilation.Assembly, problems, HandledKinds);
+
+    private static void Check(
+        IOperation operation,
+        SemanticModel model,
+        QueryAllowlist allowlist,
+        IAssemblySymbol own,
+        ProblemList problems,
+        IReadOnlySet<OperationKind> handledKinds)
+    {
+        if (!handledKinds.Contains(operation.Kind))
+        {
+            Refuse(operation, problems);
+            return;
+        }
+        foreach (var (member, location) in MembersReached(operation, model, problems))
+        {
+            if (member is not null && !IsCompilersInterpolation(operation, member) && !allowlist.IsAllowed(member, own))
+                problems.AddMember(member, location);
+        }
+        CheckTypes(operation, problems);
     }
 
     /// <summary>
@@ -166,6 +183,13 @@ internal static class AllowlistWalker
                 break;
             case IBinaryOperation binary:
                 yield return (binary.OperatorMethod, here);
+                if (binary is { OperatorMethod: { } userDefined, OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr })
+                {
+                    // A user-defined && or || also calls the type's operator true or false, which
+                    // the operation does not expose: check every candidate.
+                    foreach (var candidate in Operators(userDefined.ContainingType, "op_True", "op_False"))
+                        yield return (candidate, here);
+                }
                 break;
             case ITupleBinaryOperation tuple:
                 // The element-wise == / != are not in the tree: check every user-defined candidate.
@@ -184,6 +208,15 @@ internal static class AllowlistWalker
                 yield return (compound.OutConversion.MethodSymbol, here);
                 break;
             case IConversionOperation conversion:
+                if (conversion.GetConversion().IsInterpolatedString)
+                {
+                    // To FormattableString or IFormattable: built by FormattableStringFactory, out of
+                    // the walk's sight. A query has no use for it; only string is accepted.
+                    problems.AddConstruct(
+                        "interpolated string as " + conversion.Type?.ToDisplayString(),
+                        here,
+                        $"an interpolated string converted to {conversion.Type?.ToDisplayString()} is not allowed in a query; only string is");
+                }
                 yield return (conversion.OperatorMethod, here);
                 break;
             case ICoalesceOperation coalesce:
@@ -217,9 +250,14 @@ internal static class AllowlistWalker
             case ISlicePatternOperation slice:
                 yield return (slice.SliceSymbol, here);
                 break;
-            case IForEachLoopOperation { Syntax: CommonForEachStatementSyntax loop }:
+            case IForEachLoopOperation forEach:
                 // The enumerator pattern and the element conversions are not in the tree; the
-                // semantic model has them.
+                // semantic model has them, found through the syntax. Any other shape is refused.
+                if (forEach.Syntax is not CommonForEachStatementSyntax loop)
+                {
+                    RefuseShape(forEach, problems);
+                    break;
+                }
                 var info = model.GetForEachStatementInfo(loop);
                 var source = loop.Expression.GetLocation();
                 yield return (info.GetEnumeratorMethod, source);
@@ -234,7 +272,12 @@ internal static class AllowlistWalker
                         yield return (method, deconstructing.Variable.GetLocation());
                 }
                 break;
-            case IDeconstructionAssignmentOperation { Syntax: AssignmentExpressionSyntax assignment }:
+            case IDeconstructionAssignmentOperation deconstruction:
+                if (deconstruction.Syntax is not AssignmentExpressionSyntax assignment)
+                {
+                    RefuseShape(deconstruction, problems);
+                    break;
+                }
                 foreach (var method in DeconstructMethods(model.GetDeconstructionInfo(assignment)))
                     yield return (method, here);
                 break;
@@ -246,6 +289,26 @@ internal static class AllowlistWalker
                 foreach (var method in DisposeMethods(usingDeclaration.DeclarationGroup))
                     yield return (method, here);
                 break;
+        }
+    }
+
+    /// <summary>An operation whose implicit members are found through its syntax, in a shape the walk does not know.</summary>
+    private static void RefuseShape(IOperation operation, ProblemList problems)
+    {
+        var name = "operation " + operation.Kind;
+        problems.AddConstruct(name, operation.Syntax.GetLocation(), $"the query uses a construct the read-only check does not accept ({name} as {operation.Syntax.Kind()})");
+    }
+
+    /// <summary>Every operator method of the given names declared by a type or its base types.</summary>
+    private static IEnumerable<IMethodSymbol> Operators(INamedTypeSymbol? type, params string[] names)
+    {
+        for (var t = type; t is not null; t = t.BaseType)
+        {
+            foreach (var name in names)
+            {
+                foreach (var method in t.GetMembers(name).OfType<IMethodSymbol>())
+                    yield return method;
+            }
         }
     }
 

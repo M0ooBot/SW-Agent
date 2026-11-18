@@ -9,7 +9,8 @@ namespace SwAgent.Host.Query;
 /// Measured 2026-11-18 (Roslyn 5.12): about 17,000 syntax levels of nested lambdas overflowed a
 /// 256 MiB stack in the binder; interpolated strings nested in one another bind in time
 /// exponential in their depth (16 deep: 1.5 s, 20 deep: 12 s); nested collection expressions
-/// parse in time growing with the cube of their depth (2,000 deep: 4.5 s).
+/// parse in time growing with the cube of their depth (2,000 deep: 4.5 s); lambdas passed to
+/// overloaded methods and nested in one another bind in time exponential in their depth.
 /// </summary>
 internal sealed record QueryLimits
 {
@@ -27,6 +28,14 @@ internal sealed record QueryLimits
 
     /// <summary>The deepest syntax tree accepted (ordinary queries are a few dozen levels deep).</summary>
     internal int MaxNestingDepth { get; init; } = 1000;
+
+    /// <summary>
+    /// The deepest nesting of lambdas passed as call arguments (a lambda in an argument of a call
+    /// inside another such lambda). Roslyn binds each such lambda once per candidate overload,
+    /// without looking at the cancellation token: with <c>Sum</c>, 4 deep took 1.3 s and 5 deep ran
+    /// past any budget (measured 2026-11-18, about 5 times per level). Realistic queries nest 1 to 3.
+    /// </summary>
+    internal int MaxLambdaNesting { get; init; } = 4;
 
     /// <summary>The time budget of one compilation; past it the compilation is cancelled.</summary>
     internal TimeSpan CompileBudget { get; init; } = TimeSpan.FromSeconds(10);

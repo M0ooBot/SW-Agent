@@ -35,7 +35,8 @@ public sealed class QueryCompilerLimitsTests
         // As deep as the length cap allows: tens of seconds of parsing, or a stack overflow, without the limit.
         var depth = (QueryLimits.Default.MaxCodeLength - middle.Length) / (open.Length + close.Length);
         var error = AssertFails(Nest(open, middle, close, depth), ErrorCode.CompileError);
-        Assert.Contains("nests brackets more than 64 deep", error.Message, StringComparison.Ordinal);
+        // Nested interpolated strings meet their own limit first.
+        Assert.Matches("nests brackets more than 64 deep|holds more than 3 interpolated strings", error.Message);
     }
 
     [Theory]
@@ -80,6 +81,7 @@ public sealed class QueryCompilerLimitsTests
     public void A_compilation_past_its_budget_is_a_compile_error()
     {
         var compiler = CompilerWith(new QueryLimits { CompileBudget = TimeSpan.FromTicks(1) });
+        Assert.Equal(TimeSpan.FromSeconds(15), compiler.Limits.AbandonAfter);
         using var result = compiler.Compile("Enumerable.Range(0, 10).Select(i => new { i, s = i.ToString() }).ToList()", TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Equal(ErrorCode.CompileError, result.Error.Code);
@@ -87,30 +89,163 @@ public sealed class QueryCompilerLimitsTests
         Assert.Equal(0, compiler.RunawayCompilations);
     }
 
+    /// <summary>Lambdas passed to Sum, nested: Roslyn binds each once per Sum overload, ignoring cancellation.</summary>
+    private static string NestedSums(int depth) =>
+        Nest("new[] { 1 }.Sum(x => ", "1", ")", depth);
+
     [Fact]
-    public void A_compilation_that_ignores_its_budget_is_abandoned_and_reported()
+    public void Lambdas_nested_in_call_arguments_beyond_the_limit_are_refused_before_binding()
     {
-        // The budget never fires here, standing in for Roslyn not looking at it; the backstop does.
-        // Interpolated strings 17 deep take a few seconds to bind.
+        // Review 2 finding 1a: 5 deep ran past any budget (about 5 times slower per level).
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var error = AssertFails(NestedSums(5), ErrorCode.CompileError);
+        Assert.Contains("lambdas passed as call arguments are nested more than 4 deep", error.Message, StringComparison.Ordinal);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"refusing took {started.Elapsed}");
+        // Through parentheses and casts too.
+        AssertFails(Nest("new[] { 1 }.Sum((Func<int, int>)(x => ", "1", "))", 5), ErrorCode.CompileError);
+    }
+
+    [Fact]
+    public void Realistic_nested_lambdas_compile_quickly()
+    {
+        Compiler.Warm();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        AssertCompiles("""
+            OpenDocuments()
+                .Where(d => d.Type == DocType.Assembly)
+                .Select(d => new
+                {
+                    d.Title,
+                    Heavy = References(d.Path!).Where(r => FeatureTree(r.Path).Count(f => f.Suppressed) > 10).Select(r => r.Path).ToList(),
+                    Total = References(d.Path!).Sum(r => FeatureTree(r.Path).Sum(f => f.Depth)),
+                })
+            """);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"compiling took {started.Elapsed}");
+        AssertCompiles(NestedSums(4)); // the limit itself
+    }
+
+    [Fact]
+    public void Lambdas_outside_call_arguments_do_not_count()
+    {
+        Assert.Equal("1", Run("Func<int, int> f = a => new[] { 1 }.Sum(b => new[] { 1 }.Sum(c => new[] { 1 }.Sum(d => new[] { 1 }.Sum(e => 1))));\nreturn f(0);"));
+    }
+
+    [Fact]
+    public void A_compilation_that_ignores_its_budget_is_abandoned_reported_and_blocks_further_compiles()
+    {
+        // Review 2 finding 1b/1c and 6: nested Sum lambdas past the limit (allowed here) bind for
+        // seconds without looking at the budget; the backstop abandons the compilation.
         var compiler = CompilerWith(new QueryLimits
         {
-            MaxNestedInterpolations = 100,
-            CompileBudget = TimeSpan.FromHours(1),
-            AbandonAfter = TimeSpan.FromMilliseconds(200),
+            MaxLambdaNesting = 10,
+            CompileBudget = TimeSpan.FromMilliseconds(100),
+            AbandonAfter = TimeSpan.FromMilliseconds(400),
         });
-        using (var result = compiler.Compile(Nest("$\"{", "1", "}\"", 17), TestContext.Current.CancellationToken))
+        var abandonedEvents = 0;
+        compiler.CompilationAbandoned += (_, _) => abandonedEvents++;
+        using (var result = compiler.Compile(NestedSums(5), TestContext.Current.CancellationToken))
         {
             Assert.False(result.Succeeded);
             Assert.Equal(ErrorCode.CompileError, result.Error.Code);
             Assert.Contains("was abandoned", result.Error.Message, StringComparison.Ordinal);
         }
         Assert.Equal(1, compiler.RunawayCompilations);
+        Assert.Equal(1, abandonedEvents);
+        Assert.Equal(1, compiler.AbandonedStillRunning);
 
-        // The abandoned thread ends on its own and releases what it compiled.
+        // While it runs, nothing else is compiled.
+        using (var refused = compiler.Compile("1 + 1", TestContext.Current.CancellationToken))
+        {
+            Assert.False(refused.Succeeded);
+            Assert.Contains("still running", refused.Error.Message, StringComparison.Ordinal);
+        }
+
+        // The abandoned thread ends on its own and releases what it compiled; the count never goes negative.
         var waited = System.Diagnostics.Stopwatch.StartNew();
-        while (compiler.AbandonedStillRunning > 0 && waited.Elapsed < TimeSpan.FromMinutes(2))
+        while (compiler.AbandonedStillRunning > 0 && waited.Elapsed < TimeSpan.FromMinutes(3))
+        {
+            Assert.True(compiler.AbandonedStillRunning >= 0);
             Thread.Sleep(50);
+        }
         Assert.Equal(0, compiler.AbandonedStillRunning);
+        using var after = compiler.Compile("1 + 1", TestContext.Current.CancellationToken);
+        Assert.True(after.Succeeded, after.Error?.Message);
+    }
+
+    [Fact]
+    public void AbandonAfter_must_be_longer_than_the_budget()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => CompilerWith(new QueryLimits { CompileBudget = TimeSpan.FromSeconds(5), AbandonAfter = TimeSpan.FromSeconds(5) }));
+    }
+
+    [Fact]
+    public void Compiling_on_an_STA_thread_is_refused()
+    {
+        // A long Join on the STA would pump messages and let COM calls re-enter.
+        Exception? caught = null;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                using var result = Compiler.Compile("1");
+            }
+            catch (Exception ex)
+            {
+                caught = ex;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join();
+        Assert.IsType<InvalidOperationException>(caught);
+    }
+
+    [Fact]
+    public void Limits_are_reported_as_compile_errors()
+    {
+        var error = AssertFails(Nest("(", "1", ")", 100), ErrorCode.CompileError);
+        Assert.StartsWith("The query did not compile:", error.Message, StringComparison.Ordinal);
+    }
+
+    // --- Review 2 finding 2: bracket depth inside interpolated strings -----------------------
+
+    [Theory]
+    [InlineData("$\"x\"", 0)]
+    [InlineData("$\"{{not a hole}}\"", 0)]
+    [InlineData("$\"{1}{2}{3}\"", 1)]
+    [InlineData("$\"{(1)}{(2)}\"", 2)]
+    [InlineData("$\"{new[] { (1) }}\"", 3)]
+    [InlineData("$\"{\"((((\"}\"", 1)]
+    [InlineData("$\"{@\"(\"\"((\"}\"", 1)]
+    [InlineData("$\"{'('}\"", 1)]
+    [InlineData("$\"{x:((}\"", 1)]
+    [InlineData("$\"{(\")))\" + (1))}\"", 3)]
+    [InlineData("$\"{$\"{(1)}\"}\"", 3)]
+    [InlineData("@$\"{(\"\"\")}\"", 2)]
+    [InlineData("$$\"\"\"{{{(1)}}}\"\"\"", 2)]
+    [InlineData("$\"{/* ((( */ 1}\"", 1)]
+    public void The_depth_inside_an_interpolated_string_is_counted_level_by_level(string text, int expected)
+    {
+        Assert.Equal(expected, InterpolatedStringScanner.Depth(text));
+    }
+
+    [Fact]
+    public void Many_flat_holes_are_not_deep()
+    {
+        var holes = string.Concat(Enumerable.Range(0, 70).Select(i => "{(" + i + ")}"));
+        Assert.StartsWith("01234", Run("$\"" + holes + "\""), StringComparison.Ordinal);
+        Assert.Equal(new string('(', 70), Run("$\"{\"" + new string('(', 70) + "\"}\""));
+    }
+
+    [Theory]
+    [InlineData("$\"{", "")]
+    [InlineData("$\"{\")))\" + ", "")]
+    [InlineData("$\"{$\"{", "}\"")]
+    public void Deep_brackets_in_a_hole_are_refused(string prefix, string suffix)
+    {
+        var code = prefix + new string('(', 70) + "1" + new string(')', 70) + suffix + "}\"";
+        var error = AssertFails(code, ErrorCode.CompileError);
+        Assert.Contains("nests brackets more than 64 deep", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

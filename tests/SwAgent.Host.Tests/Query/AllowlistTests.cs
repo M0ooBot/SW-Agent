@@ -127,6 +127,50 @@ public sealed class AllowlistTests
         Assert.Equal("1", Run("using (var e = Enumerable.Range(1, 1).GetEnumerator()) { e.MoveNext(); return e.Current; }"));
     }
 
+    // --- Review 2, findings 3 to 5 -------------------------------------------------------------
+
+    [Fact]
+    public void A_user_defined_conditional_operator_is_judged_with_its_true_and_false()
+    {
+        var names = RejectedNames("default(System.Data.SqlTypes.SqlBoolean) && default(System.Data.SqlTypes.SqlBoolean)");
+        Assert.Contains(names, n => n.StartsWith("System.Data.SqlTypes.SqlBoolean.operator &", StringComparison.Ordinal));
+        Assert.Contains(names, n => n.StartsWith("System.Data.SqlTypes.SqlBoolean.operator false", StringComparison.Ordinal));
+        Assert.Contains(
+            RejectedNames("default(System.Data.SqlTypes.SqlBoolean) || default(System.Data.SqlTypes.SqlBoolean)"),
+            n => n.StartsWith("System.Data.SqlTypes.SqlBoolean.operator true", StringComparison.Ordinal));
+        Assert.Equal("False", Run("var a = true;\nreturn a && !a;"));
+    }
+
+    [Theory]
+    [InlineData("object o = (FormattableString)$\"{1}\";\nreturn o;", "interpolated string as System.FormattableString")]
+    [InlineData("IFormattable f = $\"{1}\";\nreturn 0;", "interpolated string as System.IFormattable")]
+    public void An_interpolated_string_converts_only_to_string(string code, string expectedName)
+    {
+        Assert.Contains(expectedName, RejectedNames(code));
+    }
+
+    [Fact]
+    public void An_interpolated_string_as_object_is_still_a_string()
+    {
+        Assert.Equal("[#1]", Run("new[] { 1 }.Select(i => (object)$\"#{i}\")"));
+    }
+
+    [Theory]
+    [InlineData(typeof(Microsoft.CodeAnalysis.Operations.IForEachLoopOperation), OperationKind.Loop)]
+    [InlineData(typeof(Microsoft.CodeAnalysis.Operations.IDeconstructionAssignmentOperation), OperationKind.DeconstructionAssignment)]
+    public void An_operation_of_an_unexpected_syntax_shape_is_refused(Type operationType, OperationKind kind)
+    {
+        // These operations' implicit members are found through their syntax; a shape the walk does
+        // not know must be refused, never accepted. No C# produces one, so a stand-in is walked.
+        var tree = CSharpSyntaxTree.ParseText("class C { object M() => 1; }", cancellationToken: TestContext.Current.CancellationToken);
+        var compilation = CSharpCompilation.Create("shape", [tree], Net100.References.All);
+        var literal = tree.GetRoot(TestContext.Current.CancellationToken).DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.LiteralExpressionSyntax>().Single();
+        var operation = OperationStandIn.Create(operationType, kind, literal);
+        var problems = new ProblemList();
+        AllowlistWalker.Check(operation, compilation.GetSemanticModel(tree), QueryAllowlist.Default, problems);
+        Assert.Equal(["operation " + kind], problems.InCodeOrder().Select(p => p.Name));
+    }
+
     [Fact]
     public void The_walk_rejects_every_operation_kind_it_does_not_handle()
     {

@@ -72,7 +72,8 @@ internal sealed class QueryCompiler
         ArgumentNullException.ThrowIfNull(allowlist);
         Limits = limits ?? QueryLimits.Default;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Limits.CompileBudget, TimeSpan.Zero, nameof(limits));
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Limits.AbandonAfter, TimeSpan.Zero, nameof(limits));
+        if (Limits.AbandonAfter <= Limits.CompileBudget)
+            throw new ArgumentOutOfRangeException(nameof(limits), "AbandonAfter must be longer than CompileBudget.");
         _references = [.. Net100.References.All, kitReference];
         KitVersion = kitVersion;
         _allowlist = allowlist;
@@ -107,8 +108,19 @@ internal sealed class QueryCompiler
     /// </summary>
     internal int RunawayCompilations => Volatile.Read(ref _runawayCompilations);
 
-    /// <summary>How many abandoned compilations are still running (their results are released when they end).</summary>
+    /// <summary>
+    /// How many abandoned compilations are still running (their results are released when they
+    /// end). While any is, <see cref="Compile(string, CancellationToken)"/> refuses new ones.
+    /// </summary>
     internal int AbandonedStillRunning => Volatile.Read(ref _abandonedStillRunning);
+
+    /// <summary>
+    /// Raised, on the thread that asked for the compilation, when a compilation is abandoned. The
+    /// abandoned thread keeps a CPU core busy and cannot be stopped, so the worker must be replaced
+    /// at once (SPEC/01 §8.2): the job runner reports it with the job's <c>compile_error</c>, and the
+    /// bridge then replaces the worker as it does after a deadline kill, without waiting for idle.
+    /// </summary>
+    internal event EventHandler? CompilationAbandoned;
 
     /// <summary>
     /// The version of a Kit assembly: its informational version (which carries the source
@@ -150,16 +162,18 @@ internal sealed class QueryCompiler
     /// <param name="code">The agent's code: statements ending in <c>return …;</c>, or one expression.</param>
     /// <param name="cancellationToken">Cancels compilation (<see cref="OperationCanceledException"/>).</param>
     /// <returns>The compiled query, or a <c>compile_error</c> / <c>rejected_symbol</c> error.</returns>
+    /// <exception cref="InvalidOperationException">Called on an STA thread.</exception>
     internal QueryCompileResult Compile(string code, CancellationToken cancellationToken = default) =>
         Compile(code, KeyFor(code), cancellationToken);
 
     /// <summary>
     /// Warms Roslyn at worker start (SPEC/01 §8.2), so the first real query meets DESIGN.md
     /// §13.1's 1 s target: compiles, runs and unloads a small query that uses LINQ, a query
-    /// clause, an anonymous type and an interpolated string.
+    /// clause, an anonymous type and an interpolated string. Like every compilation, it must run
+    /// off the STA thread (a thread-pool thread at start).
     /// </summary>
     /// <returns>How long the warm-up took.</returns>
-    /// <exception cref="InvalidOperationException">The warm-up query did not compile (a broken install).</exception>
+    /// <exception cref="InvalidOperationException">The warm-up query did not compile (a broken install), or this is an STA thread.</exception>
     internal TimeSpan Warm()
     {
         var started = Stopwatch.GetTimestamp();
@@ -181,15 +195,26 @@ internal sealed class QueryCompiler
     /// it on a thread of its own with a large stack, inside the time budget.
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="InvalidOperationException">Called on an STA thread.</exception>
     internal QueryCompileResult Compile(string code, string key, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(code);
+        // Compiling blocks the caller for up to AbandonAfter; on an STA thread that wait would pump
+        // messages and let COM calls re-enter. Jobs are compiled before they are queued to the STA.
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+            throw new InvalidOperationException("Queries are compiled off the STA thread (SPEC/01 §8.2): compile before queuing the job to the STA.");
         var started = Stopwatch.GetTimestamp();
         if (code.Length > Limits.MaxCodeLength)
         {
             return QueryCompileResult.Failed(
-                QueryError.Shape([new QueryProblem("length", string.Create(CultureInfo.InvariantCulture,
-                    $"the query is {code.Length:N0} characters long; the limit is {Limits.MaxCodeLength:N0}"), null, null)]),
+                QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                    $"the query is {code.Length:N0} characters long; the limit is {Limits.MaxCodeLength:N0}")),
+                Stopwatch.GetElapsedTime(started));
+        }
+        if (AbandonedStillRunning > 0)
+        {
+            return QueryCompileResult.Failed(
+                QueryError.Compile("an earlier query's compilation ran away and is still running, so the worker is being restarted; try again in a moment"),
                 Stopwatch.GetElapsedTime(started));
         }
 
@@ -216,7 +241,8 @@ internal sealed class QueryCompiler
                 }
                 if (!outcome.TryDeliver(result, failure))
                 {
-                    // Abandoned: nobody will take the result, so release it here.
+                    // Abandoned (and counted, before the abandonment became visible here): nobody
+                    // will take the result, so release it here.
                     result?.Dispose();
                     Interlocked.Decrement(ref _abandonedStillRunning);
                 }
@@ -227,10 +253,10 @@ internal sealed class QueryCompiler
             Name = "SwAgent query compiler",
         };
         thread.Start();
-        if (!thread.Join(Limits.AbandonAfter) && outcome.TryAbandon())
+        if (!thread.Join(Limits.AbandonAfter) && outcome.TryAbandon(() => Interlocked.Increment(ref _abandonedStillRunning)))
         {
-            Interlocked.Increment(ref _abandonedStillRunning);
             Interlocked.Increment(ref _runawayCompilations);
+            CompilationAbandoned?.Invoke(this, EventArgs.Empty);
             return QueryCompileResult.Failed(
                 QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
                     $"compiling the query took longer than {Limits.AbandonAfter.TotalSeconds:0.#} s and was abandoned; simplify it")),
@@ -287,13 +313,15 @@ internal sealed class QueryCompiler
         }
 
         /// <summary>Called by the caller when the backstop passes.</summary>
+        /// <param name="counted">Counts the abandonment; run under the lock, so before the thread can see it and uncount it.</param>
         /// <returns>False when the thread delivered just in time; the caller then uses its outcome.</returns>
-        internal bool TryAbandon()
+        internal bool TryAbandon(Action counted)
         {
             lock (_gate)
             {
                 if (_delivered)
                     return false;
+                counted();
                 _abandoned = true;
                 return true;
             }
