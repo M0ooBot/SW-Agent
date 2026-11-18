@@ -61,7 +61,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
             {
                 if (item is not ModelDoc2 { Visible: true } model)
                     continue;
-                var holder = model.GetPathName() ?? model.GetTitle() ?? string.Empty;
+                var holder = model.GetPathName() is { Length: > 0 } saved ? saved : model.GetTitle() ?? string.Empty;
                 if (model is AssemblyDoc assembly)
                     AddComponents(assembly, holder, held);
                 else if (model is DrawingDoc drawing)

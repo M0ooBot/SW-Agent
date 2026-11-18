@@ -225,7 +225,9 @@ naming them (results carry no warning field, D§10.1). A `documentVisible` entry
 cannot be set back stays, in the journal and in the worker's state for that instance: the next hidden
 open sets it back first, and while it is outstanding its type's old value is taken from the entry,
 not from the live setting (the worker's own "off"); the read that could not set it back fails
-saying so. Replay runs in every new worker after
+saying so. When the worker's state for an instance is made, the `documentVisible` entries
+the journal already holds for it (an earlier worker's) count as outstanding too (decided
+2026-11-18), so the next hidden read gives that visibility back even before replay exists. Replay runs in every new worker after
 SolidWorks answers and before it reports `ready`, with a retry window set by spike 1: if a killed
 client's documents close only after N minutes, replay retries for N plus a margin; if never, it ends
 `left_open`.

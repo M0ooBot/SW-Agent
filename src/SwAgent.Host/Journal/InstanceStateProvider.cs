@@ -37,7 +37,14 @@ internal sealed class InstanceStateProvider(DataRoot dataRoot, IWorkerLog log, T
         if (_state is null || _key != key)
         {
             var journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported);
-            _state = new InstanceState(journal, new LeftoverDocuments(), new UnrestoredVisibility());
+            // Visibility an earlier worker set off and did not set back is given back by the next
+            // read, before any replay exists (SPEC/01 §6).
+            var unrestored = new UnrestoredVisibility();
+            foreach (var entry in journal.Entries.OfType<DocumentVisibleEntry>())
+                unrestored.Add(entry);
+            if (unrestored.Any)
+                log.Event("journal.visibilityOutstanding", $"DocumentVisible left off for types {string.Join(", ", unrestored.Entries.Select(e => e.Type))} by an earlier worker; set back before the next hidden open");
+            _state = new InstanceState(journal, new LeftoverDocuments(), unrestored);
             _key = key;
         }
         return _state;

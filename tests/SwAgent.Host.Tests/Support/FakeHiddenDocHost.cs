@@ -79,6 +79,11 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
 
     public void SetDocumentVisible(bool visible, int type)
     {
+        if (visible && RestoreThrows is { } unexpected)
+        {
+            events.Add($"setVisible {type} {visible} threw");
+            throw unexpected;
+        }
         if (visible && RestoreFailures.GetValueOrDefault(type) > 0)
         {
             RestoreFailures[type]--;
@@ -93,6 +98,9 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
 
     /// <summary>How many times setting a type back to visible fails, by type (SolidWorks refusing the restore).</summary>
     public Dictionary<int, int> RestoreFailures { get; } = [];
+
+    /// <summary>Thrown when a type is set back to visible: something no COM failure, which nothing between the open and the cleanup may let escape.</summary>
+    public Exception? RestoreThrows { get; set; }
 
     /// <summary>Called with each close request before it is acted on (the user acting meanwhile).</summary>
     public Action<string>? OnQuit { get; set; }

@@ -299,6 +299,55 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
+    public void A_leftover_a_visible_document_has_come_to_hold_is_the_users_and_protects_its_names()
+    {
+        // Two leftovers of an earlier read: C:\Lib\bolt.SLDASM and C:\Lib\bolt.SLDPRT, the part
+        // answering only to its title "bolt". The user then opens an assembly that loads bolt.SLDASM.
+        // The next read must leave bolt.SLDASM to that assembly, and must not close the part by
+        // "bolt", which bolt.SLDASM, the user's now, answers to as well.
+        var boltAsm = new FakeDoc(@"C:\Lib\bolt.SLDASM") { Stuck = true };
+        var boltPart = new FakeDoc(@"C:\Lib\bolt.SLDPRT", "bolt") { TitleOnly = true, Stuck = true };
+        _host.Drags[Assembly] = [boltAsm, boltPart];
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        Assert.Equal(2, _leftovers.Paths.Count);
+
+        _host.AddUserDocument(new FakeDoc(@"C:\Proj\top.SLDASM") { Dirty = true });
+        _host.Holds[@"C:\Proj\top.SLDASM"] = [boltAsm.Path];
+        _events.Clear();
+
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.DoesNotContain("quit bolt", _events);
+        Assert.DoesNotContain(@"quit C:\Lib\bolt.SLDASM", _events);
+        Assert.Equal([boltPart.Path], _leftovers.Paths); // bolt.SLDASM is the assembly's now
+        Assert.Contains(_log.Lines, l => l.StartsWith("hidden.heldByVisible", StringComparison.Ordinal) && l.Contains("top.SLDASM", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Nothing_thrown_between_the_open_and_the_cleanup_skips_the_cleanup()
+    {
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\p.SLDPRT")];
+        _host.RestoreThrows = new InvalidCastException("not a COM failure");
+
+        Assert.Throws<InvalidCastException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Equal([User], _host.Documents.Select(d => d.Path)); // the cleanup ran: nothing left hidden
+        Assert.DoesNotContain(_journal.Entries, e => e is HiddenOpenEntry);
+    }
+
+    [Fact]
+    public void A_journal_store_refusing_access_does_not_fail_a_read_whose_visibility_is_back()
+    {
+        _journal.VisibleEntryRemovalThrows = new UnauthorizedAccessException("access denied (test)");
+
+        Assert.Equal(7, HiddenDoc().With(Assembly, _ => 7, CancellationToken.None));
+
+        Assert.All(_host.Visible.Values, Assert.True);
+        Assert.True(_log.Has("hidden.journalRemoveFailed"));
+        Assert.Equal([User], _host.Documents.Select(d => d.Path));
+    }
+
+    [Fact]
     public void Visibility_is_back_while_the_work_runs()
     {
         HiddenDoc().With(Assembly, _ =>

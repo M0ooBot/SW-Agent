@@ -58,6 +58,16 @@ internal sealed record SessionSnapshot(IReadOnlyList<string> Documents, IReadOnl
 internal static class WorkerSmoke
 {
     private const string Instance = "smoke";
+
+    /// <summary>What the worker assumes about SolidWorks that this run does not exercise yet; each needs a real run.</summary>
+    private static readonly string[] NotYetChecked =
+    [
+        "a target opened hidden by OpenDoc6 and then loaded by an assembly the user opens during the read: does it close when that assembly closes?",
+        "a document opened while DocumentVisible is off reports IModelDoc2.Visible == false",
+        "View.ReferencedDocument gives a drawing's views' models (the 'held by a visible document' rule)",
+        "a DocumentVisible restore that fails, and is set back by the next read",
+        "how often in-context documents are left open by the close rules (reads failing with documents left open)",
+    ];
     private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(5);
 
     public static async Task<int> RunAsync(SmokeOptions options)
@@ -111,6 +121,10 @@ internal static class WorkerSmoke
         }
 
         checks.Print();
+        Console.WriteLine();
+        Console.WriteLine("Not checked by this run yet (later Smoke steps, or by hand on Smoke's own SolidWorks):");
+        foreach (var open in NotYetChecked)
+            Console.WriteLine("  - " + open);
         Console.WriteLine($"Worker log: {DataRoot.ForCurrentUser(Instance).LogsDir}");
         return checks.AllPassed ? 0 : 1;
     }

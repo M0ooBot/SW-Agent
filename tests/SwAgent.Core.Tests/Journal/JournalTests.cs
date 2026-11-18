@@ -175,6 +175,15 @@ public sealed class JournalTests : IDisposable
     }
 
     [Fact]
+    public void Access_denied_while_writing_is_an_io_exception()
+    {
+        // A folder where the temporary file goes: opening it for writing is refused (access denied).
+        Directory.CreateDirectory(JournalPath + ".tmp");
+        var ex = Assert.Throws<IOException>(() => new JournalStore(JournalPath).Save(Marked(1)));
+        Assert.IsType<UnauthorizedAccessException>(ex.InnerException);
+    }
+
+    [Fact]
     public void Delete_removes_the_journal()
     {
         var store = new JournalStore(JournalPath);

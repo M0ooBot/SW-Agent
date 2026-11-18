@@ -82,20 +82,28 @@ public sealed class JournalStore(string path)
 
     /// <summary>Writes the journal: temporary file, flush to disk, replace.</summary>
     /// <param name="document">The journal.</param>
+    /// <exception cref="IOException">The journal could not be written, for any reason (access denied included).</exception>
     public void Save(JournalDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var directory = System.IO.Path.GetDirectoryName(Path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document, JournalJsonContext.Default.JournalDocument);
-        using (var stream = new FileStream(TempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+        try
         {
-            stream.Write(bytes);
-            stream.Flush(flushToDisk: true);
+            var directory = System.IO.Path.GetDirectoryName(Path);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+            using (var stream = new FileStream(TempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            ReplaceWithRetry();
         }
-        ReplaceWithRetry();
+        catch (UnauthorizedAccessException ex)
+        {
+            // One failure type for callers: a journal that cannot be written is an IOException.
+            throw new IOException($"'{Path}' could not be written: {ex.Message}", ex);
+        }
     }
 
     // A scanner or indexer may hold the journal open for a moment without delete sharing; retry
