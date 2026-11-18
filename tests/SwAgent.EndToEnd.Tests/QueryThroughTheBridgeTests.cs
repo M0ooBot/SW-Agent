@@ -1,0 +1,138 @@
+using SwAgent.EndToEnd.Tests.Support;
+using Xunit;
+
+namespace SwAgent.EndToEnd.Tests;
+
+/// <summary>One real bridge and worker shared by the tests of a class (starting them takes seconds).</summary>
+public sealed class RealBridgeFixture : IAsyncDisposable
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private RealBridge? _bridge;
+
+    internal async Task<RealBridge> GetAsync()
+    {
+        await _gate.WaitAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            return _bridge ??= await RealBridge.StartAsync();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_bridge is not null)
+            await _bridge.DisposeAsync();
+        _gate.Dispose();
+    }
+}
+
+/// <summary>
+/// <c>sw_query</c> end to end (SPEC/01 §8.2, §13): an MCP session to the real bridge, which queues
+/// the job to the real worker, which compiles it in its compile server, runs it on its STA thread
+/// and walks the value into JSON. No SolidWorks runs: a query that does not touch it succeeds, and
+/// one that calls <c>Kit.Read</c> gets <c>sw_not_running</c>.
+/// </summary>
+public sealed class QueryThroughTheBridgeTests(RealBridgeFixture fixture) : IClassFixture<RealBridgeFixture>
+{
+    [Fact]
+    public async Task A_query_that_does_not_touch_solidworks_succeeds()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+
+        var (result, isError) = await bridge.CallAsync("sw_query", new { code = "return 1 + 1;" });
+
+        Assert.False(isError, result.ToJsonString());
+        Assert.True(result["ok"]!.GetValue<bool>());
+        Assert.Equal("The query returned a number.", result["summary"]!.GetValue<string>());
+        Assert.Equal(2, result["value"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task Linq_over_constants_comes_back_as_json_objects()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+
+        var (result, isError) = await bridge.CallAsync("sw_query", new
+        {
+            code = "Enumerable.Range(1, 4).Where(i => i % 2 == 0).Select(i => new { I = i, Name = \"item \" + i, Path = (SwPath)@\"C:\\Work\\a.sldprt\" })",
+        });
+
+        Assert.False(isError, result.ToJsonString());
+        Assert.Equal("The query returned a list of 2 items.", result["summary"]!.GetValue<string>());
+        Assert.Equal("""[{"I":2,"Name":"item 2","Path":"C:\\Work\\a.sldprt"},{"I":4,"Name":"item 4","Path":"C:\\Work\\a.sldprt"}]""", result["value"]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task A_query_that_reads_solidworks_without_it_is_sw_not_running()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+
+        var (result, isError) = await bridge.CallAsync("sw_query", new { code = "Read.OpenDocuments().Count" });
+
+        Assert.True(isError);
+        Assert.Equal("sw_not_running", result["error"]!["code"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Compile_errors_and_refused_members_come_back_named()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+
+        var (compile, _) = await bridge.CallAsync("sw_query", new { code = "return 1 +;" });
+        Assert.Equal("compile_error", compile["error"]!["code"]!.GetValue<string>());
+
+        var (rejected, _) = await bridge.CallAsync("sw_query", new { code = "System.IO.File.ReadAllText(@\"C:\\x.txt\")" });
+        Assert.Equal("rejected_symbol", rejected["error"]!["code"]!.GetValue<string>());
+        Assert.Contains("System.IO.File", rejected["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_long_list_is_cut_with_the_whole_value_in_a_file()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+
+        var (result, isError) = await bridge.CallAsync("sw_query", new { code = "Enumerable.Range(0, 20_000).Select(i => \"item \" + i)" });
+
+        Assert.False(isError, result.ToJsonString());
+        Assert.True(result.ToJsonString().Length <= 20_000);
+        Assert.True(result["truncated"]!.GetValue<bool>());
+        Assert.StartsWith("The query returned a list; its first ", result["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        var full = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(result["fullResultPath"]!.GetValue<string>(), TestContext.Current.CancellationToken))!.AsArray();
+        Assert.Equal(20_000, full.Count);
+    }
+}
+
+/// <summary>
+/// The compile server's place in the process tree (SPEC/01 §8.2): the worker starts it as its own
+/// child, warmed before <c>ready</c>; killing the bridge ends the worker through the bridge's
+/// kill-on-close job, and the compile server with it (it runs in the worker's own kill-on-close
+/// job, nested in the bridge's).
+/// </summary>
+public sealed class CompileServerLifetimeTests
+{
+    [Fact]
+    public async Task The_compile_server_is_the_workers_child_and_ends_when_the_bridge_is_killed()
+    {
+        RealBridge.SkipUnlessSafe();
+        await using var bridge = await RealBridge.StartAsync();
+
+        var workers = ProcessTree.Children(bridge.Pid).Where(ProcessTree.IsWorkerProcess).ToList();
+        var worker = Assert.Single(workers);
+        var servers = ProcessTree.Children(worker).Where(ProcessTree.IsWorkerProcess).ToList();
+        var server = Assert.Single(servers); // started at worker start (the warm-up), before ready
+
+        await bridge.KillAsync();
+
+        Assert.True(ProcessTree.EndIfRunning(worker, TimeSpan.FromSeconds(15)), "the worker outlived the bridge");
+        Assert.True(ProcessTree.EndIfRunning(server, TimeSpan.FromSeconds(15)), "the compile server outlived the bridge and its worker");
+    }
+}

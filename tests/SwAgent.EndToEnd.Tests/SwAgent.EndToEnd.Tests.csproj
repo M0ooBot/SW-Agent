@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    End-to-end tests through the real bridge (SwAgent.Bridge.exe, Debug, with its own instance
+    name) and the real worker (SwAgent.Host.exe in worker\ under the bridge, as installed), with
+    no SolidWorks running: they never start, attach to or touch SolidWorks, and skip when any
+    SolidWorks is running (the worker would attach to it). The worker needs the interop to build,
+    so this project is not in SwAgent.CI.slnf.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!-- LibraryImport source generation (the process snapshot) emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="ModelContextProtocol.Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The bridge's executable lands next to the tests: they start it as a process. -->
+    <ProjectReference Include="..\..\src\SwAgent.Bridge\SwAgent.Bridge.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
+    <!-- Built first, not referenced: SwAgentCopyWorker below puts it in worker\, as the dev install does. -->
+    <ProjectReference Include="..\..\src\SwAgent.Host\SwAgent.Host.csproj" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+
+  <!-- The real worker with everything it runs with, copied to worker\ under the tests' output: the
+       layout the bridge starts its worker from (BridgeConfig.WorkerExePath). -->
+  <Target Name="SwAgentCopyWorker" AfterTargets="Build">
+    <MSBuild Projects="..\..\src\SwAgent.Host\SwAgent.Host.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);Platform=$(Platform)">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwAgentWorkerTarget" />
+    </MSBuild>
+    <PropertyGroup>
+      <_SwAgentWorkerDir>@(_SwAgentWorkerTarget->'%(RootDir)%(Directory)')</_SwAgentWorkerDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SwAgentWorkerFiles Include="$(_SwAgentWorkerDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SwAgentWorkerFiles)" DestinationFiles="@(_SwAgentWorkerFiles->'$(OutDir)worker\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -79,6 +79,7 @@ tests/SwAgent.Core.Tests/      unit tests (xUnit), no SolidWorks
 tests/SwAgent.Host.Tests/      unit tests of the query analyzer and compiler, no SolidWorks
 tests/SwAgent.Bridge.Tests/    unit tests of the bridge's own logic (knowledge tools and index, tool results), no SolidWorks
 tests/SwAgent.Shim.Tests/      unit tests of the shim, and process tests of the Debug shim against a fake bridge pipe
+tests/SwAgent.EndToEnd.Tests/  the real Debug bridge (--instance) and real worker, no SolidWorks (skipped if one runs)
 src/Shared/mcp-tools.json      the tool definitions: the shim embeds them; the bridge's tools/list must equal them (§11)
 tests/knowledge-questions*.json  the db_search questions (§13): the gating set and the "hard" metric set
 plugin/                        Claude Code plugin source (§10): common/ plus the windows/ and wsl/ overlays
@@ -791,6 +792,13 @@ wait, compile, SolidWorks, serialise and total milliseconds, result characters, 
   `extern` local function, a lambda calling a disallowed member); compilation cache and unloading; FTS query building (`OR`, quotes, empty, underscores);
   ledger and gotcha parsing against the pinned package (escaped pipes, multi-member cells, the
   `On` column, CRLF).
+- **End to end without SolidWorks (developer machine, not CI: the worker needs the interop):**
+  `tests/SwAgent.EndToEnd.Tests` starts the real Debug bridge with `--instance` and the real worker
+  in `worker\` under it, and calls `sw_query` over an MCP session: a query that does not touch
+  SolidWorks succeeds, one that calls `Kit.Read` gets `sw_not_running`, compile errors and refused
+  members come back named, a long list is cut with the whole value in a file; and the compile
+  server is the worker's child and ends when the bridge is killed. It skips when any SolidWorks
+  runs (the worker would attach to it).
 - **`SwAgent.Smoke` (SolidWorks 2026 it starts itself, §2):** builds fixtures through the API (as the
   spike harness, including a heavy part and the older-version part saved by 2024, to check whether
   closing it in 2026 raises GOTCHAS §22's box and that the tray message then says so), then runs every tool through
