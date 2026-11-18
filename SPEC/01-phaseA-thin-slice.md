@@ -197,9 +197,9 @@ Phase B with their consumers.
 - **Attach:** enumerate the ROT for monikers `SolidWorks_PID_<pid>`, ask each `RevisionNumber`, keep
   majors ≥ 32 whose start-up has completed (`StartupProcessCompleted`; one still starting is
   skipped with the reason logged and taken at a later poll: a SolidWorks 2026 asked to work before
-  then raised a box hidden and hung, spike runs 2026-11-18), rank by D§7.2 (an active document first, then highest revision, then longest-running
-  process), attach to the first; `--sw-pid` overrides the ranking. Poll every 2 s while
-  `NoSolidWorks`.
+  then raised a box hidden and hung, spike runs 2026-11-18), rank by D§7.2 (an active document
+  first, then highest revision, then longest-running process), attach to the first; `--sw-pid`
+  overrides the ranking. Poll every 2 s while `NoSolidWorks`.
 - **Lost:** watch the attached process (`Process.Exited`) and treat `RPC_E_DISCONNECTED` /
   `RPC_S_SERVER_UNAVAILABLE` as lost. The job in flight gets `sw_lost`; then `sw_not_running`.
 - **Message filter** (`IMessageFilter` registered on the STA): `RetryRejectedCall` retries with
