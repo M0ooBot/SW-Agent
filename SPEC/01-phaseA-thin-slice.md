@@ -84,6 +84,8 @@ tests/knowledge-questions*.json  the db_search questions (§13): the gating set 
 plugin/                        Claude Code plugin source (§10): common/ plus the windows/ and wsl/ overlays
 tools/dev-install.ps1          the dev install script (§10); tools/dev-install-wsl.sh is its part inside WSL
 tools/lib/process.ps1          process helpers the PowerShell tools share (exact arguments, UTF-8 output)
+tools/lib/install.ps1          the dev install's ownership, swap, shim, JSON and template helpers
+tools/test-dev-install.ps1     checks those helpers in a scratch folder (§10)
 tools/test-deny-hook.ps1       acceptance 11: runs the installed deny hooks on both sides (§10)
 tools/build-knowledge-package.ps1  builds and extracts the knowledge package pinned in knowledge.pin (§9)
 tools/test-build-knowledge-package.ps1  checks its replace and refusal paths, with locked files, in a scratch folder
@@ -110,7 +112,8 @@ knowledge.pin                  the SW-Macro-Database commit Phase A uses (one li
   a fixed short text.
 - All projects that touch the interop reference it with `EmbedInteropTypes = false` (D§4.1).
 - `SwAgent.Host` is `OutputType = WinExe` with no window, self-contained, **not** single-file and
-  **not** trimmed (D§4.1 worker build).
+  **not** trimmed (D§4.1 worker build). It is installed in the bridge's `worker\` subfolder, with
+  its own runtime set, and the bridge starts it from there (§10).
 - Packages (pin exact versions when work starts): `ModelContextProtocol.Core` (the official MCP C# SDK
   without its hosting layer, which the bridge does not use),
   `Microsoft.CodeAnalysis.CSharp`, `Microsoft.Data.Sqlite` (its bundled SQLite includes FTS5), a
@@ -516,10 +519,13 @@ blocks when it cannot decide, and the WSL script falls back to the extension che
 
 **As built (build step 8, 2026-11-18)**, with these decisions:
 
-- **Order.** Everything is published into `%LOCALAPPDATA%\SwAgent\app.staging\` first, so a failed
-  build leaves a running bridge alone; then the bridge is stopped and the staged app is swapped in
-  by directory renames (the old folder renamed aside, put back if the new one cannot be renamed in,
-  then deleted).
+- **Order.** First a check of everything the install would replace (the app folder, its staging
+  folder, the two marketplaces, and each distro's launcher through the WSL helper's
+  `check-launcher`), so an install that would be refused stops before any work. Then everything is
+  published into `%LOCALAPPDATA%\SwAgent\app.staging\`, so a failed build leaves a running bridge
+  alone; then the bridge is stopped and the staged app is swapped in by directory renames (the old
+  folder renamed aside, put back if the new one cannot be renamed in, then deleted). The staging
+  folder is removed when that part ends, whether it succeeded or failed.
 - **Stopping the bridge.** The bridge has no remote quit yet, so the script detects it by its mutex
   (`Local\SwAgent.Bridge.<SID>[-<instance>]`), asks the user to **Quit** from the tray and waits
   (`-QuitTimeoutSeconds`, default 300); it stops, having installed nothing, if the bridge or any
@@ -529,13 +535,13 @@ blocks when it cannot decide, and the WSL script falls back to the extension che
   SolidWorks, perhaps the user's, and every SolidWorks run needs the user's consent). The Run entry
   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `SwAgent`) starts it at the next
   logon; `-Start` starts it now with `Start-Process`.
-- **One app folder for two self-contained apps.** The bridge starts `SwAgent.Host.exe` from its own
-  folder, so both publish into one. The script merges the two outputs and **stops on any file both
-  publish with different bytes**. It found one at once: the worker, on the base framework only,
-  published the base runtime's facades of `Microsoft.VisualBasic.dll`, `System.Drawing.dll` and
-  `WindowsBase.dll` over the bridge's WPF ones; `SwAgent.Host` now references
-  `Microsoft.WindowsDesktop.App` so both apps carry one runtime set. `SwAgent.Kit.xml` comes with the
-  worker's publish (Kit's documentation file); the script checks it is there.
+- **The worker in its own folder** (decided 2026-11-18, after review): the bridge is published into
+  `app\` and the worker into `app\worker\`, each self-contained with its own runtime set; the bridge
+  starts `<bridge folder>\worker\SwAgent.Host.exe`. (Publishing both into one folder made them share
+  runtime files that differ: the worker, on the base framework, has the base runtime's facades of
+  `Microsoft.VisualBasic.dll`, `System.Drawing.dll` and `WindowsBase.dll`, the WPF bridge the
+  desktop framework's.) `SwAgent.Kit.xml` comes with the worker's publish (Kit's documentation
+  file) and is copied beside the bridge, where `kit_help` reads it.
 - **The shim without the MSVC linker** (decided): Native AOT links with the MSVC linker, which needs
   Visual Studio or its Build Tools with "Desktop development with C++" (the script asks
   `vswhere` as the ILCompiler package does). Without it the script publishes the shim
@@ -565,8 +571,16 @@ blocks when it cannot decide, and the WSL script falls back to the extension che
   warning, not a failure. `-SkipWindowsClaude` skips the Windows side.
 - **Ownership.** Every folder the script creates (the app, staging folders, the two marketplaces)
   carries a `.sw-agent-dev-install` marker; a folder in the way without one stops the install, so it
-  never deletes or replaces what it did not create. The data root itself is never removed.
-- **Test instances** (`-Instance <name>`, §2): a Debug build (Release refuses `--instance`), data root
+  never deletes or replaces what it did not create. A launcher is replaced only when it is an
+  SW-Agent launcher. The data root itself is never removed.
+- **Checked without SolidWorks or an install:** the safety helpers live in `tools/lib/install.ps1`;
+  `tools/test-dev-install.ps1 -ScratchRoot <new folder>` (Windows PowerShell 5.1, in the style of the
+  knowledge harness) checks refusing unowned folders, the swap's put-back with a file held open,
+  the shim's rename-swap with the old shim running, idempotent re-runs, argument quoting
+  (`CommandLineToArgvW` round trips: empty, spaces, trailing `\`, embedded `"`), the JSON writer and
+  the WSL template fill. `tools/test-wsl-launcher.sh` checks the WSL helper's launcher install and
+  its refusal of a foreign file.
+- **Test instances** (`-Instance <name>`, §2; the name checked case-sensitively, as `InstanceName`): a Debug build (Release refuses `--instance`), data root
   `SwAgentData-<name>`, app `%LOCALAPPDATA%\SwAgent-<name>\app\`, marketplace `sw-agent-local-<name>`,
   launcher `sw-agent-shim-<name>` (the launcher passes its own arguments on, §11, so the WSL entry
   adds `--instance <name>`), no Run entry, and registration only into the scratch configurations
