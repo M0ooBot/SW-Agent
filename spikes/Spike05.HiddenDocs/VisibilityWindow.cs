@@ -88,9 +88,15 @@ internal sealed class VisibilityWindow : IAsyncDisposable
                 foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(false, type);
             }).WaitAsync(callTimeout).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
-            await window.Restore().ConfigureAwait(false);
+            // Hiding failed part way: give back what was taken, and say so if even that failed (the original error kept
+            // as the inner one).
+            if (!await window.Restore().ConfigureAwait(false))
+            {
+                throw new InvalidOperationException(
+                    $"Hiding new documents failed, and document visibility could not be given back in SolidWorks PID {session.Pid}.", ex);
+            }
             throw;
         }
         log.Event("visibility.hidden", new { pid = session.Pid, before = Named(before) });
@@ -103,6 +109,8 @@ internal sealed class VisibilityWindow : IAsyncDisposable
         lock (_gate) return _restore ??= RestoreCore();
     }
 
+    /// <summary>Restores (for <c>await using</c>). The outcome cannot be returned here: a caller that goes on afterwards
+    /// must check <c>await Restore()</c>, which hands back the same, cached outcome.</summary>
     public async ValueTask DisposeAsync() => await Restore().ConfigureAwait(false);
 
     /// <summary>For the second Ctrl+C and process exit: waits for a hidden open in progress to end, then restores an

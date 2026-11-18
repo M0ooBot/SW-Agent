@@ -303,12 +303,14 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     /// <summary>DocumentVisible(false) for <see cref="Options.RaceSeconds"/>, counted down in the terminal; always
     /// restored (<see cref="VisibilityWindow"/>). No other call is made meanwhile, so nothing queues ahead of the
-    /// restore.</summary>
+    /// restore. If visibility cannot be given back, the run ends here: the next steps would have the user open files in
+    /// a SolidWorks that opens everything hidden (the run's finally warns, announces and closes it).</summary>
     private async Task<JsonObject> HiddenWindow(string label)
     {
         var result = new JsonObject();
         var clock = Stopwatch.StartNew();
-        await using (await VisibilityWindow.Begin(Sw, log, CallTimeout))
+        var window = await VisibilityWindow.Begin(Sw, log, CallTimeout);
+        await using (window)
         {
             result["hiddenAt"] = JsonLog.Now();
             for (int left = o.RaceSeconds; left > 0; left -= Math.Min(5, left))
@@ -318,9 +320,18 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             }
             result["restoreRequestedAt"] = JsonLog.Now();
         }
+        // DisposeAsync cannot return the outcome; Restore is idempotent and hands back the same one.
+        bool visibilityBack = await window.Restore();
+        result["visibilityBack"] = visibilityBack;
         result["restoredAt"] = JsonLog.Now();
         result["seconds"] = Math.Round(clock.Elapsed.TotalSeconds, 2);
         log.Event("visibility.window", new { label, window = result.DeepClone() });
+        if (!visibilityBack)
+        {
+            throw new InvalidOperationException(
+                $"Document visibility could not be given back after the hidden window ({label}) in the spike's SolidWorks " +
+                $"(PID {Sw.Pid}); it may open every document hidden, so the run ends here.");
+        }
         await Console.Error.WriteLineAsync("  The window is over: new documents are visible again.");
         return result;
     }

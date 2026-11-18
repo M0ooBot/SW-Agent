@@ -416,7 +416,7 @@ class Spike:
         trial["proxyAliveAfter"] = proxy is not None and linux_pid_alive(proxy)
         if trial["orphaned"] is True:
             # The spike's own stand-in, orphaned: end it, so it does not live out its lifetime cap. The filters make
-            # taskkill end the PID only while it still runs Spike07.Shim.exe.
+            # taskkill end the PID only while it still runs the shim's image.
             kill = subprocess.run([TASKKILL, "/F", "/FI", f"PID eq {win_pid}", "/FI", f"IMAGENAME eq {self.shim_image}"],
                                   capture_output=True, text=True)
             trial["orphanKilled"] = {"exitCode": kill.returncode, "output": kill.stdout.strip() or kill.stderr.strip()}
