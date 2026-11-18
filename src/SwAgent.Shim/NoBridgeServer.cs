@@ -132,7 +132,7 @@ internal sealed class NoBridgeServer
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Array)
-                return HandleMessage(root);
+                return HandleMessage(root, inBatch: false);
             if (!BatchesAllowed)
                 return Error(default, InvalidRequest, $"Batches are not supported in protocol version {_protocolVersion ?? "(not initialized)"}; only {BatchProtocolVersion} has them.");
             if (root.GetArrayLength() == 0)
@@ -150,7 +150,7 @@ internal sealed class NoBridgeServer
         var answers = new List<byte[]>();
         foreach (var message in batch.EnumerateArray())
         {
-            if (HandleMessage(message) is { } answer)
+            if (HandleMessage(message, inBatch: true) is { } answer)
                 answers.Add(answer);
         }
         if (answers.Count == 0)
@@ -168,7 +168,7 @@ internal sealed class NoBridgeServer
         return joined.ToArray();
     }
 
-    private byte[]? HandleMessage(JsonElement message)
+    private byte[]? HandleMessage(JsonElement message, bool inBatch)
     {
         if (message.ValueKind != JsonValueKind.Object)
             return Error(default, InvalidRequest, "A message is a JSON object.");
@@ -176,6 +176,8 @@ internal sealed class NoBridgeServer
         var hasId = message.TryGetProperty("id", out var id);
         if (hasId && id.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
             return Error(default, InvalidRequest, "The id must be a string or a number.");
+        if (hasId && id.ValueKind == JsonValueKind.String && Text(id) is null)
+            return Error(default, InvalidRequest, "The id is not valid text (a lone surrogate escape).");
 
         if (!message.TryGetProperty("method", out var methodElement))
         {
@@ -188,11 +190,14 @@ internal sealed class NoBridgeServer
             return hasId ? Error(id, InvalidRequest, "The method must be a string.") : null;
         if (!hasId)
             return null; // A notification: none needs an answer here.
-        if (!message.TryGetProperty("jsonrpc", out var version) || version.ValueKind != JsonValueKind.String || version.GetString() != "2.0")
+        if (!message.TryGetProperty("jsonrpc", out var version) || version.ValueKind != JsonValueKind.String || !version.ValueEquals("2.0"))
             return Error(id, InvalidRequest, "The message is not JSON-RPC 2.0.");
 
         message.TryGetProperty("params", out var parameters);
-        var method = methodElement.GetString()!;
+        if (Text(methodElement) is not { } method)
+            return Error(id, InvalidRequest, "The method is not valid text (a lone surrogate escape).");
+        if (inBatch && method == "initialize")
+            return Error(id, InvalidRequest, "initialize must not be part of a batch.");
         return method switch
         {
             "initialize" => Initialize(id, parameters),
@@ -228,13 +233,26 @@ internal sealed class NoBridgeServer
         return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
+    /// <summary>A JSON string's text, or null when it cannot be decoded (a lone surrogate escape such as <c>\ud800</c>).</summary>
+    private static string? Text(JsonElement value)
+    {
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     private byte[] Initialize(JsonElement id, JsonElement parameters)
     {
         string? requested = null;
         if (parameters.ValueKind == JsonValueKind.Object
             && parameters.TryGetProperty("protocolVersion", out var asked)
             && asked.ValueKind == JsonValueKind.String)
-            requested = asked.GetString();
+            requested = Text(asked);
         var protocolVersion = McpProtocolVersions.Negotiate(requested);
         _protocolVersion = protocolVersion;
 
@@ -261,7 +279,8 @@ internal sealed class NoBridgeServer
             || !parameters.TryGetProperty("name", out var nameElement)
             || nameElement.ValueKind != JsonValueKind.String)
             return Error(id, InvalidParams, "tools/call needs params.name, a tool name.");
-        var name = nameElement.GetString()!;
+        if (Text(nameElement) is not { } name)
+            return Error(id, InvalidParams, "params.name is not valid text (a lone surrogate escape).");
         if (!_tools.Contains(name))
             return Error(id, InvalidParams, $"Unknown tool: {name}.");
 

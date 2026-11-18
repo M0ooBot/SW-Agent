@@ -232,6 +232,38 @@ public sealed class NoBridgeServerTests
     }
 
     [Fact]
+    public void Initialize_inside_a_batch_is_invalid()
+    {
+        var answers = Batch(Initialized(NoBridgeServer.BatchProtocolVersion), """[{"jsonrpc":"2.0","id":5,"method":"initialize","params":{}},{"jsonrpc":"2.0","id":6,"method":"ping"}]""");
+        Assert.Equal(2, answers.Length);
+        Assert.Equal(NoBridgeServer.InvalidRequest, ErrorCode(answers[0]));
+        Assert.Equal(5, answers[0].GetProperty("id").GetInt32());
+        Assert.Equal(6, answers[1].GetProperty("id").GetInt32());
+    }
+
+    [Fact]
+    public void Text_that_cannot_be_decoded_is_refused_not_thrown()
+    {
+        // A lone surrogate escape parses as JSON but cannot be read as a string.
+        var method = Answer("""{"jsonrpc":"2.0","id":1,"method":"pi\ud800ng"}""");
+        Assert.Equal(NoBridgeServer.InvalidRequest, ErrorCode(method));
+        Assert.Equal(1, method.GetProperty("id").GetInt32());
+
+        var name = Answer("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sw_\ud800status"}}""");
+        Assert.Equal(NoBridgeServer.InvalidParams, ErrorCode(name));
+        Assert.Equal(2, name.GetProperty("id").GetInt32());
+
+        var id = Answer("""{"jsonrpc":"2.0","id":"\ud800","method":"ping"}""");
+        Assert.Equal(NoBridgeServer.InvalidRequest, ErrorCode(id));
+        Assert.Equal(JsonValueKind.Null, id.GetProperty("id").ValueKind);
+
+        var version = Answer("""{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"\ud800"}}""");
+        Assert.Equal(McpProtocolVersions.Newest, version.GetProperty("result").GetProperty("protocolVersion").GetString());
+
+        Assert.Null(Server().Handle(Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","method":"\ud800"}""")));
+    }
+
+    [Fact]
     public void Ids_are_echoed_exactly()
     {
         Assert.Equal("1.5", Answer("""{"jsonrpc":"2.0","id":1.5,"method":"ping"}""").GetProperty("id").GetRawText());
