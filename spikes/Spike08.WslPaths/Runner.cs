@@ -14,8 +14,9 @@ internal sealed record Location(string Name, string Folder, string How);
 
 /// <summary>
 /// Spike 8 (SPEC/00 spike 8): <c>Fixtures.Create</c> into a fresh folder on C:\ and into a fresh folder under the WSL
-/// home through its <c>\\wsl.localhost\...</c> path; then, in a fresh SolidWorks, for each location and each of the
-/// part, the assembly (whose components live in that folder) and the drawing: open, rebuild, save (after a custom
+/// home through its <c>\\wsl.localhost\...</c> path, each in a fresh SolidWorks; then, in a fresh SolidWorks per
+/// location, for each location and each of the part, the assembly (whose components live in that folder) and the
+/// drawing: open, rebuild, save (after a custom
 /// property change), SaveAs, close and reopen the SaveAs copy, then open / rebuild / close again for timings. Every
 /// error code and time is logged as an <c>op</c> event; the summary compares the medians per location.
 /// Safety: both folders are made fresh and claimed (OwnDocuments); the WSL one also under its other host name. Every
@@ -56,9 +57,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
             var light = new FixtureOptions { HeavyFirstPerSide = 20, HeavyAttempts = 1 };
             var cSet = await CreateFixtures("c", cFolder, light);
+            // A fresh instance per location, for the build and for each measurement, so that nothing a location reads
+            // or resolves can come from an earlier location's session: the locations hold files of the same names.
+            // (The first real run's WSL assembly, opened through \\wsl.localhost, loaded its parts from the C:\ folder;
+            // it still did with a fresh instance per location, so the session is not why. The stored references are
+            // logged before each assembly's first open.)
+            await Restart("a fresh instance for the WSL fixtures, holding nothing from the C:\\ build");
             var wslSet = await TryCreateFixtures("wsl", wslFolder, light);
-
-            await Restart("a fresh instance for the measurements, holding nothing from the fixture build");
 
             var locations = new List<Location> { new("c", cFolder, "created") };
             string? wslMeasured = wslSet is not null ? wslFolder : CopyFixturesToWsl(cSet, wslFolder);
@@ -77,6 +82,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
             foreach (var location in locations)
             {
+                await Restart($"a fresh instance for the {location.Name} measurements, no other location's folder accessed");
                 if (!await Measure(location, cSet)) break; // SolidWorks stopped answering: measure nothing more
             }
             _summary["ops"] = _ops;
@@ -234,6 +240,14 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     /// copy. Returns false when the open failed (no point repeating it).</summary>
     private async Task<bool> Cycle(Location location, string path, int repeat)
     {
+        if (repeat == 1 && Docs.TypeOf(path) == (int)swDocumentTypes_e.swDocASSEMBLY)
+        {
+            // The references as the file stores them, read before the open: which paths SolidWorks starts its search
+            // from, to compare with the components it then loads.
+            var stored = await Call(app => StoredReferences(app, path));
+            Op(location, path, "storedReferences", repeat, stored.Count > 0, 0, new { stored });
+        }
+
         var open = await Call(app => Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent));
         Op(location, path, "open", repeat, open.Ok, open.Seconds, open);
         if (!open.Ok || open.Title is null)
@@ -295,7 +309,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     // ---- STA work ----------------------------------------------------------------------------------
 
-    private sealed record RebuildResult(bool Ok, double Seconds, int? WhatsWrong);
+    private sealed record RebuildResult(bool Ok, double Seconds, int? WhatsWrong, IReadOnlyList<string> WhatsWrongItems);
 
     private sealed record FileStamp(DateTime? LastWriteUtc, long? Length);
 
@@ -304,6 +318,21 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     private sealed record SaveAsResult(bool Ok, double Seconds, int Errors, int Warnings, string Target, bool TargetExists,
         string PathNameAfter, string? Refused);
+
+    /// <summary><c>GetDocumentDependencies2(path, no traverse, no search, no read-only info)</c>: the file's own
+    /// references, as "name | stored path", without opening it.</summary>
+    private static List<string> StoredReferences(ISldWorks app, string path)
+    {
+        var list = new List<string>();
+        var pairs = app.GetDocumentDependencies2(path, false, false, false) switch
+        {
+            string[] strings => strings,
+            object[] objects => objects.Select(o => o?.ToString() ?? "").ToArray(),
+            _ => [],
+        };
+        for (int i = 0; i + 1 < pairs.Length; i += 2) list.Add($"{pairs[i]} | {pairs[i + 1]}");
+        return list;
+    }
 
     private static RebuildResult Rebuild(ISldWorks app, string title)
     {
@@ -315,7 +344,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             bool ok = doc.ForceRebuild3(false);
             double seconds = clock.Elapsed.TotalSeconds;
             ext = doc.Extension;
-            return new RebuildResult(ok, seconds, ext.GetWhatsWrongCount());
+            int count = ext.GetWhatsWrongCount();
+            return new RebuildResult(ok, seconds, count, count > 0 ? ModelReads.WhatsWrong(doc) : []);
         }
         finally
         {

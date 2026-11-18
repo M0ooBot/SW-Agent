@@ -150,10 +150,12 @@ spike makes a new folder `<wsl-root>\<run>\` and writes only there; it is claime
 `--call-timeout-minutes M` (default 5). The WSL distro must be running for the whole run (it is, while a WSL terminal
 is open).
 
-What it does: builds the fixtures (light ones: the heavy part is a single 20 x 20 pattern) on C:\ and on WSL (if
-SolidWorks cannot save them on WSL, that is logged and the C:\ files are copied there whole); restarts SolidWorks; then
-for C:\, WSL, and WSL through `\\wsl$\`, for the part, the assembly (whose components live in the same folder) and the
-drawing: open, list the assembly's components (which files it loaded), rebuild, save after a custom-property change,
+What it does: builds the fixtures (light ones: the heavy part is a single 20 x 20 pattern) on C:\ and then, in a fresh
+SolidWorks, on WSL (if SolidWorks cannot save them on WSL, that is logged and the C:\ files are copied there whole);
+then for C:\, WSL, and WSL through `\\wsl$\`, each in a fresh SolidWorks (the locations hold files of the same names;
+nothing one location opens is in the session of another), for the part, the assembly (whose components live in the same folder) and the
+drawing: open (for the assembly, after reading the references its file stores), list the assembly's components
+(which files it loaded), rebuild, save after a custom-property change,
 SaveAs to a new name, close, reopen the SaveAs copy, then two more open / rebuild / close cycles for timings. An 8 MB
 scratch file written and read on each location gives a plain-I/O baseline. Every result is an `op` event in
 `C:\SwAgentSpikes\runs\<run>\spike08.jsonl`; `spike08-summary.json` has the medians per location and as multiples
@@ -162,8 +164,8 @@ of C:\'s. The fixtures stay on both locations afterwards (delete the WSL folder 
 | When | On screen | How long |
 |---|---|---|
 | Start | **SolidWorks 2026** starts **minimised** (as in spike 1). | 0.5–2 min |
-| Fixtures | Built inside the minimised SolidWorks, on C:\ and then on WSL. Nothing should come forward. | 3–8 min |
-| Restart | SolidWorks closes and starts again, minimised. | about 1 min |
+| Fixtures | Built inside the minimised SolidWorks, on C:\ and then (after a restart) on WSL. Nothing should come forward. | 3–8 min |
+| Restart | SolidWorks closes and starts again, minimised: before the WSL fixtures and before each location's measurements. | about 1 min each, 4 times |
 | Measurements | Documents open, rebuild, save and close inside the minimised window: with the defaults 27 cycles (3 locations x 3 documents x 3 repeats) and 9 reopens of SaveAs copies. If SolidWorks shows a box for a WSL path (an error it does not report silently), the spike never answers it: after `--call-timeout-minutes` it stops measuring and, at the end, asks you to look at that SolidWorks. | 3–12 min |
 | End | SolidWorks closes. | under 1 min |
 
