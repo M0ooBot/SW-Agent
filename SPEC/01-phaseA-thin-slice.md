@@ -8,8 +8,13 @@ a worker process. Read-only: nothing in Phase A writes a model file.
 References written **D§N** are to `DESIGN.md`; **§N** are to this spec.
 
 **Gate:** spike 1 (`SPEC/00-phase0-spikes.md`) is finished, and `DESIGN.md` states its outcome,
-before Phase A code that kills workers or replays the journal is merged. Everything else in Phase A
-can start at once.
+before Phase A code that kills workers or replays the journal is enabled. Everything else in Phase A
+can start at once. **Decided (2026-11-18):** that code may merge *disabled*, behind
+`KillGate.Spike1Settled = false` (`src/SwAgent.Bridge/Worker/WorkerSupervisor.cs`), and is enabled
+only once `DESIGN.md` states spike 1's finding. While it is disabled the bridge never kills a live
+worker: a job past its deadline is sent `cancel` and, if it stops, ends `timeout`; one that ignores
+the cancel runs on (the tray says so), and a worker that will not exit is left to end by itself or
+with the bridge (its kill-on-close job object). The known limits this leaves are listed under §14.
 
 ## Out of scope (later phases)
 
@@ -104,7 +109,8 @@ knowledge.pin                  the SW-Macro-Database commit Phase A uses (one li
 - All projects that touch the interop reference it with `EmbedInteropTypes = false` (D§4.1).
 - `SwAgent.Host` is `OutputType = WinExe` with no window, self-contained, **not** single-file and
   **not** trimmed (D§4.1 worker build).
-- Packages (pin exact versions when work starts): `ModelContextProtocol` (the official MCP C# SDK),
+- Packages (pin exact versions when work starts): `ModelContextProtocol.Core` (the official MCP C# SDK
+  without its hosting layer, which the bridge does not use),
   `Microsoft.CodeAnalysis.CSharp`, `Microsoft.Data.Sqlite` (its bundled SQLite includes FTS5), a
   reference-assembly package for compiling queries against .NET 10 (`Basic.Reference.Assemblies`,
   or the shared framework's reference pack if that package has no .NET 10 build:
@@ -192,8 +198,10 @@ call** (D§7.3's rule arrives in Phase B).
 - **Start timeout:** a worker that does not send `ready` within 60 s of start counts as a failed
   start; time spent in `recovery` stages `waiting` and `replaying` is excluded. The worker replays by
   itself before `ready`; the bridge does not drive replay.
-- **Restart cap:** three failed starts with 2 s, 10 s, 30 s backoff; then the tray shows an error
-  with **Retry**.
+- **Restart cap:** the first start and three restarts, after 2 s, 10 s and 30 s (D§7.4); when all
+  four fail the tray shows an error with **Retry**. A worker that ends while it runs a job, or is
+  killed for a deadline, is restarted without counting; one that ends idle within a minute of
+  `ready` counts as a failed start.
 - **States the bridge reports** while a worker is not ready:
 
 | State | Entered | Tools that need SolidWorks return | Cleared by |
@@ -577,8 +585,8 @@ From D§19 Phase A, with how each is checked:
 5. Killing the worker inside a hidden open of the fixture assembly (`--test-delay-open` holds the
    open so the kill lands inside it) leaves `DocumentVisible` restored and no hidden document, its
    references included, after replay; or ends `left_open` with its message, as spike 1 decided.
-6. A worker that crashes at start (`--test-crash-at-start`) stops after three attempts with the tray
-   error, and **Retry** starts it again.
+6. A worker that crashes at start (`--test-crash-at-start`) stops after the first start and three
+   restarts (D§7.4) with the tray error, and **Retry** starts it again.
 7. A document that takes minutes to open (`--test-delay-open`) returns `pending` and completes; a
    synthetic 3-minute job (`--test-sleep-job`) completes under a client with a 60 s tool timeout.
 8. With no bridge running, a session starts, lists the tools and gets `bridge_unavailable`.
@@ -595,6 +603,13 @@ From D§19 Phase A, with how each is checked:
     types, `SwPath`, `CallerContext`, `ScriptContext`) and the script-wrapper template are published
     there as a release `kit-v0.1.0` with assets `SwAgent.Kit.Reference-0.1.0.zip` and
     `script-wrapper-0.1.0.cs` (the names SW-Macro-Database's `kit.version` and CI will pin).
+
+**Known limits until the gate opens** (the kill is disabled, see the gate above): in item 3,
+`while(true){}` does not end at its deadline, since a loop that never calls `Kit` never sees the
+cancel; it holds the worker, so every other SolidWorks call answers `sw_busy` naming it, until the
+user quits SW-Agent from the tray (knowledge tools keep answering). A query that does call `Kit`
+stops at the cancel and ends `timeout`. Item 5 (kill inside a hidden open, then replay) cannot run
+until the gate opens.
 
 ## 15. Build order
 
