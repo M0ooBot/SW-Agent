@@ -540,22 +540,4 @@ public static class Fixtures
             if (!ok) throw new InvalidOperationException($"Could not {what}.");
         }
     }
-
-    /// <summary>Releases, at the end of a build step, every COM pointer the step took, newest first.</summary>
-    private sealed class ComScope : IDisposable
-    {
-        private readonly List<object> _items = [];
-
-        public T Add<T>(T item)
-        {
-            if (item is not null && Marshal.IsComObject(item)) _items.Add(item);
-            return item;
-        }
-
-        public void Dispose()
-        {
-            for (int i = _items.Count - 1; i >= 0; i--) Snap.Release(_items[i]);
-            _items.Clear();
-        }
-    }
 }

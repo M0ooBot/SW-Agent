@@ -84,6 +84,20 @@ public static class UserPrompt
         return yes;
     }
 
+    /// <summary>A question the user answers in one line (what they saw or tried), logged as <c>user.answer</c>.</summary>
+    public static async Task<string> Answer(JsonLog log, string what, string question, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        ArgumentNullException.ThrowIfNull(question);
+        await Console.Error.WriteLineAsync().ConfigureAwait(false);
+        await Console.Error.WriteLineAsync($"*** SW-Agent spike: question ({what}) ***").ConfigureAwait(false);
+        await Console.Error.WriteLineAsync(question).ConfigureAwait(false);
+        await Console.Error.WriteLineAsync("Type one line, then Enter:").ConfigureAwait(false);
+        string answer = (await ReadLine(ct).ConfigureAwait(false))?.Trim() ?? "";
+        log.Event("user.answer", new { what, question, answer });
+        return answer;
+    }
+
     /// <summary>
     /// Why a spike with (user) steps cannot run here, or null if it can: the steps need a person typing at the
     /// terminal, and redirected input (a pipe, a file, a script) would answer them with whatever it holds, or end.
