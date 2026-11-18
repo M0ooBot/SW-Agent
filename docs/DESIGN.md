@@ -492,13 +492,13 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   resolved; the share that hung (`\\server\share`), or on a drive the parent folder of the path
   that hung, is skipped by lookups for a minute. The parent-folder rule never climbs to the drive
   root: when the parent would be `C:\`, the path that hung is the key itself (`C:\Vault`, a
-  junction to a dead share, skips `C:\Vault` and below, never all of `C:`).
+  junction to a dead share, skips `C:\Vault` and below, never all of `C:`). An `SwPath` works out
+  its identity once, on first comparison; its equality never throws.
 - **Probe outcomes.** A probe is Found, Missing (only "file not found" or "path not found"),
   Error (any other failure, with its Win32 code: access denied, a share that does not exist or
-  refused) or Unresponsive. A lookup passes over an Error like a missing name, keeping the lexical
+  refused; a failure with no Win32 code carries its message instead) or Unresponsive. A lookup passes over an Error like a missing name, keeping the lexical
   tail, but the identity is then not verified; neither is one whose walk reaches a root it cannot
   open.
-  An `SwPath` works out its identity once, on first comparison; its equality never throws.
 - **Lookup identity versus gate identity** (decided 2026-11-18). `SwPath` identity, complete or
   not, is for lookups and de-duplication only. Any destructive or gated operation (backup,
   replace, close by path; §12) resolves identity again itself with the gate's probe
