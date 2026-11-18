@@ -302,6 +302,17 @@ public sealed class KnowledgeToolsTests : IDisposable
     }
 
     [Fact]
+    public void A_test_instance_is_told_to_install_that_instance()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path, "smoke1");
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        Assert.False(service.TryLoad(out var problem));
+        Assert.Contains("tools\\dev-install.ps1 -Instance smoke1,", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_malformed_package_is_reported()
     {
         using var temp = new TempFolder();

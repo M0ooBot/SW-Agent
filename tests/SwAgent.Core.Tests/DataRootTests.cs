@@ -40,6 +40,9 @@ public sealed class DataRootTests
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         Assert.Equal(Path.Combine(local, "SwAgentData"), DataRoot.ForCurrentUser().Root);
         Assert.Equal(Path.Combine(local, "SwAgentData-smoke1"), DataRoot.ForCurrentUser("smoke1").Root);
+        Assert.Null(DataRoot.ForCurrentUser().Instance);
+        Assert.Equal("smoke1", DataRoot.ForCurrentUser("smoke1").Instance);
+        Assert.Throws<ArgumentException>(() => new DataRoot(@"C:\d", "Smoke1"));
     }
 
     [Theory]

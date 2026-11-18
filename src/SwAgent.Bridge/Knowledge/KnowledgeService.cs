@@ -23,6 +23,7 @@ internal sealed class KnowledgeService : IDisposable
     private readonly string _skillsDir;
     private readonly string _cloneDir;
     private readonly string _indexPath;
+    private readonly string? _instance;
     private readonly IPathSystem? _drives;
     private KnowledgeTools? _tools;
     private KnowledgeIndex? _index;
@@ -40,6 +41,7 @@ internal sealed class KnowledgeService : IDisposable
         _packageDir = dataRoot.SkillsVersionDir(packageVersion);
         _skillsDir = dataRoot.SkillsDir;
         _cloneDir = Path.Combine(dataRoot.CacheDir, "SW-Macro-Database");
+        _instance = dataRoot.Instance;
         _indexPath = dataRoot.IndexPath(packageVersion);
     }
 
@@ -101,12 +103,12 @@ internal sealed class KnowledgeService : IDisposable
     }
 
     /// <summary>
-    /// How to install the pinned package (SPEC/01 §9, §10): the dev install, which builds it, or the
-    /// package script on its own.
+    /// How to install the pinned package (SPEC/01 §9, §10): the dev install, which builds it (for this
+    /// data root's test instance, if it has one), or the package script on its own.
     /// </summary>
     /// <param name="replace">Whether a folder of the wrong package is in the way, which the scripts replace only when forced.</param>
     private string InstallHint(bool replace) =>
-        $"Install it on Windows from the SW-Agent repository with tools\\dev-install.ps1{(replace ? " -ForceKnowledge" : "")}, " +
+        $"Install it on Windows from the SW-Agent repository with tools\\dev-install.ps1{(_instance is null ? "" : " -Instance " + _instance)}{(replace ? " -ForceKnowledge" : "")}, " +
         $"or build only the package with tools\\build-knowledge-package.ps1 -Clone \"{_cloneDir}\" -SkillsDir \"{_skillsDir}\"{(replace ? " -Force" : "")}; then restart SW-Agent.";
 
     private ToolResult Run(Func<KnowledgeTools, ToolResult> call)

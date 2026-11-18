@@ -21,17 +21,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!--
-      The worker is published into the bridge's folder (the bridge starts SwAgent.Host.exe from its
-      own folder), so the two self-contained apps share one set of runtime files. The bridge is a
-      WPF app; without the desktop framework here the worker would publish the base runtime's
-      facades of Microsoft.VisualBasic.dll, System.Drawing.dll and WindowsBase.dll over (or under)
-      the bridge's real ones. tools/dev-install.ps1 stops on any such difference.
-    -->
-    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
     <ProjectReference Include="..\SwAgent.Kit\SwAgent.Kit.csproj" />
   </ItemGroup>

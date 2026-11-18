@@ -13,10 +13,20 @@ public sealed class DataRoot
     /// <summary>The data root folder name for the default instance.</summary>
     public const string FolderName = "SwAgentData";
 
-    /// <summary>Uses <paramref name="root"/> as the data root.</summary>
+    /// <summary>Uses <paramref name="root"/> as the data root of the default instance.</summary>
     /// <param name="root">An absolute folder path.</param>
     public DataRoot(string root)
+        : this(root, null)
     {
+    }
+
+    /// <summary>Uses <paramref name="root"/> as the data root of a test instance, or of the default one.</summary>
+    /// <param name="root">An absolute folder path.</param>
+    /// <param name="instance">The test instance name (<see cref="InstanceName"/>), or null for the default instance.</param>
+    public DataRoot(string root, string? instance)
+    {
+        _ = InstanceName.Suffix(instance);
+        Instance = instance;
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         if (!Path.IsPathFullyQualified(root))
             throw new ArgumentException($"The data root must be an absolute path (got '{root}').", nameof(root));
@@ -25,6 +35,9 @@ public sealed class DataRoot
 
     /// <summary>The data root folder.</summary>
     public string Root { get; }
+
+    /// <summary>The test instance this data root belongs to, or null for the default instance.</summary>
+    public string? Instance { get; }
 
     /// <summary><c>bin\</c>: the shim and the monitor under fixed names (DESIGN.md §6.3).</summary>
     public string BinDir => Path.Combine(Root, "bin");
@@ -86,7 +99,7 @@ public sealed class DataRoot
     public static DataRoot ForCurrentUser(string? instance = null)
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return new DataRoot(Path.Combine(localAppData, FolderName + InstanceName.Suffix(instance)));
+        return new DataRoot(Path.Combine(localAppData, FolderName + InstanceName.Suffix(instance)), instance);
     }
 
     /// <summary><c>results\&lt;jobId&gt;.json</c>: the full result of a truncated job.</summary>
