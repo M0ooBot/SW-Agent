@@ -197,8 +197,11 @@ ps="powershell.exe -NoProfile -ExecutionPolicy Bypass -File $(wslpath -w spikes/
 $ps -Action Build        # build; copy the bridge and shims to C:\SwAgentSpikes\state\spike07\; try the Native AOT publish
 $ps -Action Register     # registers the on-demand task \SwAgentSpike07 (your user, not elevated, no trigger)
 python3 spikes/Spike07/spike07_wsl.py          # the measurements, from WSL (2-4 minutes; about 10 at worst)
-$ps -Action Unregister   # stops any stand-in bridge and removes \SwAgentSpike07
+$ps -Action Unregister   # removes \SwAgentSpike07 first, then stops any stand-in bridge (warns if one keeps running)
 ```
+
+`-Action Unregister` removes the task first, so removing it never depends on a bridge; then it asks any running
+stand-in bridge to stop and only warns if one keeps running (it exits by itself when the task's `--minutes` pass).
 
 `-Action Status` shows the task as registered (its XML) and any running stand-in bridge. The task's settings are in
 `Spike07/SwAgentSpike07.xml` (DESIGN.md §6.4): started on demand only, runs on battery, no time limit, normal

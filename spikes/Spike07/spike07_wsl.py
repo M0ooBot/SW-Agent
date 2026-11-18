@@ -44,7 +44,6 @@ TASK = "SwAgentSpike07"
 SCENARIOS = ["stdin-closed", "shell-killed", "shell-hup", "tree-killed", "proxy-killed"]
 TASKLIST = "/mnt/c/Windows/System32/tasklist.exe"
 TASKKILL = "/mnt/c/Windows/System32/taskkill.exe"
-SHIM_IMAGE = "Spike07.Shim.exe"
 BRIDGE_IMAGE = "Spike07.Bridge.exe"
 
 # The WSL client of the "life" part. $0 is the shim, $1 the trigger, $2 the log tag, $3 the lifetime cap in minutes.
@@ -181,6 +180,7 @@ class Spike:
         self.stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.log = Log(self.logs / f"wsl-{self.stamp}.jsonl")
         self.shim, self.shim_kind = self.find_shim()
+        self.shim_image = Path(self.shim).name  # the image an orphaned shim must still run before it is ended
         self.summary = {"started": utc_now(), "shim": str(self.shim), "shimKind": self.shim_kind, "start": [], "life": []}
 
     def find_shim(self):
@@ -411,18 +411,18 @@ class Spike:
         else:
             trial["windowsShimExitedSeconds"] = None
             # True, False, or None when tasklist could not say. By image as well as PID: a reused PID never counts.
-            trial["orphaned"] = windows_process_is(win_pid, SHIM_IMAGE)
+            trial["orphaned"] = windows_process_is(win_pid, self.shim_image)
         trial["shellAliveAfter"] = client.poll() is None
         trial["proxyAliveAfter"] = proxy is not None and linux_pid_alive(proxy)
         if trial["orphaned"] is True:
             # The spike's own stand-in, orphaned: end it, so it does not live out its lifetime cap. The filters make
             # taskkill end the PID only while it still runs Spike07.Shim.exe.
-            kill = subprocess.run([TASKKILL, "/F", "/FI", f"PID eq {win_pid}", "/FI", f"IMAGENAME eq {SHIM_IMAGE}"],
+            kill = subprocess.run([TASKKILL, "/F", "/FI", f"PID eq {win_pid}", "/FI", f"IMAGENAME eq {self.shim_image}"],
                                   capture_output=True, text=True)
             trial["orphanKilled"] = {"exitCode": kill.returncode, "output": kill.stdout.strip() or kill.stderr.strip()}
         elif trial["orphaned"] is None:
             trial["orphanKilled"] = None
-            trial["orphanUnknown"] = (f"tasklist could not say whether PID {win_pid} still runs {SHIM_IMAGE}; nothing was "
+            trial["orphanUnknown"] = (f"tasklist could not say whether PID {win_pid} still runs {self.shim_image}; nothing was "
                                       "killed. It exits by itself at its lifetime cap (10 minutes).")
             print(f"Could not tell whether the shim PID {win_pid} is still running; left alone (it ends itself within "
                   "10 minutes).", file=sys.stderr)

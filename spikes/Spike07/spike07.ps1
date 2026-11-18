@@ -21,7 +21,8 @@
     Register    register \SwAgentSpike07 from SwAgentSpike07.xml for the current user (no elevation needed). Refuses if
                 a task of that name exists.
     Status      show the task, its last run, and its XML as registered.
-    Unregister  stop any running stand-in bridge and delete \SwAgentSpike07 (that task only).
+    Unregister  delete \SwAgentSpike07 (that task only) first, whatever any bridge does; then ask any running stand-in
+                bridge to stop, and only warn if one keeps running (it exits by itself after the task's --minutes).
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File spikes\Spike07\spike07.ps1 -Action Build
