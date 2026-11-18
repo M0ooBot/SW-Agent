@@ -133,6 +133,8 @@ public sealed class IpcMessageTests
         { "payload not an object", WithJob("""{"type":"run","jobId":"JOBID","kind":"query","payload":[],"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1}}""") },
         { "zero deadline", WithJob("""{"type":"run","jobId":"JOBID","kind":"query","payload":{},"caller":{"kind":"windows"},"deadlines":{"computeMs":0,"openMs":1}}""") },
         { "attached without pid", """{"type":"state","state":"Attached"}""" },
+        { "no solidworks with a pid", """{"type":"state","state":"NoSolidWorks","swPid":42}""" },
+        { "truncated failure", Result("""false,"error":{"code":"timeout","message":"x"},"truncated":true,"fullResultPath":"C:\\r.json" """) },
         { "negative open documents", """{"type":"status","openDocuments":-1,"asOf":"2026-11-18T08:00:00Z"}""" },
         { "integer phase", WithJob("""{"type":"phase","jobId":"JOBID","phase":2}""") },
         { "empty kit version", """{"type":"ready","kitVersion":"","state":"Attached"}""" },

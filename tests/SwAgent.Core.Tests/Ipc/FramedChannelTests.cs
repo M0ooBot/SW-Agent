@@ -202,8 +202,8 @@ public sealed class FramedChannelTests
         await write;
 
         Assert.True(receiver.IsFaulted);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => receiver.ReceiveAsync(Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => receiver.SendAsync(new ShutdownMessage(), Ct));
+        await Assert.ThrowsAsync<IpcChannelFaultedException>(() => receiver.ReceiveAsync(Ct));
+        await Assert.ThrowsAsync<IpcChannelFaultedException>(() => receiver.SendAsync(new ShutdownMessage(), Ct));
     }
 
     [Fact]
@@ -212,7 +212,7 @@ public sealed class FramedChannelTests
         using var stream = new MemoryStream(new byte[4]);
         await using var channel = new FramedChannel(stream);
         await Assert.ThrowsAsync<IpcProtocolException>(() => channel.ReceiveAsync(Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => channel.ReceiveAsync(Ct));
+        await Assert.ThrowsAsync<IpcChannelFaultedException>(() => channel.ReceiveAsync(Ct));
     }
 
     [Fact]
@@ -240,6 +240,34 @@ public sealed class FramedChannelTests
         Assert.Equal("first", Assert.IsType<ReadyMessage>(await reader.ReceiveAsync(Ct)).KitVersion);
         Assert.IsType<ShutdownMessage>(await reader.ReceiveAsync(Ct));
         Assert.Null(await reader.ReceiveAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Disposing_during_a_send_lets_it_finish_and_refuses_later_calls()
+    {
+        using var inner = new MemoryStream();
+        await using var gate = new GatedStream(inner);
+        var channel = new FramedChannel(gate, leaveOpen: true);
+        var send = channel.SendAsync(new ReadyMessage("first", ConnectionState.Attached), Ct);
+        await gate.Entered.WaitAsync(Ct);
+
+        await channel.DisposeAsync();           // while the send holds the lock inside its write
+        gate.Release.Release();
+        await send;                             // finishes, and releasing the lock does not throw
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => channel.SendAsync(new ShutdownMessage(), Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => channel.ReceiveAsync(Ct));
+        await channel.DisposeAsync();           // twice is fine
+    }
+
+    [Fact]
+    public async Task Object_disposed_from_the_stream_faults_the_channel()
+    {
+        var inner = new MemoryStream();
+        await using var channel = new FramedChannel(inner, leaveOpen: true);
+        await inner.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => channel.SendAsync(new ShutdownMessage(), Ct));
+        Assert.True(channel.IsFaulted);
+        await Assert.ThrowsAsync<IpcChannelFaultedException>(() => channel.SendAsync(new ShutdownMessage(), Ct));
     }
 
     private static int IpcSerializerSize(IpcMessage message) => IpcSerializer.Serialize(message).Length;

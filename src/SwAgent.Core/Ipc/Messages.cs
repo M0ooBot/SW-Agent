@@ -61,6 +61,8 @@ public sealed record StateMessage(
         Wire.Require(SwPid is null or > 0, "state: swPid must be positive.");
         if (State == ConnectionState.Attached)
             Wire.Require(SwPid is not null && SwStart is not null, "state: Attached needs swPid and swStart.");
+        if (State == ConnectionState.NoSolidWorks)
+            Wire.Require(SwPid is null && SwStart is null && Revision is null, "state: NoSolidWorks names no process.");
     }
 }
 
@@ -210,6 +212,7 @@ public sealed record ResultMessage(
             Wire.Defined(Error!.Code, "result.error.code");
             Wire.Require(!string.IsNullOrWhiteSpace(Error.Message), "result: error.message is empty.");
             Wire.Require(Value is null, "result: a failure with a value.");
+            Wire.Require(!Truncated && FullResultPath is null, "result: a failure is never truncated.");
         }
         Wire.Require(Truncated == (FullResultPath is not null), "result: truncated and fullResultPath go together.");
     }
