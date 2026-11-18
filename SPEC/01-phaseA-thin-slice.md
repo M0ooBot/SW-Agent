@@ -354,12 +354,21 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   string, level by level through its holes, skipping literals); a syntax tree at most 1,000
   levels deep; lambdas passed as call arguments nested at most 4 deep (Roslyn binds each once per
   candidate overload without looking at cancellation: with `Sum`, 4 deep took 1.3 s, 5 deep ran
-  past any budget; realistic queries nest 1 to 3 and compile in about 100 ms). Measured 2026-11-18 (Roslyn 5.12): about 17,000 levels of nested lambdas
+  past any budget; realistic queries nest 1 to 3 and compile in about 100 ms). A lambda counts
+  when it reaches a call argument through any expressions around it (`?:`, switch arms,
+  `checked`, `!`, casts, parentheses); the climb stops at a statement, a variable initializer or
+  an enclosing lambda's or local function's body. **After binding and before emitting**, every
+  type in the bound body (values, locals, parameters, return types) is measured expanded
+  (tuples, anonymous types, type arguments, array elements as nested trees): more than 1,000
+  type nodes is `compile_error`. A type that doubles at each step (`var a2 = (a1, a1);`, or the
+  same with anonymous types) is short code but exponential metadata: 22 steps emitted a 62 MB
+  assembly, 20 anonymous steps took 874 MB. Measured 2026-11-18 (Roslyn 5.12): about 17,000 levels of nested lambdas
   overflowed even a 256 MiB stack in the binder; interpolated strings nested in one another bind
   in time exponential in their depth (20 deep: 12 s); nested collection expressions parse in time
   growing with the cube of their depth. Each compilation runs on its own thread with a 256 MiB
   stack reserve, inside a 10 s budget (its cancellation token). A compilation still running at
-  15 s has ignored the token: the caller gets `compile_error`, the compiler counts it
+  30 s has ignored the token (some shapes notice it only several seconds late, up to 8 s
+  measured; those are not runaways): the caller gets `compile_error`, the compiler counts it
   (`QueryCompiler.RunawayCompilations`) and raises `QueryCompiler.CompilationAbandoned`, and,
   while it still runs, refuses new compilations with a `compile_error` saying the worker is being
   restarted. **A runaway compilation means the worker is recycled right away, not when idle**
@@ -428,7 +437,9 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
     of the query's own memory); `Exception.Message` (a query that catches an exception can say why).
 - **Compile:** `CSharpCompilation`, references = .NET 10 reference assemblies + `SwAgent.Kit`, no
   metadata or source resolvers. Emit to memory, load into a collectible `AssemblyLoadContext`; LRU of
-  50 keyed by SHA-256 of code + `Kit` version; an evicted context is unloaded. Roslyn is warmed at
+  50 keyed by SHA-256 of code + `Kit` version, and bounded by the total size of the cached
+  assemblies and PDBs too (64 MiB); an assembly over 4 MiB is never cached (its job runs it, and
+  it unloads when the job is done); an evicted context is unloaded. Roslyn is warmed at
   worker start by compiling a trivial query, so the first real query meets D§13.1's 1 s target.
 - **Run:** on the STA thread. The value is converted to a `JsonNode` by a custom walker (records,
   anonymous types, enumerables to arrays, recursively; `string` is not treated as a sequence;

@@ -690,8 +690,9 @@ Read.OpenDocuments()
   deep but finite recursion works; a stack overflow cannot be caught and ends the worker, the
   bridge restarts it, and the agent gets an error naming a probable stack overflow. The result
   walker that turns the value into JSON is iterative (or depth-capped) and detects cycles.
-  Compiling is bounded too (code length, bracket, lambda and syntax nesting, a time budget, a
-  thread with a large stack), and never runs on the STA thread. A compilation that ignores its
+  Compiling is bounded too (code length, bracket, lambda and syntax nesting, the expanded size of
+  every type, a time budget, a thread with a large stack), and never runs on the STA thread; the
+  cache is bounded by count and by bytes. A compilation that ignores its
   budget is abandoned and **the worker is replaced right away**, as after a deadline kill: the
   abandoned thread cannot be stopped. Result cap and truncation as §10.1.
 - **Description.** The tool description is generated from the `Kit.Read` assembly documentation,
