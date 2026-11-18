@@ -20,12 +20,11 @@ public sealed class QueryMemoryRunsAlone;
 /// The acceptance run repeats the measure in the real worker against SolidWorks.
 /// </summary>
 /// <remarks>
-/// Measured 2026-11-18: about 17.3 MiB at query 300 and 18.0 MiB at query 1,000 (+4%). Loading,
-/// running and unloading contexts is exactly flat; the residual growth is Roslyn's process-wide
-/// caches of identifiers and small syntax nodes, which are bounded (64K slots each) and fill with
-/// every query's distinct names and literals: over 24,000 distinct compilations each further 2,000
-/// added less (1.4 MiB at first, 0.34 MiB at the end). Real agents repeat queries (cache hits
-/// compile nothing), so the worker grows less than this test.
+/// Measured 2026-11-18 with Roslyn in the worker: 17.3 MiB at query 300 and 18.0 MiB at query
+/// 1,000 (+4%), all of it Roslyn's bounded process-wide caches of identifiers and small syntax
+/// nodes. Since queries compile in the compile server, those caches live there, and the worker's
+/// heap is flat: 16.23 MiB and 16.33 MiB (+0.6%). Loading, running and unloading contexts was
+/// always flat.
 /// </remarks>
 [Collection(nameof(QueryMemoryRunsAlone))]
 public sealed class QueryMemoryTests

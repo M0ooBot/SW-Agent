@@ -1,0 +1,169 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+using Basic.Reference.Assemblies;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
+
+namespace SwAgent.Host.Query;
+
+/// <summary>What <see cref="QueryEmitter.Emit"/> made: the assembly and its PDB, or why there is none.</summary>
+/// <param name="Image">The emitted assembly.</param>
+/// <param name="Symbols">Its portable PDB.</param>
+/// <param name="Error">Why the query did not compile (<c>compile_error</c> or <c>rejected_symbol</c>).</param>
+internal sealed record EmitOutcome(byte[]? Image, byte[]? Symbols, QueryError? Error)
+{
+    /// <summary>An emitted query.</summary>
+    internal static EmitOutcome Emitted(byte[] image, byte[] symbols) => new(image, symbols, null);
+
+    /// <summary>A refused query.</summary>
+    internal static EmitOutcome Failed(QueryError error) => new(null, null, error);
+}
+
+/// <summary>
+/// Checks and compiles <c>sw_query</c> code to an assembly (SPEC/01 §8.2, DESIGN.md §11.1); runs in
+/// the compile server (<see cref="Server.CompileServer"/>), never in the SolidWorks worker. In this order:
+/// <list type="number">
+/// <item>the shape check and the fast limits before Roslyn binds (<see cref="QuerySource"/>):
+/// length, brackets and interpolated strings on tokens, syntax depth, lambda nesting, the weighted
+/// binding cost, constant strings;</item>
+/// <item>the refused constructs, by name (<see cref="ForbiddenConstructs"/>), before compile errors;</item>
+/// <item>the size of the bound body's types (<see cref="TypeSizeCheck"/>), before anything is emitted;</item>
+/// <item>compilation: a regular <see cref="CSharpCompilation"/> against the .NET 10 reference
+/// assemblies and SwAgent.Kit only, with no metadata, source or XML resolvers (so <c>#r</c> and
+/// <c>#load</c> are errors), emitted to memory with a portable PDB, within
+/// <see cref="QueryLimits.MaxImageBytes"/>;</item>
+/// <item>the allowlist walk over the IOperation tree (<see cref="AllowlistWalker"/>).</item>
+/// </list>
+/// Loading the bytes into a collectible context is the worker's (<see cref="QueryCompiler"/>).
+/// Immutable and thread-safe.
+/// </summary>
+internal sealed class QueryEmitter
+{
+    /// <summary>C# 14, pinned so a Roslyn update cannot change what a query means.</summary>
+    internal static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.CSharp14, DocumentationMode.None, SourceCodeKind.Regular);
+
+    /// <summary>
+    /// A small query that exercises LINQ, a query clause, an anonymous type and an interpolated
+    /// string, compiled to warm Roslyn (SPEC/01 §8.2: the first real query meets DESIGN.md §13.1's 1 s target).
+    /// </summary>
+    internal const string WarmUpCode = """
+        from n in Enumerable.Range(0, 4)
+        let label = $"n{n}"
+        where n % 2 == 0
+        group new { n, label, Twice = n * 2 } by n > 1 into g
+        select new { g.Key, Count = g.Count(), Labels = string.Join(",", g.Select(x => x.label)) }
+        """;
+
+    private static readonly EmitOptions EmitOptions = new(debugInformationFormat: DebugInformationFormat.PortablePdb);
+
+    private readonly ImmutableArray<MetadataReference> _references;
+    private readonly CSharpCompilationOptions _options;
+    private readonly QueryAllowlist _allowlist;
+
+    /// <summary>An emitter against the Kit next to this program, with the worker's allowlist.</summary>
+    /// <exception cref="InvalidOperationException">SwAgent.Kit was not loaded from a file (a single-file build, which the worker must not be).</exception>
+    internal QueryEmitter()
+        : this(LoadedKitReference(), QueryAllowlist.Default)
+    {
+    }
+
+    /// <summary>An emitter against a given Kit.</summary>
+    /// <param name="kitReference">SwAgent.Kit's assembly (or its reference assembly).</param>
+    /// <param name="allowlist">The allowlist.</param>
+    internal QueryEmitter(MetadataReference kitReference, QueryAllowlist allowlist)
+    {
+        ArgumentNullException.ThrowIfNull(kitReference);
+        ArgumentNullException.ThrowIfNull(allowlist);
+        _references = [.. Net100.References.All, kitReference];
+        _allowlist = allowlist;
+        _options = new CSharpCompilationOptions(
+            OutputKind.DynamicallyLinkedLibrary,
+            optimizationLevel: OptimizationLevel.Release,
+            checkOverflow: false,
+            allowUnsafe: false,
+            platform: Platform.AnyCpu,
+            // Only errors fail a query, and nullable analysis is off altogether: its warnings could
+            // never fail one, and its rewriter recurses deeply on nested code.
+            nullableContextOptions: NullableContextOptions.Disable,
+            deterministic: true,
+            xmlReferenceResolver: null,
+            sourceReferenceResolver: null,
+            metadataReferenceResolver: null,
+            assemblyIdentityComparer: DesktopAssemblyIdentityComparer.Default,
+            strongNameProvider: null);
+    }
+
+    /// <summary>Checks and compiles a query.</summary>
+    /// <param name="code">The agent's code: statements ending in <c>return …;</c>, or one expression.</param>
+    /// <param name="key">Its cache key (names the assembly).</param>
+    /// <param name="limits">What the compilation may cost.</param>
+    /// <param name="cancellationToken">The time budget; Roslyn looks at it between statements, not inside one expression.</param>
+    /// <returns>The emitted assembly and PDB, or the error.</returns>
+    /// <exception cref="OperationCanceledException">The budget ran out.</exception>
+    internal EmitOutcome Emit(string code, string key, QueryLimits limits, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(limits);
+        if (code.Length > limits.MaxCodeLength)
+            return EmitOutcome.Failed(TooLong(code.Length, limits));
+
+        if (!QuerySource.TryCreate(code, ParseOptions, limits, out var source, out var shapeError))
+            return EmitOutcome.Failed(shapeError);
+
+        var tree = CSharpSyntaxTree.ParseText(source.Text, ParseOptions, path: "", encoding: Encoding.UTF8, cancellationToken: cancellationToken);
+        if (!source.IsIntact(tree, out var body))
+        {
+            return EmitOutcome.Failed(QueryError.Shape(
+                [new QueryProblem("shape", "the code changes the generated method around it (a preprocessor directive?)", null, null)]));
+        }
+
+        var problems = new ProblemList();
+        ForbiddenConstructs.FindSyntactic(body, problems);
+        var compilation = CSharpCompilation.Create("SwAgentQuery_" + key[..Math.Min(16, key.Length)], [tree], _references, _options);
+        var model = compilation.GetSemanticModel(tree);
+        ForbiddenConstructs.FindSemantic(body, model, problems, cancellationToken);
+        if (problems.Count > 0)
+            return EmitOutcome.Failed(QueryError.Rejected(problems.InCodeOrder()));
+
+        var bound = model.GetOperation(body, cancellationToken)
+            ?? throw new InvalidOperationException("The query's body has no operation tree.");
+        if (TypeSizeCheck.Largest(bound, limits.MaxTypeSize, cancellationToken) > limits.MaxTypeSize)
+        {
+            return EmitOutcome.Failed(QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"a type in the query has more than {limits.MaxTypeSize:N0} parts once its tuples, anonymous types and type arguments are expanded; simplify it")));
+        }
+
+        using var image = new MemoryStream();
+        using var symbols = new MemoryStream();
+        var emitted = compilation.Emit(image, symbols, options: EmitOptions, cancellationToken: cancellationToken);
+        if (!emitted.Success)
+            return EmitOutcome.Failed(QueryError.Compile(emitted.Diagnostics));
+        if (image.Length + symbols.Length > limits.MaxImageBytes)
+        {
+            return EmitOutcome.Failed(QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"the compiled query is {image.Length + symbols.Length:N0} bytes; the limit is {limits.MaxImageBytes:N0}; simplify it")));
+        }
+
+        AllowlistWalker.Walk(body, model, _allowlist, problems, cancellationToken);
+        if (problems.Count > 0)
+            return EmitOutcome.Failed(QueryError.Rejected(problems.InCodeOrder()));
+
+        return EmitOutcome.Emitted(image.ToArray(), symbols.ToArray());
+    }
+
+    /// <summary>The error for code over <see cref="QueryLimits.MaxCodeLength"/>.</summary>
+    internal static QueryError TooLong(int length, QueryLimits limits) =>
+        QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+            $"the query is {length:N0} characters long; the limit is {limits.MaxCodeLength:N0}"));
+
+    private static PortableExecutableReference LoadedKitReference()
+    {
+        var location = typeof(Kit).Assembly.Location;
+        if (string.IsNullOrEmpty(location))
+            throw new InvalidOperationException("SwAgent.Kit has no file location, so queries cannot reference it; the worker must not be published as a single file (SPEC/01 §3).");
+        return MetadataReference.CreateFromFile(location);
+    }
+}

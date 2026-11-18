@@ -125,7 +125,8 @@ public sealed class QueryRunTests
         Compiler.Warm();
         using var result = Compile("OpenDocuments().Where(d => d.Visible).Select(d => new { d.Title, d.Type }).ToList()");
         Assert.True(result.Succeeded, result.Error?.Message);
-        TestContext.Current.TestOutputHelper?.WriteLine($"compile after warm-up: {result.Elapsed.TotalMilliseconds:F1} ms");
-        Assert.True(result.Elapsed < TimeSpan.FromSeconds(1), $"compiling took {result.Elapsed}");
+        TestContext.Current.TestOutputHelper?.WriteLine($"compile after warm-up: {result.Elapsed.TotalMilliseconds:F1} ms, of which the compile server {result.ServerElapsed?.TotalMilliseconds:F1} ms");
+        // The server's own time: tests share one server, so the wall clock includes queueing.
+        Assert.True(result.ServerElapsed < TimeSpan.FromSeconds(1), $"the compile server took {result.ServerElapsed}");
     }
 }

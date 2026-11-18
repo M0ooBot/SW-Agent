@@ -20,6 +20,6 @@ internal static class ThreadStacks
     /// </summary>
     internal const int StaThreadBytes = LargeReserveBytes;
 
-    /// <summary>The thread each query compilation runs on (<see cref="Query.QueryCompiler"/>).</summary>
+    /// <summary>The compile server's thread, on which every query is compiled (<see cref="Query.Server.CompileServer"/>).</summary>
     internal const int QueryCompilerBytes = LargeReserveBytes;
 }

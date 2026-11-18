@@ -11,12 +11,13 @@ internal sealed class QueryCompileResult : IDisposable
 {
     private int _disposed;
 
-    private QueryCompileResult(CompiledQuery? query, QueryError? error, bool fromCache, TimeSpan elapsed)
+    private QueryCompileResult(CompiledQuery? query, QueryError? error, bool fromCache, TimeSpan elapsed, TimeSpan? serverElapsed)
     {
         Query = query;
         Error = error;
         FromCache = fromCache;
         Elapsed = elapsed;
+        ServerElapsed = serverElapsed;
     }
 
     /// <summary>The compiled query, when compilation succeeded.</summary>
@@ -33,14 +34,19 @@ internal sealed class QueryCompileResult : IDisposable
     /// <summary>Whether the query came from the cache, compiled by an earlier job.</summary>
     internal bool FromCache { get; }
 
-    /// <summary>The time spent compiling (or looking up), for the timing log.</summary>
+    /// <summary>The time spent compiling (or looking up), for the timing log: the worker's wait, the transfer and the load included.</summary>
     internal TimeSpan Elapsed { get; }
 
+    /// <summary>The part of <see cref="Elapsed"/> the compile server spent; null when the server was not asked.</summary>
+    internal TimeSpan? ServerElapsed { get; }
+
     /// <summary>A compiled query, with this result holding it.</summary>
-    internal static QueryCompileResult Compiled(CompiledQuery query, bool fromCache, TimeSpan elapsed) => new(query, null, fromCache, elapsed);
+    internal static QueryCompileResult Compiled(CompiledQuery query, bool fromCache, TimeSpan elapsed, TimeSpan? serverElapsed = null) =>
+        new(query, null, fromCache, elapsed, serverElapsed);
 
     /// <summary>A failed compilation.</summary>
-    internal static QueryCompileResult Failed(QueryError error, TimeSpan elapsed) => new(null, error, fromCache: false, elapsed);
+    internal static QueryCompileResult Failed(QueryError error, TimeSpan elapsed, TimeSpan? serverElapsed = null) =>
+        new(null, error, fromCache: false, elapsed, serverElapsed);
 
     /// <summary>Releases this result's hold on the compiled query (the last hold unloads it).</summary>
     public void Dispose()

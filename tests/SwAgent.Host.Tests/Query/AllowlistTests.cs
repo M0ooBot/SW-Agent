@@ -175,8 +175,8 @@ public sealed class AllowlistTests
     public void The_walk_rejects_every_operation_kind_it_does_not_handle()
     {
         // Fail closed: walk an ordinary query with one kind taken out of the handled set.
-        Assert.True(QuerySource.TryCreate("1 + 2", QueryCompiler.ParseOptions, QueryLimits.Default, out var source, out _));
-        var tree = CSharpSyntaxTree.ParseText(source.Text, QueryCompiler.ParseOptions, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(QuerySource.TryCreate("1 + 2", QueryEmitter.ParseOptions, QueryLimits.Default, out var source, out _));
+        var tree = CSharpSyntaxTree.ParseText(source.Text, QueryEmitter.ParseOptions, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(source.IsIntact(tree, out var body));
         var compilation = CSharpCompilation.Create(
             "walk",

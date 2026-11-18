@@ -145,6 +145,18 @@ internal sealed class QuerySource
                 $"lambdas passed as call arguments are nested more than {limits.MaxLambdaNesting} deep; simplify it (for example, assign an inner lambda to a local of a delegate type such as Func<int, int> first)"));
             return false;
         }
+        if (BindingCost(parsed, limits.MaxBindingCost) is var cost && cost > limits.MaxBindingCost)
+        {
+            error = QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"the query's nested lambdas and query expressions are too costly to compile (a weighted count of more than {limits.MaxBindingCost:N0}); simplify it, for example by assigning inner lambdas to locals of a delegate type, or splitting nested queries into steps"));
+            return false;
+        }
+        if (ConstantStrings.LongestEstimate(parsed, limits.MaxStringConstantLength) > limits.MaxStringConstantLength)
+        {
+            error = QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"a constant string in the query would be longer than {limits.MaxStringConstantLength:N0} characters; build long strings at run time instead"));
+            return false;
+        }
         source = Build(code, isExpression);
         error = null;
         return true;
@@ -207,13 +219,7 @@ internal sealed class QuerySource
         return nested;
     }
 
-    /// <summary>
-    /// The deepest nesting of lambdas passed as call arguments, counted without recursion. A
-    /// lambda counts when it reaches an argument through any expressions around it (parentheses,
-    /// casts, <c>?:</c>, switch arms, <c>checked</c>, <c>!</c>, …); the climb stops, and the lambda
-    /// does not count, at a statement, a variable initializer, or the body of an enclosing lambda or
-    /// local function: those bind once.
-    /// </summary>
+    /// <summary>The deepest nesting of lambdas passed as call arguments (<see cref="IsCallArgument"/>), counted without recursion.</summary>
     private static int LambdaArgumentNesting(SyntaxNode root)
     {
         var deepest = 0;
@@ -228,22 +234,62 @@ internal sealed class QuerySource
                 pending.Push((child, depth));
         }
         return deepest;
+    }
 
-        static bool IsCallArgument(SyntaxNode node)
+    /// <summary>
+    /// The weighted binding cost of the query's nesting (<see cref="QueryLimits.MaxBindingCost"/>),
+    /// counted without recursion up to just past <paramref name="limit"/>: each lambda passed as a
+    /// call argument and each query expression counts the product of the factors of those around
+    /// it, a lambda adding a factor of 10 and a query expression a factor of 2 for what it holds.
+    /// </summary>
+    private static long BindingCost(SyntaxNode root, long limit)
+    {
+        long total = 0;
+        var pending = new Stack<(SyntaxNode Node, long Factor)>();
+        pending.Push((root, 1));
+        while (pending.Count > 0)
         {
-            for (var parent = node.Parent; parent is not null; parent = parent.Parent)
+            var (node, factor) = pending.Pop();
+            var inner = factor;
+            if (node is AnonymousFunctionExpressionSyntax && IsCallArgument(node))
             {
-                switch (parent)
-                {
-                    case ArgumentSyntax:
-                        return true;
-                    case StatementSyntax or EqualsValueClauseSyntax or AnonymousFunctionExpressionSyntax
-                        or ArrowExpressionClauseSyntax or MemberDeclarationSyntax:
-                        return false;
-                }
+                total += factor;
+                inner = factor * 10;
             }
-            return false;
+            else if (node is QueryExpressionSyntax)
+            {
+                total += factor;
+                inner = factor * 2;
+            }
+            if (total > limit)
+                return total;
+            inner = Math.Min(inner, limit + 1);
+            foreach (var child in node.ChildNodes())
+                pending.Push((child, inner));
         }
+        return total;
+    }
+
+    /// <summary>
+    /// Whether a lambda is passed as a call argument: it reaches an argument through any
+    /// expressions around it (parentheses, casts, <c>?:</c>, switch arms, <c>checked</c>, <c>!</c>, …);
+    /// the climb stops, and it is not, at a statement, a variable initializer, or the body of an
+    /// enclosing lambda or local function: those bind once.
+    /// </summary>
+    private static bool IsCallArgument(SyntaxNode node)
+    {
+        for (var parent = node.Parent; parent is not null; parent = parent.Parent)
+        {
+            switch (parent)
+            {
+                case ArgumentSyntax:
+                    return true;
+                case StatementSyntax or EqualsValueClauseSyntax or AnonymousFunctionExpressionSyntax
+                    or ArrowExpressionClauseSyntax or MemberDeclarationSyntax:
+                    return false;
+            }
+        }
+        return false;
     }
 
     /// <summary>The depth of a syntax tree, counted without recursion, up to just past <paramref name="limit"/>.</summary>

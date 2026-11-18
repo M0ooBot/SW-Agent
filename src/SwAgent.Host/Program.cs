@@ -21,6 +21,10 @@ internal static class Program
     /// <returns>An <see cref="ExitCodes"/> value.</returns>
     private static int Main(string[] args)
     {
+        // The compile server (SPEC/01 §8.2): a child the worker starts to compile queries out of its process.
+        if (args is [Query.Server.CompileServer.Switch])
+            return Query.Server.CompileServer.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+
         WorkerOptions options;
         try
         {

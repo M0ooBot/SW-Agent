@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Microsoft.CodeAnalysis;
 using SwAgent.Host.Query;
 using Xunit;
 using static SwAgent.Host.Tests.Query.Queries;
@@ -26,10 +25,9 @@ public sealed class QueryCacheTests
     [Fact]
     public void The_key_is_the_code_and_the_Kit_version()
     {
-        var kit = MetadataReference.CreateFromFile(typeof(Kit).Assembly.Location);
-        var v1 = new QueryCompiler(kit, "1.0.0", QueryAllowlist.Default);
-        var v1Again = new QueryCompiler(kit, "1.0.0", QueryAllowlist.Default);
-        var v2 = new QueryCompiler(kit, "1.0.1", QueryAllowlist.Default);
+        using var v1 = new QueryCompiler(kitVersion: "1.0.0");
+        using var v1Again = new QueryCompiler(kitVersion: "1.0.0");
+        using var v2 = new QueryCompiler(kitVersion: "1.0.1");
         Assert.Equal(v1.KeyFor("1"), v1Again.KeyFor("1"));
         Assert.NotEqual(v1.KeyFor("1"), v2.KeyFor("1"));
         Assert.NotEqual(v1.KeyFor("1"), v1.KeyFor("2"));

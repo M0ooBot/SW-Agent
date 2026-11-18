@@ -1,5 +1,4 @@
 using System.Text;
-using Microsoft.CodeAnalysis;
 using SwAgent.Core.Errors;
 using SwAgent.Host.Query;
 using Xunit;
@@ -17,8 +16,7 @@ public sealed class QueryCompilerLimitsTests
     private static string Nest(string open, string middle, string close, int depth) =>
         new StringBuilder().Insert(0, open, depth).Append(middle).Append(new StringBuilder().Insert(0, close, depth)).ToString();
 
-    private static QueryCompiler CompilerWith(QueryLimits limits) =>
-        new(MetadataReference.CreateFromFile(typeof(Kit).Assembly.Location), Compiler.KitVersion, QueryAllowlist.Default, limits);
+    private static QueryCompiler CompilerWith(QueryLimits limits) => new(limits, Compiler.KitVersion);
 
     [Theory]
     [InlineData("(", "1", ")")]
@@ -80,13 +78,13 @@ public sealed class QueryCompilerLimitsTests
     [Fact]
     public void A_compilation_past_its_budget_is_a_compile_error()
     {
-        var compiler = CompilerWith(new QueryLimits { CompileBudget = TimeSpan.FromTicks(1) });
-        Assert.Equal(TimeSpan.FromSeconds(30), compiler.Limits.AbandonAfter);
+        using var compiler = CompilerWith(new QueryLimits { CompileBudget = TimeSpan.FromTicks(1) });
+        Assert.Equal(TimeSpan.FromSeconds(20), compiler.Limits.ServerWallClockLimit);
         using var result = compiler.Compile("Enumerable.Range(0, 10).Select(i => new { i, s = i.ToString() }).ToList()", TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Equal(ErrorCode.CompileError, result.Error.Code);
         Assert.Contains("took longer than", result.Error.Message, StringComparison.Ordinal);
-        Assert.Equal(0, compiler.RunawayCompilations);
+        Assert.Equal(1, compiler.Server.Starts); // the server noticed the budget itself: no kill
     }
 
     /// <summary>Lambdas passed to Sum, nested: Roslyn binds each once per Sum overload, ignoring cancellation.</summary>
@@ -97,10 +95,8 @@ public sealed class QueryCompilerLimitsTests
     public void Lambdas_nested_in_call_arguments_beyond_the_limit_are_refused_before_binding()
     {
         // Review 2 finding 1a: 5 deep ran past any budget (about 5 times slower per level).
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var error = AssertFails(NestedSums(5), ErrorCode.CompileError);
+        var error = AssertFailsWithin(NestedSums(5), ErrorCode.CompileError, TimeSpan.FromSeconds(2));
         Assert.Contains("lambdas passed as call arguments are nested more than 4 deep", error.Message, StringComparison.Ordinal);
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"refusing took {started.Elapsed}");
         // Through parentheses and casts too.
         AssertFails(Nest("new[] { 1 }.Sum((Func<int, int>)(x => ", "1", "))", 5), ErrorCode.CompileError);
     }
@@ -108,9 +104,7 @@ public sealed class QueryCompilerLimitsTests
     [Fact]
     public void Realistic_nested_lambdas_compile_quickly()
     {
-        Compiler.Warm();
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        AssertCompiles("""
+        AssertCompilesWithin("""
             OpenDocuments()
                 .Where(d => d.Type == DocType.Assembly)
                 .Select(d => new
@@ -119,8 +113,7 @@ public sealed class QueryCompilerLimitsTests
                     Heavy = References(d.Path!).Where(r => FeatureTree(r.Path).Count(f => f.Suppressed) > 10).Select(r => r.Path).ToList(),
                     Total = References(d.Path!).Sum(r => FeatureTree(r.Path).Sum(f => f.Depth)),
                 })
-            """);
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"compiling took {started.Elapsed}");
+            """, TimeSpan.FromSeconds(2));
         AssertCompiles(NestedSums(4)); // the limit itself
     }
 
@@ -135,10 +128,8 @@ public sealed class QueryCompilerLimitsTests
     public void Wrapped_argument_lambdas_count_toward_the_limit(string code)
     {
         // Each took 4 to 5 s to bind past the old check (cond5, cond5both, sw5, chk5, bang5).
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var error = AssertFails(code, ErrorCode.CompileError);
+        var error = AssertFailsWithin(code, ErrorCode.CompileError, TimeSpan.FromSeconds(2));
         Assert.Contains("lambdas passed as call arguments are nested more than 4 deep", error.Message, StringComparison.Ordinal);
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"refusing took {started.Elapsed}");
     }
 
     [Fact]
@@ -155,48 +146,6 @@ public sealed class QueryCompilerLimitsTests
         Assert.Equal("1", Run("Func<int, int> f = a => new[] { 1 }.Sum(b => new[] { 1 }.Sum(c => new[] { 1 }.Sum(d => new[] { 1 }.Sum(e => 1))));\nreturn f(0);"));
     }
 
-    [Fact]
-    public void A_compilation_that_ignores_its_budget_is_abandoned_reported_and_blocks_further_compiles()
-    {
-        // Review 2 finding 1b/1c and 6: nested Sum lambdas past the limit (allowed here) bind for
-        // seconds without looking at the budget; the backstop abandons the compilation.
-        var compiler = CompilerWith(new QueryLimits
-        {
-            MaxLambdaNesting = 10,
-            CompileBudget = TimeSpan.FromMilliseconds(100),
-            AbandonAfter = TimeSpan.FromMilliseconds(400),
-        });
-        var abandonedEvents = 0;
-        compiler.CompilationAbandoned += (_, _) => abandonedEvents++;
-        using (var result = compiler.Compile(NestedSums(5), TestContext.Current.CancellationToken))
-        {
-            Assert.False(result.Succeeded);
-            Assert.Equal(ErrorCode.CompileError, result.Error.Code);
-            Assert.Contains("was abandoned", result.Error.Message, StringComparison.Ordinal);
-        }
-        Assert.Equal(1, compiler.RunawayCompilations);
-        Assert.Equal(1, abandonedEvents);
-        Assert.Equal(1, compiler.AbandonedStillRunning);
-
-        // While it runs, nothing else is compiled.
-        using (var refused = compiler.Compile("1 + 1", TestContext.Current.CancellationToken))
-        {
-            Assert.False(refused.Succeeded);
-            Assert.Contains("still running", refused.Error.Message, StringComparison.Ordinal);
-        }
-
-        // The abandoned thread ends on its own and releases what it compiled; the count never goes negative.
-        var waited = System.Diagnostics.Stopwatch.StartNew();
-        while (compiler.AbandonedStillRunning > 0 && waited.Elapsed < TimeSpan.FromMinutes(3))
-        {
-            Assert.True(compiler.AbandonedStillRunning >= 0);
-            Thread.Sleep(50);
-        }
-        Assert.Equal(0, compiler.AbandonedStillRunning);
-        using var after = compiler.Compile("1 + 1", TestContext.Current.CancellationToken);
-        Assert.True(after.Succeeded, after.Error?.Message);
-    }
-
     // --- Review 3 finding 2: types that double at each step --------------------------------------
 
     private static string Doubling(string pair, int steps) =>
@@ -211,10 +160,8 @@ public sealed class QueryCompilerLimitsTests
     public void A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(string pair, int steps)
     {
         // tuple22 emitted a 62 MB assembly; anon20 took 874 MB of memory (the reviewer's probes).
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var error = AssertFails(Doubling(pair, steps), ErrorCode.CompileError);
+        var error = AssertFailsWithin(Doubling(pair, steps), ErrorCode.CompileError, TimeSpan.FromSeconds(5));
         Assert.Contains("has more than 1,000 parts", error.Message, StringComparison.Ordinal);
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), $"refusing took {started.Elapsed}");
     }
 
     [Theory]
@@ -237,9 +184,9 @@ public sealed class QueryCompilerLimitsTests
     }
 
     [Fact]
-    public void AbandonAfter_must_be_longer_than_the_budget()
+    public void The_wall_clock_limit_must_be_longer_than_the_budget()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => CompilerWith(new QueryLimits { CompileBudget = TimeSpan.FromSeconds(5), AbandonAfter = TimeSpan.FromSeconds(5) }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QueryCompiler(new QueryLimits { CompileBudget = TimeSpan.FromSeconds(5), ServerWallClockLimit = TimeSpan.FromSeconds(5) }));
     }
 
     [Fact]
