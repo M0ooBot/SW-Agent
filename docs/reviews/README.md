@@ -13,6 +13,8 @@ the spec as it was then.
 | `2026-11-17-r3-rewrite.md` | Round 3: the first full rewrite of DESIGN.md (Fable) |
 | `2026-11-18-r4-opus.md` | Round 4 (Opus) |
 | `2026-11-18-r5-opus.md` | Round 5 (Opus); applied in the commit after it |
+| `2026-11-18-r6-reorder-dbplan-opus.md` | Round 6 (Opus): the thin-slice reorder and the first SW-Macro-Database plan |
+| `2026-11-18-r7-reorder-dbplan-opus.md` | Round 7 (Opus): the revised plan; applied, then merged without a further round |
 
 Rounds 3–5 findings and rulings were applied directly to DESIGN.md; their decisions are recorded in
 the commit messages and in the reports' "rulings" sections.

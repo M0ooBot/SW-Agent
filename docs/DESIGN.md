@@ -234,7 +234,7 @@ working directory of a WSL-launched exe is unreliable).
   and recovered (§12.10), not finished twice. A request that was in flight gets `bridge_restarted`,
   and the skill tells the agent to check `sw_changes_list` before retrying a write.
 - **Never exits because the bridge is missing.** Claude Code skips a failed plugin stdio server
-  for 15 minutes and Codex allows 10 s for start-up. With no bridge the shim answers `initialize`
+  for 15 minutes (needs verification) and Codex allows 10 s for start-up. With no bridge the shim answers `initialize`
   itself from `tools.json` (the bridge's last `initialize` result and `tools/list` response),
   negotiating `protocolVersion` against the client's request rather than replaying the stored
   one. The installer writes a first `tools.json`, so the tool list is never empty; and when the
@@ -551,9 +551,9 @@ the gate; its id is the `changeId`.
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
 | `sw_change(id, waitSeconds = 45)` | State or final report of a job or change (§10.2). |
 | `sw_changes_list(limit = 10)` | Recent changes from the persisted records: id, tool, summary, stage, outcome, session, started, undo availability. Works after a restart or a context compaction. |
-| `db_search(query, k = 5)` | Best-matching entries by BM25: id, title, each language's status, majors, answers. |
+| `db_search(query, k = 5)` | Best-matching entries by BM25: id, title, each language's status, majors, answers. On a v1.0.0 package, the one entry-level status and free-text `verified_on`. |
 | `db_entry(id, section = "recipe" \| "full")` | One entry. `recipe` returns the C# recipe (the entry's `.csx` sidecar) if it has one; otherwise the whole entry marked "no C# recipe; translation needed". On a v1.0.0 package, the whole entry. |
-| `api_status(member)` | Ledger rows for one API member. |
+| `api_status(member)` | Ledger rows for one API member: call form, status, purpose, provenance. On a v1.0.0 package, parsed from the `API-LEDGER.md` tables, with one status per row and no language. |
 | `gotchas_for(members[] \| topic, language = "csharp")` | Gotchas tagged with those members or that topic, filtered by language tag (`csharp` and `all` by default; `pywin32` and `late-bound` on request). `topic: "always"` returns the short always-list. |
 | `scripts_list()` | Packaged scripts: id, title, params, effects, irreversible, status, majors. |
 | `kit_help(name?)` | The `Kit` reference generated from the assembly's documentation: an index with no argument, one class or member with one. |
@@ -564,7 +564,7 @@ the gate; its id is the `changeId`.
 | Tool | Does |
 |---|---|
 | `sw_run_script(id, params, dryRun = false)` | Runs a packaged script. |
-| `sw_run_snippet(code, purpose, effects, targets = [], outputFolder = null, newDocument = null, activeConfiguration = "restore", timeoutMinutes = 10)` | Runs one-off C# with `ctx`, full `Kit` and raw `ISldWorks`. `effects` is `edits-open-document`, `modifies-models` or `writes-new-files`. |
+| `sw_run_snippet(code, purpose, effects, targets = [], outputFolder = null, params = {}, newDocument = null, activeConfiguration = "restore", timeoutMinutes = 10)` | Runs one-off C# with `ctx`, full `Kit` and raw `ISldWorks`. `effects` is `read-only`, `edits-open-document`, `modifies-models` or `writes-new-files`. `ctx.Params` holds `params` plus the role names `targets` and `output` synthesised from the arguments, so a database C# recipe runs unchanged. |
 | `sw_undo_change(changeId, route?)` | Takes a change back by `undo` or `backup` (§12.8); the default is `undo` where offered. Itself a gated write. |
 | `sw_cancel(id)` | Cancels a job or change the caller owns (§12.9). Not gated. |
 
@@ -640,8 +640,8 @@ Read.OpenDocuments()
 ### 11.2 Script host
 
 Packaged scripts and snippets share one host contract. The three scripts in SW-Macro-Database
-`scripts/` compile and run under it unchanged, in the file profile only until they are ported to
-`Kit.Docs` (§12.1, §15).
+`scripts/` compile and run under it unchanged; until ported to `Kit.Docs` they are refused open
+targets (§12.1, §15).
 
 - **Form.** The code becomes the body of `static void Run(ScriptContext ctx)`; `System`,
   `System.IO`, `System.Linq`, `System.Collections.Generic`, `Kit` and the two SolidWorks interop
@@ -704,7 +704,7 @@ rolls back on its own judgement after a completed act: a failed verification is 
 agent decides, with `sw_undo_change` at hand. The one automatic restore is after a change
 interrupted inside its act (§12.10).
 
-### 12.1 Three profiles, chosen from declared effects and live state
+### 12.1 Profiles, chosen from declared effects and live state
 
 **Export profile:** every change whose `effects` is `writes-new-files`, whatever its targets'
 state. Otherwise the profile is decided **from each target's live state at preflight**, not from
@@ -725,15 +725,24 @@ refused with `preflight_failed` naming which target is which, and the agent spli
 
 | `effects` | Profile | Meaning |
 |---|---|---|
+| `read-only` | read (below) | read with full `ISldWorks`, change nothing |
 | `edits-open-document` | document (a closed target fails preflight) | in-memory edit, nothing saved |
 | `modifies-models` | document: edit and **save** (the explicit save path); file: the worker opens, edits, saves and closes | |
 | `writes-new-files` | export | read the targets, write only under the output folder |
 
-**Packaged scripts** take the file profile only. An open target fails preflight with "close X
-first", unless its `script.json` declares `openTargets: true` (meaning the script uses `Kit.Docs`
-and never closes what it did not open). The three current scripts open and close documents
-themselves (`upgrade-file-version` always calls `CloseDoc`), so they stay file-profile until
-they are ported to `Kit.Docs` (§15).
+**Read profile** (`read-only`): for reads that need more than `sw_query`'s allowlist (a database
+C# recipe for mass properties or a bounding box). It is a job, not a change: no write slot, no
+dialog, no backup, no change record. Open targets are read in place (user-busy precheck);
+closed ones are opened hidden and read-only and closed after. A full snapshot brackets it, and
+**any** difference fails it with `verify_failed`: a watched file changed, a document became dirty,
+or the user's active document, visibility or preferences were not restored.
+
+**Packaged scripts** without `openTargets: true` in their `script.json` are refused any open
+target, whatever their profile, with "close X first" (they open and close documents themselves:
+`upgrade-file-version` always calls `CloseDoc`). `openTargets: true` means the script uses
+`Kit.Docs` and never closes what it did not open. `upgrade-file-version` (`modifies-models`, file
+profile) and `split-configurations` (`writes-new-files`, export profile) get it once ported to
+`Kit.Docs` (§15); `convert-step` (an export with no model targets) does not need it.
 
 **Targets** are paths, or `doc:<title>` for an untitled document of the attached instance.
 `targets = []` is refused except for new-document creation: `writes-new-files` with an output
@@ -798,7 +807,7 @@ The bridge's dialog is shown when **any** of these holds:
    until Phase H, so until then a verified script on 20 or fewer critical files runs unconfirmed.
 6. `sw_undo_change` by the backup route (§12.8).
 
-**Not shown:** a document-profile `edits-open-document` change that trips none of 3–5, **from a
+**Not shown:** a `read-only` job (§12.1); a document-profile `edits-open-document` change that trips none of 3–5, **from a
 snippet or a packaged script alike**; a verified script's file-profile change that trips none of
 3–5. The safety net of an unconfirmed in-memory edit is the backup taken anyway, the named undo
 step, and verification, which fails by name on any save it can tie to the call and on any change
@@ -1094,7 +1103,8 @@ their next start.
 ### 14.4 The `sw-agent` skill
 
 Body, in this order: start with `sw_status`; never drive SolidWorks COM outside the bridge; the
-always-list of gotchas; look things up with the `db_*` tools before any API work and respect the
+always-list of gotchas (copied from the installed package's `always: true` gotchas when the plugin
+is regenerated, so it has one source); look things up with the `db_*` tools before any API work and respect the
 C# status; prefer a dedicated tool, then a verified script, then `sw_query` for reads and a snippet
 for writes; a short `Kit.Read` reference and `kit_help` for the rest; keep every call
 self-contained; pass paths through `Kit`, Windows paths to raw API calls; with sub-agents,
@@ -1133,7 +1143,7 @@ on. Phase A runs on today's v1.0.0 package as it is; nothing in the database blo
 | 2 | **Majors are revision majors** (32 = SolidWorks 2024): parsed inline from legacy `verified_on` text, and from evidence records for new verifications (`result`, `scope`). | §7; steps 3, 5–7 | Phase C |
 | 3 | **Gotchas** one file each, numbers kept, tagged by member and language, with an `always` flag; `GOTCHAS.md` generated. | §5; step 4 | Phase C |
 | 4 | **API ledger** as `api-ledger.json` in its real shape (rows per call form, status enum with `fails` and `absent`, notes, provenance). | §6; step 5 | Phase C |
-| 5 | `script.json`: explicit status ("verified" needs evidence), `edits-open-document`, `openTargets` (default false) and its direct open/close check. | §8; step 6 | Phase C |
+| 5 | `script.json`: explicit status ("verified" needs evidence), `read-only` kept, `edits-open-document` added, `openTargets` (default false) and its direct open/close check. | §8; step 6 | Phase C |
 | 6 | Package v2.0.0: manifest schema 2, `search.sql` (table and ranking query), `lookup.py`, `minKit`, asset `sw-macro-database-<version>.zip` (workflow included), rewritten skills. | §10–11; step 7 | Phase C |
 | 7 | C# recipes and scripts compile with the shared wrapper template against a **pinned `Kit` reference-assembly version** and the SolidWorks 2024 interop; a required CI check once §20 Q2 is settled, a developer-machine run until then. | §9; step 8 | Phase D |
 | 8 | `split-configurations` and `upgrade-file-version` ported to `Kit.Docs`. | §8; step 9 | Phase E2 |
@@ -1250,23 +1260,25 @@ robustness layers one at a time; nothing in this document is dropped, only seque
 | **H — SW File Manager client** | SW File Manager drives SolidWorks only through the bridge |
 | **I — In-process** | Only if the timing log asks for it |
 
-**Alongside:** Phase 0 spikes run during A and B. Each phase that depends on a spike is specced
-in detail only after it: B needs spikes 1 and 7, D needs 4 and 5, E1 needs 1–3, E2 needs 2–6. The
+**Alongside:** Phase 0 spikes run first and alongside A and B. Each phase that depends on a spike
+is specced in detail only after it: A needs spike 1 (for its kill and replay), B needs 1 and 7, D needs 4 and 5, E1 needs 1–3, E2 needs 2–6. The
 SW-Macro-Database restructure (`docs/SW-MACRO-DATABASE-PLAN.md`) runs during A–C; Phase A uses
 today's v1.0.0 package as it is, and Phase C installs v2.0.0.
 
 ### Phase A — thin slice
 
 - Bridge and worker as §4.1, with hard deadlines that kill and restart the worker, the restart cap
-  of §7.4 (three attempts, then a tray error with **Retry**), and the **journal** (§7.5) for the two
-  states a kill can leave in Phase A: `DocumentVisible` toggles and hidden documents the worker
-  opened, replayed at worker start. Attach through the ROT with the rewritten connector, the
+  of §7.4 (three attempts, then a tray error with **Retry**), step 3 of §7.4 (wait for SolidWorks
+  to answer before replaying), and the **journal** (§7.5) for the two states a kill can leave in
+  Phase A: `DocumentVisible` toggles, and hidden opens, journaled with the set of documents open
+  before each, so replay closes every new invisible document no visible one references (dragged-in
+  references included). Attach through the ROT with the rewritten connector, the
   instance ordering of §7.2 and the message filter.
 - **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel`, progress.
-- AOT shim, relay only: `--caller`, hello with role, protocol and session id; WSL launcher. With no
-  bridge running it answers `initialize` from a tool list built into it and returns
-  `bridge_unavailable` from every tool, rather than exiting (Claude Code skips a failed server for
-  15 minutes). A bridge restart still needs `/mcp` → reconnect until Phase B. The bridge starts from
+- AOT shim, relay only: `--caller`, hello with role, protocol and session id; WSL launcher. It
+  connects to the pipe once, at start. With no bridge then, it answers `initialize` from a tool
+  list built into it and returns `bridge_unavailable` from every tool, rather than exiting. A bridge
+  that starts later, or restarts, is reached through `/mcp` → reconnect until Phase B. The bridge starts from
   the Run key, installed with the data root by a dev install script.
 - Path translation and `SwPath`; error codes used so far; timing log (§13.1).
 - **Tools:** `sw_status`; `sw_query` with the allowlist, collectible compilation and limits;
@@ -1288,9 +1300,10 @@ Acceptance:
 - The §11.1 example runs. Every excluded construct is rejected by name in tests. `while(true){}`
   ends at the deadline and the next query runs; a second session is unaffected. `sw_cancel` on a
   running query stops it.
-- A read of a closed file leaves no hidden document. Killing the worker during a hidden open leaves
-  `DocumentVisible` restored and no hidden document after replay. A worker that crashes at start
-  stops after three attempts with the tray error.
+- A read of a closed file leaves no hidden document. Killing the worker during a hidden open of an
+  assembly leaves `DocumentVisible` restored and no hidden document, its references included, after
+  replay, or, if spike 1 took its fallback, ends `left_open` with the tray message. A worker that
+  crashes at start stops after three attempts with the tray error, and **Retry** starts it again.
 - A document that takes minutes to open returns `pending` and completes; a synthetic 3-minute job
   completes under a client with a 60 s tool timeout.
 - With no bridge running, a session starts, lists the tools and gets `bridge_unavailable`.
@@ -1331,17 +1344,22 @@ stay in Phase F).
 Acceptance: a release installs with its digest checked; a tampered zip, an unlisted file and a
 too-new minimum `Kit` are each refused; a changed script waits for review; rollback works. The test
 questions still find their entries in the top 5, and `lookup.py` ranks them the same. A new
-session after an install sees the new skill and the always-list. Lookups answer while a long job
+session after an install, or after an automatic update followed by rerunning the dev install
+script (automation comes in Phase F), sees the new skill and the always-list. Lookups answer while a long job
 runs.
 
 ### Phase D — shared state
 
 Stamp and snapshot (§8.2), the SW File Manager mutex shipped in both apps, `Kit.Select`, `Kit.Read`
-breadth, the first C# ports behind `Kit.Docs` and `Kit.Features`.
+breadth, `sw_run_snippet` and `sw_run_script` with the `read-only` effect (§12.1), the first C#
+ports behind `Kit.Docs` and `Kit.Features`, and `SwAgent.Smoke` running recipes on SolidWorks 2024
+and writing evidence records in the database's format.
 
 Acceptance: bridge and SW File Manager doing hidden opens at once never show a window. A read never
 changes the user's active document or selection. Read overhead meets the §13.1 target with a large
-assembly open. The first ported recipes compile with the wrapper template and pass `SwAgent.Smoke`.
+assembly open. The first ported recipes compile with the wrapper template and pass `SwAgent.Smoke`, which writes
+their evidence records. A `read-only` snippet that saves or dirties anything fails; one that only
+reads a closed part's mass properties runs with no dialog and leaves nothing open.
 
 ### Phase E1 — gate core
 

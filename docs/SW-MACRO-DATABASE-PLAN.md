@@ -56,40 +56,50 @@ the existing stdlib parser in `tools/build_manifest.py` reads them:
 ```yaml
 ---
 schema: 2
-id: sketches-04-section-sketch
-title: Draw a closed section sketch on a plane
-answers: "How do I draw a closed profile on a reference plane from code?"
-keywords: [section, profile, closed sketch]
-api: [ISketchManager.CreateLine, IModelDocExtension.SelectByID2]
+id: sketches-04-dimensions
+title: Add dimensions to a sketch
+answers: "How do I dimension sketch entities from code?"
+keywords: [dimension, AddDimension2, sketch]
+api: [IModelDoc2.AddDimension2]
 languages: [csharp, python, vba]
-csharp_status: verified          # the ctx + Kit recipe in NN-slug.csx
+csharp_status: verified
 csharp_evidence: [2026-11-25-sketches-04-cs-32]
 python_status: verified
 python_verified_on: "SolidWorks 2024 SP5 (32.5.0)"
 python_majors: [32]
 vba_status: unverified
-standalone_csharp_status: null   # existing full programs or fragments under code/csharp
 superseded_by: null
 ---
 ```
 
-- **Keys per language:** `<lang>_status` for every language in `languages`;
+(Illustrative values. Front matter carries no inline `#` comments: the stdlib parser would read
+them as part of the value.)
+
+- **Keys per language:** `<lang>_status` for every language in `languages` (`csharp`,
+  `standalone_csharp`, `python`, `vba`, `vbscript`, …);
   `<lang>_verified_on` (legacy free text) and `<lang>_majors` (parsed revision majors) for
   verifications made before schema 2; `<lang>_evidence` (ids, §7) for verifications made after.
 - **`csharp` means a `ctx` + `Kit` recipe and nothing else.** It lives in a sidecar file
   `NN-slug.csx` next to the entry: a script body (`DESIGN.md` §11.2) that CI compiles (§9) and
-  an agent can paste into `sw_run_snippet`. Existing C# (fragments in entries, full programs under
-  `code/csharp/`) is `standalone_csharp`, keeps its own status, and is never compiled as a recipe.
-- **Recipe inputs.** A sidecar recipe reads its inputs only through `ctx.Params`, using the role
-  names the snippet host synthesises (`targets`, `output`) plus names it declares in a header
-  comment; `validate` checks the header.
+  an agent can paste into `sw_run_snippet`. **Invariant, checked by `validate`:** `csharp` is in
+  `languages` if and only if the sidecar exists. Every C# that exists today (fragments in entries,
+  full programs under `code/csharp/`) is `standalone_csharp`, keeps its own status, and is never
+  compiled as a recipe.
+- **Recipe inputs.** A sidecar recipe reads its inputs only through `ctx.Params`: the role names
+  the snippet host synthesises (`targets`, `output`) and the names it declares in a header comment,
+  which an agent passes in `sw_run_snippet`'s `params` (`DESIGN.md` §10.4); `validate` checks
+  the header. A recipe that only reads declares `effects: read-only` in the header.
+- **Majors are lists of integers**; `build_manifest` converts the parsed strings and `validate`
+  rejects anything else.
 - **Entries with no code** (today `language: n/a` or `any`) use `languages: []` and one
   `status` key for the entry as a whole.
 - **Bodies stay free-form.** No fixed sections are imposed (CONTRIBUTING rule 3: do not tidy). The
   C# recipe is the sidecar; `db_entry(section: "recipe")` returns the sidecar when there is one,
   otherwise the whole entry marked "no C# recipe; translation needed" (`DESIGN.md` §10.3).
-- Entry-level status in the manifest is derived: `csharp_status` when present, else the best other
-  language status, else `status`; each language's status is also exposed.
+- **Entry-level status** in the manifest is derived for stand-alone readers: `superseded` when
+  `superseded_by` is set; otherwise the best status among the languages (so an unverified new C#
+  recipe never hides a verified Python one); otherwise `status` for entries with no code. Each
+  language's status is exposed beside it, and SW-Agent reads the C# one.
 - `_TEMPLATE.md`, CONTRIBUTING and AGENTS change in the step that changes the format.
 
 ## 5. Gotchas: one file each
@@ -100,14 +110,17 @@ superseded_by: null
 ```yaml
 ---
 id: G22
-title: Closing a file saved by an older version can ask to rewrite it
+title: Opening an older file in a newer SolidWorks makes closing it dangerous
 always: false
 members: [ISldWorks.CloseDoc]
-languages: [all]                 # all | csharp | pywin32 | late-bound
+languages: [all]
 ---
 ```
 
-- The **always-list** is the gotchas with `always: true`, about ten, chosen by review.
+- `languages` is one or more of `all`, `csharp`, `pywin32`, `late-bound`.
+- The **always-list** is the gotchas with `always: true`, about ten, chosen by review. It has one
+  source, these files: the `sw-macro-database` skill renders it, and SW-Agent copies it into its
+  own skill when it regenerates the plugin.
 - New gotchas take the next free number; a retired one stays as a stub pointing to its replacement.
 - The 130 relative links in `GOTCHAS.md` are written from the repo root (`entries/…`); in
   `gotchas/` they become `../entries/…`, and the generator rewrites them back for `GOTCHAS.md`.
@@ -117,18 +130,23 @@ languages: [all]                 # all | csharp | pywin32 | late-bound
 
 ## 6. API ledger as data
 
-`API-LEDGER.md` has 455 rows in 46 sections, one row per **call form** (several `SelectByID2(…)`
-rows), no language column, about 50 free-form status values, and provenance (probe run ids) in the
-section preambles. `api-ledger.json` keeps that shape instead of inventing data:
+`API-LEDGER.md` has about 456 table rows in 46 sections, one row per **call form** (several
+`SelectByID2(…)` rows), columns Member / Status / Purpose (some sections add `On`), no language
+column, about 50 free-form status values, and its provenance in one 81-line document preamble
+that rows point to by marker text in the Status cell ("dev runs 2026-09-15"). 28 rows say only
+"Verified". `api-ledger.json` keeps that shape instead of inventing data:
 
-- `header`: the hand-written preamble text, per section.
-- `rows[]`: `interface`, `member`, `form` (the call form as written), `status` (`verified`,
-  `partly-verified`, `unverified`, `fails`, `absent`), `note` (the original wording when it says
-  more than the enum, for example "Verified for 1 and 4"), `languages` (optional; empty when the
-  row does not say), `provenance` (legacy text), `majors` (parsed), `evidence` (new rows only).
+- `preamble`: the document-level text, verbatim; `sections[]`: title and optional note.
+- `rows[]`: `section`, `interface`, `member`, `form` (the call form as written), `purpose`
+  (verbatim; most of the knowledge is here), `on` (where the section has it), `status`
+  (`verified`, `partly-verified`, `unverified`, `fails`, `absent`), `note` (the original status
+  wording when it says more than the enum, for example "Verified for 1 and 4"), `provenance` (the
+  marker parsed from the status cell), `languages` (optional; empty when the row does not say),
+  `majors` (parsed), `evidence` (new rows only).
 - For `fails` and `absent`, `majors` lists where the failure or absence was observed.
-- `API-LEDGER.md` is generated with the same sections and preambles.
-- Ambiguous rows go on a review list rather than being guessed.
+- `API-LEDGER.md` is generated with the same preamble, sections, columns and order; step 5
+  checks the generated file against the original before the original is deleted.
+- Ambiguous rows, including every "Verified" with no version, go on a review list.
 
 ## 7. Evidence
 
@@ -137,9 +155,11 @@ section preambles. `api-ledger.json` keeps that shape instead of inventing data:
 display only. `DESIGN.md` §12.4 compares the running revision major with these lists.
 
 - **Legacy verification stays inline:** the free-text `<lang>_verified_on` plus `<lang>_majors`
-  parsed from it. A text naming several versions ("2026 (34.0.0 and 34.1.1) and 2024 SP5 (32.5.0)")
-  gives several majors; a bare year gives its major; text with no observation ("standard across
-  versions", "documented API surface") gives none and goes on the review list.
+  parsed from it. Majors come only from the **main clause**: "2026 (34.0.0 and 34.1.1) and 2024 SP5
+  (32.5.0)" gives 34 and 32, a bare year gives its major. Text that verifies only part of the
+  claim on a version ("…also on SolidWorks 2024 SP5", "for the …", a version after a semicolon) and
+  text with no observation ("standard across versions", "documented API surface") go on the review
+  list; a person decides which majors the whole claim holds for.
 - **New verifications** each get one record, `evidence/<id>.json`:
 
   ```json
@@ -152,21 +172,24 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   `swRevision` may be null when only the major is known. `method`: `smoke` (`SwAgent.Smoke`),
   `contribution`, `probe`, `manual`. `result`: `pass` or `fail`; `scope`: `full` or `partial`.
 - A subject's majors = its parsed legacy majors plus the majors of its passing evidence.
-- Records never contain user paths or file names; `validate` rejects absolute Windows or WSL paths
-  in `observed`.
+- `validate` checks records from step 3 on: the schema, that every `<lang>_evidence` id exists,
+  that `verified` has a passing `full` record (or legacy majors), and that `observed` holds no
+  absolute Windows or WSL path, user name or file name.
 
 ## 8. Packaged scripts
 
 - `script.json` keeps an explicit `status`, with the rule that `verified` needs at least one
-  evidence id; `verified_on` becomes an `evidence` id list, and `majors` is derived from it.
-- `effects` gains `edits-open-document`, with its parameter-role rules in `validate`.
+  passing evidence record. Today's `evidence` (a string or null) becomes an id list, `verified_on`
+  is dropped, and `majors` is derived.
+- `effects` gains `edits-open-document`, with its parameter-role rules in `validate`; `read-only`
+  stays (SW-Agent runs it in its read profile).
 - `openTargets` (default false): when true, `validate` fails a script that calls `OpenDoc6`,
   `OpenDoc7`, `LoadFile4`, `CloseDoc` or `QuitDoc` directly (it must use `Kit.Docs`).
   `CloseAllDocuments` stays forbidden for every script, as today. Scripts with `openTargets: false`
   run in SW-Agent's file profile only, so the check does not apply to them yet.
 - `split-configurations` and `upgrade-file-version` are ported to `Kit.Docs` in step 9 and then
   set `openTargets` where safe. `convert-step` imports STEP files (`LoadFile4`) into new files and
-  has no targets; it stays as it is until `Kit.Docs.Import` exists.
+  has no model targets; it stays as it is (SW-Agent runs it as an export with no open targets).
 
 ## 9. Compiling C# in CI
 
@@ -174,23 +197,25 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   script-wrapper template from SW-Agent's public release feed (`DESIGN.md` §18).
 - A `compile` job wraps every `entries/**/*.csx` and every `scripts/*/script.csx` in the template
   and compiles it against `Kit` and the SolidWorks 2024 interop. It passes with zero recipes.
-- It becomes a required check once CI can get the interop DLLs (`DESIGN.md` §20 Q2). Until then it
-  runs on a developer machine through `tools/compile_recipes`, and a recipe's `csharp_status` may
-  not be `verified` without a passing `smoke` evidence record, which proves it compiled. A
+- Until CI can get the interop DLLs (`DESIGN.md` §20 Q2) the job is `workflow_dispatch` only and
+  compiling happens on a developer machine through `tools/compile_recipes`; after that it runs on
+  every PR and becomes a required check. A recipe's `csharp_status` may never
+  be `verified` without a passing `smoke` evidence record, which proves it compiled. A
   self-hosted runner with SolidWorks is not used for this public repo (fork PRs would run on it).
-- `package.json` carries `minKit`: the highest `Kit` version any recipe or script needs.
+- `package.json` carries `minKit` = `kit.version`. `kit.version` arrives in step 7, pinned to
+  SW-Agent's v0 `Kit` (published in SW-Agent Phase A).
 
 ## 10. Skills and docs
 
 - **`sw-macro-database`** becomes knowledge only: how to read status and evidence, the always-list,
   and "with SW-Agent's tools available, use `db_*` and `gotchas_for`; without them, read the files
-  and run `tools/lookup.py`". Tool-use guidance lives in SW-Agent's skill.
+  and run `lookup.py`". Tool-use guidance lives in SW-Agent's skill.
 - **`sw-macro-contribute`** is rewritten for schema 2 (sidecar recipes, gotcha files, ledger rows,
   evidence records). Accepting bundles from the bridge waits for the contribution loop's own review
   (`DESIGN.md` §17).
 - `CONTRIBUTING.md` and `AGENTS.md` describe SW-Agent as the host, the `ctx` + `Kit` contract
-  and schema 2; `AGENTS.md` points stand-alone agents at `lookup.py` rather than reading the whole
-  manifest.
+  and schema 2; `AGENTS.md` and `INDEX.md` point stand-alone agents at `lookup.py` rather than
+  reading the whole manifest.
 
 ## 11. Tools and package
 
@@ -199,11 +224,15 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   `manifest.json` does not grow.
 - **Search:** the package ships `search.sql`: the FTS5 table definition **and** the ranking query
   with its BM25 weights (weights are query arguments, so both travel together). `db_search` and
-  `tools/lookup.py` both run it, so they rank the same. If a Python build lacks FTS5 (python.org
+  `lookup.py` both run it, so they rank the same. `lookup.py` ships at
+  `skills/sw-macro-database/lookup.py` in the package and builds its index **in memory** (98 rows),
+  so it never writes into an installed, hashed package folder. If a Python build lacks FTS5 (python.org
   Windows builds: needs verification), `lookup.py` falls back to a pure-Python BM25 with the same
   fields and weights.
 - **`build_package.py`** produces `sw-macro-database-<version>.zip`; `package.json` schema 2
-  adds `minKit`. The rename also covers `.github/workflows/release.yml` (which hard-codes
+  adds `minKit`. `render_index()` and `release_notes()` (which read manifest keys and compare with
+  the previous tag's schema-1 manifest) are updated in the same step, and `validate` runs
+  `release_notes` so a broken tag workflow shows up in CI, not at release. The rename also covers `.github/workflows/release.yml` (which hard-codes
   `dist/swfm-skills-$VERSION.zip`), the docstring and CONTRIBUTING "Releases".
 - **Generators** for `GOTCHAS.md` and `API-LEDGER.md`; `validate` fails when one is stale.
 - **`tools/migrate.py`** does the conversions of §12, writes the review lists, and is deleted
@@ -218,12 +247,12 @@ changes, and keeps emitting a manifest that v1 readers understand until step 7.
 |---|---|---|
 | 1 | connect/05: add a cross-reference note that SW-Agent's instance ranking is stated in SW-Agent's `DESIGN.md` §7.2 (the entry's two orderings are deliberate and stay). | — |
 | 2 | Tooling: a schema-2 reader beside the schema-1 one, the `GOTCHAS.md` and `API-LEDGER.md` generators (not yet switched on), `INDEX.md` link check. No content change. | — |
-| 3 | `migrate.py` converts all 98 entries to schema 2 and `validate` becomes schema-2 only in the same PR. Per-language keys from today's `language` list. **Status is copied only to a single-language entry.** The 19 multi-language entries, the 5 with `n/a`/`any`, the existing C# (to `standalone_csharp`) and every `verified_on` that yields no major go on a review list, and a person sets them in this PR. | Phase C |
+| 3 | `migrate.py` converts all 98 entries to schema 2 and `validate` becomes schema-2 only in the same PR, with the evidence checks of §7. Per-language keys from today's `language` list, where today's `csharp` always becomes `standalone_csharp` (in `languages` too). **Status is copied only to a single-language entry.** The 19 multi-language entries, the 5 with `n/a`/`any`, and every `verified_on` that yields no major or only a partial one go on a review list, and a person sets them in this PR. | Phase C |
 | 4 | Split `GOTCHAS.md` into `gotchas/`; members tagged from the API names each mentions, languages and `always` set by review; generator switched on. | Phase C |
-| 5 | `API-LEDGER.md` → `api-ledger.json` with its review list; generator switched on; `migrate.py` deleted. | Phase C |
-| 6 | `script.json` changes: explicit status rule, `evidence`, `edits-open-document`, `openTargets` and its check. | Phase C |
-| 7 | Manifest schema 2, `search.sql`, `lookup.py`, package schema 2 and the asset rename (workflow included); skills rewritten. Release **v2.0.0**. | Phase C |
-| 8 | `kit.version`, the wrapper template, `tools/compile_recipes` and the `compile` job (passes with zero recipes). | Phase D |
+| 5 | `API-LEDGER.md` → `api-ledger.json` (§6) with its review list; the generated markdown matches the original before it is replaced; generator switched on; `migrate.py` deleted. | Phase C |
+| 6 | `script.json` changes: explicit status rule, `evidence` as a list, `verified_on` dropped, `edits-open-document`, `openTargets` and its check. | Phase C |
+| 7 | Manifest schema 2, `search.sql`, `lookup.py`, `kit.version` (v0 `Kit`) and `minKit`, package schema 2 and the asset rename (workflow, `render_index`, `release_notes` included); skills rewritten. Release **v2.0.0**. | Phase C |
+| 8 | The wrapper template, `tools/compile_recipes` and the `compile` job (`workflow_dispatch` until §20 Q2 is settled; passes with zero recipes). | Phase D |
 | 9 | Port `split-configurations` and `upgrade-file-version` to `Kit.Docs`; set `openTargets` where safe. | Phase E2 |
 | 10 | Sidecar C# recipes, each with a passing `smoke` record on SolidWorks 2024, for the entries behind the first `Kit` functions (`Docs`, `Batch`, `Features`, `Select`, `Prefs`). | Phases D–E1 |
 
