@@ -26,6 +26,20 @@ public interface IPathSystem
     FinalPathProbe ProbeFinalPath(string windowsPath);
 }
 
+/// <summary>
+/// An <see cref="IPathSystem"/> that can also run a fresh probe with its own time limit, ignoring
+/// whatever it remembers about unresponsive shares: the gate's identity probe
+/// (<see cref="PathCanonicalizer.ResolveForGate"/>, DESIGN.md §12.3).
+/// </summary>
+public interface IBoundedPathSystem : IPathSystem
+{
+    /// <summary>Probes <paramref name="windowsPath"/> now, waiting at most <paramref name="timeout"/>, without consulting or feeding any skip list.</summary>
+    /// <param name="windowsPath">An absolute Windows path, as <c>WindowsPath.ToString()</c> gives it.</param>
+    /// <param name="timeout">The longest to wait.</param>
+    /// <returns>Found, Missing, or Unresponsive when the file system did not answer in time.</returns>
+    FinalPathProbe ProbeFresh(string windowsPath, TimeSpan timeout);
+}
+
 /// <summary>How a final-path probe ended.</summary>
 public enum FinalPathOutcome
 {

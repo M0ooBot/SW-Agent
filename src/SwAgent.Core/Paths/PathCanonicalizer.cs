@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 
 namespace SwAgent.Core.Paths;
@@ -17,14 +18,18 @@ namespace SwAgent.Core.Paths;
 /// tens of seconds, so production bounds it with <see cref="TimeBoundedPathSystem"/>. When a probe
 /// does not answer, the walk stops and the identity is the result of step 1 only, marked
 /// incomplete (<see cref="CanonicalPath.Complete"/>). Such an identity is good for lookups and
-/// de-duplication, never for a destructive or gated operation: those resolve again with a fresh
-/// probe and refuse when it is incomplete (DESIGN.md §9, §12).</para>
+/// de-duplication, never for a destructive or gated operation: those use
+/// <see cref="ResolveForGate"/>, which probes afresh within its own budget and reports the prefix
+/// it could not reach (DESIGN.md §9, §12.3).</para>
 /// <para>Paths on the WSL file system (<c>\\wsl.localhost\…</c>) compare case-insensitively too,
 /// although Linux file names are case-sensitive.</para>
 /// </remarks>
 /// <param name="system">The file-system questions; a <see cref="TimeBoundedPathSystem"/> over <see cref="WindowsPathSystem"/> in production.</param>
 public sealed class PathCanonicalizer(IPathSystem system)
 {
+    /// <summary>The gate's total budget for one identity probe (DESIGN.md §12.3).</summary>
+    public static readonly TimeSpan GateBudget = TimeSpan.FromSeconds(10);
+
     private const int MaxSubstDepth = 26;
 
     /// <summary>
@@ -50,9 +55,53 @@ public sealed class PathCanonicalizer(IPathSystem system)
         var path = WindowsPath.Parse(windowsPath);
         path = ResolveDrive(path);
         var complete = ResolveFinalPath(ref path);
-        if (path.IsUnc && string.Equals(path.Server, PathTranslator.LegacyWslHost, StringComparison.OrdinalIgnoreCase))
-            path = path.WithServer(PathTranslator.WslHost);
-        return new CanonicalPath(path.ToString(), complete);
+        return new CanonicalPath(WithCanonicalHost(path).ToString(), complete);
+    }
+
+    private static WindowsPath WithCanonicalHost(WindowsPath path) =>
+        path.IsUnc && string.Equals(path.Server, PathTranslator.LegacyWslHost, StringComparison.OrdinalIgnoreCase)
+            ? path.WithServer(PathTranslator.WslHost)
+            : path;
+
+    /// <summary>
+    /// The gate's identity for a path (DESIGN.md §12.3): every prefix the walk asks about is probed
+    /// afresh (the skip list of unresponsive shares is neither consulted nor fed), and the whole walk
+    /// shares one budget. Run in preflight, before the write slot is taken. An incomplete answer
+    /// names the prefix that did not answer; the gate then refuses with <c>preflight_failed</c>.
+    /// </summary>
+    /// <param name="windowsPath">An absolute Windows path (normalised or not).</param>
+    /// <param name="budget">The total time allowed; <see cref="GateBudget"/> when null.</param>
+    /// <returns>The canonical path; when incomplete, <see cref="CanonicalPath.Unreachable"/> is set.</returns>
+    /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
+    /// <exception cref="InvalidOperationException">This canonicalizer's path system cannot run bounded fresh probes.</exception>
+    public CanonicalPath ResolveForGate(string windowsPath, TimeSpan? budget = null)
+    {
+        if (system is not IBoundedPathSystem bounded)
+            throw new InvalidOperationException("The gate's identity probe needs a path system that bounds its probes (IBoundedPathSystem).");
+        var total = budget ?? GateBudget;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(total, TimeSpan.Zero, nameof(budget));
+        var started = Stopwatch.GetTimestamp();
+
+        var path = ResolveDrive(WindowsPath.Parse(windowsPath));
+        for (var count = path.Segments.Length; count >= 0; count--)
+        {
+            var prefix = path.Take(count).ToString();
+            var remaining = total - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                return Unreached(path, prefix);
+            var probe = bounded.ProbeFresh(prefix, remaining);
+            switch (probe.Outcome)
+            {
+                case FinalPathOutcome.Found:
+                    return new CanonicalPath(WithCanonicalHost(WindowsPath.Parse(probe.FinalPath!).Append(path.Segments[count..])).ToString(), true);
+                case FinalPathOutcome.Unresponsive:
+                    return Unreached(path, prefix);
+            }
+        }
+        return new CanonicalPath(WithCanonicalHost(path).ToString(), true);
+
+        static CanonicalPath Unreached(WindowsPath path, string prefix) =>
+            new(WithCanonicalHost(path).ToString(), false, prefix);
     }
 
     /// <summary>Whether two absolute Windows paths name the same file or folder (for lookups; see the remarks).</summary>
@@ -107,4 +156,5 @@ public sealed class PathCanonicalizer(IPathSystem system)
 /// True when every file-system probe answered. False when one did not, so links beyond the
 /// drive mapping were not resolved: good for lookups, never for a destructive or gated operation.
 /// </param>
-public readonly record struct CanonicalPath(string Path, bool Complete);
+/// <param name="Unreachable">From <see cref="PathCanonicalizer.ResolveForGate"/>: the prefix that did not answer in time, when incomplete.</param>
+public readonly record struct CanonicalPath(string Path, bool Complete, string? Unreachable = null);

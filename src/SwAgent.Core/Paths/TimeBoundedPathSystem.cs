@@ -13,25 +13,33 @@ namespace SwAgent.Core.Paths;
 /// </summary>
 /// <remarks>
 /// <para>Probes run one at a time on a long-lived probe thread fed by a queue; the caller waits at
-/// most the timeout and then gets <see cref="FinalPathOutcome.Unresponsive"/>. When a probe that
-/// had started times out, its thread is left to the operating system and a fresh probe thread
-/// takes over the queue.</para>
+/// most the timeout and then gets <see cref="FinalPathOutcome.Unresponsive"/>. A probe thread whose
+/// current probe has run longer than the timeout is stuck: the next caller that notices (before
+/// queueing, or after its own wait timed out) gives the queue a fresh thread and leaves the stuck
+/// one to the operating system.</para>
 /// <para>What timed out is remembered for a while, so later probes answer at once instead of
 /// waiting again: a UNC root (<c>\\server\share</c>, the unit an SMB timeout blocks), or, for a
-/// drive path, the exact prefix that hung and everything below it (a junction on <c>C:</c> that
-/// leads to a dead share must not make all of <c>C:\</c> unresponsive).</para>
-/// <para>The caller's wait does not pump messages (on Windows it is a plain
+/// drive path, the parent folder of the prefix that hung and everything below it (a junction on
+/// <c>C:</c> that leads to a dead share must not make all of <c>C:\</c> unresponsive, nor cost
+/// the timeout once per file in the folder).</para>
+/// <para><see cref="ProbeFresh"/> is the gate's probe (DESIGN.md §12.3): it ignores and does not
+/// feed that skip list.</para>
+/// <para>The caller's wait does not pump messages (it spins briefly, then on Windows calls
 /// <c>WaitForSingleObject</c>), so no COM call can re-enter the worker's STA thread inside a path
 /// comparison. <see cref="GetSubstTarget"/> and <see cref="GetNetworkDriveTarget"/> are local
 /// lookups and pass straight through.</para>
 /// </remarks>
-public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
+public sealed partial class TimeBoundedPathSystem : IBoundedPathSystem, IDisposable
 {
     /// <summary>The default probe limit.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(1.5);
 
-    /// <summary>How long a root or prefix that timed out is skipped by default.</summary>
+    /// <summary>How long a root or folder that timed out is skipped by default.</summary>
     public static readonly TimeSpan DefaultUnresponsiveFor = TimeSpan.FromMinutes(1);
+
+    private const uint WaitObject0 = 0;
+    private const uint WaitTimeout = 0x102;
+    private static readonly long SpinTicks = Stopwatch.Frequency / 10_000; // 100 µs
 
     private readonly IPathSystem _inner;
     private readonly TimeSpan _timeout;
@@ -54,8 +62,7 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
         _timeout = timeout ?? DefaultTimeout;
         _unresponsiveFor = unresponsiveFor ?? DefaultUnresponsiveFor;
         _time = time ?? TimeProvider.System;
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_timeout, TimeSpan.Zero, nameof(timeout));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(_timeout, TimeSpan.FromMilliseconds(int.MaxValue), nameof(timeout));
+        CheckTimeout(_timeout, nameof(timeout));
         _probeThread = new ProbeThread(inner);
     }
 
@@ -69,39 +76,30 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
     public FinalPathProbe ProbeFinalPath(string windowsPath)
     {
         var path = WindowsPath.Parse(windowsPath);
-        var key = path.PlainForm;
-        var skipKey = path.IsUnc ? path.Root : key;
-        ProbeThread thread;
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (IsUnresponsive(path, key))
+            if (IsSkipped(path))
                 return FinalPathProbe.Unresponsive;
-            thread = _probeThread;
         }
 
-        using var request = new ProbeRequest(windowsPath);
-        if (!thread.TryEnqueue(request))
-            return FinalPathProbe.Unresponsive; // the thread was just replaced; a rare race, answered safely
-
-        if (WaitNoPump(request.Done, _timeout))
-            return request.Result;
-
-        var started = request.Abandon(out var lateResult);
-        if (lateResult is { } result)
-            return result; // finished between the timeout and the abandon
-
-        if (started)
+        var (probe, hung) = Run(windowsPath, _timeout);
+        if (hung)
         {
-            // This probe hung: remember what it hung on and give the queue a fresh thread.
             lock (_lock)
-            {
-                _unresponsiveUntil[skipKey] = _time.GetUtcNow() + _unresponsiveFor;
-                if (ReferenceEquals(_probeThread, thread) && !_disposed)
-                    _probeThread = thread.Replace();
-            }
+                _unresponsiveUntil[SkipKey(path)] = _time.GetUtcNow() + _unresponsiveFor;
         }
-        return FinalPathProbe.Unresponsive;
+        return probe;
+    }
+
+    /// <inheritdoc/>
+    public FinalPathProbe ProbeFresh(string windowsPath, TimeSpan timeout)
+    {
+        _ = WindowsPath.Parse(windowsPath);
+        CheckTimeout(timeout, nameof(timeout));
+        lock (_lock)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+        return Run(windowsPath, timeout).Probe;
     }
 
     /// <summary>Stops the probe thread once its queue is empty.</summary>
@@ -116,7 +114,78 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
         }
     }
 
-    private bool IsUnresponsive(WindowsPath path, string key)
+    private static void CheckTimeout(TimeSpan timeout, string name)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero, name);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, TimeSpan.FromMilliseconds(int.MaxValue - 1), name);
+    }
+
+    // The skip key: a UNC root, or the parent folder of a drive path (a drive root is its own key).
+    private static string SkipKey(WindowsPath path) =>
+        path.IsUnc ? path.Root : path.Take(Math.Max(0, path.Segments.Length - 1)).PlainForm;
+
+    /// <summary>Runs one probe on the probe thread; Hung is true when it started and did not finish in time.</summary>
+    private (FinalPathProbe Probe, bool Hung) Run(string windowsPath, TimeSpan timeout)
+    {
+        using var request = new ProbeRequest(windowsPath);
+        if (!Enqueue(request))
+            return (FinalPathProbe.Unresponsive, false);
+
+        bool done;
+        try
+        {
+            done = WaitNoPump(request.Done, timeout);
+        }
+        catch
+        {
+            _ = AbandonAndReplaceIfStuck(request, out _);
+            throw;
+        }
+        if (done)
+            return (request.Result, false);
+
+        var startedBy = AbandonAndReplaceIfStuck(request, out var lateResult);
+        if (lateResult is { } result)
+            return (result, false); // finished between the timeout and the abandon
+        return (FinalPathProbe.Unresponsive, startedBy is not null);
+    }
+
+    private bool Enqueue(ProbeRequest request)
+    {
+        // Twice: the thread read may have been replaced (and closed) just before the add.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            ProbeThread thread;
+            lock (_lock)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_probeThread.IsStuck(_timeout))
+                    _probeThread = _probeThread.Replace();
+                thread = _probeThread;
+            }
+            if (thread.TryEnqueue(request))
+                return true;
+        }
+        return false;
+    }
+
+    // After a wait that timed out (or failed). Abandoning first means no thread can start the
+    // request afterwards, so the thread that started it (if any) is known for certain. That thread,
+    // or the current thread if its probe has run past the timeout, is stuck: give the queue a new one.
+    private ProbeThread? AbandonAndReplaceIfStuck(ProbeRequest request, out FinalPathProbe? lateResult)
+    {
+        var startedBy = request.Abandon(out lateResult);
+        if (lateResult is not null)
+            return startedBy;
+        lock (_lock)
+        {
+            if (!_disposed && (ReferenceEquals(startedBy, _probeThread) || _probeThread.IsStuck(_timeout)))
+                _probeThread = _probeThread.Replace();
+        }
+        return startedBy;
+    }
+
+    private bool IsSkipped(WindowsPath path)
     {
         var now = _time.GetUtcNow();
         foreach (var expired in _unresponsiveUntil.Where(e => e.Value <= now).Select(e => e.Key).ToList())
@@ -124,6 +193,7 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
 
         if (path.IsUnc)
             return _unresponsiveUntil.ContainsKey(path.Root);
+        var key = path.PlainForm;
         foreach (var prefix in _unresponsiveUntil.Keys)
         {
             if (key.Equals(prefix, StringComparison.OrdinalIgnoreCase)
@@ -158,19 +228,14 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
         };
     }
 
-    private static readonly long SpinTicks = Stopwatch.Frequency / 10_000; // 100 µs
-
-    private const uint WaitObject0 = 0;
-    private const uint WaitTimeout = 0x102;
-
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint milliseconds);
 
-    /// <summary>One probe: its path, its result, and who gives up first.</summary>
+    /// <summary>One probe: its path, its result, which thread started it, and who gives up first.</summary>
     private sealed class ProbeRequest(string path) : IDisposable
     {
         private readonly Lock _gate = new();
-        private bool _started;
+        private ProbeThread? _startedBy;
         private bool _completed;
         private bool _abandoned;
         private FinalPathProbe _result;
@@ -188,14 +253,14 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
             }
         }
 
-        /// <summary>Called by the probe thread before probing; false when the caller already gave up.</summary>
-        public bool TryStart()
+        /// <summary>Called by a probe thread before probing; false when the caller already gave up.</summary>
+        public bool TryStart(ProbeThread thread)
         {
             lock (_gate)
             {
                 if (_abandoned)
                     return false;
-                _started = true;
+                _startedBy = thread;
                 return true;
             }
         }
@@ -212,15 +277,15 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
             }
         }
 
-        /// <summary>Called by the caller after its wait timed out. Returns whether the probe had started; gives the result if it finished just in time.</summary>
-        public bool Abandon(out FinalPathProbe? result)
+        /// <summary>Called by the caller after its wait timed out: returns the thread that started the probe (null if none did), and the result if it finished just in time.</summary>
+        public ProbeThread? Abandon(out FinalPathProbe? result)
         {
             lock (_gate)
             {
                 result = _completed ? _result : null;
                 if (!_completed)
                     _abandoned = true;
-                return _started;
+                return _startedBy;
             }
         }
 
@@ -241,12 +306,20 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
     {
         private readonly IPathSystem _inner;
         private readonly BlockingCollection<ProbeRequest> _queue = [];
+        private long _busySince; // Stopwatch timestamp of the probe in progress; 0 when idle
 
         public ProbeThread(IPathSystem inner)
         {
             _inner = inner;
             var thread = new Thread(Run) { IsBackground = true, Name = "SwAgent path probe" };
             thread.Start();
+        }
+
+        /// <summary>Whether the probe in progress has run longer than <paramref name="timeout"/>.</summary>
+        public bool IsStuck(TimeSpan timeout)
+        {
+            var since = Interlocked.Read(ref _busySince);
+            return since != 0 && Stopwatch.GetElapsedTime(since) > timeout;
         }
 
         public bool TryEnqueue(ProbeRequest request)
@@ -277,8 +350,9 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
         {
             foreach (var request in _queue.GetConsumingEnumerable())
             {
-                if (!request.TryStart())
+                if (!request.TryStart(this))
                     continue;
+                Interlocked.Exchange(ref _busySince, Stopwatch.GetTimestamp());
                 FinalPathProbe result;
                 try
                 {
@@ -289,6 +363,10 @@ public sealed partial class TimeBoundedPathSystem : IPathSystem, IDisposable
 #pragma warning restore CA1031
                 {
                     result = FinalPathProbe.Missing;
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _busySince, 0);
                 }
                 request.Complete(result);
             }

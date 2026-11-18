@@ -5,14 +5,16 @@ using Xunit;
 namespace SwAgent.Core.Tests.Paths;
 
 /// <summary>
-/// A file system that does not answer must not stall path identity. The fake blocks on a gate the
-/// test controls, so nothing depends on timing: paths meant to answer get a generous timeout, and
-/// paths meant to hang never answer until the test ends.
+/// A file system that does not answer must not stall path identity. The fake blocks paths meant
+/// to hang on a gate that opens only when the test ends, so a hang is certain; paths meant to answer
+/// return at once. The only timing assumption is that a thread hand-off takes far less than the
+/// 2 s limit; checks that only need an answer use the gate's fresh probe with a 30 s limit instead.
 /// </summary>
 public sealed class TimeBoundedPathSystemTests : IDisposable
 {
-    private static readonly TimeSpan Short = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan Long = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(30);
+    private static readonly string[] HangingPaths = [@"\\dead\share\one", @"C:\Vault\two"];
     private readonly GatedPathSystem _inner = new();
     private readonly ManualClock _clock = new();
     private readonly List<TimeBoundedPathSystem> _systems = [];
@@ -20,17 +22,15 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     [Fact]
     public void Stuck_share_gives_an_incomplete_identity_without_further_probes()
     {
-        var c = new PathCanonicalizer(Bounded(Short));
-        var watch = Stopwatch.StartNew();
+        var c = new PathCanonicalizer(Bounded());
         Assert.Equal(new CanonicalPath(@"\\dead\share\lib\a.sldprt", false), c.Resolve(@"\\dead\share\lib\.\a.sldprt"));
-        Assert.True(watch.Elapsed < Long, $"took {watch.Elapsed}");
         Assert.Equal(1, _inner.ProbesOf(@"\\dead\"));
     }
 
     [Fact]
     public void Stuck_share_is_skipped_until_its_time_is_up()
     {
-        var bounded = Bounded(Short);
+        var bounded = Bounded();
         Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
         Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\DEAD\share\b"));
         Assert.Equal(1, _inner.ProbesOf(@"\\dead\")); // the second answer came from the skip list
@@ -41,9 +41,9 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     }
 
     [Fact]
-    public void Other_shares_and_drives_are_unaffected_by_a_stuck_share()
+    public void Other_shares_and_drives_are_not_skipped_after_a_stuck_share()
     {
-        var bounded = Bounded(Short);
+        var bounded = Bounded();
         Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
         Assert.Equal(FinalPathProbe.Found(@"\\?\C:\x"), bounded.ProbeFinalPath(@"C:\x"));
         Assert.Equal(FinalPathProbe.Found(@"\\?\UNC\alive\share\x"), bounded.ProbeFinalPath(@"\\alive\share\x"));
@@ -51,40 +51,100 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     }
 
     [Fact]
-    public void Stuck_junction_on_a_drive_skips_only_that_folder()
+    public void Files_under_a_stuck_junction_cost_one_timeout_per_folder()
     {
-        // C:\Vault is a junction to a share that does not answer.
-        var bounded = Bounded(Short);
-        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"C:\Vault"));
-        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"C:\vault\lib\a.sldprt"));
-        Assert.Equal(1, _inner.ProbesOf(@"C:\Vault"));
+        // C:\Vault is a junction to a share that does not answer; lookups go through the canonicalizer.
+        var c = new PathCanonicalizer(Bounded());
+        var watch = Stopwatch.StartNew();
+        for (var i = 0; i < 20; i++)
+            Assert.False(c.Resolve($@"C:\Vault\lib\part{i}.sldprt").Complete);
+        Assert.Equal(1, _inner.ProbesOf(@"C:\Vault")); // the folder C:\Vault\lib was skipped after the first
+        Assert.True(watch.Elapsed < Limit * 10, $"took {watch.Elapsed}");
 
-        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\Vaults"), bounded.ProbeFinalPath(@"C:\Vaults"));
-        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\Work\a.sldprt"), bounded.ProbeFinalPath(@"C:\Work\a.sldprt"));
-        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\"), bounded.ProbeFinalPath(@"C:\"));
+        Assert.True(c.Resolve(@"C:\Work\a.sldprt").Complete); // the rest of C: is unaffected
+        Assert.True(c.Resolve(@"C:\Vaults\a.sldprt").Complete);
+    }
+
+    [Fact]
+    public async Task Two_concurrent_hangs_leave_a_working_probe_thread()
+    {
+        var bounded = Bounded();
+        var callers = HangingPaths
+            .Select(p => Task.Factory.StartNew(() => bounded.ProbeFinalPath(p), TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default))
+            .ToArray();
+        Assert.All(await Task.WhenAll(callers), r => Assert.Equal(FinalPathProbe.Unresponsive, r));
+
+        for (var i = 0; i < 50; i++)
+            Assert.Equal(FinalPathProbe.Found($@"\\?\C:\x{i}"), bounded.ProbeFinalPath($@"C:\x{i}"));
     }
 
     [Fact]
     public void Probe_thread_is_replaced_after_a_hang_and_keeps_answering()
     {
-        var bounded = Bounded(Short);
+        var bounded = Bounded();
         Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
         for (var i = 0; i < 100; i++)
-            Assert.Equal(FinalPathProbe.Found($@"\\?\C:\x{i}"), bounded.ProbeFinalPath($@"C:\x{i}"));
+            Assert.Equal(FinalPathProbe.Found($@"\\?\C:\x{i}"), bounded.ProbeFresh($@"C:\x{i}", Generous));
+    }
+
+    [Fact]
+    public void Fresh_probe_neither_reads_nor_feeds_the_skip_list()
+    {
+        var bounded = Bounded();
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFresh(@"\\dead\share\a", Limit));
+        Assert.Equal(2, _inner.ProbesOf(@"\\dead\")); // the fresh probe really asked
+
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFresh(@"C:\Vault\x", Limit));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\other"), bounded.ProbeFinalPath(@"C:\other"));
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"C:\Vault\y"));
+        Assert.Equal(2, _inner.ProbesOf(@"C:\Vault")); // not skipped: the fresh probe recorded nothing
+    }
+
+    [Fact]
+    public void Gate_resolves_through_a_bounded_system()
+    {
+        var c = new PathCanonicalizer(Bounded());
+        Assert.Equal(new CanonicalPath(@"C:\Work\a.sldprt", true), c.ResolveForGate(@"C:\Work\a.sldprt"));
+        Assert.Equal(new CanonicalPath(@"\\alive\share\lib\a.sldprt", true), c.ResolveForGate(@"Z:\lib\a.sldprt"));
+    }
+
+    [Fact]
+    public void Gate_names_the_prefix_that_did_not_answer_even_when_lookups_skip_it()
+    {
+        var bounded = Bounded();
+        var c = new PathCanonicalizer(bounded);
+        Assert.False(c.Resolve(@"\\dead\share\lib\a.sldprt").Complete); // the lookup put the share on the skip list
+
+        var gate = c.ResolveForGate(@"\\dead\share\lib\a.sldprt", TimeSpan.FromSeconds(1));
+        Assert.False(gate.Complete);
+        Assert.Equal(@"\\dead\share\lib\a.sldprt", gate.Unreachable);
+        Assert.Equal(2, _inner.ProbesOf(@"\\dead\")); // the gate probed afresh
+    }
+
+    [Fact]
+    public void Gate_budget_covers_the_whole_walk()
+    {
+        var c = new PathCanonicalizer(Bounded());
+        var watch = Stopwatch.StartNew();
+        var gate = c.ResolveForGate(@"C:\Vault\a\b\c\d.sldprt", TimeSpan.FromSeconds(1));
+        Assert.False(gate.Complete);
+        Assert.Equal(@"C:\Vault\a\b\c\d.sldprt", gate.Unreachable);
+        Assert.True(watch.Elapsed < Generous, $"took {watch.Elapsed}");
     }
 
     [Fact]
     public void Failing_probe_is_missing()
     {
-        var bounded = Bounded(Long);
-        Assert.Equal(FinalPathProbe.Missing, bounded.ProbeFinalPath(@"\\broken\share\x"));
-        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\after"), bounded.ProbeFinalPath(@"C:\after"));
+        var bounded = Bounded();
+        Assert.Equal(FinalPathProbe.Missing, bounded.ProbeFresh(@"\\broken\share\x", Generous));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\after"), bounded.ProbeFresh(@"C:\after", Generous));
     }
 
     [Fact]
     public void Drive_lookups_pass_through()
     {
-        var bounded = Bounded(Long);
+        var bounded = Bounded();
         Assert.Equal(@"C:\subst", bounded.GetSubstTarget('S'));
         Assert.Equal(@"\\alive\share", bounded.GetNetworkDriveTarget('Z'));
     }
@@ -92,9 +152,10 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     [Fact]
     public void Disposed_system_refuses_probes()
     {
-        var bounded = Bounded(Long);
+        var bounded = Bounded();
         bounded.Dispose();
         Assert.Throws<ObjectDisposedException>(() => bounded.ProbeFinalPath(@"C:\x"));
+        Assert.Throws<ObjectDisposedException>(() => bounded.ProbeFresh(@"C:\x", Generous));
     }
 
     public void Dispose()
@@ -104,9 +165,9 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
             s.Dispose();
     }
 
-    private TimeBoundedPathSystem Bounded(TimeSpan timeout)
+    private TimeBoundedPathSystem Bounded()
     {
-        var system = new TimeBoundedPathSystem(_inner, timeout, TimeSpan.FromMinutes(1), _clock);
+        var system = new TimeBoundedPathSystem(_inner, Limit, TimeSpan.FromMinutes(1), _clock);
         _systems.Add(system);
         return system;
     }

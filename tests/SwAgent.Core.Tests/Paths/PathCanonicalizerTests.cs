@@ -165,6 +165,10 @@ public sealed class PathCanonicalizerTests
     }
 
     [Fact]
+    public void Gate_identity_needs_a_bounded_path_system() =>
+        Assert.Throws<InvalidOperationException>(() => new PathCanonicalizer(new FakePathSystem()).ResolveForGate(@"C:\x"));
+
+    [Fact]
     public void Refuses_a_relative_path() =>
         Assert.Throws<PathFormatException>(() => new PathCanonicalizer(new FakePathSystem()).Canonicalize(@"Work\a.sldprt"));
 
