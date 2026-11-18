@@ -1,0 +1,21 @@
+# Normalize line endings. Default: let git handle text automatically.
+* text=auto
+
+# Windows-native source — keep CRLF in the working tree.
+*.cs      text eol=crlf
+*.xaml    text eol=crlf
+*.csproj  text eol=crlf
+*.sln     text eol=crlf
+*.json    text eol=crlf
+
+# Docs — LF.
+*.md      text eol=lf
+
+# SolidWorks binaries — never touch.
+*.sldprt  binary
+*.sldasm  binary
+*.slddrw  binary
+*.dll     binary
+
+# Shell scripts run on macOS/Linux — always LF.
+*.sh      text eol=lf
