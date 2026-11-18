@@ -6,12 +6,12 @@
 .DESCRIPTION
   Nothing here touches SolidWorks. Registering the task is a change on the user's machine, so it is its own explicit
   action, never part of a build, and -Action Unregister undoes it. Everything lives under the spikes root
-  (C:\SwAgentSpikes, or SWAGENT_SPIKES_ROOT):
+  (C:\SwAgentSpikes, or SWAGENT_SPIKES_ROOT), inside the folders the harness allows there (SpikePaths.Owned):
 
     <root>\src\                      the mirrored, built spikes (run.ps1 -BuildOnly)
-    <root>\spike07\bridge\           the stand-in bridge the task starts (a copy, so rebuilding never breaks the task)
-    <root>\spike07\shim-aot\         the Native AOT shim, if it could be published
-    <root>\spike07\shim-jit\         the same shim as a JIT build (the fallback; it does not answer the AOT question)
+    <root>\state\spike07\bridge\     the stand-in bridge the task starts (a copy, so rebuilding never breaks the task)
+    <root>\state\spike07\shim-aot\   the Native AOT shim, if it could be published
+    <root>\state\spike07\shim-jit\   the same shim as a JIT build (the fallback; it does not answer the AOT question)
     <root>\runs\spike07\             every log (bridge-<pid>.jsonl, shim-<tag>.jsonl, wsl-<time>.jsonl)
 
   Actions:
@@ -41,7 +41,7 @@ $TaskName = 'SwAgentSpike07'
 $here = Split-Path -Parent $PSCommandPath
 $root = if ($env:SWAGENT_SPIKES_ROOT) { $env:SWAGENT_SPIKES_ROOT } else { 'C:\SwAgentSpikes' }
 $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
-$spike = Join-Path $root 'spike07'
+$spike = Join-Path $root 'state\spike07'
 $bridgeDir = Join-Path $spike 'bridge'
 $bridgeExe = Join-Path $bridgeDir 'Spike07.Bridge.exe'
 $bin = 'bin\Release\net10.0-windows'

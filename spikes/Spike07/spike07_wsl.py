@@ -166,8 +166,8 @@ class Spike:
     def find_shim(self):
         if self.args.shim:
             return Path(self.args.shim), "given"
-        aot = self.root / "spike07" / "shim-aot" / "Spike07.Shim.exe"
-        jit = self.root / "spike07" / "shim-jit" / "Spike07.Shim.exe"
+        aot = self.root / "state" / "spike07" / "shim-aot" / "Spike07.Shim.exe"
+        jit = self.root / "state" / "spike07" / "shim-jit" / "Spike07.Shim.exe"
         if aot.exists():
             return aot, "native-aot"
         if jit.exists():
