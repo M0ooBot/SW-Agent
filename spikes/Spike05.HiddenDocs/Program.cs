@@ -26,6 +26,12 @@ catch (Exception ex) when (ex is ArgumentException or FormatException or Overflo
 try { Console.OutputEncoding = new UTF8Encoding(false); }
 catch (IOException) { /* no console: output is redirected and already a byte stream */ }
 
+if (UserPrompt.NotInteractiveReason() is { } notInteractive)
+{
+    await Console.Error.WriteLineAsync(notInteractive);
+    return 2;
+}
+
 try { _ = SpikePaths.Root; }
 catch (InvalidOperationException ex)
 {
@@ -43,9 +49,15 @@ Console.CancelKeyPress += (_, e) =>
     if (cts.IsCancellationRequested)
     {
         // A second Ctrl+C ends the process when this handler returns: give document visibility back first (bounded),
-        // so SolidWorks is never left opening documents hidden. The SolidWorks itself may be left running (README).
+        // so SolidWorks is never left opening documents hidden, and say so loudly if that failed. The SolidWorks itself
+        // may be left running (README).
         log.Event("run.abortedByUser");
-        VisibilityWindow.RestoreActiveBlocking(TimeSpan.FromSeconds(10));
+        if (VisibilityWindow.IsActive) Console.Error.WriteLine("Abandoning the run: giving document visibility back first (up to 30 s)...");
+        if (!VisibilityWindow.RestoreActiveBlocking(TimeSpan.FromSeconds(30)))
+        {
+            VisibilityWindow.WarnNotRestored();
+            Console.Error.WriteLine(SessionReport.LeftRunning(runId, log));
+        }
         return;
     }
     e.Cancel = true; // let the finally blocks restore visibility and close SolidWorks
@@ -53,7 +65,10 @@ Console.CancelKeyPress += (_, e) =>
     Console.Error.WriteLine("Cancelling: restoring document visibility and closing the SolidWorks this run started (Ctrl+C again to abandon it).");
     cts.Cancel();
 };
-AppDomain.CurrentDomain.ProcessExit += (_, _) => VisibilityWindow.RestoreActiveBlocking(TimeSpan.FromSeconds(10));
+AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+{
+    if (!VisibilityWindow.RestoreActiveBlocking(TimeSpan.FromSeconds(10))) VisibilityWindow.WarnNotRestored();
+};
 
 await Console.Error.WriteLineAsync($"Spike 5 (hidden documents and the user), run {runId}. Log: {runDir}");
 using var sta = new Sta("spike05-sta", log, TimeSpan.FromSeconds(10));

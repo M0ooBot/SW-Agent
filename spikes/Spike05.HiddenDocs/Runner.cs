@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -65,7 +67,10 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
         finally
         {
-            VisibilityWindow.RestoreActiveBlocking(TimeSpan.FromMinutes(1)); // normally restored already
+            // Normally restored already; if it could not be, say so loudly before anything else.
+            bool visibilityBack = VisibilityWindow.RestoreActiveBlocking(TimeSpan.FromMinutes(1));
+            _summary["visibilityRestored"] = visibilityBack;
+            if (!visibilityBack) VisibilityWindow.WarnNotRestored();
             if (_sw is not null)
             {
                 await AnnounceStop();
@@ -117,6 +122,12 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 "test files. If you opened a file of your own in it, save and close it first.");
         }
         catch (OperationCanceledException) { /* Ctrl+C at the prompt: close anyway, as asked */ }
+        catch (EndOfStreamException)
+        {
+            // Nobody can answer the announcement. Stop closes only the spike's own documents and asks (in the terminal)
+            // about anything else, so closing is still the safe end.
+            await Console.Error.WriteLineAsync($"The terminal's input ended: the spike closes its SolidWorks (PID {_sw.Pid}) without the announcement.");
+        }
     }
 
     // ---- part A ---------------------------------------------------------------------------------------
@@ -125,17 +136,27 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     {
         var a = new JsonObject();
         log.Event("partA.begin");
-        a["hiddenOpen"] = JsonLog.ToNode(await Call(app => HiddenOpen(app, fx.Part)));
+        a["hiddenOpen"] = JsonLog.ToNode(await HiddenOpen(fx.Part));
         a["afterHiddenOpen"] = await State("A.afterHiddenOpen", fx.Part);
 
         a["userOpensPart"] = await User("A1-open-part",
             $"""
             In the spike's SolidWorks (PID {Sw.Pid}), use File > Open to open this part, as you would open any file:
               {fx.Part}
-            (The spike has it open already, hidden and read-only.) Change nothing, save nothing. Look at the title bar
-            and at any message SolidWorks shows.
+            (The spike has it open already, hidden and read-only.) Change nothing yet. Look at the title bar and at
+            any message SolidWorks shows.
             """);
         a["afterUserOpensPart"] = await State("A.afterUserOpensPart", fx.Part);
+
+        a["partFileBefore"] = JsonLog.ToNode(Stamp(fx.Part));
+        a["userSavesPart"] = await User("A1b-try-to-save-part",
+            $"""
+            Now, to see whether that part is read-only for you: make one small change (for example, rename a feature
+            in the FeatureManager tree) and press Ctrl+S. Note what SolidWorks says, and whether the title bar
+            changes. It is the spike's test file; saving it is fine.
+            """);
+        a["afterUserSavesPart"] = await State("A.afterUserSavesPart", fx.Part);
+        a["partFileAfter"] = JsonLog.ToNode(Stamp(fx.Part));
 
         a["userOpensAssembly"] = await User("A2-open-assembly",
             $"""
@@ -164,7 +185,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var b = new JsonObject();
         log.Event("partB.begin");
         string[] all = [fx.Assembly, fx.Part, fx.PartB, fx.ThirdPart];
-        b["hiddenOpen"] = JsonLog.ToNode(await Call(app => HiddenOpen(app, fx.Assembly)));
+        b["hiddenOpen"] = JsonLog.ToNode(await HiddenOpen(fx.Assembly));
         b["afterHiddenOpen"] = await State("B.afterHiddenOpen", all);
         b["partBFileBefore"] = JsonLog.ToNode(Stamp(fx.PartB));
 
@@ -318,20 +339,49 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
     }
 
-    /// <summary>As HiddenDoc: every document type hidden, OpenDoc6 silent and read-only, visibility restored, all in one
-    /// STA work item (no window for anyone else to fall into). The document stays open; the pointer is released.</summary>
-    private static OpenResult HiddenOpen(ISldWorks app, string path)
+    /// <summary>
+    /// As HiddenDoc: every document type hidden, OpenDoc6 silent and read-only, visibility restored, all in one STA work
+    /// item (no window for anyone else to fall into). The document stays open; the pointer is released. Each type's
+    /// restore is tried on its own and a failure is logged; if any failed, the restore is retried as the 30-second
+    /// window's is (<see cref="VisibilityWindow.RestoreWithRetry"/>). An exception from the open itself is thrown only
+    /// after that, unmasked.
+    /// </summary>
+    private async Task<OpenResult> HiddenOpen(string path)
     {
-        var before = Snap.DocTypes.ToDictionary(t => t.Type, t => app.GetDocumentVisible(t.Type));
+        var (result, before, failures, error) = await Call(app => HiddenOpenOnSta(app, path));
+        if (failures.Count > 0)
+        {
+            log.Event("hiddenOpen.restoreFailed", new { path, failures });
+            await VisibilityWindow.RestoreWithRetry(Sw, log, before);
+        }
+        if (error is not null) ExceptionDispatchInfo.Throw(error);
+        return result!;
+    }
+
+    private static (OpenResult? Result, Dictionary<int, bool> Before, List<string> Failures, Exception? Error) HiddenOpenOnSta(ISldWorks app, string path)
+    {
+        var before = Snap.DocTypes.ToDictionary(t => t.Type, t => app.GetDocumentVisible(t.Type)); // nothing changed yet if this throws
+        OpenResult? result = null;
+        Exception? error = null;
         try
         {
             foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(false, type);
-            return Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
+            result = Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
         }
-        finally
+        catch (Exception ex)
         {
-            foreach (var (type, visible) in before) app.DocumentVisible(visible, type);
+            error = ex;
         }
+        var failures = new List<string>();
+        foreach (var (type, visible) in before)
+        {
+            try { app.DocumentVisible(visible, type); }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException)
+            {
+                failures.Add($"type {type}: 0x{ex.HResult:X8} {ex.Message}");
+            }
+        }
+        return (result, before, failures, error);
     }
 
     /// <summary>QuitDoc by the document's title; what was open before and after is in the state events around it.</summary>
