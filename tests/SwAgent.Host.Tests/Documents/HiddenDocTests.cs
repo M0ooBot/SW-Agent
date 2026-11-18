@@ -20,6 +20,7 @@ public sealed class HiddenDocTests
     private readonly FakeHiddenDocHost _host;
     private readonly RecordingJournal _journal;
     private readonly LeftoverDocuments _leftovers = new();
+    private readonly UnrestoredVisibility _unrestored = new();
     private readonly TestLog _log = new();
     private Action? _onOpening;
 
@@ -161,21 +162,21 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
-    public void A_document_a_visible_document_holds_is_left_open_and_counted_as_left_over()
+    public void A_document_a_visible_document_holds_is_the_users_left_open_and_not_counted()
     {
-        // It appeared during the call, but the user's visible document has it loaded: closing it is
-        // not the worker's to do, and the read must not pass as having left SolidWorks as it was.
+        // It appeared during the call, but the user's visible document has it loaded: it belongs to
+        // that document's lifecycle. Logged with both paths, not closed, not the worker's leftover.
         _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\shared.SLDPRT")];
         _host.Holds[User] = [@"C:\Work\shared.SLDPRT"];
 
-        var ex = Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
 
-        Assert.Equal([@"C:\Work\shared.SLDPRT"], ex.LeftOpen);
         Assert.DoesNotContain(@"quit C:\Work\shared.SLDPRT", _events);
         Assert.Contains(_host.Documents, d => d.Path == @"C:\Work\shared.SLDPRT");
-        Assert.True(_log.Has("hidden.heldByVisible"));
-        Assert.IsType<HiddenOpenEntry>(Assert.Single(_journal.Entries)); // kept for replay
-        Assert.Equal([@"C:\Work\shared.SLDPRT"], _leftovers.Paths);
+        Assert.Contains(_log.Lines, l => l.StartsWith("hidden.heldByVisible", StringComparison.Ordinal)
+            && l.Contains(@"C:\Work\shared.SLDPRT", StringComparison.Ordinal) && l.Contains(User, StringComparison.Ordinal));
+        Assert.Empty(_journal.Entries);
+        Assert.False(_leftovers.Any);
     }
 
     [Fact]
@@ -208,6 +209,93 @@ public sealed class HiddenDocTests
         Assert.DoesNotContain("quit gear", _events);
         Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
         Assert.Contains(_host.Documents, d => d.Path == @"C:\Proj\gear.SLDASM");
+    }
+
+    [Fact]
+    public void A_document_that_becomes_visible_while_being_closed_is_the_users_and_is_not_closed()
+    {
+        // The user brings x.SLDPRT up in a window just as the worker asks to close it by path: the
+        // worker reads the listing again, sees it visible, and stops; no close by title follows.
+        var x = new FakeDoc(@"C:\Work\x.SLDPRT") { Stuck = true };
+        _host.Drags[Assembly] = [x];
+        _host.OnQuit = name =>
+        {
+            if (name == x.Path)
+                x.Visible = true;
+        };
+
+        HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
+
+        Assert.DoesNotContain("quit x.SLDPRT", _events);
+        Assert.True(_log.Has("hidden.takenByUser"));
+        Assert.False(_leftovers.Any); // the user's now, not the worker's leftover
+        Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void A_document_being_closed_that_the_user_shows_meanwhile_keeps_its_names_protected()
+    {
+        // Both bolt files are the call's own and are closed in one pass, drawing first. Asked to close,
+        // the drawing (title "bolt - Sheet1", name without extension "bolt") is shown by the user and
+        // stays open; then the part, which answers only to its title "bolt", must not be closed by that
+        // name, which the drawing, the user's now, answers to as well.
+        var drawing = new FakeDoc(@"C:\Lib\bolt.SLDDRW", "bolt - Sheet1") { Stuck = true };
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Lib\bolt.SLDPRT", "bolt") { TitleOnly = true }, drawing];
+        _host.OnQuit = name =>
+        {
+            if (name == drawing.Path)
+                drawing.Visible = true;
+        };
+
+        var ex = Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.DoesNotContain("quit bolt", _events);
+        Assert.Equal([@"C:\Lib\bolt.SLDPRT"], ex.LeftOpen); // the drawing is the user's, not a leftover
+        Assert.Contains("would not close", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Visibility_that_could_not_be_set_back_fails_the_read_and_is_set_back_by_the_next()
+    {
+        _host.RestoreFailures[1] = 1;
+
+        var ex = Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Contains("could not be set back", ex.Message, StringComparison.Ordinal);
+        Assert.False(_host.Visible[1]);
+        var kept = Assert.IsType<DocumentVisibleEntry>(Assert.Single(_journal.Entries));
+        Assert.Equal(1, kept.Type);
+
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.True(_host.Visible[1]);
+        AssertSessionAsFound();
+        Assert.False(_unrestored.Any);
+    }
+
+    [Fact]
+    public void A_type_still_left_off_takes_its_old_value_from_the_entry_not_the_live_setting()
+    {
+        // The restore fails, and fails again when the next call retries it first; that call must
+        // still treat parts as visible (the entry's value), not "off" (the worker's own), and set it back.
+        _host.RestoreFailures[1] = 2;
+        Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.True(_host.Visible[1]);
+        AssertSessionAsFound();
+    }
+
+    [Fact]
+    public void A_journal_that_fails_on_the_opens_removal_does_not_hide_the_reads_own_failure()
+    {
+        _journal.FailOpenEntryRemoval = true;
+        Assert.Throws<FormatException>(() => HiddenDoc().With<int>(Assembly, _ => throw new FormatException("query"), CancellationToken.None));
+        Assert.True(_log.Has("hidden.closeFailed"));
+
+        _events.Clear();
+        Assert.Throws<IOException>(() => HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None));
     }
 
     [Fact]
@@ -346,7 +434,7 @@ public sealed class HiddenDocTests
     }
 
     private HiddenDoc<FakeDoc> HiddenDoc() =>
-        new(_host, _journal, _leftovers, _log, TimeProvider.System, new HiddenDocOptions(opening =>
+        new(_host, _journal, _leftovers, _unrestored, _log, TimeProvider.System, new HiddenDocOptions(opening =>
         {
             _events.Add(opening ? "phase opening" : "phase running");
             if (opening)

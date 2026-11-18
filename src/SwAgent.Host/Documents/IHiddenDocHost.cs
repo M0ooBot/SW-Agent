@@ -25,11 +25,11 @@ internal interface IHiddenDocHost<TDoc>
     IReadOnlyList<OpenDocument> OpenDocuments();
 
     /// <summary>
-    /// The full paths of the documents the visible open documents hold in memory: an assembly's
-    /// resolved, unsuppressed components (every level) and a drawing's views' models. File-level
-    /// references that are not loaded do not count.
+    /// The documents the visible open documents hold in memory, each with the visible document that
+    /// holds it (full paths): an assembly's resolved, unsuppressed components (every level) and a
+    /// drawing's views' models. File-level references that are not loaded do not count.
     /// </summary>
-    IReadOnlyCollection<string> ReferencedByVisibleDocuments();
+    IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments();
 
     /// <summary><c>OpenDoc6</c> silent and read-only; null when it fails, with its error and warning codes.</summary>
     TDoc? Open(string path, int type, out int errors, out int warnings);

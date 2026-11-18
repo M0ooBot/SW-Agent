@@ -6,10 +6,11 @@ using SwAgent.Host.Logging;
 
 namespace SwAgent.Host.Journal;
 
-/// <summary>What the worker keeps about one attached instance: its journal and its own leftover hidden documents.</summary>
+/// <summary>What the worker keeps about one attached instance: its journal, its own leftover hidden documents, and visibility it could not set back.</summary>
 /// <param name="Journal">The journal, for this instance.</param>
 /// <param name="Leftovers">Documents the worker opened hidden in it and could not close.</param>
-internal sealed record InstanceState(WorkerJournal Journal, LeftoverDocuments Leftovers);
+/// <param name="Unrestored">DocumentVisible defaults the worker set off in it and could not set back.</param>
+internal sealed record InstanceState(WorkerJournal Journal, LeftoverDocuments Leftovers, UnrestoredVisibility Unrestored);
 
 /// <summary>
 /// The attached instance's state, keyed by the instance's process id and start time (not by the
@@ -36,7 +37,7 @@ internal sealed class InstanceStateProvider(DataRoot dataRoot, IWorkerLog log, T
         if (_state is null || _key != key)
         {
             var journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported);
-            _state = new InstanceState(journal, new LeftoverDocuments());
+            _state = new InstanceState(journal, new LeftoverDocuments(), new UnrestoredVisibility());
             _key = key;
         }
         return _state;

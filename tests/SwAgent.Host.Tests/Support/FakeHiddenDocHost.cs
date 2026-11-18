@@ -79,14 +79,26 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
 
     public void SetDocumentVisible(bool visible, int type)
     {
+        if (visible && RestoreFailures.GetValueOrDefault(type) > 0)
+        {
+            RestoreFailures[type]--;
+            events.Add($"setVisible {type} {visible} failed");
+            throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80004005))!; // E_FAIL
+        }
         events.Add($"setVisible {type} {visible}");
         Visible[type] = visible;
     }
 
     public IReadOnlyList<OpenDocument> OpenDocuments() => [.. _open.Select(d => new OpenDocument(d.Path, d.Title, d.Visible))];
 
-    public IReadOnlyCollection<string> ReferencedByVisibleDocuments() =>
-        [.. _open.Where(d => d.Visible).SelectMany(d => Holds.GetValueOrDefault(d.Path) ?? []).Where(IsOpen)];
+    /// <summary>How many times setting a type back to visible fails, by type (SolidWorks refusing the restore).</summary>
+    public Dictionary<int, int> RestoreFailures { get; } = [];
+
+    /// <summary>Called with each close request before it is acted on (the user acting meanwhile).</summary>
+    public Action<string>? OnQuit { get; set; }
+
+    public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() =>
+        [.. _open.Where(d => d.Visible).SelectMany(d => (Holds.GetValueOrDefault(d.Path) ?? []).Where(IsOpen).Select(h => (h, d.Path)))];
 
     public FakeDoc? Open(string path, int type, out int errors, out int warnings)
     {
@@ -128,6 +140,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     public void QuitDoc(string name)
     {
         events.Add($"quit {name}");
+        OnQuit?.Invoke(name);
         var doc = _open.FirstOrDefault(d => d.AnswersTo(name));
         if (doc is { CloseThrows: true })
             throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80004005))!; // E_FAIL

@@ -119,6 +119,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     new SldWorksHiddenDocHost(app),
                     state.Journal,
                     state.Leftovers,
+                    state.Unrestored,
                     services.Log,
                     services.Time,
                     new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen));

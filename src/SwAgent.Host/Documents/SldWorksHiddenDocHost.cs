@@ -52,19 +52,20 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
     /// (<c>ReferencedDocument</c>). A reference written in a file but not loaded holds nothing open.
     /// Needs verification on SolidWorks: that the views' models of a drawing come back this way.
     /// </remarks>
-    public IReadOnlyCollection<string> ReferencedByVisibleDocuments()
+    public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments()
     {
-        var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var held = new List<(string, string)>();
         foreach (var item in ComObjects.AsArray(app.GetDocuments()))
         {
             try
             {
                 if (item is not ModelDoc2 { Visible: true } model)
                     continue;
+                var holder = model.GetPathName() ?? model.GetTitle() ?? string.Empty;
                 if (model is AssemblyDoc assembly)
-                    AddComponents(assembly, held);
+                    AddComponents(assembly, holder, held);
                 else if (model is DrawingDoc drawing)
-                    AddViewModels(drawing, held);
+                    AddViewModels(drawing, holder, held);
             }
             finally
             {
@@ -74,7 +75,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
         return held;
     }
 
-    private static void AddComponents(AssemblyDoc assembly, HashSet<string> held)
+    private static void AddComponents(AssemblyDoc assembly, string holder, List<(string, string)> held)
     {
         foreach (var item in ComObjects.AsArray(assembly.GetComponents(false)))
         {
@@ -85,7 +86,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
                 {
                     loaded = component.GetModelDoc2();
                     if (loaded is ModelDoc2 model && model.GetPathName() is { Length: > 0 } path)
-                        held.Add(path);
+                        held.Add((path, holder));
                 }
             }
             finally
@@ -96,7 +97,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
         }
     }
 
-    private static void AddViewModels(DrawingDoc drawing, HashSet<string> held)
+    private static void AddViewModels(DrawingDoc drawing, string holder, List<(string, string)> held)
     {
         var view = drawing.GetFirstView() as View; // the sheet; its views follow
         while (view is not null)
@@ -107,7 +108,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
             {
                 model = view.ReferencedDocument;
                 if (model?.GetPathName() is { Length: > 0 } path)
-                    held.Add(path);
+                    held.Add((path, holder));
                 next = view.GetNextView() as View;
             }
             finally

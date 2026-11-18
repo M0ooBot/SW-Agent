@@ -51,6 +51,9 @@ internal sealed class RecordingJournal(List<string> events) : IWorkerJournal
 
     public bool FailNextAppend { get; set; }
 
+    /// <summary>Removing a hidden open's entry fails (a disk that stopped taking writes).</summary>
+    public bool FailOpenEntryRemoval { get; set; }
+
     public void Append(IReadOnlyList<JournalEntry> entries)
     {
         if (entries.Count == 0)
@@ -70,6 +73,11 @@ internal sealed class RecordingJournal(List<string> events) : IWorkerJournal
 
     public void Remove(IReadOnlyCollection<string> entryIds)
     {
+        if (FailOpenEntryRemoval && Entries.Any(e => e is HiddenOpenEntry && entryIds.Contains(e.Id)))
+        {
+            events.Add("journal.remove failed");
+            throw new IOException("disk full (test)");
+        }
         foreach (var entry in Entries.Where(e => entryIds.Contains(e.Id)).ToList())
         {
             Entries.Remove(entry);
