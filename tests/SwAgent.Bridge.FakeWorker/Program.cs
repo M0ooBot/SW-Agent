@@ -19,6 +19,8 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
+/// <item><c>--fake-exit-after-ready &lt;ms&gt;</c>: exit with code 9 that long after ready (an idle crash).</item>
+/// <item><c>--fake-no-connect</c>: never connect to the pipe; sleep until killed.</item>
 /// </list>
 /// Jobs: <c>test_sleep {seconds}</c> sleeps; <c>sw_feature_tree {file}</c> returns rows (<c>file</c>
 /// containing "big": 2,000 long rows, uncut); <c>sw_references {file}</c> opens for the ms in the file
@@ -45,6 +47,8 @@ internal static class Program
         string? recovery = null;
         int? attached = null;
         var ignoreShutdown = false;
+        int? exitAfterReady = null;
+        var noConnect = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -58,6 +62,8 @@ internal static class Program
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
                 case "--fake-ignore-shutdown": ignoreShutdown = true; break;
+                case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-no-connect": noConnect = true; break;
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
@@ -68,6 +74,11 @@ internal static class Program
             return code;
         if (pipe is null)
             return 2;
+        if (noConnect)
+        {
+            Thread.Sleep(Timeout.Infinite);
+            return 0;
+        }
 
         using var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         stream.Connect(10_000);
@@ -95,6 +106,14 @@ internal static class Program
             {
                 Send(new StateMessage(ConnectionState.Attached, pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.0.0"));
                 Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default")));
+            }
+            if (exitAfterReady is { } ms)
+            {
+                _ = Task.Run(() =>
+                {
+                    Thread.Sleep(ms);
+                    Environment.Exit(9);
+                });
             }
         }
 

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using SwAgent.Bridge.Pipes;
 using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Worker;
@@ -24,14 +25,18 @@ internal sealed class WorkerProcess : IAsyncDisposable
     private readonly FramedChannel _channel;
     private int _disposed;
 
-    private WorkerProcess(Process process, NamedPipeServerStream pipe)
+    private WorkerProcess(Process process, NamedPipeServerStream pipe, string pipeName)
     {
+        PipeName = pipeName;
         _process = process;
         _pipe = pipe;
         _channel = new FramedChannel(pipe, leaveOpen: true);
         Pid = process.Id;
         Exited = WaitForExitAsync(process);
     }
+
+    /// <summary>The private pipe's name (for tests that race the worker to it).</summary>
+    internal string PipeName { get; }
 
     /// <summary>The worker's process id.</summary>
     public int Pid { get; }
@@ -48,7 +53,15 @@ internal sealed class WorkerProcess : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(launch);
         var name = Endpoints.NewWorkerPipeName();
-        var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        NamedPipeServerStream pipe;
+        try
+        {
+            pipe = SecurePipe.CreateServer(name, maxInstances: 1, firstInstance: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new WorkerStartException($"Could not create the worker's pipe: {ex.Message}", ex);
+        }
         var info = new ProcessStartInfo(launch.ExePath)
         {
             UseShellExecute = false,
@@ -85,20 +98,37 @@ internal sealed class WorkerProcess : IAsyncDisposable
         {
             // It ended at once (a crash at start): there is nothing to assign; its exit is the answer.
         }
-        return new WorkerProcess(process, pipe);
+        catch (Win32Exception ex)
+        {
+            // A worker outside the job object would outlive the bridge: never run one.
+            KillStarted(process);
+            pipe.Dispose();
+            throw new WorkerStartException($"Could not put the worker (pid {process.Id}) in the bridge's job object: {ex.Message}", ex);
+        }
+        return new WorkerProcess(process, pipe, name);
     }
 
-    /// <summary>Waits for the worker to connect to its pipe.</summary>
+    /// <summary>
+    /// Waits for the worker to connect to its pipe, and checks that the client is the process the
+    /// bridge started (the pipe admits only the current user, but any of the user's processes could
+    /// race the worker to it).
+    /// </summary>
     /// <param name="timeout">How long to wait.</param>
     /// <param name="cancellationToken">Stops the wait.</param>
-    /// <returns>True when connected; false when the process ended first or the time ran out.</returns>
-    public async Task<bool> WaitForConnectionAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    /// <returns>Null when the worker connected; otherwise why not (the process ended first, the time ran out, another process connected).</returns>
+    public async Task<string?> WaitForConnectionAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var connect = _pipe.WaitForConnectionAsync(wait.Token);
         var first = await Task.WhenAny(connect, Exited, Task.Delay(timeout, wait.Token)).ConfigureAwait(false);
         if (first == connect && connect.IsCompletedSuccessfully)
-            return true;
+        {
+            var client = SecurePipe.ClientProcessId(_pipe);
+            if (client == Pid)
+                return null;
+            ClosePipe();
+            return $"a process other than the worker (pid {client?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"}, not {Pid}) connected to its pipe";
+        }
         await wait.CancelAsync().ConfigureAwait(false);
         try
         {
@@ -108,7 +138,9 @@ internal sealed class WorkerProcess : IAsyncDisposable
         {
             // not connected
         }
-        return false;
+        return Exited.IsCompleted
+            ? "the worker exited before connecting to its pipe"
+            : cancellationToken.IsCancellationRequested ? "the bridge is stopping" : "the worker did not connect to its pipe in time";
     }
 
     /// <summary>Reads messages until the pipe closes or breaks the protocol.</summary>
@@ -170,6 +202,19 @@ internal sealed class WorkerProcess : IAsyncDisposable
         {
             // It has exited already.
         }
+    }
+
+    private static void KillStarted(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            // It has exited already.
+        }
+        process.Dispose();
     }
 
     /// <inheritdoc/>

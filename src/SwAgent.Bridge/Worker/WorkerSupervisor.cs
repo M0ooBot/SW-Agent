@@ -7,9 +7,10 @@ using SwAgent.Core.Jobs;
 namespace SwAgent.Bridge.Worker;
 
 /// <summary>
-/// GATE (SPEC/01, top): "spike 1 is finished, and DESIGN.md states its outcome, before Phase A code
-/// that kills workers or replays the journal is merged." Until then the bridge never kills a live
-/// worker: a job past its deadline is asked to cancel (cooperatively) instead, and a worker that will
+/// GATE (SPEC/01, top): code that kills workers merges disabled behind this switch and is enabled
+/// only once DESIGN.md states spike 1's outcome. Until then the bridge never kills a live worker that
+/// has connected (a process that never reached its pipe, or could not be put in the job object, is
+/// ended at start; it has done nothing yet): a job past its deadline is asked to cancel (cooperatively) instead, and a worker that will
 /// not stop is left to end by itself or with the bridge (the kill-on-close job object). The kill path
 /// is built and tested (tests turn it on); turning it on in the product is this one switch, once
 /// spike 1's outcome is in DESIGN.md §7.3–§7.5.
@@ -37,7 +38,7 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// <summary>The waits before each restart; their count is the restart cap.</summary>
     public IReadOnlyList<TimeSpan> RestartBackoff { get; init; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
 
-    /// <summary>A worker that ends sooner than this after <c>ready</c> (not killed for a deadline) counts as a failed start.</summary>
+    /// <summary>A worker that ends idle (no job in flight, not killed for a deadline) sooner than this after <c>ready</c> counts as a failed start.</summary>
     public TimeSpan StableUptime { get; init; } = TimeSpan.FromSeconds(60);
 }
 
@@ -88,6 +89,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _notice;
     private WorkerProcess? _worker;
     private bool _ready;
+    private DateTimeOffset? _readyAt;
     private TaskCompletionSource _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private StartClock? _startClock;
     private string? _kitVersion;
@@ -258,7 +260,23 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 SetState(recovering ? BridgeState.Recovering : BridgeState.Starting, keepProblem: recovering);
             }
 
-            var outcome = await RunWorkerAsync().ConfigureAwait(false);
+            Outcome outcome;
+            try
+            {
+                outcome = await RunWorkerAsync().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // The supervisor must outlive anything a worker start throws: it is a failed start.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _log.Event("worker.supervisorError", ex.ToString());
+                outcome = FailedStart($"starting the worker failed: {ex.GetType().Name}: {ex.Message}");
+            }
+
+            // Any end is reported, so a job in flight is never left running (a worker that ended
+            // before ready cannot hold one, but the scheduler is the judge of that).
+            if (outcome.End is { } end)
+                WorkerEnded?.Invoke(end);
             switch (outcome.Kind)
             {
                 case OutcomeKind.Stopped:
@@ -269,9 +287,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     recovering = false;
                     continue;
                 case OutcomeKind.Ended:
-                    WorkerEnded?.Invoke(outcome.End!);
                     recovering = true;
-                    failures = outcome.End!.Kind == WorkerEndKind.DeadlineKill || outcome.Uptime >= _options.StableUptime ? 0 : failures + 1;
+                    // A crash with a job in flight (a query that overflowed the stack, say) or a kill
+                    // for a deadline is the job's doing, not a failed start; only an idle worker that
+                    // keeps dying soon after ready counts towards the cap.
+                    failures = outcome.End!.Kind == WorkerEndKind.DeadlineKill || outcome.HadJob || outcome.Uptime >= _options.StableUptime ? 0 : failures + 1;
                     break;
                 case OutcomeKind.FailedStart:
                     failures++;
@@ -310,6 +330,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             _worker = worker;
             _ready = false;
+            _readyAt = null;
             _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _startClock = new StartClock(_time.GetUtcNow());
             _jobInFlight = null;
@@ -337,22 +358,22 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     SetStateLocked(BridgeState.Recovering); // until the loop says what comes next
             }
             await worker.DisposeAsync().ConfigureAwait(false);
+            RaiseChanged();
             RaiseAvailability();
         }
     }
 
     private async Task<Outcome> ServeAsync(WorkerProcess worker)
     {
-        if (!await worker.WaitForConnectionAsync(_options.ConnectTimeout, _stop.Token).ConfigureAwait(false))
+        if (await worker.WaitForConnectionAsync(_options.ConnectTimeout, _stop.Token).ConfigureAwait(false) is { } notConnected)
         {
             if (worker.Exited.IsCompleted)
                 return FailedStart($"the worker exited with code {ExitText(await worker.Exited.ConfigureAwait(false))} before connecting to its pipe");
-            await StopWorkerAsync(worker, "it did not connect to its pipe").ConfigureAwait(false);
-            return FailedStart(string.Create(CultureInfo.InvariantCulture, $"the worker did not connect to its pipe within {_options.ConnectTimeout.TotalSeconds:0} s"));
+            await StopWorkerAsync(worker, notConnected).ConfigureAwait(false);
+            return FailedStart(notConnected);
         }
 
         var reader = worker.ReadAsync(OnMessage);
-        DateTimeOffset? readyAt = null;
         while (true)
         {
             // Each pass waits on fresh tasks; the ones that did not finish are cancelled with the pass.
@@ -361,7 +382,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             Task readyTimeout;
             lock (_gate)
             {
-                readyWait = _ready ? Task.Delay(Timeout.Infinite, pass.Token) : _readyReceived.Task;
+                // _readyAt is set where ready is read (OnMessage), so a ready that arrives while this loop
+                // handles something else is never missed.
+                readyWait = _readyAt is not null ? Task.Delay(Timeout.Infinite, pass.Token) : _readyReceived.Task;
                 var remaining = _ready ? null : _startClock!.Remaining(_time.GetUtcNow(), _options.ReadyTimeout);
                 readyTimeout = remaining is { } r ? Task.Delay(r, _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
             }
@@ -370,22 +393,21 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             await pass.CancelAsync().ConfigureAwait(false);
 
             if (first == worker.Exited)
-                return await EndedAsync(worker, WorkerEndKind.Exited, "it exited", readyAt).ConfigureAwait(false);
+                return await EndedAsync(worker, WorkerEndKind.Exited, "it exited").ConfigureAwait(false);
 
             if (first == reader)
             {
                 var why = await reader.ConfigureAwait(false);
                 // The pipe closed: usually the worker is exiting; give it a moment before stopping it.
                 if (await Task.WhenAny(worker.Exited, Task.Delay(TimeSpan.FromSeconds(2), _time)).ConfigureAwait(false) == worker.Exited)
-                    return await EndedAsync(worker, WorkerEndKind.Exited, why ?? "it closed its pipe and exited", readyAt).ConfigureAwait(false);
+                    return await EndedAsync(worker, WorkerEndKind.Exited, why ?? "it closed its pipe and exited").ConfigureAwait(false);
                 _log.Event("worker.pipeClosed", why ?? "the worker closed its pipe but is still running");
                 await StopWorkerAsync(worker, why ?? "it closed its pipe").ConfigureAwait(false);
-                return await EndedAsync(worker, WorkerEndKind.Stopped, why ?? "it closed its pipe", readyAt).ConfigureAwait(false);
+                return await EndedAsync(worker, WorkerEndKind.Stopped, why ?? "it closed its pipe").ConfigureAwait(false);
             }
 
-            if (first == readyWait && readyAt is null)
+            if (first == readyWait)
             {
-                readyAt = _time.GetUtcNow();
                 lock (_gate)
                     _problem = null;
                 continue;
@@ -403,12 +425,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 while (_commands.Reader.TryRead(out var next))
                 {
-                    var outcome = await HandleCommandAsync(worker, next, readyAt).ConfigureAwait(false);
+                    var outcome = await HandleCommandAsync(worker, next).ConfigureAwait(false);
                     if (outcome is not null)
                         return outcome;
                 }
                 if (TryRecycleNow(out var recycleReason))
                 {
+                    RaiseChanged();
                     _log.Event("worker.recycle", recycleReason);
                     await StopWorkerAsync(worker, "replaced at its own request: " + recycleReason).ConfigureAwait(false);
                     return new Outcome(OutcomeKind.Replaced);
@@ -420,7 +443,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
-    private async Task<Outcome?> HandleCommandAsync(WorkerProcess worker, Command command, DateTimeOffset? readyAt)
+    private async Task<Outcome?> HandleCommandAsync(WorkerProcess worker, Command command)
     {
         switch (command.Kind)
         {
@@ -461,7 +484,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 _log.Event("worker.deadlineKill", $"pid={worker.Pid} job={command.JobId}");
                 worker.Kill();
                 await worker.Exited.ConfigureAwait(false);
-                return await EndedAsync(worker, WorkerEndKind.DeadlineKill, $"killed: job {command.JobId} passed its deadline", readyAt).ConfigureAwait(false);
+                return await EndedAsync(worker, WorkerEndKind.DeadlineKill, $"killed: job {command.JobId} passed its deadline").ConfigureAwait(false);
 
             default:
                 return null; // Wake: re-evaluate the ready clock and a pending recycle
@@ -510,9 +533,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
-    private async Task<Outcome> EndedAsync(WorkerProcess worker, WorkerEndKind kind, string why, DateTimeOffset? readyAt)
+    private async Task<Outcome> EndedAsync(WorkerProcess worker, WorkerEndKind kind, string why)
     {
         int? exitCode = worker.Exited.IsCompleted ? await worker.Exited.ConfigureAwait(false) : null;
+        DateTimeOffset? readyAt;
+        bool hadJob;
+        lock (_gate)
+        {
+            readyAt = _readyAt;
+            hadJob = _jobInFlight is not null;
+        }
         var end = new WorkerEnd(kind, exitCode, why);
         var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
             + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
@@ -521,7 +551,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _problem = text;
         if (readyAt is null)
             return FailedStart(text) with { End = end };
-        return new Outcome(OutcomeKind.Ended, end, _time.GetUtcNow() - readyAt.Value);
+        return new Outcome(OutcomeKind.Ended, end, _time.GetUtcNow() - readyAt.Value, hadJob);
     }
 
     private Outcome FailedStart(string why)
@@ -541,6 +571,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     _ready = true;
+                    _readyAt ??= _time.GetUtcNow();
                     _kitVersion = ready.KitVersion;
                     _readyConnectionState = ready.State;
                     _notice = null;
@@ -777,7 +808,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         Stopped,
     }
 
-    private sealed record Outcome(OutcomeKind Kind, WorkerEnd? End = null, TimeSpan Uptime = default);
+    /// <param name="Kind">How the worker's run ended.</param>
+    /// <param name="End">How the process ended, when it did.</param>
+    /// <param name="Uptime">How long it had been ready.</param>
+    /// <param name="HadJob">Whether a job was in flight when it ended.</param>
+    private sealed record Outcome(OutcomeKind Kind, WorkerEnd? End = null, TimeSpan Uptime = default, bool HadJob = false);
 
     private enum CommandKind
     {

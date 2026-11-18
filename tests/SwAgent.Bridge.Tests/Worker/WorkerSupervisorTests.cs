@@ -102,6 +102,45 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_crash_mid_job_right_after_recovery_and_ready_always_fails_the_job_and_never_counts_as_a_failed_start()
+    {
+        // The review's race: ready read while the loop handled the Wake that recovery "done" sent left
+        // the worker counted as never ready, so its end was a failed start and the job stayed running.
+        // Fifty crashes with a job in flight, each worker fresh from recovery and ready.
+        var supervisor = Start(false, "--fake-recovery", "done");
+        for (var i = 1; i <= 50; i++)
+        {
+            await Ready();
+            var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"crash"}"""));
+            Assert.Equal(ErrorCode.QueryFailed, job.Result!.Error);
+            Assert.NotEqual(BridgeState.StartFailed, supervisor.Snapshot().State);
+        }
+        await Ready();
+        Assert.True((await Done(Submit("sw_query", JobKind.Query, """{"code":"1"}"""))).Result!.Ok);
+    }
+
+    [Fact]
+    public async Task An_idle_worker_that_keeps_dying_soon_after_ready_reaches_the_restart_cap()
+    {
+        var supervisor = Start(false, "--fake-exit-after-ready", "100");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
+        Assert.Equal(4, Starts);
+    }
+
+    [Fact]
+    public async Task A_process_that_is_not_the_worker_cannot_take_its_pipe()
+    {
+        await using var worker = WorkerProcess.Start(FakeWorkers.Options(false, "--fake-no-connect").Launch, _job);
+        var ct = TestContext.Current.CancellationToken;
+        using var impostor = new System.IO.Pipes.NamedPipeClientStream(".", worker.PipeName, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+        await impostor.ConnectAsync(5000, ct);
+        var why = await worker.WaitForConnectionAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.NotNull(why);
+        Assert.Contains("a process other than the worker", why, StringComparison.Ordinal);
+        worker.Kill();
+    }
+
+    [Fact]
     public async Task A_stack_overflow_during_a_query_is_named()
     {
         Start(false);
