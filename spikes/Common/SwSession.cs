@@ -1,0 +1,442 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using SolidWorks.Interop.sldworks;
+using static SwAgent.Spikes.NativeMethods;
+
+namespace SwAgent.Spikes;
+
+/// <summary>
+/// What to do when a SolidWorks the harness did not start is already running (SPEC/00: the harness stops and asks
+/// the user to close it, or to confirm the spike may run beside it). There is deliberately no default other than
+/// <see cref="Refuse"/>: running beside another instance needs a value the caller has to spell out, and the spike
+/// programs set it only from an explicit command-line flag.
+/// </summary>
+public enum ForeignInstancePolicy
+{
+    /// <summary>Stop before launching anything, and tell the user which instances to close.</summary>
+    Refuse = 0,
+
+    /// <summary>The user confirmed the spike may run beside the other instances; it touches only its own PID.</summary>
+    RunBesideConfirmedByUser = 1,
+}
+
+/// <summary>Thrown by the preflight when another SolidWorks is running and the user has not confirmed.</summary>
+public sealed class SolidWorksAlreadyRunningException(IReadOnlyList<SwProcess> running) : InvalidOperationException(Describe(running))
+{
+    public IReadOnlyList<SwProcess> Running { get; } = running;
+
+    private static string Describe(IReadOnlyList<SwProcess> running)
+    {
+        var sb = new StringBuilder("SolidWorks is already running. The spike will not start beside it unless you confirm.\n");
+        foreach (var p in running)
+        {
+            sb.Append("  PID ").Append(p.Pid).Append("  ").Append(p.ImagePath ?? "(path not readable: elevated?)");
+            if (!string.IsNullOrEmpty(p.MainWindowTitle)) sb.Append("  \"").Append(p.MainWindowTitle).Append('"');
+            if (p.StartedByHarness) sb.Append("  [started by an earlier spike run]");
+            sb.Append('\n');
+        }
+        sb.Append("Close it yourself (saving your work), then run the spike again; or, to run beside it, pass ")
+          .Append("--run-beside-existing-solidworks: the spike then touches only the instance it starts, by PID.");
+        return sb.ToString();
+    }
+}
+
+/// <summary>Thrown when a launched SolidWorks does not become usable in time. Its windows are listed.</summary>
+public sealed class SolidWorksStartException(string message, IReadOnlyList<WindowInfo> windows) : InvalidOperationException(message)
+{
+    public IReadOnlyList<WindowInfo> Windows { get; } = windows;
+}
+
+/// <summary>
+/// One SolidWorks instance and the STA its COM pointer lives on (SPEC/00 "Harness").
+/// <list type="bullet">
+/// <item><see cref="Start"/> launches <c>SLDWORKS.exe</c> of one version, minimised and not activated, records it as
+/// the harness's own, and waits for its ROT moniker and a <c>RevisionNumber</c> of the expected major. On timeout it
+/// lists the windows SolidWorks shows, by title, and stops; it never answers one.</item>
+/// <item><see cref="Attach"/> attaches by moniker to an instance the harness started, and refuses any other PID.</item>
+/// <item><see cref="Stop"/> closes only the instance this session started.</item>
+/// </list>
+/// Every COM call goes through <see cref="Run{T}"/>, on the session's STA.
+/// </summary>
+public sealed class SwSession
+{
+    private static readonly TimeSpan DefaultStartTimeout = TimeSpan.FromMinutes(3);
+
+    private readonly JsonLog _log;
+    private readonly Process? _process; // only for an instance this session started: pins the identity for Stop
+    private ISldWorks? _app;
+
+    private SwSession(Sta sta, JsonLog log, int pid, SwVersion version, ISldWorks app, string revision, Process? process, long frameHwnd)
+    {
+        Sta = sta;
+        _log = log;
+        Pid = pid;
+        Version = version;
+        _app = app;
+        Revision = revision;
+        _process = process;
+        FrameHwnd = frameHwnd;
+    }
+
+    public Sta Sta { get; }
+
+    public int Pid { get; }
+
+    public SwVersion Version { get; }
+
+    public string Revision { get; }
+
+    /// <summary>The main frame's window handle, read through COM when the session was made.</summary>
+    public long FrameHwnd { get; }
+
+    /// <summary>True for the session that launched the instance (and alone may stop it).</summary>
+    public bool StartedHere => _process is not null;
+
+    /// <summary>The application pointer. Only for code already running on <see cref="Sta"/>.</summary>
+    public ISldWorks App
+    {
+        get
+        {
+            if (!Sta.IsCurrent) throw new InvalidOperationException("SolidWorks COM objects may only be used on the session's STA.");
+            return _app ?? throw new ObjectDisposedException(nameof(SwSession));
+        }
+    }
+
+    public Task<T> Run<T>(Func<ISldWorks, T> work) => Sta.Run(() => work(App));
+
+    public Task Run(Action<ISldWorks> work) => Sta.Run(() => work(App));
+
+    // ---- preflight ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// Refuses to go on if any SolidWorks is running, unless the user confirmed running beside it. Reads process
+    /// information only; never attaches to or touches another instance.
+    /// </summary>
+    public static void Preflight(ForeignInstancePolicy policy, JsonLog log)
+    {
+        ArgumentNullException.ThrowIfNull(log);
+        var running = ProcessInfo.SolidWorksProcesses();
+        log.Event("preflight", new { policy = policy.ToString(), running });
+        if (running.Count == 0) return;
+        if (policy != ForeignInstancePolicy.RunBesideConfirmedByUser) throw new SolidWorksAlreadyRunningException(running);
+        log.Event("preflight.runningBeside", new
+        {
+            note = "the user confirmed the spike may run beside these instances; it touches only the PID it starts",
+            pids = running.Select(p => p.Pid).ToArray(),
+        });
+    }
+
+    // ---- start -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Launches SolidWorks <paramref name="version"/> minimised without activation (<c>SW_SHOWMINNOACTIVE</c>;
+    /// whether SolidWorks honours it is logged as the foreground window before and after) and waits for it.
+    /// </summary>
+    public static async Task<SwSession> Start(
+        Sta sta,
+        JsonLog log,
+        ForeignInstancePolicy policy,
+        string runId,
+        SwVersion version = SwVersion.Sw2026,
+        TimeSpan? timeout = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sta);
+        ArgumentNullException.ThrowIfNull(log);
+        Preflight(policy, log);
+
+        string exe = SwInstalls.Exe(version);
+        if (!File.Exists(exe)) throw new FileNotFoundException($"SolidWorks {(int)version} is not installed where expected.", exe);
+
+        var before = ProcessInfo.SolidWorksProcesses().Select(p => p.Pid).ToHashSet();
+        var foregroundBefore = Win32Windows.Foreground();
+        var (process, startTicks) = Launch(exe);
+        int pid = process.Id;
+        OwnedInstances.Record(new OwnedInstance(pid, startTicks, ProcessInfo.ImagePath(pid) ?? exe, (int)version,
+            System.Environment.ProcessId, runId, DateTime.UtcNow, 0));
+        log.Event("start.launched", new { pid, exe, version = (int)version, showWindow = "SW_SHOWMINNOACTIVE", foregroundBefore });
+
+        var limit = timeout ?? DefaultStartTimeout;
+        var clock = Stopwatch.StartNew();
+        string? lastProblem = null;
+        while (clock.Elapsed < limit)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (process.HasExited)
+            {
+                OwnedInstances.Remove(pid);
+                var appeared = ProcessInfo.SolidWorksProcesses().Where(p => !before.Contains(p.Pid)).ToList();
+                log.Event("start.exitedEarly", new { pid, exitCode = process.ExitCode, appeared });
+                throw new SolidWorksStartException(
+                    $"SLDWORKS.exe (PID {pid}) exited with code {process.ExitCode} before registering. " +
+                    (appeared.Count > 0
+                        ? $"Other SolidWorks processes appeared meanwhile ({string.Join(", ", appeared.Select(a => a.Pid))}); the harness did not start them by PID and will not touch them."
+                        : "No other SolidWorks process appeared."),
+                    []);
+            }
+
+            try
+            {
+                // Bounded: a SolidWorks stuck behind a start-up dialog may never answer a call it has accepted.
+                var (attached, problem) = await sta.Run(() => TryConnect(pid)).WaitAsync(limit - clock.Elapsed, ct).ConfigureAwait(false);
+                if (attached is { } ok)
+                {
+                    if (ok.Major != SwInstalls.Major(version))
+                    {
+                        log.Event("start.wrongVersion", new { pid, revision = ok.Revision, expectedMajor = SwInstalls.Major(version) });
+                        var wrong = new SwSession(sta, log, pid, version, ok.App, ok.Revision, process, ok.FrameHwnd);
+                        await wrong.Stop().ConfigureAwait(false);
+                        throw new SolidWorksStartException($"PID {pid} reports revision {ok.Revision}, not {SwInstalls.Major(version)}.x.", []);
+                    }
+
+                    OwnedInstances.Record(OwnedInstances.Read(pid)! with { FrameHwnd = ok.FrameHwnd });
+                    var frame = ok.FrameHwnd != 0 ? Win32Windows.Describe(new IntPtr(ok.FrameHwnd)) : null;
+                    log.Event("start.ready", new
+                    {
+                        pid,
+                        revision = ok.Revision,
+                        seconds = Math.Round(clock.Elapsed.TotalSeconds, 2),
+                        frame,
+                        foregroundAfter = Win32Windows.Foreground(),
+                        tookForeground = Win32Windows.Foreground().Pid == pid,
+                    });
+                    return new SwSession(sta, log, pid, version, ok.App, ok.Revision, process, ok.FrameHwnd);
+                }
+                lastProblem = problem;
+            }
+            catch (COMException ex)
+            {
+                lastProblem = $"0x{ex.HResult:X8} {ex.Message}";
+            }
+            catch (TimeoutException)
+            {
+                lastProblem = "a call into SolidWorks was accepted and never returned";
+                break;
+            }
+            await Task.Delay(500, ct).ConfigureAwait(false);
+        }
+
+        var windows = Win32Windows.TopLevelOf(pid, visibleOnly: true);
+        log.Event("start.timeout", new { pid, seconds = limit.TotalSeconds, lastProblem, windows });
+        throw new SolidWorksStartException(
+            $"SolidWorks (PID {pid}) did not become usable within {limit.TotalMinutes:0.#} min ({lastProblem}). " +
+            (windows.Count > 0
+                ? "It shows: " + string.Join("; ", windows.Select(w => $"\"{w.Title}\" [{w.ClassName}]")) + ". The harness never answers these; please look at that window and close SolidWorks yourself."
+                : "It shows no visible window. Close it (PID " + pid + ") from Task Manager if it does not go away."),
+            windows);
+    }
+
+    private sealed record Connected(ISldWorks App, string Revision, int Major, long FrameHwnd);
+
+    /// <summary>One attempt, on the STA: the PID's moniker, then RevisionNumber and the frame handle. Returns null
+    /// and why while SolidWorks is not ready (no moniker yet, or it rejected the QueryInterface while starting).</summary>
+    private static (Connected? Connected, string Problem) TryConnect(int pid)
+    {
+        object? found = RunningObjectTable.TryGet(pid);
+        if (found is null) return (null, "moniker not in the Running Object Table yet");
+        if (found is not ISldWorks app)
+        {
+            Snap.Release(found);
+            return (null, "the moniker's object did not answer QueryInterface for ISldWorks (still starting?)");
+        }
+        try
+        {
+            int comPid = app.GetProcessID();
+            if (comPid != pid) throw new InvalidOperationException($"The moniker for PID {pid} answered with PID {comPid}.");
+            string revision = app.RevisionNumber();
+            int major = int.TryParse(revision.Split('.')[0], out int m) ? m : -1;
+            long frame = 0;
+            object? f = null;
+            try
+            {
+                f = app.Frame();
+                if (f is IFrame fr) frame = fr.GetHWndx64();
+            }
+            finally { Snap.Release(f); }
+            return (new Connected(app, revision, major, frame), "");
+        }
+        catch
+        {
+            Snap.Release(app);
+            throw;
+        }
+    }
+
+    /// <summary>CreateProcess with SW_SHOWMINNOACTIVE, no inherited handles, the install folder as working directory.</summary>
+    private static (Process Process, long StartTicks) Launch(string exe)
+    {
+        var si = new STARTUPINFO
+        {
+            cb = Marshal.SizeOf<STARTUPINFO>(),
+            dwFlags = STARTF_USESHOWWINDOW,
+            wShowWindow = SW_SHOWMINNOACTIVE,
+        };
+        char[] cmd = ("\"" + exe + "\"\0").ToCharArray();
+        if (!CreateProcess(exe, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Path.GetDirectoryName(exe), ref si, out var pi))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), $"Could not start {exe}.");
+        try
+        {
+            var process = Process.GetProcessById(pi.dwProcessId);
+            _ = process.Handle; // opened now, while pi.hProcess still pins the PID: later checks see this very process
+            long ticks = ProcessInfo.StartTimeUtcTicks(process) ?? throw new InvalidOperationException("Cannot read the start time of the process just launched.");
+            return (process, ticks);
+        }
+        finally
+        {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+
+    // ---- attach ------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Attaches to the instance with <paramref name="pid"/> by its moniker, only if the harness started it. Each
+    /// phase (moniker found, process id read through COM, revision read) is logged as it completes, so a run that
+    /// blocks shows where. A call SolidWorks rejects is retried every 250 ms until <paramref name="timeout"/>.
+    /// </summary>
+    public static async Task<SwSession> Attach(Sta sta, JsonLog log, int pid, TimeSpan? timeout = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sta);
+        ArgumentNullException.ThrowIfNull(log);
+        var owned = OwnedInstances.Require(pid);
+        var version = (SwVersion)owned.VersionYear;
+        var limit = timeout ?? TimeSpan.FromMinutes(30);
+        var clock = Stopwatch.StartNew();
+        log.Event("attach.begin", new { pid });
+
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var session = await sta.Run(() =>
+                {
+                    var found = RunningObjectTable.TryGet(pid);
+                    if (found is null)
+                    {
+                        log.Event("attach.noMoniker", new { pid, monikers = RunningObjectTable.SolidWorksMonikers() });
+                        throw new InvalidOperationException($"No {RunningObjectTable.MonikerName(pid)} in the Running Object Table.");
+                    }
+                    log.Event("attach.monikerBound", new { pid, attempt, ms = clock.ElapsedMilliseconds });
+                    if (found is not ISldWorks app)
+                    {
+                        // QueryInterface is a call into SolidWorks too: busy, it can be rejected like any other.
+                        Snap.Release(found);
+                        throw new QueryInterfaceFailedException();
+                    }
+                    log.Event("attach.queryInterface", new { pid, ms = clock.ElapsedMilliseconds });
+                    try
+                    {
+                        int comPid = app.GetProcessID();
+                        if (comPid != pid) throw new InvalidOperationException($"The moniker for PID {pid} answered with PID {comPid}.");
+                        log.Event("attach.processIdRead", new { pid, ms = clock.ElapsedMilliseconds });
+                        string revision = app.RevisionNumber();
+                        log.Event("attach.done", new { pid, revision, ms = clock.ElapsedMilliseconds });
+                        return new SwSession(sta, log, pid, version, app, revision, null, owned.FrameHwnd);
+                    }
+                    catch
+                    {
+                        Snap.Release(app);
+                        throw;
+                    }
+                }).ConfigureAwait(false);
+                return session;
+            }
+            catch (Exception ex) when ((ex is QueryInterfaceFailedException || (ex is COMException && ComErrors.IsRejected(ex.HResult)))
+                                       && clock.Elapsed < limit)
+            {
+                log.Event("attach.rejected", new { pid, attempt, hresult = $"0x{ex.HResult:X8}", ms = clock.ElapsedMilliseconds });
+                await Task.Delay(250, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    // ---- stop / detach -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Closes the instance this session started, and nothing else: each open document is closed without saving
+    /// (<c>QuitDoc</c>), then <c>ExitApp</c>. If the process has not exited after <paramref name="exitWait"/> (a dialog,
+    /// a hang), its windows are logged and that one process, held by handle since launch, is killed.
+    /// </summary>
+    public async Task Stop(TimeSpan? comTimeout = null, TimeSpan? exitWait = null)
+    {
+        if (_process is null)
+            throw new InvalidOperationException($"This session attached to PID {Pid}; only the session that started it may stop it.");
+        OwnedInstances.Require(Pid);
+        _log.Event("stop.begin", new { pid = Pid });
+
+        if (!_process.HasExited && _app is not null)
+        {
+            var close = Sta.Run(() =>
+            {
+                var app = App;
+                var snapshot = Snap.Of(app);
+                foreach (var doc in snapshot.Documents)
+                {
+                    try { app.QuitDoc(doc.Title); }
+                    catch (COMException ex) { _log.Event("stop.quitDocFailed", new { doc.Title, hresult = $"0x{ex.HResult:X8}" }); }
+                }
+                app.ExitApp();
+                return snapshot;
+            });
+            try
+            {
+                var closed = await close.WaitAsync(comTimeout ?? TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+                _log.Event("stop.exitAppSent", new { pid = Pid, closedDocuments = closed.Documents.Select(d => d.Title).ToArray() });
+            }
+            catch (TimeoutException) { _log.Event("stop.comTimedOut", new { pid = Pid }); }
+            catch (Exception ex) { _log.Event("stop.comFailed", new { pid = Pid, error = ex.Message, hresult = $"0x{ex.HResult:X8}" }); }
+        }
+        await ReleaseApp().ConfigureAwait(false);
+
+        using var cts = new CancellationTokenSource(exitWait ?? TimeSpan.FromSeconds(60));
+        try { await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+
+        if (!_process.HasExited)
+        {
+            var windows = Win32Windows.TopLevelOf(Pid, visibleOnly: true);
+            _log.Event("stop.forcedKill", new { pid = Pid, reason = "did not exit after ExitApp", windows });
+            _process.Kill(entireProcessTree: false);
+            await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        }
+        OwnedInstances.Remove(Pid);
+        _log.Event("stop.done", new { pid = Pid, exitCode = _process.ExitCode });
+        _process.Dispose();
+    }
+
+    /// <summary>Releases this session's pointer; SolidWorks keeps running. For sessions that attached.</summary>
+    public Task Detach() => ReleaseApp();
+
+    private async Task ReleaseApp()
+    {
+        var app = _app;
+        _app = null;
+        if (app is null) return;
+        try { await Sta.Run(() => Snap.Release(app)).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
+        catch (TimeoutException) { _log.Event("session.releaseTimedOut", new { pid = Pid }); }
+    }
+}
+
+/// <summary>The ROT object did not answer QueryInterface for ISldWorks: SolidWorks busy, or rejecting the call.</summary>
+internal sealed class QueryInterfaceFailedException()
+    : Exception("QueryInterface for ISldWorks failed (SolidWorks busy, or rejecting calls).");
+
+/// <summary>HRESULTs the harness reads.</summary>
+public static class ComErrors
+{
+    /// <summary>RPC_E_CALL_REJECTED.</summary>
+    public const int CallRejected = unchecked((int)0x80010001);
+
+    /// <summary>RPC_E_SERVERCALL_RETRYLATER.</summary>
+    public const int ServerCallRetryLater = unchecked((int)0x8001010A);
+
+    public static bool IsRejected(int hr) => hr is CallRejected or ServerCallRetryLater;
+
+    /// <summary>The server process or its connection is gone.</summary>
+    public static bool IsDisconnected(int hr) => unchecked((uint)hr) is 0x80010007u or 0x8001000Au or 0x80010108u
+        or 0x80010012u or 0x800706BAu or 0x800706BEu or 0x800706BFu;
+
+    public static string Hex(int hr) => $"0x{hr:X8}";
+}

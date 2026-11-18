@@ -1,0 +1,9 @@
+<Project>
+  <!--
+    Stops the walk up the tree for central package management: the spikes use no packages, and a
+    product-level Directory.Packages.props must not apply to them.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

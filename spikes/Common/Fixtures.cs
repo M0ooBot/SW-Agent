@@ -1,0 +1,519 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAgent.Spikes;
+
+public sealed record FixtureOptions
+{
+    /// <summary>The heavy part's ForceRebuild3 should take about this long (SPEC/00: "several seconds").</summary>
+    public double HeavyTargetSeconds { get; init; } = 5;
+
+    /// <summary>Pattern instances per side on the first calibration attempt (the pattern is square).</summary>
+    public int HeavyFirstPerSide { get; init; } = 40;
+
+    /// <summary>The most instances per side the heavy part's plate has room for.</summary>
+    public int HeavyMaxPerSide { get; init; } = 160;
+
+    public int HeavyAttempts { get; init; } = 4;
+}
+
+/// <summary>The fixtures one run made (also written as <c>fixtures.json</c> in the folder).</summary>
+public sealed record FixtureSet(
+    string Folder,
+    string Revision,
+    string PartTemplate,
+    string AssemblyTemplate,
+    string DrawingTemplate,
+    string Part,
+    string PartB,
+    string ThirdPart,
+    bool ThirdPartInContext,
+    string? InContextProblem,
+    string Assembly,
+    string Drawing,
+    string HeavyPart,
+    int HeavyInstances,
+    double HeavyRebuildSeconds,
+    IReadOnlyList<string> PartFeatures,
+    IReadOnlyList<string> LeftOpen);
+
+/// <summary>
+/// <c>Fixtures.Create(folder)</c> (SPEC/00 "Harness"): test models built through the API in an instance the
+/// harness started, from that version's own templates named explicitly and set to millimetres (GOTCHAS §25):
+/// <list type="bullet">
+/// <item><c>part.SLDPRT</c> and <c>part-b.SLDPRT</c>: ten features each (extrudes, cuts, a linear pattern, a
+/// reference plane);</item>
+/// <item><c>assembly.SLDASM</c>: those two parts and a third made in context (<c>InsertNewPart2</c> on a face of
+/// the first, a sketch converting that face's edges, an extrude), so opening the in-context part drags the
+/// assembly in; if the in-context part cannot be made, a third ten-feature part is used and the manifest says
+/// so;</item>
+/// <item><c>assembly.SLDDRW</c>: the assembly's three standard views;</item>
+/// <item><c>heavy.SLDPRT</c>: a plate with a square linear pattern of small bosses, sized per run until its
+/// rebuild takes about <see cref="FixtureOptions.HeavyTargetSeconds"/>.</item>
+/// </list>
+/// Every document is closed at the end. Model files are only ever written by SolidWorks.
+/// </summary>
+public static class Fixtures
+{
+    public static async Task<FixtureSet> Create(SwSession session, string folder, JsonLog log, FixtureOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(log);
+        OwnedInstances.Require(session.Pid);
+        options ??= new FixtureOptions();
+        PrepareFolder(folder);
+        var v = session.Version;
+        string partT = Template(SwInstalls.PartTemplate(v));
+        string asmT = Template(SwInstalls.AssemblyTemplate(v));
+        string drwT = Template(SwInstalls.DrawingTemplate(v));
+
+        string defaultPartTemplate = await session.Run(app => app.GetDocumentTemplate((int)swDocumentTypes_e.swDocPART, "", 0, 0, 0)).ConfigureAwait(false);
+        log.Event("fixtures.begin", new { folder, revision = session.Revision, partTemplate = partT, asmTemplate = asmT, drwTemplate = drwT, defaultPartTemplate, options });
+
+        string part = Path.Combine(folder, "part.SLDPRT");
+        string partB = Path.Combine(folder, "part-b.SLDPRT");
+        string third = Path.Combine(folder, "in-context.SLDPRT");
+        string asm = Path.Combine(folder, "assembly.SLDASM");
+        string drw = Path.Combine(folder, "assembly.SLDDRW");
+        string heavy = Path.Combine(folder, "heavy.SLDPRT");
+
+        var features = await session.Run(app => Builder.TenFeaturePart(app, partT, part, log)).ConfigureAwait(false);
+        await session.Run(app => Builder.TenFeaturePart(app, partT, partB, log)).ConfigureAwait(false);
+        var (thirdPath, inContext, problem) = await session.Run(app => Builder.Assembly(app, asmT, partT, asm, part, partB, third, log)).ConfigureAwait(false);
+        await session.Run(app => Builder.Drawing(app, drwT, drw, asm, log)).ConfigureAwait(false);
+        var (instances, seconds) = await CalibrateHeavy(session, partT, heavy, options, log).ConfigureAwait(false);
+
+        // RCWs the builders did not track explicitly are released by the finalizer; collect them before closing,
+        // because SolidWorks will not close a document a client still holds.
+        CollectRcws();
+        var leftOpen = await session.Run(app => Builder.CloseAllUnder(app, folder, log)).ConfigureAwait(false);
+
+        var set = new FixtureSet(folder, session.Revision, partT, asmT, drwT, part, partB, thirdPath, inContext, problem,
+            asm, drw, heavy, instances, seconds, features, leftOpen);
+        await File.WriteAllTextAsync(Path.Combine(folder, "fixtures.json"), JsonLog.Serialize(set, indented: true)).ConfigureAwait(false);
+        log.Event("fixtures.done", set);
+        return set;
+    }
+
+    /// <summary>
+    /// The older-version part (SPEC/00): the ten-feature part saved by SolidWorks 2024, to see whether closing it in
+    /// 2026 raises GOTCHAS §22's box. Runs only in a 2024 instance the harness started, in its own announced session.
+    /// </summary>
+    public static async Task<string> CreateOlderVersionPart(SwSession session2024, string folder, JsonLog log)
+    {
+        ArgumentNullException.ThrowIfNull(session2024);
+        ArgumentNullException.ThrowIfNull(log);
+        OwnedInstances.Require(session2024.Pid);
+        if (session2024.Version != SwVersion.Sw2024)
+            throw new InvalidOperationException($"The older-version part is made by SolidWorks 2024; this session is {(int)session2024.Version}.");
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "part-2024.SLDPRT");
+        string template = Template(SwInstalls.PartTemplate(SwVersion.Sw2024));
+        var features = await session2024.Run(app => Builder.TenFeaturePart(app, template, path, log)).ConfigureAwait(false);
+        CollectRcws();
+        var leftOpen = await session2024.Run(app => Builder.CloseAllUnder(app, folder, log)).ConfigureAwait(false);
+        log.Event("fixtures.olderVersionPart", new { path, revision = session2024.Revision, features, leftOpen });
+        return path;
+    }
+
+    private static void PrepareFolder(string folder)
+    {
+        if (Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any())
+            throw new InvalidOperationException($"{folder} is not empty; fixtures are made fresh per run.");
+        Directory.CreateDirectory(folder);
+    }
+
+    private static string Template(string path) =>
+        File.Exists(path) ? path : throw new FileNotFoundException("The SolidWorks template the fixtures name explicitly is missing.", path);
+
+    private static void CollectRcws()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    private static async Task<(int Instances, double Seconds)> CalibrateHeavy(
+        SwSession session, string template, string path, FixtureOptions o, JsonLog log)
+    {
+        int perSide = o.HeavyFirstPerSide;
+        for (int attempt = 1; ; attempt++)
+        {
+            bool last = attempt >= o.HeavyAttempts || perSide >= o.HeavyMaxPerSide;
+            int n = perSide;
+            double seconds = await session.Run(app => Builder.HeavyPart(app, template, n, last ? path : null, log)).ConfigureAwait(false);
+            double ratio = seconds / o.HeavyTargetSeconds;
+            log.Event("fixtures.heavy.attempt", new { attempt, perSide = n, instances = n * n, rebuildSeconds = seconds, target = o.HeavyTargetSeconds });
+            if (last) return (n * n, seconds);
+            if (ratio is > 0.6 and < 1.6)
+            {
+                // Close enough: build it once more, saved (the attempt above was thrown away unsaved).
+                double saved = await session.Run(app => Builder.HeavyPart(app, template, n, path, log)).ConfigureAwait(false);
+                return (n * n, saved);
+            }
+            // Rebuild time grows about linearly with the instance count, i.e. with the square of the side.
+            double scale = Math.Clamp(Math.Sqrt(1 / Math.Max(ratio, 0.01)), 0.5, 2.0);
+            perSide = Math.Clamp((int)Math.Round(n * scale), 2, o.HeavyMaxPerSide);
+        }
+    }
+
+    /// <summary>The model-building steps. Every method runs on the session's STA.</summary>
+    private static class Builder
+    {
+        private const double Mm = 0.001;
+
+        /// <summary>
+        /// The ten-feature part, saved to <paramref name="path"/> and left open (an assembly can only insert open
+        /// parts, GOTCHAS §99). Every sketch is on the Front plane, whose sketch axes are the model's X and Y, and
+        /// every cut is mid-plane 200 mm deep, so no feature depends on which way an extrude went.
+        /// </summary>
+        public static List<string> TenFeaturePart(ISldWorks app, string template, string path, JsonLog log)
+        {
+            using var com = new ComScope();
+            var doc = NewDocument(app, template, swDocumentTypes_e.swDocPART, com);
+            var front = com.Add(RefPlanes(doc, com)[0]);
+            var made = new List<Feature>();
+
+            made.Add(Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 50 * Mm, 30 * Mm, 0), 20 * Mm, com));
+            made.Add(Extrude(doc, front, sm => Circle(sm, -30, 0, 10), 35 * Mm, com));
+            made.Add(Cut(doc, front, sm => Circle(sm, -30, 0, 4), com));
+            var seedCut = Cut(doc, front, sm => Circle(sm, 20, 0, 5), com);
+            made.Add(seedCut);
+            made.Add(Pattern(doc, seedCut, edgeAt: (0, -30 * Mm, 0), count: 2, spacing: 15 * Mm, com));
+            made.Add(OffsetPlane(doc, front, 30 * Mm, com));
+            made.Add(Cut(doc, front, sm => sm.CreateCornerRectangle(30 * Mm, 10 * Mm, 0, 45 * Mm, 25 * Mm, 0), com));
+            made.Add(Extrude(doc, front, sm => Circle(sm, 40, -18, 6), 30 * Mm, com));
+            made.Add(Cut(doc, front, sm => sm.CreateCornerRectangle(-10 * Mm, -25 * Mm, 0, 10 * Mm, -20 * Mm, 0), com));
+            made.Add(Extrude(doc, front, sm => Circle(sm, -30, 20, 5), 25 * Mm, com));
+
+            doc.EditRebuild3();
+            var names = made.Select(f => $"{f.Name} ({f.GetTypeName2()}){ErrorOf(f)}").ToList();
+            SaveAs(doc, path, swSaveAsOptions_e.swSaveAsOptions_Silent);
+            log.Event("fixtures.part", new { path, title = doc.GetTitle(), features = names });
+            return names;
+        }
+
+        /// <summary>The assembly: part A at the origin (frame set to identity), part B beside it, and the third,
+        /// in-context part. Returns the third part's path and whether it is in context.</summary>
+        public static (string Path, bool InContext, string? Problem) Assembly(
+            ISldWorks app, string asmTemplate, string partTemplate, string path, string partA, string partB, string third, JsonLog log)
+        {
+            using var com = new ComScope();
+            var doc = NewDocument(app, asmTemplate, swDocumentTypes_e.swDocASSEMBLY, com);
+            var asm = (AssemblyDoc)doc;
+
+            var a = com.Add(asm.AddComponent5(partA, 0, "", false, "", 0, 0, 0))
+                    ?? throw new InvalidOperationException($"AddComponent5 returned nothing for {partA}.");
+            var math = com.Add((MathUtility)app.GetMathUtility());
+            var identity = com.Add((MathTransform)math.CreateTransform(new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }));
+            a.Transform2 = identity;
+            _ = com.Add(asm.AddComponent5(partB, 0, "", false, "", 150 * Mm, 0, 0))
+                ?? throw new InvalidOperationException($"AddComponent5 returned nothing for {partB}.");
+            doc.EditRebuild3();
+
+            var (inContext, problem) = InContextPart(app, doc, asm, third, log, com);
+            string thirdPath = third;
+            if (!inContext)
+            {
+                // Fallback: a plain third part, so the assembly still has three; the manifest says it is not in context.
+                if (com.Add(asm.GetEditTargetComponent()) is not null) asm.EditAssembly();
+                thirdPath = Path.Combine(Path.GetDirectoryName(path)!, "part-c.SLDPRT");
+                TenFeaturePart(app, partTemplate, thirdPath, log); // leaves part C open and active
+                int activateErrors = 0;
+                com.Add(app.ActivateDoc3(doc.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activateErrors));
+                _ = com.Add(asm.AddComponent5(thirdPath, 0, "", false, "", -150 * Mm, 0, 0))
+                    ?? throw new InvalidOperationException($"AddComponent5 returned nothing for {thirdPath}.");
+            }
+            doc.EditRebuild3();
+            SaveAs(doc, path, swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_SaveReferenced);
+            log.Event("fixtures.assembly", new { path, thirdPath, inContext, problem, thirdExists = File.Exists(thirdPath) });
+            return (thirdPath, inContext && File.Exists(thirdPath), problem ?? (File.Exists(thirdPath) ? null : "the in-context part's file was not written"));
+        }
+
+        /// <summary>
+        /// A new part made in the assembly on a face of part A (InsertNewPart2), with a sketch converting that face's
+        /// outer edges (an external reference to part A) extruded 5 mm. Skipped, not forced, when SolidWorks is set to
+        /// prompt for a template: that prompt would be a dialog the harness may not answer. Needs verification: whether
+        /// InsertNewPart2 leaves a sketch open on the face (handled either way, and logged).
+        /// </summary>
+        private static (bool Ok, string? Problem) InContextPart(ISldWorks app, ModelDoc2 doc, AssemblyDoc asm, string path, JsonLog log, ComScope com)
+        {
+            if (!app.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swAlwaysUseDefaultTemplates))
+                return Fail("SolidWorks is set to prompt for a template for new parts; making the in-context part would raise that dialog");
+
+            // A point on part A's face in the Front plane (z = 0): clear of every hole the ten features cut.
+            var at = (X: -10 * Mm, Y: 20 * Mm, Z: 0.0);
+            var ext = com.Add(doc.Extension);
+            doc.ClearSelection2(true);
+            if (!ext.SelectByID2("", "FACE", at.X, at.Y, at.Z, false, 0, null, 0))
+                return Fail("could not select part A's front face");
+            var selection = com.Add((SelectionMgr)doc.SelectionManager);
+            object face = com.Add(selection.GetSelectedObject6(1, -1));
+
+            int status = asm.InsertNewPart2(path, face);
+            log.Event("fixtures.inContext.insertNewPart2", new { path, status, statusName = ((swInsertNewPartErrorCode_e)status).ToString() });
+            if (status != (int)swInsertNewPartErrorCode_e.swInsertNewPartError_NoError)
+                return Fail($"InsertNewPart2 returned {(swInsertNewPartErrorCode_e)status}");
+
+            var target = com.Add(asm.GetEditTargetComponent());
+            var sm = com.Add(doc.SketchManager);
+            bool sketchOpen = sm.ActiveSketch is { } s && com.Add(s) is not null;
+            log.Event("fixtures.inContext.editing", new { component = target?.Name2, sketchOpenAfterInsert = sketchOpen });
+            if (target is null) return Fail("InsertNewPart2 did not leave the new part in edit mode");
+
+            if (!sketchOpen)
+            {
+                doc.ClearSelection2(true);
+                if (!ext.SelectByID2("", "FACE", at.X, at.Y, at.Z, false, 0, null, 0)) return FailEditing("could not reselect the face for the sketch");
+                sm.InsertSketch(true);
+            }
+
+            doc.ClearSelection2(true);
+            if (!ext.SelectByID2("", "FACE", at.X, at.Y, at.Z, false, 0, null, 0)) return FailEditing("could not select part A's face to convert");
+            bool converted = sm.SketchUseEdge3(false, false);
+            log.Event("fixtures.inContext.convertEntities", new { converted });
+            if (!converted) return FailEditing("SketchUseEdge3 converted nothing");
+
+            // Extruded while the sketch is still open: SolidWorks takes the active sketch as the profile.
+            var feature = com.Add(doc.FeatureManager).FeatureExtrusion3(true, false, false, (int)swEndConditions_e.swEndCondBlind, 0,
+                5 * Mm, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true,
+                (int)swStartConditions_e.swStartSketchPlane, 0, false);
+            com.Add(feature);
+            if (feature is null) return FailEditing("the in-context extrude was not made");
+
+            asm.EditAssembly();
+            int refs = -1;
+            if (com.Add(target.GetModelDoc2()) is ModelDoc2 part) refs = com.Add(part.Extension).ListExternalFileReferencesCount();
+            log.Event("fixtures.inContext.made", new { component = target.Name2, feature = feature.Name, externalReferences = refs });
+            return refs > 0 ? (true, null) : (false, $"the part was made but lists {refs} external references");
+
+            (bool, string?) FailEditing(string why)
+            {
+                try { asm.EditAssembly(); }
+                catch (COMException) { }
+                return Fail(why);
+            }
+
+            (bool, string?) Fail(string why)
+            {
+                log.Event("fixtures.inContext.failed", new { why });
+                return (false, why);
+            }
+        }
+
+        public static void Drawing(ISldWorks app, string template, string path, string assembly, JsonLog log)
+        {
+            using var com = new ComScope();
+            var doc = NewDocument(app, template, swDocumentTypes_e.swDocDRAWING, com);
+            bool views = ((DrawingDoc)doc).Create3rdAngleViews2(assembly);
+            if (!views) throw new InvalidOperationException($"Create3rdAngleViews2 made no views of {assembly}.");
+            doc.EditRebuild3();
+            SaveAs(doc, path, swSaveAsOptions_e.swSaveAsOptions_Silent);
+            log.Event("fixtures.drawing", new { path, assembly });
+        }
+
+        /// <summary>
+        /// A 1000 x 1000 x 5 mm plate with a 2 mm boss patterned perSide x perSide at 3 mm (geometry pattern off, so
+        /// every instance is solved). Returns the seconds one ForceRebuild3 took. Saved to <paramref name="savePath"/>
+        /// if given, otherwise closed without saving. The seed sits at the plate's centre, so the pattern stays on
+        /// the plate whichever way the edges point.
+        /// </summary>
+        public static double HeavyPart(ISldWorks app, string template, int perSide, string? savePath, JsonLog log)
+        {
+            using var com = new ComScope();
+            var doc = NewDocument(app, template, swDocumentTypes_e.swDocPART, com);
+            var front = com.Add(RefPlanes(doc, com)[0]);
+            Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 500 * Mm, 500 * Mm, 0), 5 * Mm, com);
+            var seed = Extrude(doc, front, sm => Circle(sm, 1.5, 1.5, 1), 8 * Mm, com);
+
+            var ext = com.Add(doc.Extension);
+            doc.ClearSelection2(true);
+            Require(ext.SelectByID2("", "EDGE", 0, -500 * Mm, 0, false, 1, null, 0), "select the plate's X edge");
+            Require(ext.SelectByID2("", "EDGE", -500 * Mm, 0, 0, true, 2, null, 0), "select the plate's Y edge");
+            Require(seed.Select2(true, 4), "select the seed boss");
+            var pattern = com.Add(doc.FeatureManager).FeatureLinearPattern5(perSide, 3 * Mm, perSide, 3 * Mm, false, false, "NULL", "NULL",
+                false, false, false, false, false, false, false, false, false, false, 0, 0, false, false);
+            com.Add(pattern);
+            if (pattern is null) throw new InvalidOperationException($"The {perSide} x {perSide} pattern was not made.");
+
+            var clock = Stopwatch.StartNew();
+            doc.ForceRebuild3(false);
+            double seconds = clock.Elapsed.TotalSeconds;
+
+            string title = doc.GetTitle();
+            if (savePath is not null)
+            {
+                SaveAs(doc, savePath, swSaveAsOptions_e.swSaveAsOptions_Silent);
+                log.Event("fixtures.heavy", new { path = savePath, perSide, instances = perSide * perSide, rebuildSeconds = seconds, error = ErrorOf(pattern) });
+            }
+            else
+            {
+                com.Dispose(); // nothing of this document may be held when it is closed
+                app.QuitDoc(title);
+            }
+            return seconds;
+        }
+
+        /// <summary>Closes, without saving, every open document whose file is under <paramref name="folder"/>
+        /// (drawings, then assemblies, then parts); returns what is still open there.</summary>
+        public static List<string> CloseAllUnder(ISldWorks app, string folder, JsonLog log)
+        {
+            string root = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
+            bool Under(DocState d) => d.Path.Length > 0 && Path.GetFullPath(d.Path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+
+            foreach (var type in new[] { swDocumentTypes_e.swDocDRAWING, swDocumentTypes_e.swDocASSEMBLY, swDocumentTypes_e.swDocPART })
+            {
+                foreach (var d in Snap.Of(app).Documents.Where(d => d.Type == (int)type && Under(d)))
+                    app.QuitDoc(d.Title);
+            }
+            var after = Snap.Of(app);
+            var left = after.Documents.Where(d => Under(d) || d.Path.Length == 0).Select(d => d.Title).ToList();
+            log.Event("fixtures.closed", new { leftOpen = left, documentsOpen = after.Documents.Count });
+            return left;
+        }
+
+        // ---- helpers ------------------------------------------------------------------------
+
+        private static ModelDoc2 NewDocument(ISldWorks app, string template, swDocumentTypes_e type, ComScope com)
+        {
+            var doc = com.Add(app.NewDocument(template, 0, 0, 0) as ModelDoc2)
+                      ?? throw new InvalidOperationException($"NewDocument made nothing from {template}.");
+            if (doc.GetType() != (int)type)
+                throw new InvalidOperationException($"{template} made a document of type {doc.GetType()}, not {type}.");
+            if (type != swDocumentTypes_e.swDocDRAWING) SetMillimetres(doc, com);
+            return doc;
+        }
+
+        /// <summary>GOTCHAS §25: read the new document's length unit and set MMGS if it is not millimetres.</summary>
+        private static void SetMillimetres(ModelDoc2 doc, ComScope com)
+        {
+            var ext = com.Add(doc.Extension);
+            const int unitsLinear = (int)swUserPreferenceIntegerValue_e.swUnitsLinear;
+            if (ext.GetUserPreferenceInteger(unitsLinear, 0) == (int)swLengthUnit_e.swMM) return;
+            ext.SetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitSystem, 0, (int)swUnitSystem_e.swUnitSystem_MMGS);
+            if (ext.GetUserPreferenceInteger(unitsLinear, 0) != (int)swLengthUnit_e.swMM)
+                throw new InvalidOperationException($"{doc.GetTitle()} could not be set to millimetres.");
+        }
+
+        /// <summary>The first three reference planes in tree order (Front, Top, Right in any template language).</summary>
+        private static List<Feature> RefPlanes(ModelDoc2 doc, ComScope com)
+        {
+            var planes = new List<Feature>();
+            var f = com.Add(doc.FirstFeature() as Feature);
+            while (f is not null && planes.Count < 3)
+            {
+                if (f.GetTypeName2() == "RefPlane") planes.Add(f);
+                f = com.Add(f.GetNextFeature() as Feature);
+            }
+            return planes.Count == 3 ? planes : throw new InvalidOperationException($"Found {planes.Count} reference planes, not 3.");
+        }
+
+        /// <summary>Draws a sketch on <paramref name="plane"/>, closes it, and leaves the sketch feature selected.</summary>
+        private static Feature Sketch(ModelDoc2 doc, Feature plane, Action<SketchManager> draw, ComScope com)
+        {
+            var sm = com.Add(doc.SketchManager);
+            doc.ClearSelection2(true);
+            Require(plane.Select2(false, 0), "select the sketch plane");
+            sm.InsertSketch(true);
+            sm.AddToDB = true;
+            try { draw(sm); }
+            finally { sm.AddToDB = false; }
+            sm.InsertSketch(true);
+            var sketch = com.Add(doc.FeatureByPositionReverse(0) as Feature)
+                         ?? throw new InvalidOperationException("The sketch just made is not in the tree.");
+            if (sketch.GetTypeName2() != "ProfileFeature")
+                throw new InvalidOperationException($"The last feature is a {sketch.GetTypeName2()}, not the sketch just made.");
+            doc.ClearSelection2(true);
+            Require(sketch.Select2(false, 0), "select the sketch");
+            return sketch;
+        }
+
+        private static Feature Extrude(ModelDoc2 doc, Feature plane, Action<SketchManager> draw, double depth, ComScope com)
+        {
+            Sketch(doc, plane, draw, com);
+            var f = com.Add(com.Add(doc.FeatureManager).FeatureExtrusion3(true, false, false, (int)swEndConditions_e.swEndCondBlind, 0,
+                depth, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true,
+                (int)swStartConditions_e.swStartSketchPlane, 0, false));
+            return f ?? throw new InvalidOperationException("An extrude was not made.");
+        }
+
+        private static Feature Cut(ModelDoc2 doc, Feature plane, Action<SketchManager> draw, ComScope com)
+        {
+            Sketch(doc, plane, draw, com);
+            var f = com.Add(com.Add(doc.FeatureManager).FeatureCut4(true, false, false, (int)swEndConditions_e.swEndCondMidPlane, 0,
+                200 * Mm, 0, false, false, false, false, 0, 0, false, false, false, false, false, true, true, false, false, false,
+                (int)swStartConditions_e.swStartSketchPlane, 0, false, false));
+            return f ?? throw new InvalidOperationException("A cut was not made.");
+        }
+
+        private static Feature Pattern(ModelDoc2 doc, Feature seed, (double X, double Y, double Z) edgeAt, int count, double spacing, ComScope com)
+        {
+            var ext = com.Add(doc.Extension);
+            doc.ClearSelection2(true);
+            Require(ext.SelectByID2("", "EDGE", edgeAt.X, edgeAt.Y, edgeAt.Z, false, 1, null, 0), "select the pattern direction edge");
+            Require(seed.Select2(true, 4), "select the pattern seed");
+            var f = com.Add(com.Add(doc.FeatureManager).FeatureLinearPattern5(count, spacing, 1, 0, false, false, "NULL", "NULL",
+                false, false, false, false, false, false, false, false, false, false, 0, 0, false, false));
+            return f ?? throw new InvalidOperationException("The linear pattern was not made.");
+        }
+
+        private static Feature OffsetPlane(ModelDoc2 doc, Feature from, double distance, ComScope com)
+        {
+            doc.ClearSelection2(true);
+            Require(from.Select2(false, 0), "select the plane to offset from");
+            // InsertRefPlane returns the RefPlane object, not its IFeature: take the feature from the tree instead.
+            var made = com.Add(com.Add(doc.FeatureManager).InsertRefPlane(
+                (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance, distance, 0, 0, 0, 0));
+            doc.ClearSelection2(true);
+            if (made is null) throw new InvalidOperationException("The offset plane was not made.");
+            var plane = com.Add(doc.FeatureByPositionReverse(0) as Feature);
+            return plane is not null && plane.GetTypeName2() == "RefPlane"
+                ? plane
+                : throw new InvalidOperationException("The offset plane is not the last feature in the tree.");
+        }
+
+        private static void Circle(SketchManager sm, double xMm, double yMm, double rMm) =>
+            sm.CreateCircle(xMm * Mm, yMm * Mm, 0, (xMm + rMm) * Mm, yMm * Mm, 0);
+
+        private static void SaveAs(ModelDoc2 doc, string path, swSaveAsOptions_e options)
+        {
+            if (File.Exists(path)) throw new IOException($"{path} exists; SaveAs3 would overwrite it silently (GOTCHAS §34).");
+            int errors = 0, warnings = 0;
+            bool ok = doc.Extension.SaveAs3(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, (int)options, null, null, ref errors, ref warnings);
+            if (!ok || !File.Exists(path))
+                throw new InvalidOperationException($"SaveAs3 to {path} failed (returned {ok}, errors {errors}, warnings {warnings}).");
+        }
+
+        private static string ErrorOf(Feature f)
+        {
+            bool warning = false;
+            int code = f.GetErrorCode2(out warning);
+            return code == 0 ? "" : $" [{(warning ? "warning" : "error")} {code}]";
+        }
+
+        private static void Require(bool ok, string what)
+        {
+            if (!ok) throw new InvalidOperationException($"Could not {what}.");
+        }
+    }
+
+    /// <summary>Releases, at the end of a build step, every COM pointer the step took, newest first.</summary>
+    private sealed class ComScope : IDisposable
+    {
+        private readonly List<object> _items = [];
+
+        public T Add<T>(T item)
+        {
+            if (item is not null && Marshal.IsComObject(item)) _items.Add(item);
+            return item;
+        }
+
+        public void Dispose()
+        {
+            for (int i = _items.Count - 1; i >= 0; i--) Snap.Release(_items[i]);
+            _items.Clear();
+        }
+    }
+}

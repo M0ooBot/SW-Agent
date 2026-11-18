@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The harness every spike references: SPEC/00-phase0-spikes.md "Harness: spikes/Common". -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <RootNamespace>SwAgent.Spikes</RootNamespace>
+    <AssemblyName>SwAgent.Spikes.Common</AssemblyName>
+  </PropertyGroup>
+
+</Project>

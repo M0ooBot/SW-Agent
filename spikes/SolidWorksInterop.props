@@ -1,0 +1,26 @@
+<Project>
+  <!--
+    The SolidWorks 2024 interop assemblies: the product's build target, and they drive 2026 the same way
+    (SPEC/00 "Harness"). EmbedInteropTypes is false so ISldWorks is one type in every assembly that uses it,
+    as in SW File Manager. Override SwInteropDir on the command line to build against another install.
+  -->
+  <PropertyGroup>
+    <SwInteropDir Condition="'$(SwInteropDir)' == ''">C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\api\redist\</SwInteropDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SolidWorks.Interop.sldworks">
+      <HintPath>$(SwInteropDir)SolidWorks.Interop.sldworks.dll</HintPath>
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="SolidWorks.Interop.swconst">
+      <HintPath>$(SwInteropDir)SolidWorks.Interop.swconst.dll</HintPath>
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="CheckSolidWorksInterop" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(SwInteropDir)SolidWorks.Interop.sldworks.dll')"
+           Text="SolidWorks interop not found in '$(SwInteropDir)'. Install SolidWorks 2024 or pass -p:SwInteropDir=&lt;redist folder&gt;\" />
+  </Target>
+</Project>

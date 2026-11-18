@@ -1,0 +1,31 @@
+<Project>
+  <!--
+    The spikes are throwaway code (SPEC/00-phase0-spikes.md) and must not pick up the product's build
+    settings. MSBuild imports the first Directory.Build.props it finds walking up from a project, and
+    this file deliberately does NOT import the one above it, so a future root Directory.Build.props
+    (or .targets, see the sibling file) never reaches the spikes.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Not product code: no NuGet packaging, no culture-specific resources. -->
+    <IsPackable>false</IsPackable>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      CA1031: a spike harness must catch and log every failure of a SolidWorks call rather than die on it.
+      CA1303: console text is not localised.
+      CA1515: spike types are public so the spike programs can share them; there is no API surface to protect.
+      CA1848/CA1873: no ILogger in use.
+    -->
+    <NoWarn>$(NoWarn);CA1031;CA1303;CA1515;CA1848;CA1873</NoWarn>
+  </PropertyGroup>
+</Project>
