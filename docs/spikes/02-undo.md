@@ -55,9 +55,10 @@ even when fresh. `DESIGN.md` edits made:
   recorded "all" edit it could no longer be undone; unrecorded, the second undo reverted it).
 - **P2-2. The stamp's blind spots: recorded as a known limitation in §8.4.** The update stamp misses
   renames, custom-property changes and unrebuilt dimension changes (and a property set through the
-  API with `Add3` does not set the save flag; hand edits are the user half), so the stamp-diff fallback also compares a cheap snapshot (feature names and
-  count, a custom-property hash); that snapshot's design is Phase D work. Reason: stamp, count and
-  save flag alone would miss those user edits.
+  API with `Add3` does not set the save flag; hand edits are the user half), so the stamp-diff
+  fallback also compares a cheap snapshot (feature names and count, a custom-property hash); that
+  snapshot's design is Phase D work. Reason: stamp, count and save flag alone would miss those user
+  edits.
 - **P2-3. Re-run S and T with a rebuilt dimension change as the recorded step: listed as a
   follow-up re-run** in §19 (automatic, before Phase E2). Reason: the rename used here is never
   undone, so S and T observed nothing.

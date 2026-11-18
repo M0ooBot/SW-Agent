@@ -253,12 +253,13 @@ working directory of a WSL-launched exe is unreliable).
   with `bridge_unavailable`,
   keeps trying to connect (triggering the scheduled task, §6.4), and sends `list_changed` once
   connected.
-- **Lifetime.** The shim exits when its stdin closes. Spike 7 (`docs/spikes/07-bridge-start-wsl.md`):
-  whichever way a WSL client dies (stdin closed, shell killed or hung up, process tree or interop
-  proxy killed) the Windows shim is gone within 10 ms, by its own exit or ended by WSL interop, and
-  is never orphaned. So the shim has **no parent-liveness check** (its Windows parent is one shared,
-  long-lived `wsl.exe`, useless for one anyway), and nothing depends on the shim's own exit path
-  running: the dropped pipe is the bridge's signal, and session grace covers it.
+- **Lifetime.** The shim exits when its stdin closes. Spike 7
+  (`docs/spikes/07-bridge-start-wsl.md`): whichever way a WSL client dies (stdin closed, shell
+  killed or hung up, process tree or interop proxy killed) the Windows shim is gone within 10 ms, by
+  its own exit or ended by WSL interop, and is never orphaned. So the shim has **no parent-liveness
+  check** (its Windows parent is one shared, long-lived `wsl.exe`, useless for one anyway), and
+  nothing depends on the shim's own exit path running: the dropped pipe is the bridge's signal, and
+  session grace covers it.
 - `--hook` forwards one hook event (§13.2) and exits. It never starts the bridge and exits at once
   when the pipe is absent.
 
@@ -273,11 +274,12 @@ working directory of a WSL-launched exe is unreliable).
   is below normal; spike 7), `MultipleInstances = IgnoreNew`, interactive token, not elevated.
   Trigger: preferred, the Task Scheduler COM API from the shim (source-generated COM interop);
   fallback, `schtasks /run` started fully detached (`CreateProcess`, no inherited handles,
-  `DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`, never waited on). Spike 7 proved
-  both from a WSL-launched shim built with JIT: the WSL call returns in about 0.1 s, and the bridge
-  runs as the user, not elevated, in the interactive session, with no stdio and the task's working
-  directory; a second trigger starts nothing (`IgnoreNew`). Whether the COM trigger works under
-  Native AOT is still open (no AOT build yet, §20); if it does not, the shim uses the fallback.
+  `DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`, never waited on). Spike 7
+  proved both from a WSL-launched shim built with JIT: the WSL call returns in about 0.1 s, and the
+  bridge runs as the user, not elevated, in the interactive session, with no stdio and the task's
+  working directory; a second trigger starts nothing (`IgnoreNew`). Whether the COM trigger works
+  under Native AOT is still open (no AOT build yet, §20); if it does not, the shim uses the
+  fallback.
 - **Elevation.** When SolidWorks and the bridge run at different elevation the bridge cannot
   attach. `sw_status` detects a SolidWorks process it cannot reach for that reason and says so.
 - **Updates.** A bridge update waits until the write slot is not held (a pending dialog,
@@ -355,18 +357,22 @@ order:
    for the dialog to close first, telling the user; then kill.
 3. **Wait for SolidWorks to answer.** A call in SolidWorks runs to completion after its client dies.
    While that call keeps SolidWorks busy (an open, a rebuild) it answers no other client (spike 1:
-   every killed open and rebuild was answered exactly when the call would have ended, 0.2 s to
-   24 s after the kill; even the new worker's bind through the Running Object Table waits for it).
-   While a dialog holds the dead call instead, SolidWorks does answer other clients (spike 1 step 5:
+   every killed open and rebuild was answered exactly when the call would have ended, 0.2 s to 24 s
+   after the kill; even the new worker's bind through the Running Object Table waits for it). While
+   a dialog holds the dead call instead, SolidWorks does answer other clients (spike 1 step 5:
    `RevisionNumber` in 2 ms with the box up), so an answer alone does not mean replay is safe. A
-   new worker reports `recovery {stage: waiting}` **before** it binds the moniker, so the bind's
-   wait counts as waiting, then attaches and probes with a trivial call; and **replay holds while
-   any dialog owned by that SolidWorks' main frame is up** (a cheap Win32 check, done in Phase A
-   already: the dialog may be the dead call's, or a "save?" box replay must not race). The state is
-   `Unresponsive` until the probe returns and no such dialog is up. Probing continues (a
-   killed worker's call can legitimately run for minutes); the user is told after 2 minutes, and
-   the outcome is `left_open` only if SolidWorks has not answered after 30 minutes. If SolidWorks
-   exited, skip to step 5.
+   worker started after a kill or crash, or whose SolidWorks instance has journal entries (the PID
+   is read from the moniker's name in the ROT, without binding), reports `recovery {stage: waiting}`
+   **before** it binds the moniker, so the bind's wait counts as waiting; it then attaches and
+   probes with a trivial call, and **replay holds while any dialog owned by that SolidWorks' main
+   frame is up** (a cheap Win32 check, done in Phase A already: the dialog may be the dead call's,
+   or a "save?" box replay must not race). The state is `Unresponsive`, or `ModalDialog` while such
+   a dialog is up, until the probe returns and no such dialog is up. Probing continues (a killed
+   worker's call can legitimately run for minutes); the user is told after 2 minutes, and the
+   outcome is `left_open` if, after 30 minutes, SolidWorks has not answered or such a dialog is
+   still up. If SolidWorks exited, skip to step 5. (A plain first start, with no kill behind it and
+   no journal entries, that finds SolidWorks not answering is not recovery: it uses the normal start
+   timeout and says "SolidWorks is not answering".)
 4. **Replay the journal** (§7.5) under its own deadline (default 60 s); a close that fails is
    retried within it, and replay holds (the clock stopped) while a dialog owned by SolidWorks'
    frame is up, bounded by step 3's 30 minutes. Spike 1 found a dead worker's documents close at
@@ -376,7 +382,8 @@ order:
    and no further kill is attempted.
 5. **Restore** per §12.10, only if the interruption happened inside `acting`. The record is set to
    `restore_pending` before the first copy and that state is persisted; an unfinished restore
-   resumes at the next attach or bridge start.
+   resumes at the next attach or bridge start. **Exception:** an interrupted document-profile
+   `sw_undo_change` is never resumed automatically; its record ends `partial` (§12.8).
 6. **Verify** the restored files against the backup manifest, then release the slot.
 
 Worker restarts are capped: three attempts with backoff (2 s, 10 s, 30 s). After that the bridge
@@ -491,9 +498,9 @@ file that is already open hidden.
   `CommandInProgress` is a performance hint, not an input lock (needs verification).
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
-  the API (`Add3`) does not even set the save flag (hand edits are spike 2's user half). So the stamp-diff fallback also compares a cheap snapshot taken
-  before and after act (feature names and count, a hash of the custom properties); the snapshot's
-  design is Phase D work.
+  the API (`Add3`) does not even set the save flag (hand edits are spike 2's user half). So the
+  stamp-diff fallback also compares a cheap snapshot taken before and after act (feature names and
+  count, a hash of the custom properties); the snapshot's design is Phase D work.
 
 ### 8.5 Several agents
 
@@ -578,7 +585,10 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   is on the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, which is where a WSL caller's
   `/home/…` translates to), or that saves one there, refuses it: `invalid_argument` from read tools,
   `preflight_failed` from the gate, saying that SolidWorks resolves references wrongly there and to
-  copy the files to a Windows drive (for example under `/mnt/c/`). Any output SolidWorks writes
+  copy the files to a Windows drive (for example under `/mnt/c/`). The check sits in `Kit`'s path
+  resolution, where a path argument becomes a document (`Kit.Read`, and `IKitRuntime.WithHidden`
+  for a closed file), the one place both tools and `sw_query` pass; raw `ISldWorks` calls in code
+  are not checked (see "Snippet and script code" above). Any output SolidWorks writes
   (SaveAs, an export such as STEP or PDF) to a WSL path is refused the same way until tested. The
   translation above still applies, so the refusal names the path the caller gave. (Decided
   2026-11-18: the widest refusal, both host names, reads included, because it is the simplest safe
@@ -869,8 +879,9 @@ nothing behind", noted in the report), and its undo is closing it without saving
 later by an export with `doc:<title>` as its target: the **first save** of an untitled document
 is the one export that may give a target a path, and the record remaps its identity.
 
-Several document-profile targets: one `Kit.Batch` and one baseline per document. A snippet's own `Kit.Batch` on a document the gate already batches is a no-op. A restore
-is all or nothing across the targets, as §12.8 defines.
+Several document-profile targets: one `Kit.Batch` and one baseline per document. A snippet's own
+`Kit.Batch` on a document the gate already batches is a no-op. A restore is all or nothing across
+the targets, as §12.8 defines.
 
 ### 12.2 Write slot
 
@@ -1053,12 +1064,20 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
       component being reloaded, which its release made read-only for exactly this copy; the
       reloads complete and every closed top-level document is reopened.
     - **All or nothing across the targets.** The files of all the change's targets and their
-      closure are restored as one unit, whichever route each takes. If any step fails once the
-      first file has been replaced (a copy, a reload, a reopen), every file already replaced is put
-      back from this restore's own pre-restore backup (taken in its backup stage, above) by the same
-      route, and the restore fails naming the step that failed; the change being undone is left as
-      it was. If putting a file back fails too, the record stays `restore_pending` and the report
-      lists the state of each file.
+      closure are restored as one unit, whichever route each takes, from the **first release or
+      close** on. If any step fails after that (a release, a close, a copy, a reload, a reopen), the
+      restore is undone: every file already replaced is put back from this restore's own
+      pre-restore backup (taken in its backup stage, above), released components are reloaded
+      read-write, and closed documents are reopened. A closed target that was dirty comes back
+      as its disk file reopened plus its pre-restore SaveAs copy opened read-only and visible from
+      the backup folder, named in the report and the tray as that target's unsaved state; it is
+      never saved over the target on the user's behalf. The restore then fails naming the step
+      that failed, and the change being undone is left as it was.
+    - **Partial.** If undoing the restore fails too, or the worker dies part-way, the undo's own
+      change record ends `partial`, listing each file's state (replaced, put back, untouched) and
+      each document's (open, closed, reloaded read-only, opened from a backup copy). It is
+      **never resumed automatically** (§7.4 step 5, §12.10); the user retries through a new,
+      confirmed `sw_undo_change`.
     - The dialog says that the user's earlier unsaved edits are written to disk this way. Never
       part of automatic recovery.
 
@@ -1088,12 +1107,15 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
   `sw_lost` if SolidWorks exited, otherwise `cancelled`.
 - **Interrupted inside `acting`:**
   - **File-profile targets** are restored once no SolidWorks document has them loaded, even
-    read-only (§12.8): backups copied
-    back, newly created outputs deleted, result verified against the manifest. Outcome `restored`.
+    read-only (§12.8): backups copied back, newly created outputs deleted, result verified against
+    the manifest. Outcome `restored`.
   - **Document-profile targets** are never restored on disk while open. Outcome `partial`: the
     report says the open document holds a partial edit and offers the confirmed restore of §12.8
     (reload in place, or close → replace → reopen). If SolidWorks exited, the report points to
     the SaveAs and disk copies that hold the pre-change state; outcome `sw_lost`.
+  - **A document-profile `sw_undo_change`** interrupted part-way is not resumed or rolled back
+    automatically: its record ends `partial` with each file's state (§12.8), and the user retries
+    through a new confirmed restore.
 - **Interrupted after `acting`** (during `verifying` or later): the act completed, so nothing is
   restored; outcome `verify_incomplete`.
 - If journal replay could not finish, the outcome is `left_open`. A record with a file restore
@@ -1386,8 +1408,8 @@ spikes 1–7 are in.
 | 7 | Bridge start and shim life from WSL | Does a WSL-launched shim start the bridge through the scheduled task, detached, with the right token, without holding the interop call or its stdio? Which trigger works under Native AOT? Does the Windows shim exit when its WSL client dies? | COM trigger from the shim (§6.4) | Detached `schtasks /run`; failing that, Run key only, and `bridge_unavailable` tells the user to start SW-Agent |
 | 8 | WSL filesystem paths | Does SolidWorks open and save model files under `\\wsl.localhost\` correctly? | Supported, with the note of §9 | Refused in preflight, with advice to work under a Windows drive |
 
-**Status (2026-11-18)**, findings in `docs/spikes/`; all runs on SolidWorks 2026 (34.0.0), automatic,
-with the user's consent:
+**Status (2026-11-18)**, findings in `docs/spikes/`; all runs on SolidWorks 2026 (34.0.0),
+automatic, with the user's consent:
 
 | # | Finding | Outcome |
 |---|---|---|
@@ -1443,8 +1465,9 @@ a schema-1 package built from a pinned commit (today's format), and Phase C inst
   then SolidWorks answers, and the documents it left close at once, so this recovery stands as
   written; replay retries a failing close within its 60 s deadline, and `left_open` remains only
   for a replay that cannot finish (a hang). Phase A also has the two parts of §7.4 step 3 that do
-  not need the watchdog: `recovery {stage: waiting}` sent before the moniker bind, and replay
-  holding while a dialog owned by SolidWorks' frame is up (a Win32 check).
+  not need the watchdog: `recovery {stage: waiting}` sent before the moniker bind (by a worker
+  started after a kill or crash, or whose instance has journal entries), and replay holding while
+  a dialog owned by SolidWorks' frame is up (a Win32 check).
 - **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel` (progress
   notifications arrive in Phase B).
 - AOT shim, relay only: `--caller`, hello with role, protocol and session id; WSL launcher. It
@@ -1476,9 +1499,9 @@ Acceptance:
   running query stops it.
 - A read of a closed file leaves no hidden document. Killing the worker during a hidden open of an
   assembly leaves `DocumentVisible` restored and no hidden document, its references included, after
-  replay. Ending `left_open` here is a failure: spike 1 took the preferred outcome, so `left_open` is
-  only for a replay that cannot finish for another reason (a hang). A worker that
-  crashes at start stops after three attempts with the tray error, and **Retry** starts it again.
+  replay. Ending `left_open` here is a failure: spike 1 took the preferred outcome, so `left_open`
+  is only for a replay that cannot finish for another reason (a hang). A worker that crashes at
+  start stops after three attempts with the tray error, and **Retry** starts it again.
 - A document that takes minutes to open returns `pending` and completes; a synthetic 3-minute job
   completes under a client with a 60 s tool timeout.
 - With no bridge running, a session starts, lists the tools and gets `bridge_unavailable`.
@@ -1489,10 +1512,11 @@ Acceptance:
 
 ### Phase B — robust core
 
-Connection states including `Unresponsive` and `ModalDialog`, watchdog and the dialog rules of
-§7.3 with the heartbeat's message-only window (§4.1), the full recovery order (§7.4), the rest of the journal, worker recycle handover, instance
-pinning and the elevation diagnosis; reconnecting shim with session grace and `tools.json`;
-scheduled-task start and `RegisterApplicationRestart`; complete error codes; `status.json`.
+Connection states including `Unresponsive` and `ModalDialog`, watchdog and the dialog rules of §7.3
+with the heartbeat's message-only window (§4.1), the full recovery order (§7.4), the rest of the
+journal, worker recycle handover, instance pinning and the elevation diagnosis; reconnecting shim
+with session grace and `tools.json`; scheduled-task start and `RegisterApplicationRestart`; complete
+error codes; `status.json`.
 
 Acceptance:
 - With SolidWorks closed: `sw_not_running`; starting it attaches without a restart; closing it
@@ -1572,9 +1596,9 @@ changes nothing. Editing a part inside the user's open assembly passes, with the
 `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. If spike 6 chose the
 input hold-off, the user cannot click into SolidWorks during act and can again after a worker kill.
 An export from a dirty open part writes the STEP, backs up an existing file of the same name, and
-leaves the part at its path, dirty and unsaved. An edit on two documents is restored all or nothing (§12.8).
-`newDocument` creates a visible part that undo closes. Killing the worker mid-act on an open
-document ends `partial` with the document left open.
+leaves the part at its path, dirty and unsaved. An edit on two documents is restored all or nothing
+(§12.8). `newDocument` creates a visible part that undo closes. Killing the worker mid-act on an
+open document ends `partial` with the document left open.
 
 ### Phase F — front end
 
@@ -1647,8 +1671,8 @@ file name from the user's machine in it.
    the undo route), spike 7 except Native AOT; status table in §19. Still open:
    - spikes 4, 5 and 6 (they need the user at the keyboard);
    - spike 2's user half: which hand edits move the stamp, count and save flag;
-   - the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0, and with spike 8's, whether
-     `\\wsl$\…` could be supported;
+   - the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0, and with spike 8's,
+     whether `\\wsl$\…` could be supported;
    - **for the user: install the MSVC linker** (Visual Studio's "Desktop development with C++"
      workload, or the C++ build tools) on the development machine? Spike 7's Native AOT half needs
      it, and so does Phase A's AOT shim. Until it is answered the COM trigger stays preferred and

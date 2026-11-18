@@ -61,9 +61,11 @@ gate's condition is met, and enabling it is a separate change the coordinator sc
   dialog owned by the target SolidWorks' frame is up (a cheap Win32 check). Reason: step 5 shows
   SolidWorks blocks other clients only during busy calls (open, rebuild), not while a dialog holds
   the dead call, so an answered probe does not mean replay is safe.
-- **`recovery {stage: waiting}` before the ROT bind: decided** (SPEC/01 §5.4). Reason: the bind
-  itself waited 24.1 s for the dead call, and that wait must count as waiting, not against the
-  start timeout.
+- **`recovery {stage: waiting}` before the ROT bind: decided** (SPEC/01 §5.4), sent only by a
+  worker started after a kill or crash, or whose SolidWorks instance has journal entries; a plain
+  first start that finds SolidWorks not answering uses the normal start timeout and says
+  "SolidWorks is not answering". Reason: the bind itself waited 24.1 s for the dead call, and that
+  wait must count as recovery waiting, not against the start timeout.
 - Both are part of the gate-enabling change listed in SPEC/01's gate paragraph, with the WSL
   refusal (spike 8), before `KillGate` is switched on.
 
@@ -119,8 +121,8 @@ Step 2, the nine counted kills:
 | open visible (26.8 s) | 2.7 / 13.4 / 24.1 s | 24.2 / 13.5 / 2.8 s | 26.9 / 26.9 / 26.9 s |
 | rebuild (3.1 s) | 0.31 / 1.56 / 2.80 s | 2.98 / 1.73 / 0.50 s | 3.29 / 3.28 / 3.29 s |
 
-Run 140115 (full) answered 176–249 ms / 3.7–25.5 s / 0.5–3.2 s; run 130147 (steps 1–3 only) 171–322 ms /
-2.7–23.3 s / 0.5–2.9 s, every kill counted, every document left as above.
+Run 140115 (full) answered 176–249 ms / 3.7–25.5 s / 0.5–3.2 s; run 130147 (steps 1–3 only)
+171–322 ms / 2.7–23.3 s / 0.5–2.9 s, every kill counted, every document left as above.
 
 Step 3, held reference (fixture assembly opened hidden by the child, with its three components):
 

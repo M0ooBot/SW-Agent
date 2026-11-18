@@ -38,8 +38,11 @@ Both runs (142021 and 145846) gave the same results in every cell.
   §12.10 file-profile restore). Reason: a read-only open, as every `HiddenDoc` open is, does not
   stop another process overwriting the file, so "the copy succeeded" proves nothing. The one
   exception is the component being reloaded in place, which its release made read-only for that
-  copy. §12.8 also defines the restore as all or nothing: a failure after the first replacement
-  puts every replaced file back from the restore's own pre-restore backup.
+  copy. §12.8 also defines the restore as all or nothing from its first release or close: a
+  failure undoes it (files put back from the restore's own pre-restore backup, components reloaded
+  read-write, closed documents reopened, a dirty target's unsaved state opened read-only from its
+  backup copy, never saved over it); if that fails too, the undo's own record ends `partial` and is
+  never resumed automatically.
 - **P3-3. A dirty drawing, and a component whose own window is open and dirty before
   `ReloadOrReplace`: listed as a follow-up re-run** in §19 (automatic, before Phase E2). Reason:
   neither was covered here.

@@ -17,10 +17,11 @@ and a save then re-pointed its references there.
 that resolves its components to other files is a wrong read and, once saved, a corrupted file,
 and nothing in the result tells the agent or the user. `DESIGN.md` edits made:
 - **§9** ("Files on the WSL filesystem"): the "untested, add a note" rule is replaced by the refusal
-  (documents and outputs, P8-1 and P8-2), with the reason and the error codes (`invalid_argument` from read tools, `preflight_failed` from
-  the gate); the path-translation table is unchanged (a POSIX path still has to be recognised to be
-  refused clearly).
-- **§19** Phase 0 status, and Phase A (the refusal is part of its path handling); **§20** question 3.
+  (documents and outputs, P8-1 and P8-2), with the reason and the error codes (`invalid_argument`
+  from read tools, `preflight_failed` from the gate); the path-translation table is unchanged (a
+  POSIX path still has to be recognised to be refused clearly).
+- **§19** Phase 0 status, and Phase A (the refusal is part of its path handling); **§20**
+  question 3.
 
 **Decided by the coordinator (2026-11-18):**
 - **P8-1. Scope of the refusal: the widest, adopted for now.** Every tool that opens, reads or

@@ -17,18 +17,22 @@ the cancel runs on (the tray says so), and a worker that will not exit is left t
 with the bridge (its kill-on-close job object). The known limits this leaves are listed under §14.
 **Spike 1 is finished (2026-11-18, `docs/spikes/01-kill-mid-call.md`), and `DESIGN.md` states its
 outcome** (D§7.3–D§7.5, D§19 Phase A): the preferred one. A killed worker's call runs to completion;
-while it keeps SolidWorks busy (an open, a rebuild) SolidWorks answers no other client (0.2 s to 24 s
-after the kill, by how much of the call was left), but while a dialog holds the dead call SolidWorks
-does answer other clients (spike 1 step 5: 2 ms with the box up). The documents it left close at once
-(first try, 0.2 s after the kill, held pointers or not), and the heartbeat makes `MessagePending`
-fire once a second behind a dialog. So the gate's condition is met; `KillGate.Spike1Settled` stays
-`false` until **the gate-enabling change**, scheduled separately, which in this order:
+while it keeps SolidWorks busy (an open, a rebuild) SolidWorks answers no other client (0.2 s
+to 24 s after the kill, by how much of the call was left), but while a dialog holds the dead call
+SolidWorks does answer other clients (spike 1 step 5: 2 ms with the box up). The documents it left
+close at once (first try, 0.2 s after the kill, held pointers or not), and the heartbeat makes
+`MessagePending` fire once a second behind a dialog. So the gate's condition is met;
+`KillGate.Spike1Settled` stays `false` until **the gate-enabling change**, scheduled separately,
+which in this order:
+
 1. adds the refusal of SolidWorks documents and outputs on the WSL filesystem (`\\wsl.localhost\…`
-   and `\\wsl$\…`, reads included: `invalid_argument`; D§9, spike 8; §7.1, §14 item 15);
+   and `\\wsl$\…`, reads included: `invalid_argument`), in `Kit`'s path resolution so tools and
+   `sw_query` both get it (D§9, spike 8; §7.1, §8.1, §14 item 15);
 2. makes replay hold while any dialog owned by the target SolidWorks' frame is up (a Win32 check;
    §5.4, §6, D§7.4 step 3);
-3. makes a starting worker send `recovery {stage: waiting}` before its ROT bind, so the bind's wait
-   counts as waiting and the start timeout skips it (§5.4);
+3. makes a worker started after a kill or crash, or with journal entries for its instance, send
+   `recovery {stage: waiting}` before its ROT bind, so the bind's wait counts as waiting and the
+   start timeout skips it (§5.4);
 4. then sets `KillGate.Spike1Settled = true`.
 
 Until it lands the limits under §14 still apply.
@@ -223,10 +227,14 @@ D§7.4 step 3).
 - Past a deadline the bridge kills the worker (`Process.Kill(entireProcessTree: true)`), returns
   `timeout` for that job and starts a new worker.
 - **Start timeout:** a worker that does not send `ready` within 60 s of start counts as a failed
-  start; time spent in `recovery` stages `waiting` and `replaying` is excluded. A starting worker
-  sends `recovery {stage: waiting}` **before** it binds a SolidWorks moniker in the ROT, since the
-  bind itself waits while a dead worker's call keeps SolidWorks busy (24 s in spike 1). The worker replays by
-  itself before `ready`; the bridge does not drive replay.
+  start; time spent in `recovery` stages `waiting` and `replaying` is excluded. A worker started
+  after a kill or crash (the bridge says so on its command line), or whose SolidWorks instance has
+  journal entries (its PID read from the moniker's name in the ROT, without binding), sends
+  `recovery {stage: waiting}` **before** it binds the moniker, since the bind itself waits while a
+  dead worker's call keeps SolidWorks busy (24 s in spike 1). A plain first start sends nothing
+  first: if SolidWorks does not answer it, the normal start timeout applies and tools meanwhile
+  return `sw_busy {what: "SolidWorks is not answering"}`. The worker replays by itself before
+  `ready`; the bridge does not drive replay.
 - **Restart cap:** the first start and three restarts, after 2 s, 10 s and 30 s (D§7.4); when all
   four fail the tray shows an error with **Retry**. A worker that ends while it runs a job, or is
   killed for a deadline, is restarted without counting; one that ends idle within a minute of
@@ -236,8 +244,9 @@ D§7.4 step 3).
 | State | Entered | Tools that need SolidWorks return | Cleared by |
 |---|---|---|---|
 | `recovering` | a kill or crash | `sw_busy {what: "recovering after a stopped call"}` | the new worker's `ready` |
-| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind, and held while the bind or the probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) or a dialog owned by SolidWorks' frame is up | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`; the tray says the same after 2 minutes | an answer (then replay), or 30 minutes (then `left_open`) |
-| `left_open` | `recovery {stage: left_open}`: replay failed or SolidWorks never answered | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, or tray **Retry** |
+| `starting` | a plain first start (no kill or crash behind it, no journal entries) whose bind or first call gets no answer | `sw_busy {what: "SolidWorks is not answering"}` | the worker's `ready`, or the start timeout (a failed start) |
+| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind (after a kill or crash, or with journal entries for the instance), and held while the bind or the probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) or a dialog owned by SolidWorks' frame is up | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`, or, while the Win32 check sees such a dialog, `sw_busy {what: "a SolidWorks dialog is waiting: <title>"}`; the tray says the same after 2 minutes | an answer with no such dialog up (then replay), or 30 minutes without that (then `left_open`) |
+| `left_open` | `recovery {stage: left_open}`: replay could not finish, or after 30 minutes SolidWorks still had not answered or such a dialog was still up | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, or tray **Retry** |
 | `start_failed` | the restart cap | `sw_busy {what: "worker failed to start"}` | tray **Retry** |
 
 Knowledge tools answer in every state.
@@ -283,17 +292,19 @@ ends `left_open`.
 
 As D§10.1: JSON with `ok`, `summary`, tool fields, `asOf` on status-like results; lists as
 `{columns, rows}`; past 20,000 characters the rows are cut, `truncated: true`, and the full result
-path returned (§5.1). A result whose bulk is one text rather than rows (`db_entry`'s markdown)
-is cut instead at the last heading before the cap (else a paragraph break, else a line end;
-headings inside fenced code do not count; a boundary counts only if it keeps at least half the
-allowance, else the text is cut at the allowance without splitting a surrogate pair), with `truncated: true` and `fullResultPath` naming a
-file that holds the whole text: for `db_entry`, the entry's own file in the package, rendered for
-the caller (no copy is written). A failure carries a one-line `summary` too. Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks
-document path on the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, including a WSL caller's
-`/home/…`) is refused with `invalid_argument` naming the path and advising a Windows drive, before
-anything is opened (D§9, spike 8; part of the gate-enabling change, see the gate). Every tool carries `readOnlyHint: true`.
-Descriptions and the server instructions stay under 2,048 characters. Server instructions: what
-SW-Agent is, start with `sw_status`, use `sw_query` for reads, on `pending` poll `sw_change`.
+path returned (§5.1). A result whose bulk is one text rather than rows (`db_entry`'s markdown) is
+cut instead at the last heading before the cap (else a paragraph break, else a line end; headings
+inside fenced code do not count; a boundary counts only if it keeps at least half the allowance,
+else the text is cut at the allowance without splitting a surrogate pair), with `truncated: true`
+and `fullResultPath` naming a file that holds the whole text: for `db_entry`, the entry's own file
+in the package, rendered for the caller (no copy is written). A failure carries a one-line `summary`
+too. Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks document path on
+the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, including a WSL caller's `/home/…`) is
+refused with `invalid_argument` naming the path and advising a Windows drive, before anything is
+opened, by `Kit`'s path resolution (§8.1), so `sw_query` gets the same refusal (D§9, spike 8; part
+of the gate-enabling change, see the gate). Every tool carries `readOnlyHint: true`. Descriptions
+and the server instructions stay under 2,048 characters. Server instructions: what SW-Agent is,
+start with `sw_status`, use `sw_query` for reads, on `pending` poll `sw_change`.
 
 ### 7.2 Tools
 
@@ -357,7 +368,10 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 ```
 
 - An open document is read in place; a closed one is read through `IKitRuntime.WithHidden`
-  (open-use-close). `References` on a closed file uses `GetDocumentDependencies2` without opening it.
+  (open-use-close). Before either, `Kit.Read`'s path resolution refuses a SolidWorks document on the
+  WSL filesystem (D§9; `invalid_argument`), and `WithHidden` checks again as a backstop: the one
+  place tools and `sw_query` both pass (part of the gate-enabling change). `References` on a closed
+  file uses `GetDocumentDependencies2` without opening it.
 - Every method checks `Cancel` before each SolidWorks call.
 - **Every method returns a fresh collection, or an immutable one, on each call** (never a cached
   `List<T>` or array): a query can downcast the `IReadOnlyList<T>` it gets (`(List<DocInfo>)x`
@@ -877,9 +891,10 @@ From D§19 Phase A, with how each is checked:
     types, `SwPath`, `CallerContext`, `ScriptContext`) and the script-wrapper template are published
     there as a release `kit-v0.1.0` with assets `SwAgent.Kit.Reference-0.1.0.zip` and
     `script-wrapper-0.1.0.cs` (the names SW-Macro-Database's `kit.version` and CI will pin).
-15. A read tool given a part, an assembly or a drawing under `\\wsl.localhost\…`, under `\\wsl$\…`, or
-    as `/home/…` from a WSL caller returns `invalid_argument` naming the path, and SolidWorks' open
-    documents are unchanged (part of the gate-enabling change).
+15. A read tool given a part, an assembly or a drawing under `\\wsl.localhost\…`, under `\\wsl$\…`,
+    or as `/home/…` from a WSL caller returns `invalid_argument` naming the path; so does an
+    `sw_query` that passes such a path to `Kit.Read`; and in both cases SolidWorks' open documents
+    are unchanged (part of the gate-enabling change).
 
 **Known limits until the gate opens** (the kill is disabled, see the gate above): in item 3,
 `while(true){}` does not end at its deadline, since a loop that never calls `Kit` never sees the
