@@ -123,7 +123,8 @@ internal sealed class KnowledgeService : IDisposable
             return _tools;
         if (!File.Exists(Path.Combine(_packageDir, "package.json")))
         {
-            problem = $"The knowledge package {PackageVersion} is not installed (expected at {_packageDir}). {InstallHint(replace: false)}";
+            // A folder without package.json is in the way of the script unless it is told to replace it.
+            problem = $"The knowledge package {PackageVersion} is not installed (expected at {_packageDir}). {InstallHint(replace: Directory.Exists(_packageDir))}";
             return null;
         }
         try
@@ -139,7 +140,10 @@ internal sealed class KnowledgeService : IDisposable
         }
         catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)
         {
-            problem = $"The knowledge package {PackageVersion} at {_packageDir} cannot be used: {ex.Message}";
+            // A malformed package needs replacing; an index or file-system error does not call for a rebuild.
+            problem = ex is KnowledgePackageException
+                ? $"The knowledge package {PackageVersion} at {_packageDir} cannot be used: {ex.Message} {InstallHint(replace: true)}"
+                : $"The knowledge package {PackageVersion} at {_packageDir} cannot be used: {ex.Message}";
             return null;
         }
     }

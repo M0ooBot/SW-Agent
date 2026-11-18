@@ -287,6 +287,12 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.Contains("not installed", problem, StringComparison.Ordinal);
         Assert.Contains($"-Clone \"{Path.Combine(root.CacheDir, "SW-Macro-Database")}\" -SkillsDir \"{root.SkillsDir}\",", problem, StringComparison.Ordinal);
 
+        // A folder without package.json is in the way: the script replaces it only with -Force.
+        Directory.CreateDirectory(root.SkillsVersionDir(TestPaths.FixtureVersion));
+        Assert.False(service.TryLoad(out problem));
+        Assert.Contains("\" -Force,", problem, StringComparison.Ordinal);
+        Directory.Delete(root.SkillsVersionDir(TestPaths.FixtureVersion));
+
         TempFolder.Copy(TestPaths.FixturePackage, root.SkillsVersionDir(TestPaths.FixtureVersion));
 
         Assert.Equal("reading-01-read-the-title", (string?)Rows(Ok(service.DbSearch("title")))[0][0]);
@@ -304,6 +310,7 @@ public sealed class KnowledgeToolsTests : IDisposable
 
         var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
         Assert.Contains("manifest.json entry 1: 'id' must be a string", (string?)error["message"], StringComparison.Ordinal);
+        Assert.Contains(" -Force,", (string?)error["message"], StringComparison.Ordinal);
     }
 
     private static JsonObject Ok(ToolResult result)
