@@ -93,6 +93,8 @@ switch ($Action) {
         Copy-Folder (Join-Path $src "Spike07.Shim\$bin") (Join-Path $spike 'shim-jit')
 
         $aot = Join-Path $spike 'shim-aot'
+        # A shim left by an earlier publish must not stand in for this build's (spike07_wsl.py prefers shim-aot).
+        if (Test-Path -LiteralPath $aot) { Remove-Item -LiteralPath $aot -Recurse -Force }
         Write-Host "Publishing the shim with Native AOT to $aot"
         dotnet publish (Join-Path $src 'Spike07.Shim\Spike07.Shim.csproj') -c Release -r win-x64 -o $aot -nologo | Out-Host
         if ($LASTEXITCODE -eq 0) {
@@ -104,6 +106,8 @@ switch ($Action) {
                 "($spike\shim-jit\Spike07.Shim.exe), which does not answer the Native AOT question.")
         }
         Write-Host "Bridge for the task: $bridgeExe"
+        # The JIT fallback is a successful build: do not pass on the failed publish's exit code.
+        exit 0
     }
 
     'Register' {
