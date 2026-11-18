@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 3, "SaveAs copy and replace" (SPEC/00-phase0-spikes.md): SaveAs copies of dirty documents, overwriting and
+       deleting an open document's file, close -> replace -> reopen, and ReloadOrReplace with a read-only toggle, all on
+       the spike's own fixtures in the SolidWorks it started. No step needs the user. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike03</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>
