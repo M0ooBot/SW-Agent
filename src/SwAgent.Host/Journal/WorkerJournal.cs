@@ -55,28 +55,42 @@ internal sealed class WorkerJournal : IWorkerJournal
     /// <param name="store">The journal file.</param>
     /// <param name="swPid">The instance's process id.</param>
     /// <param name="swStart">The instance's start time.</param>
-    /// <param name="isRunning">Whether the process with that id and start time still runs; null asks Windows.</param>
+    /// <param name="isRunning">Whether the process with that id and start time still runs (null: cannot tell); null asks Windows.</param>
     /// <param name="log">The worker log.</param>
-    /// <param name="time">The clock, for naming a corrupt journal set aside.</param>
+    /// <param name="time">The clock, for naming a journal set aside.</param>
+    /// <param name="unknownReported">Instances whose state could not be told and were already logged (each is logged once per worker).</param>
     /// <returns>The journal.</returns>
     public static WorkerJournal Open(
-        JournalStore store, int swPid, DateTimeOffset swStart, Func<int, DateTimeOffset, bool>? isRunning, IWorkerLog log, TimeProvider time)
+        JournalStore store,
+        int swPid,
+        DateTimeOffset swStart,
+        Func<int, DateTimeOffset, bool?>? isRunning,
+        IWorkerLog log,
+        TimeProvider time,
+        ISet<(int Pid, DateTimeOffset Start)>? unknownReported = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(time);
         isRunning ??= IsRunning;
 
+        unknownReported ??= new HashSet<(int, DateTimeOffset)>();
         JournalDocument? existing;
         try
         {
             existing = store.Load();
         }
+        catch (JournalVersionException ex)
+        {
+            // Another build's format: not damage. Kept beside, never read as this format.
+            var aside = SetAside(store, ex.Version < JournalDocument.CurrentVersion ? "older" : "newer", time);
+            log.Event("journal.otherFormat", $"{(ex.Version < JournalDocument.CurrentVersion ? "older" : "newer")} journal format (version {ex.Version}; this worker writes {JournalDocument.CurrentVersion}) moved aside to '{aside}'");
+            existing = null;
+        }
         catch (JournalCorruptException ex)
         {
             // Never guess what it held, and never destroy it: keep it beside for a person to read.
-            var aside = Path.ChangeExtension(store.Path, null) + ".corrupt-" + time.GetUtcNow().ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture) + ".json";
-            File.Move(store.Path, aside);
+            var aside = SetAside(store, "corrupt", time);
             log.Event("journal.corrupt", $"{ex.Message} Moved to '{aside}'.");
             existing = null;
         }
@@ -84,12 +98,22 @@ internal sealed class WorkerJournal : IWorkerJournal
         var document = existing ?? JournalDocument.Empty;
         document = document.WithoutInstances(section =>
         {
-            if (section.IsFor(swPid, swStart) || isRunning(section.SwPid, section.SwStart))
+            if (section.IsFor(swPid, swStart))
                 return false;
-            log.Event("journal.dropped", $"{section.Entries.Count} entries for SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs");
-            return true;
+            switch (isRunning(section.SwPid, section.SwStart))
+            {
+                case false:
+                    log.Event("journal.dropped", $"{section.Entries.Count} entries for SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs");
+                    return true;
+                case null:
+                    if (unknownReported.Add((section.SwPid, section.SwStart)))
+                        log.Event("journal.instanceUnknown", $"PID {section.SwPid} runs but its start time cannot be read (elevated?); its {section.Entries.Count} entries are kept");
+                    return false;
+                default:
+                    return false;
+            }
         });
-        foreach (var other in document.Instances.Where(i => !i.IsFor(swPid, swStart)))
+        foreach (var other in document.Instances.Where(i => !i.IsFor(swPid, swStart) && !unknownReported.Contains((i.SwPid, i.SwStart))))
             log.Event("journal.otherInstance", $"{other.Entries.Count} entries for SolidWorks PID {other.SwPid} started {other.SwStart:O}, still running, are kept for it");
 
         var pending = document.EntriesFor(swPid, swStart);
@@ -122,11 +146,19 @@ internal sealed class WorkerJournal : IWorkerJournal
         _document = next;
     }
 
+    private static string SetAside(JournalStore store, string why, TimeProvider time)
+    {
+        var aside = Path.ChangeExtension(store.Path, null) + "." + why + "-" + time.GetUtcNow().ToString("yyyyMMddTHHmmssfff", CultureInfo.InvariantCulture) + ".json";
+        File.Move(store.Path, aside);
+        return aside;
+    }
+
     /// <summary>
-    /// Whether the process with that id and start time runs. Only "no such process" or a different
-    /// start time count as gone: a process whose start time cannot be read (elevated) may be it.
+    /// Whether the process with that id and start time runs: false for "no such process" or a
+    /// different start time; null when a process with that id runs but its start time cannot be read
+    /// (elevated), which may be it.
     /// </summary>
-    internal static bool IsRunning(int pid, DateTimeOffset start)
+    internal static bool? IsRunning(int pid, DateTimeOffset start)
     {
         Process process;
         try
@@ -149,7 +181,7 @@ internal sealed class WorkerJournal : IWorkerJournal
             }
             catch (Win32Exception)
             {
-                return true; // not readable: unknown is kept
+                return null; // not readable: unknown, kept
             }
         }
     }

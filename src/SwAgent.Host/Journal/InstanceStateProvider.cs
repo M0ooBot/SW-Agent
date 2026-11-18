@@ -12,16 +12,18 @@ namespace SwAgent.Host.Journal;
 internal sealed record InstanceState(WorkerJournal Journal, LeftoverDocuments Leftovers);
 
 /// <summary>
-/// The attached instance's state: made once per attach (opening the journal logs entries an earlier
-/// worker left), reused by every job until the instance changes. STA thread only.
+/// The attached instance's state, keyed by the instance's process id and start time (not by the
+/// attach): made once per instance (opening the journal logs entries an earlier worker left), and
+/// kept across a reattach to the same process, so its leftovers stay the worker's own. STA thread only.
 /// </summary>
 /// <param name="dataRoot">The data root (where the journal is).</param>
 /// <param name="log">The worker log.</param>
 /// <param name="time">The clock.</param>
-/// <param name="isRunning">Whether a process with that id and start time runs; null asks Windows.</param>
-internal sealed class InstanceStateProvider(DataRoot dataRoot, IWorkerLog log, TimeProvider time, Func<int, DateTimeOffset, bool>? isRunning = null)
+/// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell); null asks Windows.</param>
+internal sealed class InstanceStateProvider(DataRoot dataRoot, IWorkerLog log, TimeProvider time, Func<int, DateTimeOffset, bool?>? isRunning = null)
 {
-    private AttachedInstance? _instance;
+    private readonly HashSet<(int Pid, DateTimeOffset Start)> _unknownReported = [];
+    private (int Pid, DateTimeOffset Start)? _key;
     private InstanceState? _state;
 
     /// <summary>The state for <paramref name="instance"/>.</summary>
@@ -30,11 +32,12 @@ internal sealed class InstanceStateProvider(DataRoot dataRoot, IWorkerLog log, T
     public InstanceState For(AttachedInstance instance)
     {
         ArgumentNullException.ThrowIfNull(instance);
-        if (_state is null || !ReferenceEquals(_instance, instance))
+        var key = (instance.Pid, instance.Started);
+        if (_state is null || _key != key)
         {
-            var journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, isRunning, log, time);
+            var journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported);
             _state = new InstanceState(journal, new LeftoverDocuments());
-            _instance = instance;
+            _key = key;
         }
         return _state;
     }

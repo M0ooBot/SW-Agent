@@ -15,6 +15,7 @@ public sealed class WorkerJournalTests : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "SwAgent.Host.Tests", Guid.NewGuid().ToString("N"));
     private readonly TestLog _log = new();
     private readonly HashSet<int> _running = [10];
+    private readonly HashSet<int> _unknown = [];
 
     private string JournalPath => Path.Combine(_dir, "journal.json");
 
@@ -97,6 +98,33 @@ public sealed class WorkerJournalTests : IDisposable
     }
 
     [Fact]
+    public void An_instance_whose_start_time_cannot_be_read_is_kept_and_logged_once()
+    {
+        _unknown.Add(13);
+        Store.Save(JournalDocument.Empty.WithEntry(13, Start, new DocumentVisibleEntry("elevated", Start, 2, true)));
+        var reported = new HashSet<(int, DateTimeOffset)>();
+
+        Open(10, reported).Append([new DocumentVisibleEntry("mine", Start, 1, true)]);
+        Open(10, reported);
+
+        Assert.Equal(["elevated"], Store.Load()!.EntriesFor(13, Start).Select(e => e.Id));
+        Assert.Single(_log.Lines, l => l.StartsWith("journal.instanceUnknown", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void An_older_journal_format_is_moved_aside_as_such_not_as_damage()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(JournalPath, """{"version":1,"swPid":10,"swStart":"2026-11-18T07:59:01+00:00","entries":[]}""");
+
+        Assert.Empty(Open(10).Entries);
+
+        Assert.Single(Directory.GetFiles(_dir, "journal.older-*.json"));
+        Assert.True(_log.Has("journal.otherFormat"));
+        Assert.False(_log.Has("journal.corrupt"));
+    }
+
+    [Fact]
     public void A_process_that_is_not_running_is_gone_and_this_one_is_running()
     {
         using var self = System.Diagnostics.Process.GetCurrentProcess();
@@ -112,7 +140,8 @@ public sealed class WorkerJournalTests : IDisposable
             Directory.Delete(_dir, recursive: true);
     }
 
-    // An instance runs when its pid is in _running and its start time is Start.
-    private WorkerJournal Open(int pid) =>
-        WorkerJournal.Open(Store, pid, Start, (p, s) => _running.Contains(p) && s == Start, _log, TimeProvider.System);
+    // An instance runs when its pid is in _running and its start time is Start; one in _unknown
+    // runs with a start time that cannot be read.
+    private WorkerJournal Open(int pid, ISet<(int, DateTimeOffset)>? unknownReported = null) =>
+        WorkerJournal.Open(Store, pid, Start, (p, s) => _unknown.Contains(p) ? null : _running.Contains(p) && s == Start, _log, TimeProvider.System, unknownReported);
 }

@@ -98,8 +98,6 @@ public sealed class JournalTests : IDisposable
     [Theory]
     [InlineData("not json")]
     [InlineData("null")]
-    [InlineData("""{"version":1,"swPid":1,"swStart":"2026-11-18T07:59:01+01:00","entries":[]}""")]
-    [InlineData("""{"version":3,"instances":[]}""")]
     [InlineData("""{"version":2,"instances":[{"swPid":1,"swStart":"2026-11-18T07:59:01+01:00","entries":[{"kind":"teleport","id":"a","at":"2026-11-18T07:59:01+01:00"}]}]}""")]
     [InlineData("""{"version":2,"instances":[{"swPid":1,"entries":[]}]}""")]
     [InlineData("""{"version":2}""")]
@@ -108,6 +106,17 @@ public sealed class JournalTests : IDisposable
         Directory.CreateDirectory(_dir);
         File.WriteAllText(JournalPath, content);
         Assert.Throws<JournalCorruptException>(() => new JournalStore(JournalPath).Load());
+    }
+
+    [Theory]
+    [InlineData("""{"version":1,"swPid":1,"swStart":"2026-11-18T07:59:01+01:00","entries":[]}""", 1)]
+    [InlineData("""{"version":3,"instances":[]}""", 3)]
+    public void Another_schema_version_is_told_apart_from_damage(string content, int version)
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(JournalPath, content);
+        var ex = Assert.Throws<JournalVersionException>(() => new JournalStore(JournalPath).Load());
+        Assert.Equal(version, ex.Version);
     }
 
     [Fact]

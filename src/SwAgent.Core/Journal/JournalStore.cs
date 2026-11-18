@@ -43,6 +43,10 @@ public sealed class JournalStore(string path)
             return null;
         }
 
+        // The version first: an older or newer format is told apart from a damaged file.
+        if (ReadVersion(bytes) is { } version && version != JournalDocument.CurrentVersion)
+            throw new JournalVersionException(version, $"'{Path}' has journal version {version}; this build reads version {JournalDocument.CurrentVersion}.");
+
         JournalDocument? document;
         try
         {
@@ -55,9 +59,25 @@ public sealed class JournalStore(string path)
 
         if (document is null)
             throw new JournalCorruptException($"'{Path}' holds JSON null, not a journal.");
-        if (document.Version != JournalDocument.CurrentVersion)
-            throw new JournalCorruptException($"'{Path}' has journal version {document.Version}; this build reads version {JournalDocument.CurrentVersion}.");
         return document;
+    }
+
+    // The top-level "version" number, or null when the bytes are not a JSON object that has one.
+    private static int? ReadVersion(byte[] bytes)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(bytes);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("version", out var version)
+                && version.TryGetInt32(out var number)
+                ? number
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Writes the journal: temporary file, flush to disk, replace.</summary>
@@ -109,7 +129,7 @@ public sealed class JournalStore(string path)
 }
 
 /// <summary>The journal file exists but cannot be read; the worker must not guess what it held.</summary>
-public sealed class JournalCorruptException : IOException
+public class JournalCorruptException : IOException
 {
     /// <summary>Creates the exception.</summary>
     public JournalCorruptException()
@@ -130,4 +150,40 @@ public sealed class JournalCorruptException : IOException
         : base(message, innerException)
     {
     }
+}
+
+/// <summary>The journal file is in another schema version (an older build's, or a newer one's): readable by that build, not this one.</summary>
+public sealed class JournalVersionException : JournalCorruptException
+{
+    /// <summary>Creates the exception.</summary>
+    public JournalVersionException()
+    {
+    }
+
+    /// <summary>Creates the exception with a message.</summary>
+    /// <param name="message">What was found.</param>
+    public JournalVersionException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>Creates the exception with a message and a cause.</summary>
+    /// <param name="message">What was found.</param>
+    /// <param name="innerException">The cause.</param>
+    public JournalVersionException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+
+    /// <summary>Creates the exception for a version.</summary>
+    /// <param name="version">The version the file has.</param>
+    /// <param name="message">What was found.</param>
+    public JournalVersionException(int version, string message)
+        : base(message)
+    {
+        Version = version;
+    }
+
+    /// <summary>The version the file has.</summary>
+    public int Version { get; }
 }
