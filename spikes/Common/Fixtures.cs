@@ -7,8 +7,15 @@ namespace SwAgent.Spikes;
 
 public sealed record FixtureOptions
 {
-    /// <summary>The heavy part's ForceRebuild3 should take about this long (SPEC/00: "several seconds").</summary>
-    public double HeavyTargetSeconds { get; init; } = 5;
+    /// <summary>
+    /// The heavy part's open and its ForceRebuild3 should both take at least about this long (SPEC/00: "whose open
+    /// or rebuild takes several seconds"): the instance count is sized so that the faster of the two (usually the
+    /// open) lands near it, so a kill at 10% of either call's time still falls inside the call.
+    /// </summary>
+    public double HeavyTargetSeconds { get; init; } = 3;
+
+    /// <summary>The instance count stops growing once a rebuild takes this long, whatever the open takes.</summary>
+    public double HeavyMaxRebuildSeconds { get; init; } = 30;
 
     /// <summary>Pattern instances per side on the first calibration attempt (the pattern is square).</summary>
     public int HeavyFirstPerSide { get; init; } = 40;
@@ -16,7 +23,7 @@ public sealed record FixtureOptions
     /// <summary>The most instances per side the heavy part's plate has room for.</summary>
     public int HeavyMaxPerSide { get; init; } = 160;
 
-    public int HeavyAttempts { get; init; } = 4;
+    public int HeavyAttempts { get; init; } = 5;
 }
 
 /// <summary>The fixtures one run made (also written as <c>fixtures.json</c> in the folder).</summary>
@@ -36,8 +43,13 @@ public sealed record FixtureSet(
     string HeavyPart,
     int HeavyInstances,
     double HeavyRebuildSeconds,
+    double HeavyOpenSeconds,
+    IReadOnlyList<HeavyAttempt> HeavyCalibration,
     IReadOnlyList<string> PartFeatures,
     IReadOnlyList<string> LeftOpen);
+
+/// <summary>One heavy-part size tried: each is saved as <c>heavy-NxN.SLDPRT</c>; the chosen one is the fixture.</summary>
+public sealed record HeavyAttempt(string Path, int PerSide, int Instances, double RebuildSeconds, double OpenSeconds);
 
 /// <summary>
 /// <c>Fixtures.Create(folder)</c> (SPEC/00 "Harness"): test models built through the API in an instance the
@@ -50,20 +62,24 @@ public sealed record FixtureSet(
 /// assembly in; if the in-context part cannot be made, a third ten-feature part is used and the manifest says
 /// so;</item>
 /// <item><c>assembly.SLDDRW</c>: the assembly's three standard views;</item>
-/// <item><c>heavy.SLDPRT</c>: a plate with a square linear pattern of small bosses, sized per run until its
-/// rebuild takes about <see cref="FixtureOptions.HeavyTargetSeconds"/>.</item>
+/// <item><c>heavy-NxN.SLDPRT</c>: a plate with a square linear pattern of small bosses, sized per run until both its
+/// open and its rebuild take about <see cref="FixtureOptions.HeavyTargetSeconds"/> or more; every size tried stays in
+/// the folder, and the manifest names the chosen one.</item>
 /// </list>
-/// Every document is closed at the end. Model files are only ever written by SolidWorks.
+/// Every document is closed at the end. Model files are only ever written by SolidWorks. The folder (made fresh) is
+/// claimed as the harness's own (<see cref="OwnDocuments"/>), as is every untitled document the builders make.
 /// </summary>
 public static class Fixtures
 {
-    public static async Task<FixtureSet> Create(SwSession session, string folder, JsonLog log, FixtureOptions? options = null)
+    public static async Task<FixtureSet> Create(
+        SwSession session, string folder, JsonLog log, FixtureOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(log);
         OwnedInstances.Require(session.Pid);
         options ??= new FixtureOptions();
         PrepareFolder(folder);
+        OwnDocuments.ClaimFolder(folder);
         var v = session.Version;
         string partT = Template(SwInstalls.PartTemplate(v));
         string asmT = Template(SwInstalls.AssemblyTemplate(v));
@@ -77,13 +93,15 @@ public static class Fixtures
         string third = Path.Combine(folder, "in-context.SLDPRT");
         string asm = Path.Combine(folder, "assembly.SLDASM");
         string drw = Path.Combine(folder, "assembly.SLDDRW");
-        string heavy = Path.Combine(folder, "heavy.SLDPRT");
-
         var features = await session.Run(app => Builder.TenFeaturePart(app, partT, part, log)).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         await session.Run(app => Builder.TenFeaturePart(app, partT, partB, log)).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         var (thirdPath, inContext, problem) = await session.Run(app => Builder.Assembly(app, asmT, partT, asm, part, partB, third, log)).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         await session.Run(app => Builder.Drawing(app, drwT, drw, asm, log)).ConfigureAwait(false);
-        var (instances, seconds) = await CalibrateHeavy(session, partT, heavy, options, log).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        var (heavy, attempts) = await CalibrateHeavy(session, partT, folder, options, log, ct).ConfigureAwait(false);
 
         // RCWs the builders did not track explicitly are released by the finalizer; collect them before closing,
         // because SolidWorks will not close a document a client still holds.
@@ -91,8 +109,8 @@ public static class Fixtures
         var leftOpen = await session.Run(app => Builder.CloseAllUnder(app, folder, log)).ConfigureAwait(false);
 
         var set = new FixtureSet(folder, session.Revision, partT, asmT, drwT, part, partB, thirdPath, inContext, problem,
-            asm, drw, heavy, instances, seconds, features, leftOpen);
-        await File.WriteAllTextAsync(Path.Combine(folder, "fixtures.json"), JsonLog.Serialize(set, indented: true)).ConfigureAwait(false);
+            asm, drw, heavy.Path, heavy.Instances, heavy.RebuildSeconds, heavy.OpenSeconds, attempts, features, leftOpen);
+        await File.WriteAllTextAsync(Path.Combine(folder, "fixtures.json"), JsonLog.Serialize(set, indented: true), CancellationToken.None).ConfigureAwait(false);
         log.Event("fixtures.done", set);
         return set;
     }
@@ -110,6 +128,7 @@ public static class Fixtures
             throw new InvalidOperationException($"The older-version part is made by SolidWorks 2024; this session is {(int)session2024.Version}.");
         Directory.CreateDirectory(folder);
         string path = Path.Combine(folder, "part-2024.SLDPRT");
+        OwnDocuments.ClaimFile(path); // only this file: the folder may hold other things
         string template = Template(SwInstalls.PartTemplate(SwVersion.Sw2024));
         var features = await session2024.Run(app => Builder.TenFeaturePart(app, template, path, log)).ConfigureAwait(false);
         CollectRcws();
@@ -135,27 +154,36 @@ public static class Fixtures
         GC.Collect();
     }
 
-    private static async Task<(int Instances, double Seconds)> CalibrateHeavy(
-        SwSession session, string template, string path, FixtureOptions o, JsonLog log)
+    /// <summary>
+    /// Sizes the heavy part: each attempt builds, rebuilds, saves, closes and reopens a part with perSide x perSide
+    /// instances, and the next size is scaled from the faster of the two times (time grows about linearly with the
+    /// instance count, i.e. with the square of the side), without letting the rebuild pass its cap.
+    /// </summary>
+    private static async Task<(HeavyAttempt Chosen, List<HeavyAttempt> All)> CalibrateHeavy(
+        SwSession session, string template, string folder, FixtureOptions o, JsonLog log, CancellationToken ct)
     {
+        var all = new List<HeavyAttempt>();
         int perSide = o.HeavyFirstPerSide;
         for (int attempt = 1; ; attempt++)
         {
-            bool last = attempt >= o.HeavyAttempts || perSide >= o.HeavyMaxPerSide;
+            ct.ThrowIfCancellationRequested();
             int n = perSide;
-            double seconds = await session.Run(app => Builder.HeavyPart(app, template, n, last ? path : null, log)).ConfigureAwait(false);
-            double ratio = seconds / o.HeavyTargetSeconds;
-            log.Event("fixtures.heavy.attempt", new { attempt, perSide = n, instances = n * n, rebuildSeconds = seconds, target = o.HeavyTargetSeconds });
-            if (last) return (n * n, seconds);
-            if (ratio is > 0.6 and < 1.6)
-            {
-                // Close enough: build it once more, saved (the attempt above was thrown away unsaved).
-                double saved = await session.Run(app => Builder.HeavyPart(app, template, n, path, log)).ConfigureAwait(false);
-                return (n * n, saved);
-            }
-            // Rebuild time grows about linearly with the instance count, i.e. with the square of the side.
-            double scale = Math.Clamp(Math.Sqrt(1 / Math.Max(ratio, 0.01)), 0.5, 2.0);
-            perSide = Math.Clamp((int)Math.Round(n * scale), 2, o.HeavyMaxPerSide);
+            string path = Path.Combine(folder, $"heavy-{n}x{n}.SLDPRT");
+            var (rebuild, open) = await session.Run(app => Builder.HeavyPart(app, template, n, path, log)).ConfigureAwait(false);
+            var tried = new HeavyAttempt(path, n, n * n, rebuild, open);
+            all.Add(tried);
+            double faster = Math.Min(rebuild, open);
+            log.Event("fixtures.heavy.attempt", new { attempt, tried, target = o.HeavyTargetSeconds, maxRebuild = o.HeavyMaxRebuildSeconds });
+
+            bool closeEnough = faster >= 0.8 * o.HeavyTargetSeconds;
+            bool capped = rebuild >= o.HeavyMaxRebuildSeconds || n >= o.HeavyMaxPerSide;
+            if (closeEnough || capped || attempt >= o.HeavyAttempts) return (tried, all);
+
+            double scale = Math.Sqrt(o.HeavyTargetSeconds / Math.Max(faster, 0.01));
+            double rebuildCap = Math.Sqrt(o.HeavyMaxRebuildSeconds / Math.Max(rebuild, 0.01));
+            scale = Math.Clamp(Math.Min(scale, rebuildCap), 1.1, 2.0);
+            int next = Math.Clamp((int)Math.Round(n * scale), n + 1, o.HeavyMaxPerSide);
+            perSide = next;
         }
     }
 
@@ -316,44 +344,48 @@ public static class Fixtures
 
         /// <summary>
         /// A 1000 x 1000 x 5 mm plate with a 2 mm boss patterned perSide x perSide at 3 mm (geometry pattern off, so
-        /// every instance is solved). Returns the seconds one ForceRebuild3 took. Saved to <paramref name="savePath"/>
-        /// if given, otherwise closed without saving. The seed sits at the plate's centre, so the pattern stays on
-        /// the plate whichever way the edges point.
+        /// every instance is solved), saved to <paramref name="path"/>. Returns the seconds one ForceRebuild3 took and
+        /// the seconds one OpenDoc6 of the saved file took after closing it. The seed sits at the plate's centre, so
+        /// the pattern stays on the plate whichever way the edges point. Left closed.
         /// </summary>
-        public static double HeavyPart(ISldWorks app, string template, int perSide, string? savePath, JsonLog log)
+        public static (double Rebuild, double Open) HeavyPart(ISldWorks app, string template, int perSide, string path, JsonLog log)
         {
-            using var com = new ComScope();
-            var doc = NewDocument(app, template, swDocumentTypes_e.swDocPART, com);
-            var front = com.Add(RefPlanes(doc, com)[0]);
-            Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 500 * Mm, 500 * Mm, 0), 5 * Mm, com);
-            var seed = Extrude(doc, front, sm => Circle(sm, 1.5, 1.5, 1), 8 * Mm, com);
-
-            var ext = com.Add(doc.Extension);
-            doc.ClearSelection2(true);
-            Require(ext.SelectByID2("", "EDGE", 0, -500 * Mm, 0, false, 1, null, 0), "select the plate's X edge");
-            Require(ext.SelectByID2("", "EDGE", -500 * Mm, 0, 0, true, 2, null, 0), "select the plate's Y edge");
-            Require(seed.Select2(true, 4), "select the seed boss");
-            var pattern = com.Add(doc.FeatureManager).FeatureLinearPattern5(perSide, 3 * Mm, perSide, 3 * Mm, false, false, "NULL", "NULL",
-                false, false, false, false, false, false, false, false, false, false, 0, 0, false, false);
-            com.Add(pattern);
-            if (pattern is null) throw new InvalidOperationException($"The {perSide} x {perSide} pattern was not made.");
-
-            var clock = Stopwatch.StartNew();
-            doc.ForceRebuild3(false);
-            double seconds = clock.Elapsed.TotalSeconds;
-
-            string title = doc.GetTitle();
-            if (savePath is not null)
+            string title;
+            double rebuild;
+            using (var com = new ComScope())
             {
-                SaveAs(doc, savePath, swSaveAsOptions_e.swSaveAsOptions_Silent);
-                log.Event("fixtures.heavy", new { path = savePath, perSide, instances = perSide * perSide, rebuildSeconds = seconds, error = ErrorOf(pattern) });
-            }
-            else
-            {
-                com.Dispose(); // nothing of this document may be held when it is closed
-                app.QuitDoc(title);
-            }
-            return seconds;
+                var doc = NewDocument(app, template, swDocumentTypes_e.swDocPART, com);
+                var front = com.Add(RefPlanes(doc, com)[0]);
+                Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 500 * Mm, 500 * Mm, 0), 5 * Mm, com);
+                var seed = Extrude(doc, front, sm => Circle(sm, 1.5, 1.5, 1), 8 * Mm, com);
+
+                var ext = com.Add(doc.Extension);
+                doc.ClearSelection2(true);
+                Require(ext.SelectByID2("", "EDGE", 0, -500 * Mm, 0, false, 1, null, 0), "select the plate's X edge");
+                Require(ext.SelectByID2("", "EDGE", -500 * Mm, 0, 0, true, 2, null, 0), "select the plate's Y edge");
+                Require(seed.Select2(true, 4), "select the seed boss");
+                var pattern = com.Add(com.Add(doc.FeatureManager).FeatureLinearPattern5(perSide, 3 * Mm, perSide, 3 * Mm, false, false, "NULL", "NULL",
+                    false, false, false, false, false, false, false, false, false, false, 0, 0, false, false));
+                if (pattern is null) throw new InvalidOperationException($"The {perSide} x {perSide} pattern was not made.");
+
+                var clock = Stopwatch.StartNew();
+                doc.ForceRebuild3(false);
+                rebuild = clock.Elapsed.TotalSeconds;
+                SaveAs(doc, path, swSaveAsOptions_e.swSaveAsOptions_Silent);
+                title = doc.GetTitle();
+                log.Event("fixtures.heavy", new { path, perSide, instances = perSide * perSide, rebuildSeconds = rebuild, error = ErrorOf(pattern) });
+            } // nothing of this document may be held when it is closed
+            app.QuitDoc(title);
+
+            int errors = 0, warnings = 0;
+            var reopenClock = Stopwatch.StartNew();
+            object? reopened = app.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings);
+            double open = reopenClock.Elapsed.TotalSeconds;
+            string reopenedTitle = reopened is ModelDoc2 m ? m.GetTitle() : title;
+            Snap.Release(reopened);
+            if (reopened is null) throw new InvalidOperationException($"Reopening {path} failed (errors {errors}, warnings {warnings}).");
+            app.QuitDoc(reopenedTitle);
+            return (rebuild, open);
         }
 
         /// <summary>Closes, without saving, every open document whose file is under <paramref name="folder"/>
@@ -380,6 +412,7 @@ public static class Fixtures
         {
             var doc = com.Add(app.NewDocument(template, 0, 0, 0) as ModelDoc2)
                       ?? throw new InvalidOperationException($"NewDocument made nothing from {template}.");
+            OwnDocuments.ClaimUntitled(doc.GetTitle());
             if (doc.GetType() != (int)type)
                 throw new InvalidOperationException($"{template} made a document of type {doc.GetType()}, not {type}.");
             if (type != swDocumentTypes_e.swDocDRAWING) SetMillimetres(doc, com);

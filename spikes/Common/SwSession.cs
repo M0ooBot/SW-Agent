@@ -157,7 +157,34 @@ public sealed class SwSession
             System.Environment.ProcessId, runId, DateTime.UtcNow, 0));
         log.Event("start.launched", new { pid, exe, version = (int)version, showWindow = "SW_SHOWMINNOACTIVE", foregroundBefore });
 
-        var limit = timeout ?? DefaultStartTimeout;
+        // Any failure from here on ends the process just launched (it never became usable, so no document can be
+        // open in it), except a timeout while it shows a window: that may be a licence or recovery dialog the user
+        // must see, so it is left for them (the message says so).
+        bool leaveRunning = false;
+        try
+        {
+            return await WaitUntilUsable(sta, log, process, pid, version, before, timeout ?? DefaultStartTimeout, () => leaveRunning = true, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!leaveRunning)
+        {
+            bool killed = false;
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: false);
+                killed = process.WaitForExit(TimeSpan.FromSeconds(30));
+            }
+            OwnedInstances.Remove(pid);
+            log.Event("start.abandoned", new { pid, killed, reason = ex.Message, type = ex.GetType().Name });
+            process.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<SwSession> WaitUntilUsable(
+        Sta sta, JsonLog log, Process process, int pid, SwVersion version, HashSet<int> before, TimeSpan limit,
+        Action leaveRunning, CancellationToken ct)
+    {
         var clock = Stopwatch.StartNew();
         string? lastProblem = null;
         while (clock.Elapsed < limit)
@@ -185,8 +212,8 @@ public sealed class SwSession
                     if (ok.Major != SwInstalls.Major(version))
                     {
                         log.Event("start.wrongVersion", new { pid, revision = ok.Revision, expectedMajor = SwInstalls.Major(version) });
-                        var wrong = new SwSession(sta, log, pid, version, ok.App, ok.Revision, process, ok.FrameHwnd);
-                        await wrong.Stop().ConfigureAwait(false);
+                        await sta.Run(() => Snap.Release(ok.App)).ConfigureAwait(false);
+                        // Start's catch ends the process: it never became usable, so nothing can be open in it.
                         throw new SolidWorksStartException($"PID {pid} reports revision {ok.Revision}, not {SwInstalls.Major(version)}.x.", []);
                     }
 
@@ -218,12 +245,13 @@ public sealed class SwSession
         }
 
         var windows = Win32Windows.TopLevelOf(pid, visibleOnly: true);
-        log.Event("start.timeout", new { pid, seconds = limit.TotalSeconds, lastProblem, windows });
+        log.Event("start.timeout", new { pid, seconds = limit.TotalSeconds, lastProblem, windows, leftRunning = windows.Count > 0 });
+        if (windows.Count > 0) leaveRunning();
         throw new SolidWorksStartException(
             $"SolidWorks (PID {pid}) did not become usable within {limit.TotalMinutes:0.#} min ({lastProblem}). " +
             (windows.Count > 0
                 ? "It shows: " + string.Join("; ", windows.Select(w => $"\"{w.Title}\" [{w.ClassName}]")) + ". The harness never answers these; please look at that window and close SolidWorks yourself."
-                : "It shows no visible window. Close it (PID " + pid + ") from Task Manager if it does not go away."),
+                : "It showed no window, so the harness ended it."),
             windows);
     }
 
@@ -352,57 +380,141 @@ public sealed class SwSession
         }
     }
 
+    // ---- documents that are not the harness's -----------------------------------------------
+
+    /// <summary>True once the started process has exited (always false for a session that attached).</summary>
+    public bool HasExited => _process?.HasExited ?? false;
+
+    /// <summary>The open documents the harness does not own (<see cref="OwnDocuments"/>), or null if SolidWorks did
+    /// not answer within <paramref name="timeout"/> (or is gone).</summary>
+    public async Task<IReadOnlyList<DocState>?> ReadForeignDocuments(TimeSpan timeout)
+    {
+        if (_app is null || HasExited) return null;
+        try
+        {
+            var snapshot = await Sta.Run(() => Snap.Of(App)).WaitAsync(timeout).ConfigureAwait(false);
+            return OwnDocuments.Foreign(snapshot);
+        }
+        catch (Exception ex) when (ex is TimeoutException or COMException or InvalidComObjectException)
+        {
+            _log.Event("session.documentsUnreadable", new { pid = Pid, error = ex.Message });
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns true once no foreign document is open in this instance, false if the process exits meanwhile. Until
+    /// then it asks the user, in the terminal, to save and close their documents themselves, or, while SolidWorks
+    /// does not answer, to look at it and close it themselves: the harness cannot then see whether their work is in
+    /// it, so it touches nothing.
+    /// </summary>
+    public async Task<bool> WaitUntilNoForeignDocuments(string context)
+    {
+        var foreign = await ReadForeignDocuments(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        if (foreign is { Count: 0 }) return true;
+        if (HasExited) return false;
+
+        _log.Event("session.foreignDocuments", new { pid = Pid, context, foreign, readable = foreign is not null });
+        bool exited = false;
+        await UserPrompt.WaitUntil(_log, "foreignDocuments",
+            () => foreign is null
+                ? $"The SolidWorks the spike started (PID {Pid}) is not answering ({context}), so the spike cannot tell " +
+                  "whether a document of yours is open in it, and will not close it. Please look at that window, save " +
+                  "anything of yours, then close that SolidWorks yourself (from Task Manager if it does not respond)."
+                : $"The SolidWorks the spike started (PID {Pid}) has documents open that the spike did not make ({context}):\n" +
+                  string.Join("\n", foreign.Select(d => $"  - {d.Title}  {d.Path}")) + "\n" +
+                  "The spike will not close, save or discard them, and will not close that SolidWorks while they are open. " +
+                  "Please switch to it, save them if you want to keep them, and close them yourself.",
+            async () =>
+            {
+                if (HasExited)
+                {
+                    exited = true;
+                    return true;
+                }
+                foreign = await ReadForeignDocuments(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                return foreign is { Count: 0 };
+            }).ConfigureAwait(false);
+        return !exited;
+    }
+
     // ---- stop / detach -----------------------------------------------------------------------
 
     /// <summary>
-    /// Closes the instance this session started, and nothing else: each open document is closed without saving
-    /// (<c>QuitDoc</c>), then <c>ExitApp</c>. If the process has not exited after <paramref name="exitWait"/> (a dialog,
-    /// a hang), its windows are logged and that one process, held by handle since launch, is killed.
+    /// Closes the instance this session started, and nothing else. While a document the harness does not own is
+    /// open (or SolidWorks does not answer, so that cannot be ruled out), it closes, saves, exits and kills nothing:
+    /// it asks the user and waits (<see cref="WaitUntilNoForeignDocuments"/>). Then it closes the harness's own
+    /// documents without saving (<c>QuitDoc</c>) and calls <c>ExitApp</c>. If the process has not exited after
+    /// <paramref name="exitWait"/> (a dialog, a hang), that one process, held by handle since launch, is killed, but
+    /// only once SolidWorks has been seen to have no foreign document open. A process that has already exited (a
+    /// crash) is only recorded.
     /// </summary>
-    public async Task Stop(TimeSpan? comTimeout = null, TimeSpan? exitWait = null)
+    public async Task Stop(TimeSpan? exitWait = null)
     {
         if (_process is null)
             throw new InvalidOperationException($"This session attached to PID {Pid}; only the session that started it may stop it.");
+        if (_process.HasExited)
+        {
+            _log.Event("stop.alreadyExited", new { pid = Pid, exitCode = _process.ExitCode });
+            await Finish().ConfigureAwait(false);
+            return;
+        }
         OwnedInstances.Require(Pid);
         _log.Event("stop.begin", new { pid = Pid });
 
-        if (!_process.HasExited && _app is not null)
+        while (!_process.HasExited)
         {
-            var close = Sta.Run(() =>
+            if (!await WaitUntilNoForeignDocuments("the spike is closing it").ConfigureAwait(false)) break;
+
+            string outcome;
+            try { outcome = await Sta.Run(CloseOwnDocumentsAndExit).WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false); }
+            catch (TimeoutException) { outcome = "COM call timed out"; }
+            catch (Exception ex) { outcome = $"COM call failed: {ex.Message}"; }
+            _log.Event("stop.exitApp", new { pid = Pid, outcome });
+            if (outcome == "foreign") continue; // a foreign document appeared: ask again
+
+            using (var cts = new CancellationTokenSource(exitWait ?? TimeSpan.FromSeconds(60)))
             {
-                var app = App;
-                var snapshot = Snap.Of(app);
-                foreach (var doc in snapshot.Documents)
-                {
-                    try { app.QuitDoc(doc.Title); }
-                    catch (COMException ex) { _log.Event("stop.quitDocFailed", new { doc.Title, hresult = $"0x{ex.HResult:X8}" }); }
-                }
-                app.ExitApp();
-                return snapshot;
-            });
-            try
-            {
-                var closed = await close.WaitAsync(comTimeout ?? TimeSpan.FromSeconds(60)).ConfigureAwait(false);
-                _log.Event("stop.exitAppSent", new { pid = Pid, closedDocuments = closed.Documents.Select(d => d.Title).ToArray() });
+                try { await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
             }
-            catch (TimeoutException) { _log.Event("stop.comTimedOut", new { pid = Pid }); }
-            catch (Exception ex) { _log.Event("stop.comFailed", new { pid = Pid, error = ex.Message, hresult = $"0x{ex.HResult:X8}" }); }
-        }
-        await ReleaseApp().ConfigureAwait(false);
+            if (_process.HasExited) break;
 
-        using var cts = new CancellationTokenSource(exitWait ?? TimeSpan.FromSeconds(60));
-        try { await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
-        catch (OperationCanceledException) { }
-
-        if (!_process.HasExited)
-        {
             var windows = Win32Windows.TopLevelOf(Pid, visibleOnly: true);
-            _log.Event("stop.forcedKill", new { pid = Pid, reason = "did not exit after ExitApp", windows });
-            _process.Kill(entireProcessTree: false);
-            await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            var foreign = await ReadForeignDocuments(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            if (foreign is { Count: 0 })
+            {
+                _log.Event("stop.forcedKill", new { pid = Pid, reason = "did not exit after ExitApp; no foreign document open", windows });
+                _process.Kill(entireProcessTree: false);
+                await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                break;
+            }
+            _log.Event("stop.notKilled", new { pid = Pid, reason = foreign is null ? "SolidWorks does not answer" : "foreign documents open", windows });
         }
+        await Finish().ConfigureAwait(false);
+    }
+
+    /// <summary>On the STA: QuitDoc every document the harness owns, then ExitApp; or "foreign", touching nothing,
+    /// if a document it does not own is open.</summary>
+    private string CloseOwnDocumentsAndExit()
+    {
+        var app = App;
+        var snapshot = Snap.Of(app);
+        if (OwnDocuments.Foreign(snapshot).Count > 0) return "foreign";
+        foreach (var doc in snapshot.Documents)
+        {
+            try { app.QuitDoc(doc.Title); }
+            catch (COMException ex) { _log.Event("stop.quitDocFailed", new { doc.Title, hresult = $"0x{ex.HResult:X8}" }); }
+        }
+        app.ExitApp();
+        return $"ExitApp sent after closing {snapshot.Documents.Count} own documents";
+    }
+
+    private async Task Finish()
+    {
+        await ReleaseApp().ConfigureAwait(false);
         OwnedInstances.Remove(Pid);
-        _log.Event("stop.done", new { pid = Pid, exitCode = _process.ExitCode });
+        _log.Event("stop.done", new { pid = Pid, exited = _process!.HasExited, exitCode = _process.HasExited ? _process.ExitCode : (int?)null });
         _process.Dispose();
     }
 
@@ -416,6 +528,7 @@ public sealed class SwSession
         if (app is null) return;
         try { await Sta.Run(() => Snap.Release(app)).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false); }
         catch (TimeoutException) { _log.Event("session.releaseTimedOut", new { pid = Pid }); }
+        catch (Exception ex) { _log.Event("session.releaseFailed", new { pid = Pid, error = ex.Message }); }
     }
 }
 

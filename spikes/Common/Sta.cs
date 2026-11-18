@@ -235,8 +235,10 @@ public sealed class Sta : IDisposable
     {
         long latency = Environment.TickCount64 - Interlocked.Read(ref _hbPostedAtTicks);
         Interlocked.Exchange(ref _hbOutstanding, 0);
-        _log.Event("hb.consumed", new { seq = wParam.ToInt64(), via, msSincePosted = latency });
-        return $"seq {wParam.ToInt64()} via {via}";
+        // inCall: true when a work item is running, i.e. the message was dispatched inside COM's modal loop while an
+        // outgoing call waits; false when the idle pump took it.
+        _log.Event("hb.consumed", new { seq = wParam.ToInt64(), via, inCall = _draining, msSincePosted = latency });
+        return $"seq {wParam.ToInt64()} via {via}{(_draining ? " in call" : "")}";
     }
 
     /// <summary>Stops the pump. Work still queued is abandoned. If the thread is wedged inside a COM call it is

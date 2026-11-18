@@ -11,6 +11,7 @@ public sealed class ChildCommandException(string message, JsonObject line) : Exc
 
 /// <summary>
 /// A second spike executable run as the "worker" (SPEC/00 "Harness"), so a spike can kill it at a chosen moment.
+/// Workers live in a kill-on-close job (<see cref="WorkerJob"/>), so they die with the parent.
 /// The protocol is one JSON object per line: commands to the child's stdin (<c>{"cmd": "...", "id": n, ...}</c>),
 /// events from its stdout. Every command ends with <c>cmd.done</c> or <c>cmd.failed</c> carrying its id (see
 /// <see cref="ChildProtocol"/>). Every event is forwarded to the parent's log with the time it was received.
@@ -63,6 +64,18 @@ public sealed class ChildProcess : IDisposable
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         var process = Process.Start(psi) ?? throw new InvalidOperationException($"Could not start {exePath}.");
+        try
+        {
+            // Right after start: the child first parses its arguments, starts its STA and checks the owned-instance
+            // record, so it is in the job long before it can be inside a SolidWorks call.
+            WorkerJob.Assign(process);
+        }
+        catch
+        {
+            process.Kill(entireProcessTree: true);
+            process.Dispose();
+            throw;
+        }
         process.StandardInput.AutoFlush = true;
         log.Event("child.started", new { name, pid = process.Id, exe = exePath, args = psi.ArgumentList.ToArray() });
         return new ChildProcess(process, log, name);
