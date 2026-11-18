@@ -489,13 +489,16 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   junctions opens handles, which can block for tens of seconds on a share that does not answer,
   so lookups bound each file-system probe to 1.5 s (on one probe thread; the waiting thread does
   not pump messages). Past that the identity is **incomplete**: drive mappings applied, links not
-  resolved; the share that hung (or, on a drive, the folder that hung) is skipped for a minute.
+  resolved; the share that hung (`\\server\share`), or on a drive the parent folder of the path
+  that hung, is skipped by lookups for a minute.
   An `SwPath` works out its identity once, on first comparison; its equality never throws.
 - **Lookup identity versus gate identity** (decided 2026-11-18). `SwPath` identity, complete or
   not, is for lookups and de-duplication only. Any destructive or gated operation (backup,
-  replace, close by path; §12) resolves identity again itself with a full, fresh probe (not the
-  shared skip list) and refuses with a clear error if that probe cannot complete; it never acts on
-  an incomplete identity.
+  replace, close by path; §12) resolves identity again itself with the gate's probe
+  (`PathCanonicalizer.ResolveForGate`): every prefix it asks about is probed afresh, ignoring and
+  not feeding the lookup skip list, within a total budget of 10 s, in preflight before the write
+  slot is taken. If it cannot complete, the operation refuses (`preflight_failed` naming the
+  prefix that did not answer); it never acts on an incomplete identity.
 - **Outputs.** `Kit.Read` data objects and tool results carry paths as the type `SwPath`. The
   serialiser renders an `SwPath` in the caller's style; free strings are never rewritten. For a
   WSL caller only fixed drives become `<automount>/<drive>/…` (WSL automounts fixed drives, not
@@ -800,11 +803,13 @@ all or nothing: if any target is stale, the undo route is refused for all of the
 
 All backups are made by the worker inside the change's queue item (§4.1).
 
-**Identity in the gate.** Every stage that acts on a path (preflight's "targets exist", backup,
-replace, close by path, restore) resolves the path's identity itself, with a full, fresh probe
-of the file system, never the lookup identity an `SwPath` carries (§9). If that probe cannot
-complete (a share does not answer), the stage refuses with `preflight_failed` naming the path
-and the share; it never falls back to the path's lexical form.
+**Identity in the gate.** Every path a change acts on (preflight's "targets exist", backup,
+replace, close by path, restore) gets its identity from the gate's probe
+(`PathCanonicalizer.ResolveForGate`, §9), never from the lookup identity an `SwPath` carries.
+The probe runs in preflight, before the write slot is taken; it asks the file system afresh for
+every prefix it needs (the lookup skip list is neither read nor fed) and has 10 s in total per
+path. If it cannot complete (a share does not answer), preflight fails with `preflight_failed`
+naming the prefix that did not answer; the gate never falls back to the path's lexical form.
 
 | Stage | File profile | Document profile | Export profile |
 |---|---|---|---|
