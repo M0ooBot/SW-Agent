@@ -147,9 +147,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         Directory.CreateDirectory(Replacement);
         foreach (var f in ModelFiles) Copy(f, Path.Combine(Earlier, Path.GetFileName(f)), overwrite: false);
 
+        await HiddenOpen.Run(Sw, log, Fx.Part, CallTimeout, ct);
         var (probe, mm) = await Call(app =>
         {
-            HiddenOpen(app, Fx.Part);
             using var com = new ComScope();
             var doc = com.Add(app.GetOpenDocumentByName(Fx.Part)) as ModelDoc2 ?? throw new InvalidOperationException("The part did not open.");
             string extrude = ModelReads.FirstOfType(doc, "Extrusion") ?? throw new InvalidOperationException("The part has no extrude.");
@@ -216,9 +216,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var copies = new JsonObject();
         foreach (var copy in Directory.GetFiles(Backup).Where(IsModelFile).Order(StringComparer.OrdinalIgnoreCase))
         {
+            var opened = await HiddenOpen.Run(Sw, log, copy, CallTimeout, ct);
             copies[Path.GetFileName(copy)] = JsonLog.ToNode(await Call(app =>
             {
-                var opened = HiddenOpen(app, copy);
                 return new
                 {
                     opened,
@@ -288,17 +288,17 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     private async Task<JsonObject> StepB()
     {
         var b = new JsonObject();
-        var ways = new (string Label, Func<ISldWorks, OpenResult> Open)[]
+        var ways = new (string Label, Func<Task<OpenResult>> Open)[]
         {
-            ("open", app => Docs.Open(app, Fx.Part, swOpenDocOptions_e.swOpenDocOptions_Silent)),
-            ("openReadOnly", app => Docs.Open(app, Fx.Part, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly)),
-            ("hidden", app => HiddenOpen(app, Fx.Part)),
-            ("componentOnly", app => Docs.Open(app, Fx.Assembly, swOpenDocOptions_e.swOpenDocOptions_Silent)),
+            ("open", () => Call(app => Docs.Open(app, Fx.Part, swOpenDocOptions_e.swOpenDocOptions_Silent))),
+            ("openReadOnly", () => Call(app => Docs.Open(app, Fx.Part, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly))),
+            ("hidden", () => HiddenOpen.Run(Sw, log, Fx.Part, CallTimeout, ct)),
+            ("componentOnly", () => Call(app => Docs.Open(app, Fx.Assembly, swOpenDocOptions_e.swOpenDocOptions_Silent))),
         };
         string earlierPart = Path.Combine(Earlier, Path.GetFileName(Fx.Part));
         foreach (var (label, open) in ways)
         {
-            var opened = await Call(open);
+            var opened = await open();
             var result = await Own($"spike 3 overwriting and deleting the open part's file ({label})", app =>
             {
                 var before = Facts(app, Fx.Part);
@@ -482,22 +482,6 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     {
         var left = await CloseAll($"spike 3 {context}");
         if (left.Count > 0) throw new InvalidOperationException($"Could not close {string.Join(", ", left)} ({context}).");
-    }
-
-    /// <summary>As HiddenDoc: every document type hidden, OpenDoc6 silent and read-only, visibility restored, in one
-    /// STA work item.</summary>
-    private static OpenResult HiddenOpen(ISldWorks app, string path)
-    {
-        var before = Snap.DocTypes.ToDictionary(t => t.Type, t => app.GetDocumentVisible(t.Type));
-        try
-        {
-            foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(false, type);
-            return Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
-        }
-        finally
-        {
-            foreach (var (type, visible) in before) app.DocumentVisible(visible, type);
-        }
     }
 
     /// <summary>The open document called <paramref name="name"/> (path or title), added to <paramref name="com"/>.</summary>
