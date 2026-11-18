@@ -178,6 +178,16 @@ public sealed class QueryJobTests : IDisposable
     }
 
     [Fact]
+    public async Task A_large_value_that_is_not_a_list_is_sent_whole_for_the_bridge_to_cut()
+    {
+        var result = await Run(QueryJob("new { Text = new string('x', 30_000) }"), Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.False(result.Truncated); // the bridge's cut writes the whole result and keeps the summary
+        Assert.Equal(30_000, result.Value!.Value.GetProperty("Text").GetString()!.Length);
+    }
+
+    [Fact]
     public async Task The_timing_counts_the_compile()
     {
         var result = await Run(QueryJob("Enumerable.Range(0, 5).Sum() + " + Guid.NewGuid().GetHashCode()), Ct);

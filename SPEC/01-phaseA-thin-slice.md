@@ -482,7 +482,7 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   a plain `object`) is `query_failed` saying where (`value[2].Missing`) and what to return
   instead. The result is `{ok, summary, value}`; a top-level list over the cap is cut to its first
   items (the summary says so) and the whole value is in `fullResultPath`; any other value over the
-  cap is reduced by the bridge to its summary and that path. No reflection-based serializer options are shared
+  cap is reduced by the bridge to its summary and a `fullResultPath` it writes (§7.1). No reflection-based serializer options are shared
   across jobs, so nothing keeps a collectible context alive. `AppContext`
   `REGEX_DEFAULT_MATCH_TIMEOUT` is 2 s. A job cancelled while its query ran ends `cancelled` even
   if the query caught the cancellation (the runner checks the token after materialising).

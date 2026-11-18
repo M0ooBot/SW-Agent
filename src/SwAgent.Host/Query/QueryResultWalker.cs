@@ -69,7 +69,7 @@ internal sealed class QueryResultWalker
     private readonly QueryResultLimits _limits;
     private readonly HashSet<object> _open = new(ReferenceEqualityComparer.Instance); // the containers being walked: a cycle comes back to one
     private readonly List<object> _path = []; // int (an index) or string (a property or key), for messages
-    private readonly Dictionary<Type, PropertyInfo[]> _properties = []; // this walk's only
+    private readonly Dictionary<Type, TypeShape> _shapes = []; // this walk's only
     private long _characters;
     private int _nodes;
 
@@ -130,7 +130,8 @@ internal sealed class QueryResultWalker
     {
         if (value is IDictionary dictionary)
             return WalkDictionary(dictionary, depth);
-        if (GroupingKey(type) is { } keyProperty)
+        var shape = ShapeOf(type);
+        if (shape.GroupingKey is { } keyProperty)
             return WalkGrouping(value, keyProperty, depth);
         if (value is ITuple tuple)
         {
@@ -141,8 +142,8 @@ internal sealed class QueryResultWalker
         }
         if (value is IEnumerable sequence)
             return WalkSequence(sequence, depth);
-        if (IsPlainData(type))
-            return WalkProperties(value, type, depth);
+        if (shape.Properties is { } properties)
+            return WalkProperties(value, properties, depth);
         throw Refuse($"is a {Describe(type)}, which cannot be returned as JSON; return plain data (numbers, text, lists, Kit's records, anonymous objects) instead");
     }
 
@@ -234,17 +235,8 @@ internal sealed class QueryResultWalker
         return result;
     }
 
-    private JsonObject WalkProperties(object value, Type type, int depth)
+    private JsonObject WalkProperties(object value, PropertyInfo[] properties, int depth)
     {
-        if (!_properties.TryGetValue(type, out var properties))
-        {
-            // Declaration order: metadata order within a type, base types first.
-            properties = [.. type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
-                .OrderBy(p => InheritanceDepth(p.DeclaringType!))
-                .ThenBy(p => p.MetadataToken)];
-            _properties.Add(type, properties);
-        }
         var result = new JsonObject();
         foreach (var property in properties)
         {
@@ -389,6 +381,26 @@ internal sealed class QueryResultWalker
         }
     }
 
+    /// <summary>What the walk needs to know of a type, worked out once per type and walk.</summary>
+    private TypeShape ShapeOf(Type type)
+    {
+        if (_shapes.TryGetValue(type, out var shape))
+            return shape;
+        var groupingKey = GroupingKey(type);
+        PropertyInfo[]? properties = null;
+        if (groupingKey is null && IsPlainData(type))
+        {
+            // Declaration order: metadata order within a type, base types first.
+            properties = [.. type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
+                .OrderBy(p => InheritanceDepth(p.DeclaringType!))
+                .ThenBy(p => p.MetadataToken)];
+        }
+        shape = new TypeShape(groupingKey, properties);
+        _shapes.Add(type, shape);
+        return shape;
+    }
+
     /// <summary>Anonymous types, Kit's own public records and <see cref="KeyValuePair{TKey, TValue}"/>: plain data whose properties are its content.</summary>
     private static bool IsPlainData(Type type) =>
         IsAnonymous(type)
@@ -431,4 +443,7 @@ internal sealed class QueryResultWalker
 
     /// <summary>A scalar's JSON (null for JSON null), as distinct from "not a scalar".</summary>
     private sealed record ScalarNode(JsonNode? Node);
+
+    /// <summary>A grouping's <c>Key</c> property, or the properties of plain data in order; neither for other types.</summary>
+    private sealed record TypeShape(PropertyInfo? GroupingKey, PropertyInfo[]? Properties);
 }

@@ -4,7 +4,7 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>A query's value after the size cap.</summary>
 /// <param name="Value">What the agent sees inline (JSON null is null).</param>
-/// <param name="Truncated">Whether the value was over the cap; the full value then goes to the results file.</param>
+/// <param name="Truncated">Whether the value (an array) was cut; the full value then goes to the results file.</param>
 internal sealed record ShapedQueryValue(JsonNode? Value, bool Truncated);
 
 /// <summary>A tool's value after the size cap.</summary>
@@ -29,21 +29,20 @@ internal static class ResultShaper
     public const int QueryEnvelopeCharacters = 1_000;
 
     /// <summary>
-    /// Applies the cap to a query's value (SPEC/01 §7.1, §8.2 'Run'): a value over the cap is
-    /// truncated (the caller writes it in full to <c>results\&lt;jobId&gt;.json</c>); an array is cut
-    /// to its first elements that fit, leaving room for the result's envelope. Anything else is
-    /// sent whole, and the bridge's cut reduces the result to its summary and the file's path.
+    /// Applies the cap to a query's value (SPEC/01 §7.1, §8.2 'Run'): an array over the cap is cut
+    /// to its first elements that fit, leaving room for the result's envelope, and is truncated (the
+    /// caller writes it in full to <c>results\&lt;jobId&gt;.json</c>). Any other value is sent whole:
+    /// when it is over the cap, the bridge's cut reduces the result to its summary and writes the
+    /// whole result itself.
     /// </summary>
     /// <param name="value">The full value; not changed.</param>
     /// <param name="capCharacters">The cap in characters of compact JSON.</param>
-    /// <returns>The value to send, and whether it was over the cap.</returns>
+    /// <returns>The value to send, and whether it was cut.</returns>
     public static ShapedQueryValue ShapeQuery(JsonNode? value, int capCharacters = DefaultCapCharacters)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capCharacters, QueryEnvelopeCharacters + 2);
-        if ((value?.ToJsonString().Length ?? 4) <= capCharacters)
+        if (value is not JsonArray items || items.ToJsonString().Length <= capCharacters)
             return new ShapedQueryValue(value, false);
-        if (value is not JsonArray items)
-            return new ShapedQueryValue(value, true);
 
         var allowance = capCharacters - QueryEnvelopeCharacters;
         var kept = new JsonArray();
