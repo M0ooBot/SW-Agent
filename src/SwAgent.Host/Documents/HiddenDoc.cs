@@ -346,8 +346,11 @@ internal sealed class HiddenDoc<TDoc>
                 collected = true;
                 continue;
             }
-            return closable;
+            break;
         }
+
+        // What is left now, read afresh: the pass's own classification is stale once it has tried to
+        // close (a document may have closed with another, or turned visible, meanwhile).
         var last = _host.OpenDocuments();
         return Classify(last, userNames, earlier, new HolderSnapshot(this, last));
     }

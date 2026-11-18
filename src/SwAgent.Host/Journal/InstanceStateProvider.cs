@@ -71,9 +71,16 @@ internal sealed class InstanceStateProvider(
         if (!state.Unrestored.Any)
             return state;
         var set = (setVisibleFor ?? SetInSolidWorks)(instance);
-        if (new VisibilityRestorer(set, state.Journal, state.Unrestored, log, "attach").RetryOutstanding())
+        var outcome = new VisibilityRestorer(set, state.Journal, state.Unrestored, log, "attach").RetryOutstanding();
+        if (outcome == OutstandingVisibility.AllBack)
         {
             log.Event("attach.visibilityRestored", "DocumentVisible left off is set back");
+        }
+        else if (outcome == OutstandingVisibility.SolidWorksLost)
+        {
+            // Not the loud warning: a SolidWorks that went away has nothing left off; the connection
+            // reports the loss, and the journal's entries go with the instance (SPEC/01 §6).
+            log.Event("attach.visibilityRestoreLost", $"SolidWorks (pid {instance.Pid}) went away while DocumentVisible was being set back");
         }
         else
         {

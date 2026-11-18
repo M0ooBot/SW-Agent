@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SwAgent.Core;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
@@ -77,6 +78,20 @@ public sealed class InstanceStateProviderTests : IDisposable
         Assert.Null(state.Unrestored.For(2)); // the failure for type 1 did not stop type 2
         Assert.True(log.Has("attach.visibilityNotRestored"));
         Assert.Equal(["left-1", "left-1b", "open"], state.Journal.Entries.Select(e => e.Id).Order());
+    }
+
+    [Fact]
+    public void A_solidworks_that_goes_away_at_attach_is_not_reported_as_visibility_still_off()
+    {
+        // Review leftover: a disconnect is not the loud "STILL OFF" warning.
+        SeedVisibilityLeftOff();
+        var log = new TestLog();
+
+        var state = Provider(log, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!).Attached(Instance());
+
+        Assert.True(log.Has("attach.visibilityRestoreLost"));
+        Assert.False(log.Has("attach.visibilityNotRestored"));
+        Assert.True(state.Unrestored.Any); // kept on record: the journal's rules decide when it goes
     }
 
     [Fact]

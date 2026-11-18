@@ -23,7 +23,10 @@ internal sealed class VisibilityRestorer(Action<bool, int> setVisible, IWorkerJo
     /// Sets the defaults a call hid back; a type not set back is kept outstanding. Never throws.
     /// </summary>
     /// <param name="hidden">The entries the call hid, with the values to set back.</param>
-    /// <returns>The first failure, or null when every one is back.</returns>
+    /// <returns>
+    /// Null when every one is back; otherwise the failure to report: a disconnect when SolidWorks went
+    /// away (the call is then <c>sw_lost</c>, whatever failed before it), else the first failure.
+    /// </returns>
     public Exception? Restore(IReadOnlyList<DocumentVisibleEntry> hidden)
     {
         ArgumentNullException.ThrowIfNull(hidden);
@@ -37,10 +40,14 @@ internal sealed class VisibilityRestorer(Action<bool, int> setVisible, IWorkerJo
                 restored.Add(entry);
                 continue;
             }
-            failure ??= ex;
             unrestored.Add(entry);
-            if (ComErrors.IsDisconnect(ex))
+            if (!ComErrors.IsDisconnect(ex))
             {
+                failure ??= ex;
+            }
+            else
+            {
+                failure = ex;
                 // SolidWorks is gone: the rest cannot be set back either; they stay on record.
                 for (var j = i + 1; j < hidden.Count; j++)
                     unrestored.Add(hidden[j]);
@@ -52,10 +59,11 @@ internal sealed class VisibilityRestorer(Action<bool, int> setVisible, IWorkerJo
     }
 
     /// <summary>Sets back what is outstanding (an earlier call's or an earlier worker's). Never throws.</summary>
-    /// <returns>Whether nothing is outstanding now.</returns>
-    public bool RetryOutstanding()
+    /// <returns>Whether everything is back, something is still outstanding, or SolidWorks went away meanwhile.</returns>
+    public OutstandingVisibility RetryOutstanding()
     {
         var restored = new List<DocumentVisibleEntry>();
+        var lost = false;
         foreach (var entry in unrestored.Entries)
         {
             if (TrySet(entry, "still outstanding") is not { } ex)
@@ -65,11 +73,14 @@ internal sealed class VisibilityRestorer(Action<bool, int> setVisible, IWorkerJo
             }
             else if (ComErrors.IsDisconnect(ex))
             {
+                lost = true;
                 break;
             }
         }
         Forget(restored);
-        return !unrestored.Any;
+        return !unrestored.Any ? OutstandingVisibility.AllBack
+            : lost ? OutstandingVisibility.SolidWorksLost
+            : OutstandingVisibility.StillOutstanding;
     }
 
     private Exception? TrySet(DocumentVisibleEntry entry, string then)
@@ -109,4 +120,17 @@ internal sealed class VisibilityRestorer(Action<bool, int> setVisible, IWorkerJo
             log.Event(context + ".journalRemoveFailed", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
+}
+
+/// <summary>What <see cref="VisibilityRestorer.RetryOutstanding"/> achieved.</summary>
+internal enum OutstandingVisibility
+{
+    /// <summary>Every default left off is set back; nothing is outstanding.</summary>
+    AllBack,
+
+    /// <summary>SolidWorks refused a setting; what it refused stays outstanding.</summary>
+    StillOutstanding,
+
+    /// <summary>SolidWorks went away (a disconnect); nothing is off in a SolidWorks that no longer runs, and the record stays for the journal's own rules.</summary>
+    SolidWorksLost,
 }

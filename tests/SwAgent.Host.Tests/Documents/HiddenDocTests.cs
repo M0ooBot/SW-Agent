@@ -537,6 +537,27 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
+    public void What_is_left_after_the_last_pass_is_read_afresh_not_taken_from_the_passs_start()
+    {
+        // Review leftover: a document the user shows while the last pass tries to close another one
+        // is the user's; the leftovers come from a fresh listing, not from the pass's first one.
+        var first = new FakeDoc(@"C:Workirst.SLDPRT") { Stuck = true };
+        var second = new FakeDoc(@"C:Worksecond.SLDPRT") { Stuck = true };
+        _host.Drags[Assembly] = [first, second];
+        _host.OnQuit = name =>
+        {
+            if (name == first.Path && _events.Contains("collect"))
+                second.Visible = true; // second was tried first this pass (newest first), then shown by the user
+        };
+
+        var ex = Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Equal([first.Path], ex.LeftOpen);
+        Assert.Equal([first.Path], _leftovers.Paths);
+        Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void A_leaked_wrapper_is_let_go_once_and_the_sweep_goes_on()
     {
         _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\leaked.SLDPRT") { LeakedWrapper = true }];
