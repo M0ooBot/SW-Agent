@@ -207,6 +207,21 @@ public sealed class SwSession
         }
 
         seen.Look(pid);
+        if (!seen.Registered)
+        {
+            // Start only sampled the table between attempts: look once more, by name (nothing is bound). An answer
+            // that does not come quickly counts as registered, so the process then goes through Stop.
+            try
+            {
+                if (await sta.Run(() => RunningObjectTable.IsRegistered(pid)).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+                    seen.SawMoniker();
+            }
+            catch (Exception ex)
+            {
+                log.Event("start.abandon.monikerCheckFailed", new { pid, error = ex.Message, type = ex.GetType().Name });
+                seen.SawMoniker();
+            }
+        }
         if (!seen.Registered && !seen.ShowedWindow)
         {
             process.Kill(entireProcessTree: false);

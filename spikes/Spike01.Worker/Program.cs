@@ -31,6 +31,14 @@ using var output = ChildProtocol.OpenOutput();
 using var log = new JsonLog($"worker:{role}#{Environment.ProcessId}").To(output);
 log.Event("worker.started", new { role, swPid, retryWindowMs = retryWindow.TotalMilliseconds });
 
+// The root-wide claims (OwnedInstances, OwnDocuments) hold only for a root that is provably the spikes' own.
+try { _ = SpikePaths.Root; }
+catch (InvalidOperationException ex)
+{
+    log.Event("worker.attachFailed", new { error = ex.Message, type = "SpikesRootRefused" });
+    return 1;
+}
+
 using var sta = new Sta($"worker-{role}-sta", log, retryWindow);
 SwSession session;
 try

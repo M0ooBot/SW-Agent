@@ -26,6 +26,10 @@ public static class RunningObjectTable
         return names;
     }
 
+    /// <summary>Whether <c>SolidWorks_PID_&lt;pid&gt;</c> is in the table, by name only (nothing is bound).</summary>
+    public static bool IsRegistered(int pid) =>
+        SolidWorksMonikers().Any(n => string.Equals(Normalise(n), MonikerName(pid), StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The object registered under exactly <c>SolidWorks_PID_&lt;pid&gt;</c>, or null. The caller owns it.</summary>
     public static object? TryGet(int pid)
     {
