@@ -60,8 +60,7 @@ public static class SpikePaths
             {
                 throw new InvalidOperationException(
                     $"The spikes root '{root}' is not empty and has no {MarkerFile}, so the spikes cannot tell it is theirs " +
-                    $"(it holds {Describe(entries)}). Point SWAGENT_SPIKES_ROOT at a new or empty folder, or leave it unset " +
-                    "for C:\\SwAgentSpikes.");
+                    $"(it holds {Describe(entries)}). {WhatToDo(root)}");
             }
             Directory.CreateDirectory(root);
             try
@@ -81,10 +80,21 @@ public static class SpikePaths
         {
             throw new InvalidOperationException(
                 $"The spikes root '{root}' holds {Describe(foreign)}, which the spikes did not make (they make only " +
-                $"{string.Join(", ", Owned)}). Point SWAGENT_SPIKES_ROOT at a new or empty folder, or leave it unset for " +
-                "C:\\SwAgentSpikes.");
+                $"{string.Join(", ", Owned)}). {WhatToDo(root)}");
         }
         return root;
+    }
+
+    /// <summary>What the user can do about a refused root. Deleting or emptying it is safe only once no SolidWorks a
+    /// spike started is still running (its record is in state\owned); pointing elsewhere is offered only when the
+    /// variable is what chose this folder.</summary>
+    private static string WhatToDo(string root)
+    {
+        string mine = $"If '{root}' is an old spikes folder of yours, delete or empty it yourself once no SolidWorks a spike " +
+                      "started is still running (close those first), and run the spike again.";
+        return Environment.GetEnvironmentVariable("SWAGENT_SPIKES_ROOT") is { Length: > 0 }
+            ? mine + " Or point SWAGENT_SPIKES_ROOT at a new or empty folder, or unset it to use C:\\SwAgentSpikes."
+            : mine + " Or set SWAGENT_SPIKES_ROOT to a new or empty folder.";
     }
 
     private static string Describe(List<string> names) =>

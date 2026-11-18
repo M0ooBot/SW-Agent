@@ -49,25 +49,25 @@ if ($root.Length -le 3) { throw "The spikes root '$root' is a drive root; refusi
 # .swagent-spikes-root, written only into a root that is missing, empty, or holds nothing but this script's own
 # mirror in src; and it holds nothing but state, runs, fixtures and src.
 $marker = Join-Path $root '.swagent-spikes-root'
-$entries = @(if (Test-Path $root) { Get-ChildItem -Force $root })
-if (-not (Test-Path $marker)) {
+$entries = @(if (Test-Path -LiteralPath $root -PathType Container) { Get-ChildItem -Force -LiteralPath $root })
+if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
     $onlyOurMirror = ($entries.Count -eq 1) -and ($entries[0].Name -eq 'src') -and
-                     (Test-Path (Join-Path $root 'src\SwAgent.Spikes.slnx'))
+                     (Test-Path -LiteralPath (Join-Path $root 'src\SwAgent.Spikes.slnx') -PathType Leaf)
     if ($entries.Count -gt 0 -and -not $onlyOurMirror) {
         throw "The spikes root '$root' is not empty and has no .swagent-spikes-root, so it cannot be told apart from a folder of yours (it holds $(($entries | Select-Object -First 5 | ForEach-Object Name) -join ', ')); point SWAGENT_SPIKES_ROOT at a new or empty folder."
     }
     New-Item -ItemType Directory -Force -Path $root | Out-Null
-    Set-Content -Path $marker -Value "SW-Agent spikes root, claimed $((Get-Date).ToUniversalTime().ToString('o')) by run.ps1." -Encoding UTF8
-    $entries = @(Get-ChildItem -Force $root)
+    Set-Content -LiteralPath $marker -Value "SW-Agent spikes root, claimed $((Get-Date).ToUniversalTime().ToString('o')) by run.ps1." -Encoding UTF8
+    $entries = @(Get-ChildItem -Force -LiteralPath $root)
 }
 $others = @($entries | Where-Object { @('state', 'runs', 'fixtures', 'src', '.swagent-spikes-root') -notcontains $_.Name })
 if ($others.Count -gt 0) {
     throw "The spikes root '$root' holds $(($others | Select-Object -First 5 | ForEach-Object Name) -join ', '), which the spikes did not make; point SWAGENT_SPIKES_ROOT at a new or empty folder."
 }
 $destination = Join-Path $root 'src'
-if ((Test-Path $destination) -and
-    @(Get-ChildItem -Force $destination).Count -gt 0 -and
-    -not (Test-Path (Join-Path $destination 'SwAgent.Spikes.slnx'))) {
+if ((Test-Path -LiteralPath $destination) -and
+    @(Get-ChildItem -Force -LiteralPath $destination).Count -gt 0 -and
+    -not (Test-Path -LiteralPath (Join-Path $destination 'SwAgent.Spikes.slnx') -PathType Leaf)) {
     throw "$destination is not empty and is not an earlier copy of spikes/ (no SwAgent.Spikes.slnx); refusing to mirror over it."
 }
 
