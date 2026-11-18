@@ -1,7 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     The agent-side stdio relay (DESIGN.md §6.3, SPEC/01 §11): Native AOT, win-x64, plain net10.0.
-    No interop, no WPF. References only SwAgent.Core's AOT-safe code. Build step 6 fills it in.
+    No interop, no WPF. References only SwAgent.Core's AOT-safe code.
+
+    PublishAot makes every build run the trimming, AOT and single-file analyzers, and with
+    TreatWarningsAsErrors (Directory.Build.props) code that would not work under Native AOT fails
+    the build. The AOT link itself needs the MSVC linker, so it runs in CI ('dotnet publish');
+    a plain build gives a JIT executable that runs the same code (the tests start that one).
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,9 +15,26 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Report each trim/AOT warning where it arises, not one summary line per assembly. -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The tool list a session without a bridge answers tools/list with (SPEC/01 §11). One file,
+      src/Shared/mcp-tools.json, is the single source of truth for the tool definitions; the
+      bridge's tools/list must equal it (SwAgent.Bridge.Tests compares them once the bridge has
+      dump-tools, build step 5).
+    -->
+    <EmbeddedResource Include="..\Shared\mcp-tools.json" LogicalName="SwAgent.Shim.mcp-tools.json" Link="mcp-tools.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The WSL launcher template (SPEC/01 §11), published beside the shim for the install script to fill in. -->
+    <None Update="wsl\sw-agent-shim.sh" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
