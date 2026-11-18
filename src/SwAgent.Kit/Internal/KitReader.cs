@@ -16,6 +16,7 @@ internal static class KitReader
 {
     private const string FolderType = "FtrFolder";
     private const string FolderEndTag = "___EndTag___";
+    private const string InstantExtrudeType = "ICE";
     private const int MaxFeatures = 1_000_000;
 
     public static IReadOnlyList<DocInfo> OpenDocuments()
@@ -280,7 +281,7 @@ internal static class KitReader
                 if (current is Feature feature)
                 {
                     var name = feature.Name ?? string.Empty;
-                    var type = feature.GetTypeName2() ?? string.Empty;
+                    var type = TypeNameOf(feature);
                     if (type == FolderType && ClosesFolder(feature, name, seen))
                     {
                         depth = Math.Max(0, depth - 1);
@@ -306,6 +307,18 @@ internal static class KitReader
             current = next;
         }
         return rows;
+    }
+
+    /// <summary>
+    /// The feature's type name: <c>GetTypeName2</c>, except where SolidWorks 2026 answers <c>ICE</c>
+    /// for every cut-extrude and for extrudes after the first, which <c>GetTypeName</c> still tells
+    /// apart as <c>Cut</c> and <c>Extrusion</c> (first Smoke run, 2026-11-18; SW-Macro-Database
+    /// features/02).
+    /// </summary>
+    private static string TypeNameOf(Feature feature)
+    {
+        var type = feature.GetTypeName2() ?? string.Empty;
+        return type == InstantExtrudeType && feature.GetTypeName() is { Length: > 0 } older ? older : type;
     }
 
     private static bool ClosesFolder(Feature feature, string name, HashSet<string> seen)

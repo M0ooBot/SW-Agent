@@ -80,19 +80,19 @@ public sealed class KitReaderFreshnessTests : IDisposable
             ("GetDocuments", _ => new object[] { doc }),
             ("GetDocumentDependencies2", _ => Dependencies));
     }
+}
 
-    /// <summary>A Kit runtime over a stand-in SolidWorks.</summary>
-    private sealed class StandInRuntime(ISldWorks app) : IKitRuntime
-    {
-        public ISldWorks App { get; } = app;
+/// <summary>A Kit runtime over a stand-in SolidWorks.</summary>
+internal sealed class StandInRuntime(ISldWorks app) : IKitRuntime
+{
+    public ISldWorks App { get; } = app;
 
-        public CancellationToken Cancel => TestContext.Current.CancellationToken;
+    public CancellationToken Cancel => TestContext.Current.CancellationToken;
 
-        public CallerContext Caller => CallerContext.Windows;
+    public CallerContext Caller => CallerContext.Windows;
 
-        public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
-            throw new InvalidOperationException("The stand-in has every document open.");
-    }
+    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
+        throw new InvalidOperationException("The stand-in has every document open.");
 }
 
 /// <summary>An interface answered by name (a stand-in for a SolidWorks interop object); anything else throws.</summary>
