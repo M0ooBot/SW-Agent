@@ -84,9 +84,15 @@ public sealed class StaRunnerTests : IDisposable
     [Fact]
     public async Task Stopping_fails_work_still_queued_and_refuses_new_work()
     {
+        using var started = new ManualResetEventSlim(false);
         using var hold = new ManualResetEventSlim(false);
-        var running = _sta.RunAsync(() => hold.Wait(Generous));
+        var running = _sta.RunAsync(() =>
+        {
+            started.Set();
+            return hold.Wait(Generous);
+        });
         var queued = _sta.RunAsync(() => 1);
+        Assert.True(started.Wait(Generous, Ct)); // the first item runs; only the second is still queued
 
         var stopping = Task.Run(_sta.Dispose, Ct);
         while (true)
