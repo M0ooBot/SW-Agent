@@ -136,6 +136,45 @@ check_hook "hook: no shim, content mentions only"    missing '{"tool_name":"Writ
 check_hook "hook: no shim, other extension"          missing '{"tool_name":"Read","tool_input":{"file_path":"a.sldprt.bak"}}' "" 0 ""
 check_hook "hook: no shim, Grep without a path"      missing '{"tool_name":"Grep","tool_input":{"pattern":"sldprt"}}' "" 0 ""
 
+# The dev install's WSL helper (tools/dev-install-wsl.sh) installs the launcher into a scratch
+# HOME, and never replaces a file there that is not an SW-Agent launcher.
+helper="$here/dev-install-wsl.sh"
+home="$scratch/home"
+mkdir -p "$home/.local/bin"
+filled="$scratch/filled-launcher"
+sed -e "s|@DATA_ROOT_WSL@|$sed_escaped|" "$template" > "$filled"
+check_helper() { # name, expected exit, command and arguments...
+  name=$1
+  want=$2
+  shift 2
+  HOME="$home" sh "$helper" "$@" > "$scratch/out" 2> "$scratch/err" && code=0 || code=$?
+  if [ "$code" = "$want" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: got exit $code, stdout [$(cat "$scratch/out")], stderr [$(cat "$scratch/err")]" >&2
+    failures=$((failures + 1))
+  fi
+}
+expect() { # name, condition...
+  name=$1
+  shift
+  if "$@"; then echo "ok   $name"; else echo "FAIL $name" >&2; failures=$((failures + 1)); fi
+}
+check_helper "helper: no launcher yet passes the check"      0 check-launcher sw-agent-shim
+check_helper "helper: installs a new launcher"               0 install-launcher "$filled" sw-agent-shim
+expect       "helper: the launcher is the filled template, mode 755" \
+  sh -c 'cmp -s "$1" "$2" && [ "$(stat -c %a "$2")" = 755 ]' sh "$filled" "$home/.local/bin/sw-agent-shim"
+check_helper "helper: its own launcher passes the check"     0 check-launcher sw-agent-shim
+printf '# changed\n' >> "$filled"
+check_helper "helper: replaces its own launcher"             0 install-launcher "$filled" sw-agent-shim
+expect       "helper: the replaced launcher is the new one"  cmp -s "$filled" "$home/.local/bin/sw-agent-shim"
+printf '#!/bin/sh\necho mine\n' > "$home/.local/bin/sw-agent-shim-other"
+check_helper "helper: a foreign file fails the check"        1 check-launcher sw-agent-shim-other
+check_helper "helper: refuses to replace a foreign file"     1 install-launcher "$filled" sw-agent-shim-other
+expect       "helper: the foreign file is untouched" \
+  sh -c '[ "$(cat "$1")" = "$(printf "#!/bin/sh\necho mine")" ]' sh "$home/.local/bin/sw-agent-shim-other"
+check_helper "helper: refuses a name with a slash"           1 install-launcher "$filled" ../sw-agent-shim
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2
   exit 1
