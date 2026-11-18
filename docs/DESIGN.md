@@ -1277,7 +1277,8 @@ a schema-1 package built from a pinned commit (today's format), and Phase C inst
   before each, so replay closes every new invisible document no visible one references (dragged-in
   references included). Attach through the ROT with the rewritten connector, the
   instance ordering of §7.2 and the message filter.
-- **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel`, progress.
+- **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel` (progress
+  notifications arrive in Phase B).
 - AOT shim, relay only: `--caller`, hello with role, protocol and session id; WSL launcher. It
   connects to the pipe once, at start. With no bridge then, it answers `initialize` from a tool
   list built into it and returns `bridge_unavailable` from every tool, rather than exiting. A bridge

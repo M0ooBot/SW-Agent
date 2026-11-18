@@ -55,8 +55,8 @@ One small class library every spike references (`net10.0-windows`, x64, `Nullabl
 - **`Dialogs.Raise(app, text)`:** `ISldWorks.SendMsgToUser2` from the worker child, which blocks that
   call behind a modal box, the standard way to put a call "behind a dialog". The box text says
   "SW-Agent spike: do not answer". `Dialogs.Dismiss(pid)`: finds the modal owned by the test
-  instance's frame through Win32 and sends `BM_CLICK` to its OK button (no keyboard, no focus
-  change). Both refuse a PID the harness did not start.
+  instance's frame through Win32 and posts it `WM_COMMAND(IDOK)` (no keyboard, and unlike `BM_CLICK`
+  it should not activate the window: needs verification). Both refuse a PID the harness did not start.
 - **`Snap.Of(app)`:** open documents (path or title, visible, dirty), `DocumentVisible` per type,
   active document; printed as JSON before and after each step.
 - Every spike prints a JSON log of what it did and observed; the finding quotes it.
@@ -67,8 +67,8 @@ One small class library every spike references (`net10.0-windows`, x64, `Nullabl
   SolidWorks window, a dialog box) and for how long. Even unattended steps put windows in front of
   the user, and a key they press can answer a box.
 - Steps marked **(user)** are done by the user, because they are about what the user sees or does.
-- A spike never moves the mouse, sends keys or changes focus. `BM_CLICK` to a dialog the spike
-  itself raised in its own instance is the one exception.
+- A spike never moves the mouse, sends keys or changes focus. `WM_COMMAND(IDOK)` to a dialog the
+  spike itself raised in its own instance is the one exception.
 
 ## Spikes
 
