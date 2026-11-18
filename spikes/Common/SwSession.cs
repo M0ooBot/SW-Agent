@@ -67,7 +67,7 @@ public sealed class SwSession
     private readonly Process? _process; // only for an instance this session started: pins the identity for Stop
     private ISldWorks? _app;
 
-    private SwSession(Sta sta, JsonLog log, int pid, SwVersion version, ISldWorks app, string revision, Process? process, long frameHwnd)
+    private SwSession(Sta sta, JsonLog log, int pid, SwVersion version, ISldWorks? app, string revision, Process? process, long frameHwnd)
     {
         Sta = sta;
         _log = log;
@@ -159,38 +159,104 @@ public sealed class SwSession
             System.Environment.ProcessId, runId, DateTime.UtcNow, 0));
         log.Event("start.launched", new { pid, exe, version = (int)version, showWindow = "SW_SHOWMINNOACTIVE", foregroundBefore });
 
-        // Any failure from here on ends the process just launched (it never became usable, so no document can be
-        // open in it), except a timeout while it shows a window: that may be a licence or recovery dialog the user
-        // must see, so it is left for them (the message says so).
+        // A failure from here on (cancellation included) abandons the process just launched. A timeout while it shows
+        // a window is left for the user: that may be a licence or recovery dialog they must see (the message says so).
+        // Otherwise it is killed without asking only if it never registered in the ROT and never showed a window,
+        // i.e. nobody can have opened anything in it; if it did either, it goes through Stop like any instance: closed
+        // only if a readable snapshot shows no foreign document, and the user asked otherwise.
         bool leaveRunning = false;
+        var seen = new LaunchState();
         try
         {
-            return await WaitUntilUsable(sta, log, process, pid, version, before, timeout ?? DefaultStartTimeout, () => leaveRunning = true, ct)
+            return await WaitUntilUsable(sta, log, process, pid, version, before, timeout ?? DefaultStartTimeout, seen, () => leaveRunning = true, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (!leaveRunning)
         {
-            bool killed = false;
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: false);
-                killed = process.WaitForExit(TimeSpan.FromSeconds(30));
-            }
-            OwnedInstances.Remove(pid);
-            log.Event("start.abandoned", new { pid, killed, reason = ex.Message, type = ex.GetType().Name });
-            process.Dispose();
+            await Abandon(sta, log, process, pid, version, seen, ex).ConfigureAwait(false);
             throw;
         }
     }
 
+    /// <summary>What a launched process was seen to do while Start waited for it (set from two threads).</summary>
+    private sealed class LaunchState
+    {
+        private volatile bool _registered;
+        private volatile bool _showedWindow;
+
+        public bool Registered => _registered;
+
+        public bool ShowedWindow => _showedWindow;
+
+        public void SawMoniker() => _registered = true;
+
+        public void Look(int pid)
+        {
+            if (!_showedWindow && Win32Windows.TopLevelOf(pid, visibleOnly: true).Count > 0) _showedWindow = true;
+        }
+    }
+
+    private static async Task Abandon(Sta sta, JsonLog log, Process process, int pid, SwVersion version, LaunchState seen, Exception why)
+    {
+        if (process.HasExited)
+        {
+            OwnedInstances.Remove(pid);
+            log.Event("start.abandoned", new { pid, path = "already exited", exitCode = process.ExitCode, reason = why.Message, type = why.GetType().Name });
+            process.Dispose();
+            return;
+        }
+
+        seen.Look(pid);
+        if (!seen.Registered && !seen.ShowedWindow)
+        {
+            process.Kill(entireProcessTree: false);
+            bool killed = process.WaitForExit(TimeSpan.FromSeconds(30));
+            OwnedInstances.Remove(pid);
+            log.Event("start.abandoned", new { pid, path = "killed: it never registered in the ROT and never showed a window", killed, reason = why.Message, type = why.GetType().Name });
+            process.Dispose();
+            return;
+        }
+
+        log.Event("start.abandoned", new
+        {
+            pid,
+            path = "Stop: it registered in the ROT or showed a window, so something may be open in it",
+            seen.Registered,
+            seen.ShowedWindow,
+            reason = why.Message,
+            type = why.GetType().Name,
+        });
+        ISldWorks? app = null;
+        if (seen.Registered)
+        {
+            try
+            {
+                app = await sta.Run(() =>
+                {
+                    object? found = RunningObjectTable.TryGet(pid);
+                    if (found is ISldWorks sw) return sw;
+                    Snap.Release(found);
+                    return null;
+                }).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or COMException or InvalidOperationException)
+            {
+                log.Event("start.abandon.noPointer", new { pid, error = ex.Message });
+            }
+        }
+        // Without a pointer the documents cannot be read, so Stop asks the user rather than ending the process.
+        await new SwSession(sta, log, pid, version, app, "", process, 0).Stop().ConfigureAwait(false);
+    }
+
     private static async Task<SwSession> WaitUntilUsable(
         Sta sta, JsonLog log, Process process, int pid, SwVersion version, HashSet<int> before, TimeSpan limit,
-        Action leaveRunning, CancellationToken ct)
+        LaunchState seen, Action leaveRunning, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         string? lastProblem = null;
         while (clock.Elapsed < limit)
         {
+            seen.Look(pid);
             ct.ThrowIfCancellationRequested();
             if (process.HasExited)
             {
@@ -208,14 +274,14 @@ public sealed class SwSession
             try
             {
                 // Bounded: a SolidWorks stuck behind a start-up dialog may never answer a call it has accepted.
-                var (attached, problem) = await sta.Run(() => TryConnect(pid)).WaitAsync(limit - clock.Elapsed, ct).ConfigureAwait(false);
+                var (attached, problem) = await sta.Run(() => TryConnect(pid, seen)).WaitAsync(limit - clock.Elapsed, ct).ConfigureAwait(false);
                 if (attached is { } ok)
                 {
                     if (ok.Major != SwInstalls.Major(version))
                     {
                         log.Event("start.wrongVersion", new { pid, revision = ok.Revision, expectedMajor = SwInstalls.Major(version) });
                         await sta.Run(() => Snap.Release(ok.App)).ConfigureAwait(false);
-                        // Start's catch ends the process: it never became usable, so nothing can be open in it.
+                        // Start's catch abandons the process (through Stop: it registered).
                         throw new SolidWorksStartException($"PID {pid} reports revision {ok.Revision}, not {SwInstalls.Major(version)}.x.", []);
                     }
 
@@ -253,7 +319,7 @@ public sealed class SwSession
             $"SolidWorks (PID {pid}) did not become usable within {limit.TotalMinutes:0.#} min ({lastProblem}). " +
             (windows.Count > 0
                 ? "It shows: " + string.Join("; ", windows.Select(w => $"\"{w.Title}\" [{w.ClassName}]")) + ". The harness never answers these; please look at that window and close SolidWorks yourself."
-                : "It showed no window, so the harness ended it."),
+                : "It showed no window; the log says how the harness ended it."),
             windows);
     }
 
@@ -261,10 +327,11 @@ public sealed class SwSession
 
     /// <summary>One attempt, on the STA: the PID's moniker, then RevisionNumber and the frame handle. Returns null
     /// and why while SolidWorks is not ready (no moniker yet, or it rejected the QueryInterface while starting).</summary>
-    private static (Connected? Connected, string Problem) TryConnect(int pid)
+    private static (Connected? Connected, string Problem) TryConnect(int pid, LaunchState seen)
     {
         object? found = RunningObjectTable.TryGet(pid);
         if (found is null) return (null, "moniker not in the Running Object Table yet");
+        seen.SawMoniker();
         if (found is not ISldWorks app)
         {
             Snap.Release(found);
