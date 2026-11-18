@@ -36,7 +36,14 @@ which in this order:
    start timeout skips it;
 4. then sets `KillGate.Spike1Settled = true`.
 
-Until it lands the limits under §14 still apply.
+**The gate-enabling change landed (2026-11-18), in that order, and `KillGate.Spike1Settled` is
+`true`:** the limits under §14 no longer apply. As built: the refusal checks the path as written
+and its canonical identity (a mapped or `subst` drive or a link leading there is refused too);
+the dialog replay holds for is a visible window of the SolidWorks process whose root owner, a
+top-level window of the process, is disabled (a modal dialog, message box or task dialog disables
+its owner, a modeless window does not), checked on SolidWorks 2026 with `SendMsgToUser2`'s box;
+and the bridge passes `--recovering` on the worker's command line (§5.4). Smoke checks §14 items 3
+(through the real bridge), 5 and 15 against SolidWorks 2026, and the hold with a real box.
 
 ## Out of scope (later phases)
 
@@ -89,7 +96,9 @@ Tests drive a real SolidWorks on the user's machine, so:
   the bridge mutex, the agent pipe name and the data root (`SwAgentData-<name>`), so Smoke runs its
   own bridge beside a dev-installed one and never talks to it (names are lower-case letters,
   digits and `-`: the pipe and folder names ignore case but the mutex name does not); the shim's Debug-only
-  `--instance <name>` connects to that pipe.
+  `--instance <name>` connects to that pipe. `--test-delay-open <s>` holds each hidden open that
+  long once `OpenDoc6` has returned, inside the open and before visibility is set back, so a kill
+  there leaves what spike 1 found a killed hidden open leaves (§14 item 5).
 
 ## 3. Solution layout
 
@@ -171,7 +180,8 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
   `start_failed` and `left_open`; it starts a new worker, which waits and replays again),
   **Open data folder**, **Quit**. Starts the worker at launch.
 - **Worker:** started by the bridge inside a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
-  with the private pipe name (and, in tests, `--sw-pid`) on its command line. Never shows a window.
+  with the private pipe name (and, in tests, `--sw-pid`) on its command line, and `--recovering`
+  for a recovering start (§5.4; every build takes it). Never shows a window.
 - **Private pipe:** `\\.\pipe\SwAgent-worker-<guid>`, `PipeOptions.CurrentUserOnly`. Frames are a
   4-byte little-endian length (at most 64 MiB; larger is a protocol error that kills the worker) then
   UTF-8 JSON. Messages are C# records in `SwAgent.Core` with System.Text.Json source generation and a
@@ -182,7 +192,7 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
 | `ready` | `kitVersion`, `state` |
 | `state` | `state` (`NoSolidWorks` / `Attached` / `Lost`), `swPid`, `swStart`, `revision` |
 | `status` | `activeDocument {path, type, configuration}?`, `openDocuments`, `asOf`; sent after every job and at most every 5 s while idle and attached |
-| `recovery` | `stage` (`waiting`, `replaying`, `left_open`, `done`), `since`; sent before `ready`, only by a recovering worker (§5.4: its predecessor was killed or crashed while running a job or a replay, or it finds journal entries for its SolidWorks instance) |
+| `recovery` | `stage` (`waiting`, `replaying`, `left_open`, `done`), `since`, `dialog?` (with `waiting` only: the title of the dialog replay holds for); sent before `ready`, only by a recovering worker (§5.4: its predecessor was killed or crashed while running a job or a replay, or it finds journal entries for its SolidWorks instance) |
 | `run` | `jobId`, `kind` (`tool`, `query`), `tool`, `payload` (JSON), `caller {kind, distro, automount}`, `deadlines {computeMs, openMs}` |
 | `cancel` | `jobId` |
 | `phase` | `jobId`, `phase` (`compiling`, `opening-document`, `running`, `serialising`) |
@@ -913,12 +923,12 @@ From D§19 Phase A, with how each is checked:
     `sw_query` that passes such a path to `Kit.Read`; and in both cases SolidWorks' open documents
     are unchanged (part of the gate-enabling change).
 
-**Known limits until the gate opens** (the kill is disabled, see the gate above): in item 3,
-`while(true){}` does not end at its deadline, since a loop that never calls `Kit` never sees the
-cancel; it holds the worker, so every other SolidWorks call answers `sw_busy` naming it, until the
-user quits SW-Agent from the tray (knowledge tools keep answering). A query that does call `Kit`
-stops at the cancel and ends `timeout`. Item 5 (kill inside a hidden open, then replay) cannot run
-until the gate opens.
+**Known limits while the gate was closed** (until the gate-enabling change of 2026-11-18; they no
+longer apply, and are kept for the record): in item 3, `while(true){}` did not end at its deadline,
+since a loop that never calls `Kit` never sees the cancel; it held the worker, so every other
+SolidWorks call answered `sw_busy` naming it, until the user quit SW-Agent from the tray (knowledge
+tools kept answering). A query that does call `Kit` stopped at the cancel and ended `timeout`.
+Item 5 (kill inside a hidden open, then replay) could not run until the gate opened.
 
 ## 15. Build order
 

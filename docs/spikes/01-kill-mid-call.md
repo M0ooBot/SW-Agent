@@ -69,7 +69,8 @@ gate's condition is met, and enabling it is a separate change the coordinator sc
   bind itself waited 24.1 s for the dead call, and that wait must count as recovery waiting, not
   against the start timeout.
 - Both are part of the gate-enabling change listed in SPEC/01's gate paragraph, with the WSL
-  refusal (spike 8), before `KillGate` is switched on.
+  refusal (spike 8), before `KillGate` is switched on. (Landed 2026-11-18: `KillGate.Spike1Settled`
+  is `true`; see SPEC/01's gate paragraph.)
 
 **Limits of the evidence:**
 - The held `Feature` pointers were the first five tree nodes (Comments, Favorites, History,
