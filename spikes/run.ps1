@@ -4,8 +4,15 @@
 
 .DESCRIPTION
   The spikes are edited from WSL and built and run on Windows. dotnet and SolidWorks both prefer a local
-  drive to \\wsl.localhost\..., so this script mirrors the folder it lives in to C:\SwAgentSpikes\src (bin and
-  obj excluded), builds the solution there, and runs the program. C:\SwAgentSpikes\src is a copy: never edit it.
+  drive to \\wsl.localhost\..., so this script mirrors the folder it lives in to <spikes root>\src (bin and
+  obj excluded), builds the solution there, and runs the program. The spikes root is C:\SwAgentSpikes, or
+  the folder in the environment variable SWAGENT_SPIKES_ROOT (the programs use the same one). The copy is
+  made with robocopy /MIR, which deletes whatever else is in the destination, so the destination is fixed
+  to that one dedicated folder and refused if it holds anything but an earlier copy. Never edit the copy.
+
+  Every argument after the named ones goes to the program unchanged, quoting included:
+    run.ps1 -Spike spike01 --steps 4,5 --dialog-seconds 30
+    run.ps1 -Spike fixtures --out "C:\some folder"
 
   Every run that starts SolidWorks must be announced to the user first (spikes/README.md says what appears
   on screen and for how long). -BuildOnly starts nothing.
@@ -14,48 +21,50 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -BuildOnly
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Spike spike01
-.EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Spike spike01 -SpikeArgs "--steps 4,5 --dialog-seconds 30"
 #>
-[CmdletBinding()]
+# No [CmdletBinding()]: it would add common parameters (-OutVariable, ...) that swallow program options such as --out.
 param(
     # Which program to run: spike01 (spike 1, kill mid-call), fixtures (FixtureTool create), fixtures-2024
     # (FixtureTool older-part: starts SolidWorks 2024).
     [ValidateSet('spike01', 'fixtures', 'fixtures-2024')]
     [string] $Spike = 'spike01',
 
-    # Arguments for the program, as one string, e.g. "--steps 1,2 --run-beside-existing-solidworks".
-    [string] $SpikeArgs = '',
-
     # Copy and build only; start nothing.
-    [switch] $BuildOnly,
-
-    # Where the copy is built.
-    [string] $Destination = 'C:\SwAgentSpikes\src'
+    [switch] $BuildOnly
 )
 
 $ErrorActionPreference = 'Stop'
+$programArgs = @($args)
 $source = Split-Path -Parent $PSCommandPath
 
-Write-Host "Copying $source -> $Destination"
+$root = if ($env:SWAGENT_SPIKES_ROOT) { $env:SWAGENT_SPIKES_ROOT } else { 'C:\SwAgentSpikes' }
+$root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
+if ($root.Length -le 3) { throw "The spikes root '$root' is a drive root; refusing to mirror into it." }
+$destination = Join-Path $root 'src'
+if ((Test-Path $destination) -and
+    @(Get-ChildItem -Force $destination).Count -gt 0 -and
+    -not (Test-Path (Join-Path $destination 'SwAgent.Spikes.slnx'))) {
+    throw "$destination is not empty and is not an earlier copy of spikes/ (no SwAgent.Spikes.slnx); refusing to mirror over it."
+}
+
+Write-Host "Copying $source -> $destination"
 # /MIR mirrors the tree; /XD keeps bin and obj out of the copy and out of the purge.
-robocopy $source $Destination /MIR /XD bin obj .vs /NFL /NDL /NJH /NJS /NP | Out-Host
+robocopy $source $destination /MIR /XD bin obj .vs /NFL /NDL /NJH /NJS /NP | Out-Host
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }
 
-Write-Host "Building $Destination\SwAgent.Spikes.slnx (Release)"
-dotnet build (Join-Path $Destination 'SwAgent.Spikes.slnx') -c Release -nologo | Out-Host
+Write-Host "Building $destination\SwAgent.Spikes.slnx (Release)"
+dotnet build (Join-Path $destination 'SwAgent.Spikes.slnx') -c Release -nologo | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
 if ($BuildOnly) { Write-Host 'Built; nothing started.'; exit 0 }
 
 $bin = 'bin\Release\net10.0-windows'
 switch ($Spike) {
-    'spike01'       { $exe = Join-Path $Destination "Spike01.KillMidCall\$bin\Spike01.KillMidCall.exe"; $fixed = @() }
-    'fixtures'      { $exe = Join-Path $Destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('create') }
-    'fixtures-2024' { $exe = Join-Path $Destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('older-part') }
+    'spike01'       { $exe = Join-Path $destination "Spike01.KillMidCall\$bin\Spike01.KillMidCall.exe"; $fixed = @() }
+    'fixtures'      { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('create') }
+    'fixtures-2024' { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('older-part') }
 }
-$extra = @($SpikeArgs -split '\s+' | Where-Object { $_ -ne '' })
-$all = @($fixed) + $extra
+$all = @($fixed) + $programArgs
 
 Write-Host "Running $exe $($all -join ' ')"
 & $exe @all
