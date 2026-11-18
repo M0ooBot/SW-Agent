@@ -30,9 +30,10 @@ which in this order:
    `sw_query` both get it (D§9, spike 8; §7.1, §8.1, §14 item 15);
 2. makes replay hold while any dialog owned by the target SolidWorks' frame is up (a Win32 check;
    §5.4, §6, D§7.4 step 3);
-3. makes a worker started after a kill or crash, or with journal entries for its instance, send
+3. makes a recovering worker (§5.4: its predecessor was killed or crashed while running a job or
+   a replay, or it finds journal entries for its SolidWorks instance; not after a failed start) send
    `recovery {stage: waiting}` before its ROT bind, so the bind's wait counts as waiting and the
-   start timeout skips it (§5.4);
+   start timeout skips it;
 4. then sets `KillGate.Spike1Settled = true`.
 
 Until it lands the limits under §14 still apply.
@@ -177,7 +178,7 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
 | `ready` | `kitVersion`, `state` |
 | `state` | `state` (`NoSolidWorks` / `Attached` / `Lost`), `swPid`, `swStart`, `revision` |
 | `status` | `activeDocument {path, type, configuration}?`, `openDocuments`, `asOf`; sent after every job and at most every 5 s while idle and attached |
-| `recovery` | `stage` (`waiting`, `replaying`, `left_open`, `done`), `since`; sent by a starting worker before `ready` |
+| `recovery` | `stage` (`waiting`, `replaying`, `left_open`, `done`), `since`; sent before `ready`, only by a recovering worker (§5.4: its predecessor was killed or crashed while running a job or a replay, or it finds journal entries for its SolidWorks instance) |
 | `run` | `jobId`, `kind` (`tool`, `query`), `tool`, `payload` (JSON), `caller {kind, distro, automount}`, `deadlines {computeMs, openMs}` |
 | `cancel` | `jobId` |
 | `phase` | `jobId`, `phase` (`compiling`, `opening-document`, `running`, `serialising`) |
@@ -227,14 +228,16 @@ D§7.4 step 3).
 - Past a deadline the bridge kills the worker (`Process.Kill(entireProcessTree: true)`), returns
   `timeout` for that job and starts a new worker.
 - **Start timeout:** a worker that does not send `ready` within 60 s of start counts as a failed
-  start; time spent in `recovery` stages `waiting` and `replaying` is excluded. A worker started
-  after a kill or crash (the bridge says so on its command line), or whose SolidWorks instance has
-  journal entries (its PID read from the moniker's name in the ROT, without binding), sends
-  `recovery {stage: waiting}` **before** it binds the moniker, since the bind itself waits while a
-  dead worker's call keeps SolidWorks busy (24 s in spike 1). A plain first start sends nothing
-  first: if SolidWorks does not answer it, the normal start timeout applies and tools meanwhile
-  return `sw_busy {what: "SolidWorks is not answering"}`. The worker replays by itself before
-  `ready`; the bridge does not drive replay.
+  start; time spent in `recovery` stages `waiting` and `replaying` is excluded. A **recovering
+  worker** sends `recovery {stage: waiting}` **before** it binds the moniker, since the bind itself
+  waits while a dead worker's call keeps SolidWorks busy (24 s in spike 1). A recovering worker is
+  one whose predecessor was killed while running a job or a replay (a deadline kill, **Stop now**)
+  or crashed while doing so (the bridge says so on its command line), or one that finds journal
+  entries matching a ROT entry's PID and process start time (the PID from the moniker's name, the
+  start time from the process, both read without binding). A kill for a failed start does not count.
+  Any other start sends nothing new: if it has not sent `ready` 20 s after it started, the bridge
+  reports `starting` (below) and the normal 60 s start timeout still applies. The worker replays by
+  itself before `ready`; the bridge does not drive replay.
 - **Restart cap:** the first start and three restarts, after 2 s, 10 s and 30 s (D§7.4); when all
   four fail the tray shows an error with **Retry**. A worker that ends while it runs a job, or is
   killed for a deadline, is restarted without counting; one that ends idle within a minute of
@@ -244,8 +247,8 @@ D§7.4 step 3).
 | State | Entered | Tools that need SolidWorks return | Cleared by |
 |---|---|---|---|
 | `recovering` | a kill or crash | `sw_busy {what: "recovering after a stopped call"}` | the new worker's `ready` |
-| `starting` | a plain first start (no kill or crash behind it, no journal entries) whose bind or first call gets no answer | `sw_busy {what: "SolidWorks is not answering"}` | the worker's `ready`, or the start timeout (a failed start) |
-| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind (after a kill or crash, or with journal entries for the instance), and held while the bind or the probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) or a dialog owned by SolidWorks' frame is up | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`, or, while the Win32 check sees such a dialog, `sw_busy {what: "a SolidWorks dialog is waiting: <title>"}`; the tray says the same after 2 minutes | an answer with no such dialog up (then replay), or 30 minutes without that (then `left_open`) |
+| `starting` | a start that is not recovering (above) and has not sent `ready` 20 s after it started; the worker reports nothing new | `sw_busy {what: "SolidWorks is not answering"}` | the worker's `ready`, or the 60 s start timeout (a failed start) |
+| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind by a recovering worker (above), and held while the bind or the probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) or a dialog owned by SolidWorks' frame is up | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`, or, while the Win32 check sees such a dialog, `sw_busy {what: "a SolidWorks dialog is waiting: <title>"}`; the tray says the same after 2 minutes | an answer with no such dialog up (then replay), or 30 minutes without that (then `left_open`) |
 | `left_open` | `recovery {stage: left_open}`: replay could not finish, or after 30 minutes SolidWorks still had not answered or such a dialog was still up | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, or tray **Retry** |
 | `start_failed` | the restart cap | `sw_busy {what: "worker failed to start"}` | tray **Retry** |
 
@@ -368,10 +371,10 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 ```
 
 - An open document is read in place; a closed one is read through `IKitRuntime.WithHidden`
-  (open-use-close). Before either, `Kit.Read`'s path resolution refuses a SolidWorks document on the
-  WSL filesystem (D§9; `invalid_argument`), and `WithHidden` checks again as a backstop: the one
-  place tools and `sw_query` both pass (part of the gate-enabling change). `References` on a closed
-  file uses `GetDocumentDependencies2` without opening it.
+  (open-use-close). Before either, `Kit.Read`'s path resolution, the one place tools and `sw_query`
+  both pass, refuses a SolidWorks document on the WSL filesystem (D§9; `invalid_argument`), and
+  `WithHidden` checks again as a backstop (part of the gate-enabling change). `References` on a
+  closed file uses `GetDocumentDependencies2` without opening it.
 - Every method checks `Cancel` before each SolidWorks call.
 - **Every method returns a fresh collection, or an immutable one, on each call** (never a cached
   `List<T>` or array): a query can downcast the `IReadOnlyList<T>` it gets (`(List<DocInfo>)x`

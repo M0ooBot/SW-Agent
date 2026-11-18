@@ -61,11 +61,13 @@ gate's condition is met, and enabling it is a separate change the coordinator sc
   dialog owned by the target SolidWorks' frame is up (a cheap Win32 check). Reason: step 5 shows
   SolidWorks blocks other clients only during busy calls (open, rebuild), not while a dialog holds
   the dead call, so an answered probe does not mean replay is safe.
-- **`recovery {stage: waiting}` before the ROT bind: decided** (SPEC/01 §5.4), sent only by a
-  worker started after a kill or crash, or whose SolidWorks instance has journal entries; a plain
-  first start that finds SolidWorks not answering uses the normal start timeout and says
-  "SolidWorks is not answering". Reason: the bind itself waited 24.1 s for the dead call, and that
-  wait must count as recovery waiting, not against the start timeout.
+- **`recovery {stage: waiting}` before the ROT bind: decided** (SPEC/01 §5.4), sent only by a worker
+  whose predecessor was killed (a deadline kill, **Stop now**) or crashed while running a job or a
+  replay, or that finds journal entries matching a ROT entry's PID and process start time (read
+  without binding); a kill for a failed start does not count. Any other start that finds SolidWorks
+  not answering uses the normal start timeout and says "SolidWorks is not answering". Reason: the
+  bind itself waited 24.1 s for the dead call, and that wait must count as recovery waiting, not
+  against the start timeout.
 - Both are part of the gate-enabling change listed in SPEC/01's gate paragraph, with the WSL
   refusal (spike 8), before `KillGate` is switched on.
 
@@ -76,7 +78,6 @@ gate's condition is met, and enabling it is a separate change the coordinator sc
 - Whether replay's heavier calls (`QuitDoc`, setting `DocumentVisible`) run while a dead
   client's box is still up was not measured; only `RevisionNumber` was. Replay therefore holds
   while any dialog owned by SolidWorks' frame is up (decided above), so it never needs them to.
-
 - One heavy part (6,241 pattern instances), one assembly; SolidWorks 2026 only.
 
 ## Evidence
