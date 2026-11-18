@@ -8,10 +8,10 @@
     Run on Windows from a clone of the repository (Windows PowerShell 5.1 or PowerShell 7):
 
     1. Publishes (Release; Debug for a test instance) into a staging folder:
-       - SwAgent.Bridge and SwAgent.Host, self-contained, not trimmed, merged into one folder (the
-         bridge starts the worker from its own folder); a file both publish with different bytes
-         stops the install;
-       - SwAgent.Kit.xml beside them, for kit_help and the sw_query description (SPEC/01 section 3);
+       - SwAgent.Bridge into app and SwAgent.Host into appworker, each self-contained and not
+         trimmed, so each has its own runtime set (the bridge starts workerSwAgent.Host.exe);
+       - SwAgent.Kit.xml beside the bridge, for kit_help and the sw_query description (SPEC/01
+         section 3);
        - SwAgent.Shim as Native AOT. That link needs the MSVC linker (Visual Studio or its Build
          Tools with "Desktop development with C++"). Without it the shim is published as a
          self-contained single-file ReadyToRun executable instead, which runs the same code but
@@ -19,6 +19,8 @@
          warning; -RequireAot makes that an error.
     2. If SW-Agent is running, asks you to quit it from its tray icon and waits (the bridge has no
        remote quit yet). Fails, having changed nothing, if anything still runs from the app folder.
+       (Before any of this, the install checks that nothing in its way is someone else's: the app
+       folder, the marketplaces and each distro's launcher.)
     3. Creates the data root %LOCALAPPDATA%\SwAgentData\ (DESIGN.md section 5) and swaps the
        published app into %LOCALAPPDATA%\SwAgent\app\ (the old one is renamed aside, then
        deleted). Installs the shim as <data root>\bin\SwAgent.Shim.exe by rename-swap: a copy in
@@ -92,7 +94,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')] [string] $Instance,
+    [string] $Instance,
     [ValidateSet('Release', 'Debug')] [string] $Configuration,
     [string[]] $Python,
     [switch] $ForceKnowledge,
@@ -108,6 +110,12 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Case-sensitive, as SwAgent.Core's InstanceName (ValidatePattern ignores case): the pipe and
+# folder names ignore case but the bridge mutex does not.
+if ($Instance -and $Instance -cnotmatch '^[a-z0-9][a-z0-9-]{0,31}$') {
+    throw "-Instance '$Instance' is not a valid instance name (1-32 lower-case letters, digits or '-', not starting with '-')."
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $suffix = if ($Instance) { "-$Instance" } else { '' }
@@ -126,12 +134,10 @@ $workDir = Join-Path $dataRoot 'cache\dev-install'
 $marketplaceName = "sw-agent-local$suffix"
 $pluginId = "sw-agent@$marketplaceName"
 $launcherName = "sw-agent-shim$suffix"
-$markerName = '.sw-agent-dev-install'
-$markerText = "Created by SW-Agent's tools/dev-install.ps1, which may replace or delete this folder.`n"
-$utf8 = New-Object System.Text.UTF8Encoding($false)
 $script:warnings = New-Object System.Collections.Generic.List[string]
 $script:summary = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot 'lib\process.ps1')
+. (Join-Path $PSScriptRoot 'lib\install.ps1')
 
 # ---------------------------------------------------------------- helpers
 
@@ -139,8 +145,6 @@ function Write-Step([string] $Text) {
     Write-Host ''
     Write-Host "== $Text" -ForegroundColor Cyan
 }
-
-function Write-Note([string] $Text) { Write-Host "   $Text" }
 
 function Add-InstallWarning([string] $Text) {
     $script:warnings.Add($Text)
@@ -153,132 +157,6 @@ function Invoke-Dotnet([string[]] $Arguments) {
     # To the console, not into the caller's output.
     & dotnet @Arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "dotnet $($Arguments[0]) failed with exit code $LASTEXITCODE." }
-}
-
-function Test-OwnedFolder([string] $Path) { Test-Path -LiteralPath (Join-Path $Path $markerName) -PathType Leaf }
-
-function Set-OwnedMarker([string] $Path) {
-    [System.IO.File]::WriteAllText((Join-Path $Path $markerName), $markerText, $utf8)
-}
-
-function Assert-OwnedOrMissing([string] $Path) {
-    if ((Test-Path -LiteralPath $Path) -and -not (Test-OwnedFolder $Path)) {
-        throw "$Path exists and was not created by the dev install (no $markerName in it). Move it away and run the install again."
-    }
-}
-
-# A fresh, empty folder the install owns (an earlier run's leftover of the same name is removed).
-function New-OwnedFolder([string] $Path) {
-    Assert-OwnedOrMissing $Path
-    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }
-    New-Item -ItemType Directory -Path $Path -Force | Out-Null
-    Set-OwnedMarker $Path
-}
-
-# Removes the owned leftovers <Path>.old-* of earlier swaps; one still in use stays for a later run.
-function Remove-OldCopies([string] $Path) {
-    $parent = Split-Path -Parent $Path
-    $leaf = Split-Path -Leaf $Path
-    foreach ($old in @(Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf.old-*" -ErrorAction SilentlyContinue)) {
-        if (-not (Test-OwnedFolder $old.FullName)) { continue }
-        try { Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction Stop }
-        catch { Write-Note "Could not delete $($old.FullName) yet ($($_.Exception.Message)); a later run will." }
-    }
-}
-
-# Moves the finished folder Staged into Target with directory renames only: the old Target is
-# renamed aside first and put back if the new one cannot be renamed in, so Target is never half
-# written. Target must be missing or owned.
-function Install-Folder([string] $Staged, [string] $Target) {
-    Assert-OwnedOrMissing $Target
-    $aside = $null
-    if (Test-Path -LiteralPath $Target) {
-        $aside = "$Target.old-" + [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
-        [System.IO.Directory]::Move($Target, $aside)
-    }
-    try {
-        [System.IO.Directory]::Move($Staged, $Target)
-    }
-    catch {
-        if ($aside) { [System.IO.Directory]::Move($aside, $Target) }
-        throw
-    }
-    Remove-OldCopies $Target
-}
-
-# LF line endings, UTF-8 without a BOM: the WSL scripts need both (SPEC/01 section 11).
-function Write-TextFile([string] $Path, [string] $Text) {
-    [System.IO.File]::WriteAllText($Path, $Text.Replace("`r`n", "`n"), $utf8)
-}
-
-function Read-JsonFile([string] $Path) {
-    [System.IO.File]::ReadAllText($Path, $utf8) | ConvertFrom-Json
-}
-
-function ConvertTo-JsonString([string] $Text) {
-    $builder = New-Object System.Text.StringBuilder
-    [void] $builder.Append('"')
-    foreach ($c in $Text.ToCharArray()) {
-        $code = [int] $c
-        if ($code -eq 34) { [void] $builder.Append('\"') }
-        elseif ($code -eq 92) { [void] $builder.Append('\\') }
-        elseif ($code -eq 10) { [void] $builder.Append('\n') }
-        elseif ($code -eq 13) { [void] $builder.Append('\r') }
-        elseif ($code -eq 9) { [void] $builder.Append('\t') }
-        elseif ($code -lt 32) { [void] $builder.Append(('\' + 'u{0:x4}' -f $code)) }
-        else { [void] $builder.Append($c) }
-    }
-    [void] $builder.Append('"')
-    $builder.ToString()
-}
-
-# JSON with two-space indentation. ConvertTo-JsonText rather than ConvertTo-Json: Windows
-# PowerShell's indents erratically and writes quotes and angle brackets as escapes.
-function ConvertTo-JsonText($Value, [int] $Depth = 0) {
-    $inner = '  ' * ($Depth + 1)
-    $outer = '  ' * $Depth
-    if ($null -eq $Value) { return 'null' }
-    if ($Value -is [string]) { return ConvertTo-JsonString $Value }
-    if ($Value -is [bool]) { if ($Value) { return 'true' } else { return 'false' } }
-    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
-        return [Convert]::ToString($Value, [System.Globalization.CultureInfo]::InvariantCulture)
-    }
-    if ($Value -is [System.Management.Automation.PSCustomObject] -or $Value -is [System.Collections.IDictionary]) {
-        $names = @(if ($Value -is [System.Collections.IDictionary]) { $Value.Keys } else { $Value.PSObject.Properties | ForEach-Object { $_.Name } })
-        if ($names.Count -eq 0) { return '{}' }
-        $members = foreach ($name in $names) { $inner + (ConvertTo-JsonString $name) + ': ' + (ConvertTo-JsonText $Value.$name ($Depth + 1)) }
-        return "{`n" + ($members -join ",`n") + "`n$outer}"
-    }
-    if ($Value -is [System.Collections.IEnumerable]) {
-        $items = @($Value)
-        if ($items.Count -eq 0) { return '[]' }
-        $scalars = @($items | Where-Object { $null -eq $_ -or $_ -is [string] -or $_ -is [ValueType] }).Count -eq $items.Count
-        if ($scalars) { return '[' + (@($items | ForEach-Object { ConvertTo-JsonText $_ }) -join ', ') + ']' }
-        $elements = foreach ($item in $items) { $inner + (ConvertTo-JsonText $item ($Depth + 1)) }
-        return "[`n" + ($elements -join ",`n") + "`n$outer]"
-    }
-    throw "Cannot write a $($Value.GetType().FullName) as JSON."
-}
-
-function Write-JsonFile([string] $Path, $Value) { Write-TextFile $Path ((ConvertTo-JsonText $Value) + "`n") }
-
-# The JSON array or object in a command's output (some print notices before it).
-function ConvertFrom-JsonOutput([string] $Text, [string] $What) {
-    $start = $Text.IndexOfAny([char[]] '[{')
-    if ($start -lt 0) { throw "$What printed no JSON: $Text" }
-    # Assigned first: Windows PowerShell's ConvertFrom-Json writes an array as one object, and a
-    # function's output enumerates it.
-    $parsed = $Text.Substring($start) | ConvertFrom-Json
-    $parsed
-}
-
-# Fills a WSL template (launcher or deny hook): the path sits in single quotes in the script, so
-# each ' in it is written '\'' (SPEC/01 section 11).
-function Expand-WslTemplate([string] $Template, [string] $WslDataRoot) {
-    $text = [System.IO.File]::ReadAllText($Template, $utf8)
-    if ($text.Length -gt 0 -and [int] $text[0] -eq 0xFEFF) { throw "$Template starts with a byte order mark." }
-    if ($text.IndexOf('@DATA_ROOT_WSL@') -lt 0) { throw "$Template has no @DATA_ROOT_WSL@ to fill in." }
-    $text.Replace('@DATA_ROOT_WSL@', $WslDataRoot.Replace("'", "'\''"))
 }
 
 # ---------------------------------------------------------------- environment
@@ -346,45 +224,23 @@ function Wait-BridgeQuit {
     }
 }
 
+
 # ---------------------------------------------------------------- publish
 
+# The bridge into <staging>\app\ and the worker into <staging>\app\worker\, each self-contained
+# with its own runtime set; the bridge starts worker\SwAgent.Host.exe.
 function Publish-App([string] $Staging) {
-    $hostOut = Join-Path $Staging 'host'
-    $bridgeOut = Join-Path $Staging 'bridge'
     $app = Join-Path $Staging 'app'
-    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Host\SwAgent.Host.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $hostOut, '--nologo')
-    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Bridge\SwAgent.Bridge.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $bridgeOut, '--nologo')
+    $worker = Join-Path $app 'worker'
+    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Bridge\SwAgent.Bridge.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $app, '--nologo')
+    Invoke-Dotnet @('publish', (Join-Path $repoRoot 'src\SwAgent.Host\SwAgent.Host.csproj'), '-c', $Configuration, '-r', 'win-x64', '--self-contained', 'true', '-o', $worker, '--nologo')
 
-    # One folder: the bridge starts SwAgent.Host.exe from its own folder. Files both publish (the
-    # runtime, SwAgent.Core) must be the same bytes, or one app would run on the other's copy.
-    New-Item -ItemType Directory -Path $app | Out-Null
-    $conflicts = New-Object System.Collections.Generic.List[string]
-    foreach ($source in @($bridgeOut, $hostOut)) {
-        foreach ($file in @(Get-ChildItem -LiteralPath $source -Recurse -File)) {
-            $relative = $file.FullName.Substring($source.Length + 1)
-            $target = Join-Path $app $relative
-            if (Test-Path -LiteralPath $target) {
-                if ((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { $conflicts.Add($relative) }
-                continue
-            }
-            $dir = Split-Path -Parent $target
-            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-            Copy-Item -LiteralPath $file.FullName -Destination $target
-        }
-    }
-    if ($conflicts.Count -gt 0) {
-        throw "The bridge and the worker publish different files under the same name: $($conflicts -join ', '). Align their package versions."
-    }
-
-    # kit_help and the sw_query description read SwAgent.Kit.xml beside the bridge (SPEC/01 section 3).
-    $kitXml = Join-Path $app 'SwAgent.Kit.xml'
-    if (-not (Test-Path -LiteralPath $kitXml)) {
-        $built = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "src\SwAgent.Kit\bin\$Configuration") -Recurse -Filter 'SwAgent.Kit.xml' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTimeUtc -Descending)
-        if ($built.Count -eq 0) { throw "SwAgent.Kit.xml was not built (src\SwAgent.Kit\bin\$Configuration)." }
-        Copy-Item -LiteralPath $built[0].FullName -Destination $kitXml
-    }
-    foreach ($required in @('SwAgent.Bridge.exe', 'SwAgent.Host.exe', 'SwAgent.Kit.xml')) {
+    # kit_help and the sw_query description read SwAgent.Kit.xml beside the bridge (SPEC/01 section
+    # 3); the worker's publish carries it as Kit's documentation file.
+    $kitXml = Join-Path $worker 'SwAgent.Kit.xml'
+    if (-not (Test-Path -LiteralPath $kitXml)) { throw "The worker's publish has no SwAgent.Kit.xml ($worker)." }
+    Copy-Item -LiteralPath $kitXml -Destination (Join-Path $app 'SwAgent.Kit.xml')
+    foreach ($required in @('SwAgent.Bridge.exe', 'worker\SwAgent.Host.exe', 'SwAgent.Kit.xml')) {
         if (-not (Test-Path -LiteralPath (Join-Path $app $required))) { throw "The published app has no $required." }
     }
     $app
@@ -412,36 +268,6 @@ function Publish-Shim([string] $Staging) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $required))) { throw "The published shim has no $required." }
     }
     [pscustomobject]@{ Dir = $out; Mode = $mode }
-}
-
-# <data root>\bin\SwAgent.Shim.exe by rename-swap (DESIGN.md section 5): a running copy can be
-# renamed but not overwritten, so it is renamed aside and deleted once nothing runs it.
-function Install-Shim([string] $NewExe) {
-    New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-    $target = Join-Path $binDir 'SwAgent.Shim.exe'
-    if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $NewExe).Hash) {
-        Write-Note "$target is up to date."
-    }
-    else {
-        $incoming = "$target.new"
-        Copy-Item -LiteralPath $NewExe -Destination $incoming -Force
-        $aside = $null
-        if (Test-Path -LiteralPath $target) {
-            $aside = "$target.old-" + [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
-            [System.IO.File]::Move($target, $aside)
-        }
-        try { [System.IO.File]::Move($incoming, $target) }
-        catch {
-            if ($aside) { [System.IO.File]::Move($aside, $target) }
-            throw
-        }
-        Write-Note "Installed $target."
-    }
-    foreach ($old in @(Get-ChildItem -LiteralPath $binDir -File -Filter 'SwAgent.Shim.exe.old-*')) {
-        try { Remove-Item -LiteralPath $old.FullName -Force -ErrorAction Stop }
-        catch { Write-Note "$($old.Name) is still in use by a session; a later run deletes it." }
-    }
-    $target
 }
 
 # ---------------------------------------------------------------- plugin
@@ -589,34 +415,54 @@ if ($Instance -and $distros.Count -gt 0 -and -not $WslClaudeConfigDir) {
     $registerWsl = $false
 }
 
-# Folders in the way that the install did not create stop it before any work.
-foreach ($path in @($appDir, (Join-Path $pluginRoot 'windows'), (Join-Path $pluginRoot 'wsl'))) { Assert-OwnedOrMissing $path }
-
-Write-Step 'Publishing the bridge, the worker and the shim'
-New-Item -ItemType Directory -Path $appRoot -Force | Out-Null
 $staging = Join-Path $appRoot 'app.staging'
-New-OwnedFolder $staging
-$app = Publish-App $staging
-$shim = Publish-Shim $staging
-$bridgeVersion = (Get-Item -LiteralPath (Join-Path $app 'SwAgent.Bridge.exe')).VersionInfo.ProductVersion
-Write-Note "Bridge version $bridgeVersion; shim $($shim.Mode)."
+try {
+    Write-Step 'Checking what is in the way'
+    # Anything the install would replace that it did not create stops it before any work: the app
+    # folder, the marketplaces, and each distro's launcher.
+    foreach ($path in @($appDir, $staging, (Join-Path $pluginRoot 'windows'), (Join-Path $pluginRoot 'wsl'))) { Assert-OwnedOrMissing $path }
+    New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+    $helperFile = Join-Path $workDir 'dev-install-wsl.sh'
+    Write-TextFile $helperFile ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dev-install-wsl.sh'), $Utf8NoBom))
+    $wslRoots = @{}
+    foreach ($distro in $distros) {
+        $result = Invoke-Wsl $distro @('wslpath', '-u', $dataRoot)
+        $path = $result.StdOut.Trim()
+        if ($result.ExitCode -ne 0 -or -not $path.StartsWith('/')) {
+            throw "wslpath -u in WSL distro '$distro' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"
+        }
+        $wslRoots[$distro] = $path
+        Write-Note "${distro}: the data root is $path"
+        $result = Invoke-Wsl $distro @('sh', "$path/cache/dev-install/dev-install-wsl.sh", 'check-launcher', $launcherName)
+        if ($result.ExitCode -ne 0) { throw "${distro}: $(Format-ProcessOutput $result)" }
+    }
 
-Write-Step 'Stopping SW-Agent'
-Wait-BridgeQuit
+    Write-Step 'Publishing the bridge, the worker and the shim'
+    New-OwnedFolder $staging
+    $app = Publish-App $staging
+    $shim = Publish-Shim $staging
+    $bridgeVersion = (Get-Item -LiteralPath (Join-Path $app 'SwAgent.Bridge.exe')).VersionInfo.ProductVersion
+    Write-Note "Bridge version $bridgeVersion; shim $($shim.Mode)."
 
-Write-Step 'Installing the app and the shim'
-New-Item -ItemType Directory -Path $workDir -Force | Out-Null
-Set-OwnedMarker $app
-Install-Folder $app $appDir
-Write-Note "Installed $appDir."
-$shimPath = Install-Shim (Join-Path $shim.Dir 'SwAgent.Shim.exe')
-$launcherTemplate = Join-Path $workDir 'sw-agent-shim.sh'
-$denyTemplate = Join-Path $workDir 'sw-agent-deny-check.sh'
-Copy-Item -LiteralPath (Join-Path $shim.Dir 'wsl\sw-agent-shim.sh') -Destination $launcherTemplate -Force
-Copy-Item -LiteralPath (Join-Path $shim.Dir 'wsl\sw-agent-deny-check.sh') -Destination $denyTemplate -Force
-Remove-Item -LiteralPath $staging -Recurse -Force
-$script:summary.Add("app: $appDir (bridge $bridgeVersion)")
-$script:summary.Add("shim: $shimPath ($($shim.Mode))")
+    Write-Step 'Stopping SW-Agent'
+    Wait-BridgeQuit
+
+    Write-Step 'Installing the app and the shim'
+    Set-OwnedMarker $app
+    Install-Folder $app $appDir
+    Write-Note "Installed $appDir."
+    $shimPath = Install-Shim (Join-Path $shim.Dir 'SwAgent.Shim.exe') $binDir
+    $launcherTemplate = Join-Path $workDir 'sw-agent-shim.sh'
+    $denyTemplate = Join-Path $workDir 'sw-agent-deny-check.sh'
+    Copy-Item -LiteralPath (Join-Path $shim.Dir 'wsl\sw-agent-shim.sh') -Destination $launcherTemplate -Force
+    Copy-Item -LiteralPath (Join-Path $shim.Dir 'wsl\sw-agent-deny-check.sh') -Destination $denyTemplate -Force
+    $script:summary.Add("app: $appDir (bridge $bridgeVersion; worker in worker\)")
+    $script:summary.Add("shim: $shimPath ($($shim.Mode))")
+}
+finally {
+    # The staging folder never outlives a run, whether it ends here or fails.
+    if ((Test-Path -LiteralPath $staging) -and (Test-OwnedFolder $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force }
+}
 
 Write-Step 'Building the knowledge package'
 $knowledgeArgs = @{
@@ -640,16 +486,6 @@ else {
 }
 
 Write-Step 'Generating the Claude Code plugin'
-$wslRoots = @{}
-foreach ($distro in $distros) {
-    $result = Invoke-Wsl $distro @('wslpath', '-u', $dataRoot)
-    $path = $result.StdOut.Trim()
-    if ($result.ExitCode -ne 0 -or -not $path.StartsWith('/')) {
-        throw "wslpath -u in WSL distro '$distro' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"
-    }
-    $wslRoots[$distro] = $path
-    Write-Note "${distro}: the data root is $path"
-}
 $windowsMarketplace = New-Marketplace 'windows' $bridgeVersion $shimPath $null
 if ($distros.Count -gt 0) {
     # One WSL marketplace serves every distro, and its deny hook names the shim by the first
@@ -685,7 +521,6 @@ foreach ($distro in $distros) {
     $root = $wslRoots[$distro]
     # The helper runs inside the distro, from the data root; the launcher carries that distro's
     # own path of the data root.
-    Write-TextFile (Join-Path $workDir 'dev-install-wsl.sh') ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dev-install-wsl.sh'), $utf8))
     Write-TextFile (Join-Path $workDir "launcher-$distro.sh") (Expand-WslTemplate $launcherTemplate $root)
     $helper = "$root/cache/dev-install/dev-install-wsl.sh"
     $result = Invoke-Wsl $distro @('sh', $helper, 'install-launcher', "$root/cache/dev-install/launcher-$distro.sh", $launcherName)

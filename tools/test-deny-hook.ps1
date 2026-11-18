@@ -28,7 +28,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^[a-z0-9][a-z0-9-]{0,31}$')] [string] $Instance,
+    [string] $Instance,
     [string[]] $WslDistro,
     [switch] $SkipWsl
 )
@@ -36,6 +36,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\process.ps1')
+
+# Case-sensitive, as SwAgent.Core's InstanceName (ValidatePattern ignores case).
+if ($Instance -and $Instance -cnotmatch '^[a-z0-9][a-z0-9-]{0,31}$') {
+    throw "-Instance '$Instance' is not a valid instance name (1-32 lower-case letters, digits or '-', not starting with '-')."
+}
 
 $suffix = if ($Instance) { "-$Instance" } else { '' }
 $dataRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "SwAgentData$suffix"
