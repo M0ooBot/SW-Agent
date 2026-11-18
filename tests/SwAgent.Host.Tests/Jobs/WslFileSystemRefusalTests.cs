@@ -92,6 +92,21 @@ public sealed class WslFileSystemRefusalTests : IDisposable
         Assert.DoesNotContain("WSL file system", result.Error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_path_whose_place_cannot_be_verified_is_refused_too()
+    {
+        await AttachStandInAsync();
+        var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
+        var unused = Enumerable.Range('D', 'Z' - 'D' + 1).Select(c => (char)c).First(c => !used.Contains(c));
+
+        var result = await RunAsync(Tool("sw_feature_tree", $@"{unused}:\Work\a.SLDPRT", CallerInfo.Windows));
+
+        Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
+        Assert.Contains("could not verify the path is not on the WSL file system", result.Error!.Message, StringComparison.Ordinal);
+        Assert.Contains("does not exist", result.Error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(_log.Lines, l => l.StartsWith("hidden.", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("Read.FeatureTree(\"/home/me/a.sldprt\")", "/home/me/a.sldprt")]
     [InlineData("Read.References(\"/home/me/a.sldasm\")", "/home/me/a.sldasm")]

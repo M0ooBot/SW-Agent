@@ -424,25 +424,43 @@ internal static class KitPaths
     /// Refuses a SolidWorks document on the WSL file system (DESIGN.md §9, spike 8): an assembly
     /// opened from <c>\\wsl.localhost\…</c> loaded its components from same-named files in another
     /// folder and a save re-pointed its references there, so no document there is opened, read or
-    /// saved, before anything is asked of SolidWorks. Kit's path resolution calls this for every path
-    /// argument that becomes a document, and the worker's hidden open again as a backstop.
+    /// saved, before anything is asked of SolidWorks. The path counts as written and as what it leads
+    /// to (a mapped or <c>subst</c> drive, a link); when where it leads cannot be verified, even by the
+    /// gate's fresh probe, it is refused too. Kit's path resolution calls this for every path argument
+    /// that becomes a document, and the worker's hidden open again as a backstop.
     /// </summary>
     /// <param name="path">The document's path.</param>
     /// <param name="caller">The job's caller: the path and the advice are rendered in its style.</param>
-    /// <exception cref="KitArgumentException">The path is on the WSL file system (<c>invalid_argument</c>).</exception>
+    /// <exception cref="KitArgumentException">The path is, or may be, on the WSL file system (<c>invalid_argument</c>).</exception>
     public static void RequireNotOnWslFileSystem(SwPath path, CallerContext caller)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(caller);
-        if (path.WslFileSystemLocation is not { } location)
-            return;
-        var leadsThere = string.Equals(location, path.WindowsPath, StringComparison.OrdinalIgnoreCase) ? "" : $" (it leads to '{location}')";
-        var windowsDrive = PathTranslator.ToCaller(@"C:\", caller.ToCallerInfo()).TrimEnd('/', '\\');
-        throw new KitArgumentException(
-            $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks resolves references wrongly there " +
-            "(an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
-            $"read or save SolidWorks documents on it. Copy the files to a Windows drive (for example under {windowsDrive}{(caller.Kind == CallerKind.Wsl ? "/" : "\\")}) and use that path.",
-            nameof(path));
+        WslCheck check;
+        try
+        {
+            check = WslFileSystem.Check(path.WindowsPath, PathCanonicalizer.Windows);
+        }
+        catch (PathFormatException ex)
+        {
+            throw new KitArgumentException(ex.Message, nameof(path), ex);
+        }
+        var windowsDrive = PathTranslator.ToCaller(@"C:\", caller.ToCallerInfo()).TrimEnd('/', '\\') + (caller.Kind == CallerKind.Wsl ? "/" : "\\");
+        switch (check.Outcome)
+        {
+            case WslCheckOutcome.OnWsl:
+                var leadsThere = string.Equals(check.Location, path.WindowsPath, StringComparison.OrdinalIgnoreCase) ? "" : $" (it leads to '{check.Location}')";
+                throw new KitArgumentException(
+                    $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks resolves references wrongly there " +
+                    "(an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
+                    $"read or save SolidWorks documents on it. Copy the files to a Windows drive (for example under {windowsDrive}) and use that path.",
+                    nameof(path));
+            case WslCheckOutcome.Unverified:
+                throw new KitArgumentException(
+                    $"'{path.ToString(caller)}' is refused: SW-Agent could not verify the path is not on the WSL file system ({check.Problem}). " +
+                    $"SolidWorks documents on the WSL file system are refused; use a path on a Windows drive that answers (for example under {windowsDrive}).",
+                    nameof(path));
+        }
     }
 
     /// <summary>A path SolidWorks reported (a Windows path), or null for none.</summary>
