@@ -29,6 +29,10 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 {
     public const string SummaryFile = "spike06-summary.json";
 
+    /// <summary>Part B asks for the worker's own cap (Spike06.Worker's HoldOff.HardCapSeconds), so the kill, at most
+    /// 20 s in, always lands while input is held off.</summary>
+    private const int PartBSeconds = 60;
+
     private const string BoxText = Dialogs.Marker + " (except now: in spike 6's hold-off test, please try to click OK on this box).";
 
     private readonly JsonObject _summary = new() { ["runId"] = runId, ["started"] = JsonLog.Now() };
@@ -127,7 +131,15 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             Leave this terminal alone until the countdown ends.
             """, askWhatYouSaw: false, ct);
 
-        var started = await worker.Request("holdOff", new { mechanism, seconds = o.Seconds }, TimeSpan.FromSeconds(30), ct);
+        var started = await StartHoldOff(worker, mechanism, o.Seconds);
+        if (started is null) return new JsonObject { ["refused"] = true };
+        bool releaseKeyWorks = started["result"]?["releaseKeyWorks"] is JsonValue rk && rk.TryGetValue(out bool works) && works;
+        if (!releaseKeyWorks)
+        {
+            await Console.Error.WriteLineAsync(
+                "  Windows would not register Ctrl+Alt+Break for this hold-off (another program holds it): the release key will " +
+                "NOT end it; it ends by itself when the countdown ends.");
+        }
         var ended = worker.WaitFor(e => ChildProcess.Ev(e) == "holdOff.ended", TimeSpan.FromSeconds(o.Seconds + 60), ct: ct);
         var clock = Stopwatch.StartNew();
         DateTime? boxRaisedUtc = null;
@@ -145,7 +157,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             if (!releaseKeyAsked && left <= 5)
             {
                 releaseKeyAsked = true;
-                await Console.Error.WriteLineAsync("  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once.");
+                await Console.Error.WriteLineAsync(releaseKeyWorks
+                    ? "  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once."
+                    : "  Now press Ctrl+Alt+Break anyway (it is expected NOT to end this hold-off; the countdown will).");
             }
             if (left % 5 == 0 && left != lastSaid)
             {
@@ -221,13 +235,19 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 worker process holding it, as a crash would. When the terminal says it is killed, try SolidWorks (PID
                 {Sw.Pid}): click a feature, type a letter, scroll the wheel. Does it take input again at once?
                 """, askWhatYouSaw: false, ct);
-            var started = await worker.Request("holdOff", new { mechanism, seconds = o.Seconds }, TimeSpan.FromSeconds(30), ct);
+            // Asked for the worker's own cap, so the kill always lands while input is held off.
+            var started = await StartHoldOff(worker, mechanism, PartBSeconds);
+            if (started is null) return new JsonObject { ["refused"] = true };
             await Task.Delay(TimeSpan.FromSeconds(o.KillAfterSeconds), ct);
+            long hwnd = HwndOf(started);
+            bool holdOffActiveAtKill = !worker.HasExited && !worker.Events().Any(e => ChildProcess.Ev(e) == "holdOff.ended");
+            bool windowExistedAtKill = hwnd != 0 && Win32Windows.Exists(hwnd);
             var killedAt = worker.Kill();
             bool exited = await worker.WaitForExit(TimeSpan.FromSeconds(30));
-            long hwnd = HwndOf(started);
             var afterKill = new
             {
+                holdOffActiveAtKill,
+                windowExistedAtKill,
                 killedAt,
                 exited,
                 windowStillThere = hwnd != 0 && Win32Windows.Exists(hwnd),
@@ -239,7 +259,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             if (!exited)
             {
                 // The worker (a child of this spike, held by handle) did not die: its hold-off may still be on.
-                Restore.WarnLoudly(Sw.Pid, "input", "a killed worker did not exit, so its hold-off may still be on (end Spike06.Worker.exe in Task Manager).");
+                Restore.WarnLoudly(Sw.Pid, "input",
+                    $"the killed worker (Spike06.Worker.exe, PID {worker.Pid}) did not exit, so its hold-off may still be on (end that process in Task Manager).");
                 throw new RestoreFailedException("The killed worker did not exit.");
             }
             var node = new JsonObject
@@ -383,8 +404,27 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             log.Event("holdOff.removedByKill", new { pid = worker.Pid });
             return;
         }
-        Restore.WarnLoudly(Sw.Pid, "input", "the hold-off could not remove itself and its worker did not end, so SolidWorks may not take clicks or keys (end Spike06.Worker.exe in Task Manager).");
+        Restore.WarnLoudly(Sw.Pid, "input",
+            $"the hold-off could not remove itself and its worker (Spike06.Worker.exe, PID {worker.Pid}) did not end, so SolidWorks may not take clicks or keys (end that process in Task Manager).");
         throw new RestoreFailedException("The hold-off could not be removed.");
+    }
+
+    /// <summary>
+    /// Asks the worker for a hold-off. A refusal (the worker's DPI awareness, a mechanism Windows will not set up) is
+    /// told in the terminal and recorded, and that mechanism is skipped: null.
+    /// </summary>
+    private async Task<JsonObject?> StartHoldOff(ChildProcess worker, string mechanism, int seconds)
+    {
+        try
+        {
+            return await worker.Request("holdOff", new { mechanism, seconds }, TimeSpan.FromSeconds(30), ct);
+        }
+        catch (ChildCommandException ex)
+        {
+            log.Event("holdOff.refused", new { mechanism, error = ex.Message });
+            await Console.Error.WriteLineAsync($"  The worker refused the {mechanism} hold-off ({ex.Message}); the spike skips it.");
+            return null;
+        }
     }
 
     /// <summary>Ends a worker that is done: asks it to exit (it releases any hold-off first), then disposes it, which

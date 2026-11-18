@@ -24,13 +24,20 @@ internal static class CommandInProgressGuard
     }
 
     /// <summary>Sets it back to false and reads it back, retrying while SolidWorks is busy; on failure the user is
-    /// warned loudly and <see cref="RestoreFailedException"/> ends the run.</summary>
+    /// warned loudly and <see cref="RestoreFailedException"/> ends the run. Disarmed either way.</summary>
     public static async Task Clear(JsonLog log)
     {
         var session = Volatile.Read(ref _session);
         if (session is null) return;
-        await Restore.Require(session, log, What, Consequence, Set).ConfigureAwait(false);
-        Disarm();
+        try
+        {
+            await Restore.Require(session, log, What, Consequence, Set).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Back, or warned about loudly by Require (whose exception ends the run): either way not tried again.
+            Disarm();
+        }
     }
 
     /// <summary>For the second Ctrl+C and process exit: one bounded attempt; true if nothing is left set.</summary>
@@ -44,7 +51,8 @@ internal static class CommandInProgressGuard
             Disarm();
             return true;
         }
-        catch (AggregateException) { return false; }
+        // The STA may be gone at process exit; this must never throw, so PendingRestore's warning still runs.
+        catch (Exception ex) when (ex is AggregateException or ObjectDisposedException or InvalidOperationException) { return false; }
     }
 
     private static void Set(ISldWorks app)
