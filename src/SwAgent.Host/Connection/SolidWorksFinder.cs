@@ -25,7 +25,7 @@ internal interface ISolidWorksFinder
 
 /// <summary>
 /// The real finder (SPEC/01 §5.2): reads the SolidWorks monikers in the Running Object Table, binds
-/// and probes each (process id, <c>RevisionNumber</c>, active document, process start time),
+/// and probes each (process id, <c>RevisionNumber</c>, start-up completed, active document, process start time),
 /// ranks them with <see cref="InstanceRanking"/>, keeps the chosen one and releases the rest. With
 /// a pinned process id only that moniker is bound: no other instance is ever asked anything.
 /// </summary>
@@ -47,7 +47,7 @@ internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
                 candidates.Add(candidate);
                 if (app is not null)
                     apps[entry.Pid] = app;
-                log.Event("attach.candidate", $"moniker '{entry.DisplayName}' pid={candidate.Pid} revision={candidate.Revision ?? "-"} activeDocument={candidate.HasActiveDocument} started={candidate.Started:O} problem={candidate.Problem ?? "-"}");
+                log.Event("attach.candidate", $"moniker '{entry.DisplayName}' pid={candidate.Pid} revision={candidate.Revision ?? "-"} activeDocument={candidate.HasActiveDocument} stillStarting={candidate.StillStarting} started={candidate.Started:O} problem={candidate.Problem ?? "-"}");
             }
 
             var choice = InstanceRanking.Choose(candidates, pinnedPid);
@@ -78,10 +78,11 @@ internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
             if (comPid != entry.Pid)
                 return (new InstanceCandidate(entry.Pid, null, false, null, $"its moniker names PID {entry.Pid} but it answers as PID {comPid}"), null);
             var revision = app.RevisionNumber();
+            var stillStarting = !app.StartupProcessCompleted;
             var active = app.ActiveDoc;
             var hasActive = active is not null;
             ComObjects.ReleaseFinal(active);
-            var candidate = new InstanceCandidate(entry.Pid, revision, hasActive, StartTimeOf(entry.Pid));
+            var candidate = new InstanceCandidate(entry.Pid, revision, hasActive, StartTimeOf(entry.Pid), StillStarting: stillStarting);
             bound = null; // handed to the caller
             return (candidate, app);
         }

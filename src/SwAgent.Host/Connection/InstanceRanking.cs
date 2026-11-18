@@ -8,7 +8,8 @@ namespace SwAgent.Host.Connection;
 /// <param name="HasActiveDocument">Whether it has an active document.</param>
 /// <param name="Started">Its process start time, or null when it cannot be read.</param>
 /// <param name="Problem">Why it could not be probed, or null.</param>
-internal sealed record InstanceCandidate(int Pid, string? Revision, bool HasActiveDocument, DateTimeOffset? Started, string? Problem = null);
+/// <param name="StillStarting">Whether it answered but says its start-up has not completed (<c>StartupProcessCompleted</c> false).</param>
+internal sealed record InstanceCandidate(int Pid, string? Revision, bool HasActiveDocument, DateTimeOffset? Started, string? Problem = null, bool StillStarting = false);
 
 /// <summary>The instance chosen, or why none was.</summary>
 /// <param name="Chosen">The instance to attach to, or null.</param>
@@ -17,8 +18,11 @@ internal sealed record InstanceChoice(InstanceCandidate? Chosen, string Reason);
 
 /// <summary>
 /// Which running SolidWorks the worker attaches to (DESIGN.md §7.2, SPEC/01 §5.2). Usable: it
-/// answered, its revision is 2024 (major 32) or newer, and its start time is known (the journal is
-/// keyed by it). Among usable instances: one with an active document first (that is where the user
+/// answered, its revision is 2024 (major 32) or newer, its start-up has completed, and its start
+/// time is known (the journal is keyed by it). A SolidWorks 2026 asked to do work before its
+/// start-up completed showed a box hidden and stopped answering for good (spike runs, 2026-11-18),
+/// so one still starting is attached to only once it says it is done; the worker looks again every
+/// poll. Among usable instances: one with an active document first (that is where the user
 /// works), then the highest revision, then the longest-running process; the lowest process id only
 /// makes the choice deterministic. A pinned process id (<c>--sw-pid</c>, Debug builds) overrides the
 /// ranking but not the usability rules.
@@ -70,6 +74,8 @@ internal static class InstanceRanking
             return $"reported an unreadable revision '{candidate.Revision}'";
         if (revision[0] < MinimumMajor)
             return $"is revision {candidate.Revision}, older than SolidWorks 2024 ({MinimumMajor}.x)";
+        if (candidate.StillStarting)
+            return "is still starting (StartupProcessCompleted is false)";
         if (candidate.Started is null)
             return "has no readable start time";
         return null;

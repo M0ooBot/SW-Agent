@@ -78,6 +78,19 @@ public sealed class InstanceRankingTests
     }
 
     [Fact]
+    public void An_instance_still_starting_is_not_chosen_until_its_start_up_completes()
+    {
+        var starting = Candidate(1, "34.0.0", active: true, stillStarting: true);
+        var choice = InstanceRanking.Choose([starting, Candidate(2, "32.5.0")]);
+        Assert.Equal(2, choice.Chosen?.Pid);
+
+        var pinned = InstanceRanking.Choose([starting], pinnedPid: 1);
+        Assert.Null(pinned.Chosen);
+        Assert.Contains("is still starting", pinned.Reason, StringComparison.Ordinal);
+        Assert.Equal(1, InstanceRanking.Choose([starting with { StillStarting = false }], pinnedPid: 1).Chosen?.Pid);
+    }
+
+    [Fact]
     public void Nothing_usable_says_why_for_each()
     {
         var choice = InstanceRanking.Choose([Candidate(1, "31.0.0"), Candidate(2, null, problem: "busy")]);
@@ -113,6 +126,6 @@ public sealed class InstanceRankingTests
     public void Unreadable_revisions_do_not_parse(string? text) => Assert.Null(InstanceRanking.ParseRevision(text));
 
     private static InstanceCandidate Candidate(
-        int pid, string? revision, bool active = false, DateTimeOffset? started = null, string? problem = null, bool noStartTime = false) =>
-        new(pid, revision, active, noStartTime ? null : started ?? Early, problem);
+        int pid, string? revision, bool active = false, DateTimeOffset? started = null, string? problem = null, bool noStartTime = false, bool stillStarting = false) =>
+        new(pid, revision, active, noStartTime ? null : started ?? Early, problem, stillStarting);
 }
