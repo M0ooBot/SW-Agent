@@ -1,0 +1,79 @@
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace SwAgent.Shim.Tests;
+
+/// <summary>
+/// The embedded tool list, src/Shared/mcp-tools.json (SPEC/01 §7, §11): the Phase A tools, each
+/// read-only, with a description under 2,048 characters and an object input schema.
+/// </summary>
+public sealed class ToolCatalogTests
+{
+    /// <summary>The Phase A tools of SPEC/01 §7.2.</summary>
+    private static readonly string[] PhaseATools =
+    [
+        "sw_status", "sw_query", "sw_feature_tree", "sw_references", "kit_help", "sw_change", "sw_cancel",
+        "db_search", "db_entry", "api_status", "gotchas_for", "scripts_list",
+    ];
+
+    private static readonly ToolCatalog Catalog = ToolCatalog.LoadEmbedded();
+
+    private static IEnumerable<JsonElement> Tools => Catalog.ListResult.GetProperty("tools").EnumerateArray();
+
+    [Fact]
+    public void Lists_exactly_the_phase_a_tools() =>
+        Assert.Equal(PhaseATools.Order(StringComparer.Ordinal), Catalog.Names.Order(StringComparer.Ordinal));
+
+    [Fact]
+    public void Every_tool_is_read_only_and_described_within_the_limit()
+    {
+        foreach (var tool in Tools)
+        {
+            var name = tool.GetProperty("name").GetString();
+            var description = tool.GetProperty("description").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(description), name);
+            Assert.True(description!.Length < 2048, $"{name}: description is {description.Length} characters");
+            Assert.True(tool.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean(), name);
+        }
+    }
+
+    [Fact]
+    public void Every_input_schema_is_an_object_whose_required_properties_exist()
+    {
+        foreach (var tool in Tools)
+        {
+            var name = tool.GetProperty("name").GetString();
+            var schema = tool.GetProperty("inputSchema");
+            Assert.Equal("object", schema.GetProperty("type").GetString());
+            var properties = schema.GetProperty("properties");
+            Assert.Equal(JsonValueKind.Object, properties.ValueKind);
+            foreach (var property in properties.EnumerateObject())
+                Assert.True(property.Value.TryGetProperty("description", out _), $"{name}.{property.Name} has no description");
+            if (schema.TryGetProperty("required", out var required))
+            {
+                foreach (var field in required.EnumerateArray())
+                    Assert.True(properties.TryGetProperty(field.GetString()!, out _), $"{name}: required '{field}' is not a property");
+            }
+        }
+    }
+
+    [Fact]
+    public void Contains_matches_names_exactly()
+    {
+        Assert.True(Catalog.Contains("sw_status"));
+        Assert.False(Catalog.Contains("SW_STATUS"));
+        Assert.False(Catalog.Contains("sw_"));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("""{"tools":{}}""")]
+    [InlineData("""{"tools":[{"inputSchema":{"type":"object"}}]}""")]
+    [InlineData("""{"tools":[{"name":"","inputSchema":{"type":"object"}}]}""")]
+    [InlineData("""{"tools":[{"name":"a"}]}""")]
+    [InlineData("""{"tools":[{"name":"a","inputSchema":{}},{"name":"a","inputSchema":{}}]}""")]
+    public void Parse_refuses_what_is_not_a_tool_list(string json) =>
+        Assert.Throws<InvalidDataException>(() => ToolCatalog.Parse(Encoding.UTF8.GetBytes(json)));
+}

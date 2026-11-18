@@ -46,6 +46,14 @@ jobs:
       - name: Bridge unit tests
         run: dotnet test --project tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Release --no-build
 
+      # In Release the shim's process tests skip and the Release shim must refuse --instance.
+      - name: Shim unit tests
+        run: dotnet test --project tests/SwAgent.Shim.Tests/SwAgent.Shim.Tests.csproj -c Release --no-build
+
+      # --instance is a Debug-only test switch (SPEC/01 §2), so the process tests, which start the
+      # shim against a fake bridge on a test pipe, run against a Debug build.
+      - name: Shim process tests (Debug)
+        run: dotnet test --project tests/SwAgent.Shim.Tests/SwAgent.Shim.Tests.csproj -c Debug
 
       # The shim ships as Native AOT; publishing proves the AOT build still links.
       - name: Publish shim (Native AOT)

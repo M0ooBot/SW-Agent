@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Tests of the shim (SPEC/01 §11); no SolidWorks, no bridge. Unit tests of the command line, the
+    hello, the relay, the no-bridge server, the embedded tool list and the deny check run on
+    in-memory streams. The process tests start the JIT-built shim with stdio and a fake bridge on
+    a test pipe (the instance switch), so they run in Debug builds only; a Release run checks
+    that the shim refuses that switch. Built and run in CI.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SwAgent.Shim\SwAgent.Shim.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+</Project>
