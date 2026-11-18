@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using SwAgent.Bridge.Mcp;
 using Xunit;
@@ -6,43 +5,12 @@ using Xunit;
 namespace SwAgent.Bridge.Tests.Mcp;
 
 /// <summary>
-/// The bridge serves src/Shared/mcp-tools.json as it is (SPEC/01 §11): the dump is what tools/list
-/// answers, and it equals the shared file tool for tool. (SharedToolListTests on phaseA-shim makes the
-/// same comparison; when that branch merges, its Skip comes off and this process test can go.)
+/// The bridge serves src/Shared/mcp-tools.json as it is (SPEC/01 §11). The process-level comparison
+/// of <c>--dump-tools</c> with the file is <see cref="Tools.SharedToolListTests"/>.
 /// </summary>
 public sealed class ToolCatalogTests
 {
     private static string SharedToolListPath => Path.Combine(TestPaths.RepoRoot, "src", "Shared", "mcp-tools.json");
-
-    [Fact]
-    public async Task Dump_tools_writes_exactly_the_shared_tool_list()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        using var temp = new TempFolder();
-        var dump = Path.Combine(temp.Path, "out", "tools.json");
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe"))
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            ArgumentList = { "--dump-tools", dump },
-        };
-        using (var bridge = Process.Start(start)!)
-        {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            limit.CancelAfter(TimeSpan.FromSeconds(60));
-            await bridge.WaitForExitAsync(limit.Token);
-            Assert.Equal(0, bridge.ExitCode);
-        }
-
-        using var shared = JsonDocument.Parse(await File.ReadAllBytesAsync(SharedToolListPath, ct));
-        using var dumped = JsonDocument.Parse(await File.ReadAllBytesAsync(dump, ct));
-        var expected = ByName(shared.RootElement);
-        var actual = ByName(dumped.RootElement);
-        Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), actual.Keys.Order(StringComparer.Ordinal));
-        foreach (var (name, tool) in expected)
-            Assert.True(JsonElement.DeepEquals(tool, actual[name]), $"Tool {name} differs.\nShared: {tool}\nBridge: {actual[name]}");
-        Assert.Equal(["tools"], dumped.RootElement.EnumerateObject().Select(p => p.Name));
-    }
 
     [Fact]
     public void The_served_list_is_the_embedded_shared_file()
@@ -73,7 +41,4 @@ public sealed class ToolCatalogTests
         Assert.NotNull(withSleep.Find(ToolCatalog.TestSleepTool));
         Assert.Equal(ToolCatalog.Shared().List.Tools.Count + 1, withSleep.List.Tools.Count);
     }
-
-    private static Dictionary<string, JsonElement> ByName(JsonElement listResult) =>
-        listResult.GetProperty("tools").EnumerateArray().ToDictionary(t => t.GetProperty("name").GetString()!, t => t.Clone(), StringComparer.Ordinal);
 }

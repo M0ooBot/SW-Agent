@@ -7,8 +7,8 @@ namespace SwAgent.Bridge.Tests.Tools;
 /// <summary>
 /// src/Shared/mcp-tools.json is the single source of truth for the tool definitions: the shim
 /// embeds it and answers tools/list with it when no bridge runs (SPEC/01 §11), so the bridge's own
-/// tools/list must be the same, tool for tool. Until the bridge has <c>--dump-tools</c> (build
-/// step 5) the comparison is skipped; step 5 removes the Skip.
+/// tools/list must be the same, tool for tool: the bridge serves the embedded file as it is, and
+/// <c>--dump-tools</c> writes what it serves.
 /// </summary>
 /// <remarks>
 /// The <c>sw_query</c> description must not depend on whether SwAgent.Kit.xml is installed
@@ -18,7 +18,7 @@ public sealed class SharedToolListTests
 {
     private static string SharedToolListPath => Path.Combine(TestPaths.RepoRoot, "src", "Shared", "mcp-tools.json");
 
-    [Fact(Skip = "The bridge has no --dump-tools yet (SPEC/01 §15 build step 5 adds it and removes this Skip).")]
+    [Fact]
     public async Task The_bridge_lists_exactly_the_shared_tools()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -47,6 +47,7 @@ public sealed class SharedToolListTests
         Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), actual.Keys.Order(StringComparer.Ordinal));
         foreach (var (name, tool) in expected)
             Assert.True(JsonElement.DeepEquals(tool, actual[name]), $"Tool {name} differs.\nShared: {tool}\nBridge: {actual[name]}");
+        Assert.Equal(["tools"], dumped.RootElement.EnumerateObject().Select(p => p.Name)); // nothing besides the list
     }
 
     [Fact]
