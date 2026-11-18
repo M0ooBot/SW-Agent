@@ -47,7 +47,8 @@ public static class UserPrompt
     /// <summary>
     /// A <b>(user)</b> step (SPEC/00): prints <paramref name="instructions"/> to stderr, waits for Enter (as long as it
     /// takes), and returns the user's one-line account of what they saw when <paramref name="askWhatYouSaw"/> is set
-    /// (empty when they just press Enter). Logged as <c>user.step</c> and <c>user.stepDone</c>.
+    /// (empty when they just press Enter). Logged as <c>user.step</c> and <c>user.stepDone</c>. Throws
+    /// <see cref="EndOfStreamException"/> if the terminal's input ends: an end of input is never taken for Enter.
     /// </summary>
     public static async Task<string> Step(JsonLog log, string what, string instructions, bool askWhatYouSaw, CancellationToken ct)
     {
@@ -59,31 +60,51 @@ public static class UserPrompt
         await Console.Error.WriteLineAsync($"*** SW-Agent spike: your step ({what}) ***").ConfigureAwait(false);
         await Console.Error.WriteLineAsync(instructions).ConfigureAwait(false);
         await Console.Error.WriteLineAsync("Press Enter here when done (Ctrl+C stops the spike).").ConfigureAwait(false);
-        _ = await ReadLine(ct).ConfigureAwait(false);
+        _ = await ReadLineOrThrow(log, what, ct).ConfigureAwait(false);
         string report = "";
         if (askWhatYouSaw)
         {
             await Console.Error.WriteLineAsync("What did you see? One line (messages, the title bar, windows that opened or closed), then Enter:")
                 .ConfigureAwait(false);
-            report = (await ReadLine(ct).ConfigureAwait(false))?.Trim() ?? "";
+            report = (await ReadLineOrThrow(log, what, ct).ConfigureAwait(false)).Trim();
         }
         log.Event("user.stepDone", new { what, report, seconds = Math.Round(clock.Elapsed.TotalSeconds, 1) });
         return report;
     }
 
-    /// <summary>A yes/no question; true only for an answer starting with y.</summary>
+    /// <summary>A yes/no question; true only for an answer starting with y. Throws <see cref="EndOfStreamException"/>
+    /// if the terminal's input ends.</summary>
     public static async Task<bool> YesNo(JsonLog log, string what, string question, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(log);
         await Console.Error.WriteLineAsync($"{question} [y/N]").ConfigureAwait(false);
-        string answer = (await ReadLine(ct).ConfigureAwait(false))?.Trim() ?? "";
+        string answer = (await ReadLineOrThrow(log, what, ct).ConfigureAwait(false)).Trim();
         bool yes = answer.StartsWith('y') || answer.StartsWith('Y');
         log.Event("user.answer", new { what, question, answer, yes });
         return yes;
     }
 
     /// <summary>
-    /// One line from the console, abandoned (not lost: the next call picks it up) when <paramref name="ct"/> is
+    /// Why a spike with (user) steps cannot run here, or null if it can: the steps need a person typing at the
+    /// terminal, and redirected input (a pipe, a file, a script) would answer them with whatever it holds, or end.
+    /// </summary>
+    public static string? NotInteractiveReason() =>
+        Console.IsInputRedirected
+            ? "This spike has steps you do yourself and waits for you to press Enter in the terminal, but its input is " +
+              "redirected (a pipe, a file or a script). Run it from an interactive Windows terminal (spikes/README.md)."
+            : null;
+
+    private static async Task<string> ReadLineOrThrow(JsonLog log, string what, CancellationToken ct)
+    {
+        string? line = await ReadLine(ct).ConfigureAwait(false);
+        if (line is not null) return line;
+        log.Event("user.inputEnded", new { what });
+        throw new EndOfStreamException(
+            $"The terminal's input ended during '{what}', so the spike cannot tell whether you did that step; it stops.");
+    }
+
+    /// <summary>
+    /// One line from the console (null when its input has ended), abandoned (not lost: the next call picks it up) when <paramref name="ct"/> is
     /// cancelled. A single read is outstanding at a time, so two prompts never compete for the same line.
     /// </summary>
     public static async Task<string?> ReadLine(CancellationToken ct)
