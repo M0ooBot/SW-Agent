@@ -21,6 +21,7 @@ internal sealed class KnowledgeService : IDisposable
     private readonly Lock _gate = new();
     private readonly string _packageDir;
     private readonly string _skillsDir;
+    private readonly string _cloneDir;
     private readonly string _indexPath;
     private readonly IPathSystem? _drives;
     private KnowledgeTools? _tools;
@@ -38,6 +39,7 @@ internal sealed class KnowledgeService : IDisposable
         _drives = drives;
         _packageDir = dataRoot.SkillsVersionDir(packageVersion);
         _skillsDir = dataRoot.SkillsDir;
+        _cloneDir = Path.Combine(dataRoot.CacheDir, "SW-Macro-Database");
         _indexPath = dataRoot.IndexPath(packageVersion);
     }
 
@@ -98,9 +100,10 @@ internal sealed class KnowledgeService : IDisposable
         }
     }
 
-    /// <summary>How to install the pinned package today.</summary>
-    private string InstallHint =>
-        $"Build it on Windows with tools\\build-knowledge-package.ps1 -Clone <a folder for the SW-Macro-Database clone> -SkillsDir \"{_skillsDir}\" from the SW-Agent repository, then restart SW-Agent.";
+    /// <summary>How to install the pinned package today (the dev install script arrives in build step 8).</summary>
+    /// <param name="replace">Whether a folder of the wrong package is in the way, which the script replaces only with -Force.</param>
+    private string InstallHint(bool replace) =>
+        $"Build it on Windows from the SW-Agent repository with tools\\build-knowledge-package.ps1 -Clone \"{_cloneDir}\" -SkillsDir \"{_skillsDir}\"{(replace ? " -Force" : "")}, then restart SW-Agent.";
 
     private ToolResult Run(Func<KnowledgeTools, ToolResult> call)
     {
@@ -120,7 +123,7 @@ internal sealed class KnowledgeService : IDisposable
             return _tools;
         if (!File.Exists(Path.Combine(_packageDir, "package.json")))
         {
-            problem = $"The knowledge package {PackageVersion} is not installed (expected at {_packageDir}). {InstallHint}";
+            problem = $"The knowledge package {PackageVersion} is not installed (expected at {_packageDir}). {InstallHint(replace: false)}";
             return null;
         }
         try
@@ -128,7 +131,7 @@ internal sealed class KnowledgeService : IDisposable
             var package = KnowledgePackage.Load(_packageDir);
             if (!string.Equals(package.Version, PackageVersion, StringComparison.Ordinal))
             {
-                problem = $"The knowledge package at {_packageDir} is version {package.Version} (its package.json), not {PackageVersion} as this bridge expects (knowledge.pin). {InstallHint}";
+                problem = $"The knowledge package at {_packageDir} is version {package.Version} (its package.json), not {PackageVersion} as this bridge expects (knowledge.pin). {InstallHint(replace: true)}";
                 return null;
             }
             _index = KnowledgeIndex.OpenOrBuild(_indexPath, package);

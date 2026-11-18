@@ -77,6 +77,7 @@ tests/knowledge-questions*.json  the db_search questions (§13): the gating set 
 plugin/                        Claude Code plugin source (§10)
 tools/dev-install.ps1          the dev install script (§10)
 tools/build-knowledge-package.ps1  builds and extracts the knowledge package pinned in knowledge.pin (§9)
+tools/test-build-knowledge-package.ps1  runs its replace and refusal paths, with locked files, in a scratch folder
 knowledge.pin                  the SW-Macro-Database commit Phase A uses (one line: 40-hex sha)
 ```
 
@@ -350,7 +351,10 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   script's `-Python` switch names another), and extracts the zip into a staging folder beside
   `skills\` on the same volume (`<data root>\skills.staging\`), moving it to
   `<data root>\skills\0.0.0+<short-sha>\` only when complete, so a reader of `skills\` never sees a
-  partial package. The short sha is the commit's first 7 hex digits; the bridge compiles the pin
+  partial package. Moves are single directory renames (`[System.IO.Directory]::Move`; Windows
+  PowerShell's `Move-Item` falls back to moving files one by one). Without `-Force` the script
+  never replaces a folder of that name holding anything else; with it, the old package is renamed
+  aside, put back if the new one cannot be renamed in, and deleted only once the new one is in place. The short sha is the commit's first 7 hex digits; the bridge compiles the pin
   in and opens the folder of that name, and answers `not_found` (saying why) while it is missing
   or its `package.json` names another version. No digest checks or updates until Phase C.
 - **Index:** at bridge start, if missing, build `<data root>\index\<version>.db` (outside the
