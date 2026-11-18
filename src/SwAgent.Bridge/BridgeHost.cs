@@ -25,7 +25,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     public static readonly TimeSpan ResultRetention = TimeSpan.FromDays(7);
 
     private readonly IBridgeLog _log;
-    private readonly KillOnCloseJob? _job; // disposed last: it ends any worker still running
+    private readonly WorkerJob? _job; // disposed last: it ends any worker still running
     private readonly JobScheduler _scheduler;
     private readonly KnowledgeService _knowledge;
     private readonly AgentPipeServer _pipeServer;
@@ -42,7 +42,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(config);
         _dataRoot = config.DataRoot;
         _log = config.Log;
-        _job = config.UseJobObject ? new KillOnCloseJob() : null;
+        _job = config.UseJobObject ? new WorkerJob() : null;
         Supervisor = new WorkerSupervisor(config.Supervisor, _job, _log, config.Time);
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         _scheduler = new JobScheduler(Supervisor, _log, config.Drives, cut, config.Time, config.Scheduler);

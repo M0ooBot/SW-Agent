@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using SwAgent.Core.Processes;
 
 namespace SwAgent.Host.Query.Server;
 
@@ -67,7 +68,7 @@ internal sealed partial class ServerProcess : IDisposable
         IReadOnlyList<string> arguments,
         IReadOnlyDictionary<string, string> environment,
         IReadOnlyList<SafeHandle> inherited,
-        JobObject job)
+        KillOnCloseJob job)
     {
         ArgumentNullException.ThrowIfNull(executable);
         ArgumentNullException.ThrowIfNull(arguments);

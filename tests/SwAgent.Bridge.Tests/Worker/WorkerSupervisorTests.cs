@@ -17,7 +17,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
     private readonly TempFolder _temp = new();
     private readonly MemoryLog _log = new();
-    private readonly KillOnCloseJob _job = new();
+    private readonly WorkerJob _job = new();
     private WorkerSupervisor? _supervisor;
     private JobScheduler? _scheduler;
 

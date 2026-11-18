@@ -2,12 +2,13 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
+using SwAgent.Core.Processes;
 
 namespace SwAgent.Host.Query.Server;
 
 /// <summary>
 /// The worker's side of the compile server (<see cref="CompileServer"/>): starts
-/// <c>SwAgent.Host.exe --compile-server</c> in a <see cref="JobObject"/> (killed with the worker,
+/// <c>SwAgent.Host.exe --compile-server</c> in a <see cref="KillOnCloseJob"/> (killed with the worker,
 /// committed memory capped at <see cref="QueryLimits.ServerMemoryLimitBytes"/>, its GC heap held to
 /// three quarters of that so running out is an <see cref="OutOfMemoryException"/> it can report),
 /// and talks to it over two anonymous pipes of their own (never its standard output). One
@@ -99,7 +100,7 @@ internal sealed class CompileServerClient : IDisposable
             try
             {
                 server = EnsureServer(limits);
-                server.Job.SetMemoryLimit(limits.ServerMemoryLimitBytes);
+                server.Job.SetLimits(limits.ServerMemoryLimitBytes);
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or ObjectDisposedException)
             {
@@ -210,11 +211,11 @@ internal sealed class CompileServerClient : IDisposable
             ["DOTNET_GCHeapHardLimit"] = "0x" + (limits.ServerMemoryLimitBytes / 4 * 3).ToString("X", CultureInfo.InvariantCulture),
         };
 
-        JobObject? job = null;
+        KillOnCloseJob? job = null;
         ServerProcess? process = null;
         try
         {
-            job = JobObject.Create(limits.ServerMemoryLimitBytes);
+            job = new KillOnCloseJob(dieOnUnhandledException: true, processMemoryLimitBytes: limits.ServerMemoryLimitBytes);
             process = ServerProcess.Start(_executable, arguments, environment, [toServer.ClientSafePipeHandle, fromServer.ClientSafePipeHandle], job);
             toServer.DisposeLocalCopyOfClientHandle();
             fromServer.DisposeLocalCopyOfClientHandle();
@@ -276,13 +277,13 @@ internal sealed class CompileServerClient : IDisposable
     private static void Observe(Task task) => _ = task.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     /// <summary>A started server: its process, its job and the protocol's pipes.</summary>
-    private sealed class RunningServer(ServerProcess process, JobObject job, AnonymousPipeServerStream input, AnonymousPipeServerStream output) : IDisposable
+    private sealed class RunningServer(ServerProcess process, KillOnCloseJob job, AnonymousPipeServerStream input, AnonymousPipeServerStream output) : IDisposable
     {
         private int _disposed;
 
         internal ServerProcess Process { get; } = process;
 
-        internal JobObject Job { get; } = job;
+        internal KillOnCloseJob Job { get; } = job;
 
         internal Stream Input { get; } = input;
 
