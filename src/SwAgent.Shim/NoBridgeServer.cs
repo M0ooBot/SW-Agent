@@ -1,6 +1,6 @@
 using System.Buffers;
-using System.Text.Encodings.Web;
 using System.Text.Json;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 
 namespace SwAgent.Shim;
@@ -44,8 +44,8 @@ internal sealed class NoBridgeServer
 
     private static readonly JsonWriterOptions WriterOptions = new()
     {
-        // Answers go to an MCP client, never into HTML: keep non-ASCII text and <, >, &, ' as they are.
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        // As every tool result is written (ResultJson): readable non-ASCII and <, >, &, ' as they are.
+        Encoder = ResultJson.Options.Encoder,
     };
 
     private static readonly byte[] Newline = [(byte)'\n'];
