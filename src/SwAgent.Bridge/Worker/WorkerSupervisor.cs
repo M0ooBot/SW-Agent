@@ -1,0 +1,824 @@
+using System.Globalization;
+using System.Threading.Channels;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+
+namespace SwAgent.Bridge.Worker;
+
+/// <summary>
+/// GATE (SPEC/01, top): "spike 1 is finished, and DESIGN.md states its outcome, before Phase A code
+/// that kills workers or replays the journal is merged." Until then the bridge never kills a live
+/// worker: a job past its deadline is asked to cancel (cooperatively) instead, and a worker that will
+/// not stop is left to end by itself or with the bridge (the kill-on-close job object). The kill path
+/// is built and tested (tests turn it on); turning it on in the product is this one switch, once
+/// spike 1's outcome is in DESIGN.md §7.3–§7.5.
+/// </summary>
+internal static class KillGate
+{
+    /// <summary>TODO(spike 1): set to true once DESIGN.md states spike 1's outcome (SPEC/01 gate).</summary>
+    public const bool Spike1Settled = false;
+}
+
+/// <summary>The supervisor's settings (SPEC/01 §5.4); tests shorten the times.</summary>
+/// <param name="Launch">How to start a worker.</param>
+/// <param name="KillEnabled">Whether a live worker may be killed (deadline, start timeout, a worker that will not stop); <see cref="KillGate.Spike1Settled"/> in the product.</param>
+internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
+{
+    /// <summary>How long a started worker has to connect to its pipe.</summary>
+    public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long a started worker has to send <c>ready</c>, not counting recovery <c>waiting</c> and <c>replaying</c>.</summary>
+    public TimeSpan ReadyTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long a worker asked to shut down has to exit.</summary>
+    public TimeSpan ShutdownWait { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The waits before each restart; their count is the restart cap.</summary>
+    public IReadOnlyList<TimeSpan> RestartBackoff { get; init; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
+
+    /// <summary>A worker that ends sooner than this after <c>ready</c> (not killed for a deadline) counts as a failed start.</summary>
+    public TimeSpan StableUptime { get; init; } = TimeSpan.FromSeconds(60);
+}
+
+/// <summary>What the bridge knows of the worker, for <c>sw_status</c> and the tray.</summary>
+/// <param name="State">The bridge state.</param>
+/// <param name="Since">Since when.</param>
+/// <param name="Problem">The last start failure or why the worker ended, when it matters.</param>
+/// <param name="Notice">Something the user should know while the state lasts (a deadline the gated kill could not enforce).</param>
+/// <param name="WorkerPid">The worker's process id.</param>
+/// <param name="KitVersion">The worker's Kit version, from <c>ready</c>.</param>
+/// <param name="ConnectionState">The SolidWorks connection state: from the last <c>state</c>, else from <c>ready</c>; null before either.</param>
+/// <param name="Connection">The last <c>state</c>, with the SolidWorks process and revision.</param>
+/// <param name="Status">The last <c>status</c>.</param>
+internal sealed record SupervisorSnapshot(
+    BridgeState State,
+    DateTimeOffset Since,
+    string? Problem,
+    string? Notice,
+    int? WorkerPid,
+    string? KitVersion,
+    ConnectionState? ConnectionState,
+    StateMessage? Connection,
+    StatusMessage? Status);
+
+/// <summary>
+/// The worker's lifecycle (SPEC/01 §5.1, §5.4; DESIGN.md §4.1, §7.4): starts the worker in the
+/// kill-on-close job with its private pipe, waits for <c>ready</c> (60 s, not counting recovery
+/// <c>waiting</c> and <c>replaying</c>), mirrors its <c>state</c>, <c>status</c> and <c>recovery</c>
+/// messages, restarts it when it ends (restart cap: 2 s, 10 s, 30 s, then <c>start_failed</c> until
+/// tray Retry), replaces it when it asks to be recycled, and stops it when the bridge quits. It is the
+/// scheduler's <see cref="IWorkerPort"/>. Worker kills are behind <see cref="KillGate"/>.
+/// </summary>
+internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
+{
+    private readonly Lock _gate = new();
+    private readonly SupervisorOptions _options;
+    private readonly KillOnCloseJob? _job;
+    private readonly IBridgeLog _log;
+    private readonly TimeProvider _time;
+    private readonly Channel<Command> _commands = Channel.CreateUnbounded<Command>();
+    private readonly CancellationTokenSource _stop = new();
+    private Task? _loop;
+
+    // Guarded by _gate.
+    private BridgeState _state = BridgeState.Starting;
+    private DateTimeOffset _since;
+    private string? _problem;
+    private string? _notice;
+    private WorkerProcess? _worker;
+    private bool _ready;
+    private TaskCompletionSource _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private StartClock? _startClock;
+    private string? _kitVersion;
+    private ConnectionState? _readyConnectionState;
+    private StateMessage? _connection;
+    private StatusMessage? _status;
+    private JobId? _jobInFlight;
+    private bool _recycleRequested;
+    private string? _recycleReason;
+    private bool _leftOpen;
+    private (int Pid, DateTimeOffset Start)? _leftOpenInstance;
+
+    /// <summary>A supervisor; <see cref="Start"/> starts the first worker.</summary>
+    /// <param name="options">The settings.</param>
+    /// <param name="job">The kill-on-close job workers go into (null only in tests).</param>
+    /// <param name="log">The bridge log.</param>
+    /// <param name="time">The clock.</param>
+    public WorkerSupervisor(SupervisorOptions options, KillOnCloseJob? job, IBridgeLog log, TimeProvider time)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _job = job;
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _time = time ?? throw new ArgumentNullException(nameof(time));
+        _since = time.GetUtcNow();
+    }
+
+    /// <inheritdoc/>
+    public event Action? AvailabilityChanged;
+
+    /// <inheritdoc/>
+    public event Action<PhaseMessage>? PhaseReceived;
+
+    /// <inheritdoc/>
+    public event Action<ResultMessage>? ResultReceived;
+
+    /// <inheritdoc/>
+    public event Action<WorkerEnd>? WorkerEnded;
+
+    /// <summary>Raised when the state, the connection or the status changes (for the tray).</summary>
+    public event Action? Changed;
+
+    /// <inheritdoc/>
+    public WorkerAvailability Availability
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var state = EffectiveStateLocked();
+                return state == BridgeState.Ready
+                    ? WorkerAvailability.ReadyNow(_since)
+                    : new WorkerAvailability(false, state.IsWaitable(), state.What(), _since);
+            }
+        }
+    }
+
+    /// <summary>What the bridge knows now.</summary>
+    /// <returns>The snapshot.</returns>
+    public SupervisorSnapshot Snapshot()
+    {
+        lock (_gate)
+            return new(EffectiveStateLocked(), _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status);
+    }
+
+    /// <summary>Starts the first worker.</summary>
+    public void Start()
+    {
+        if (_loop is not null)
+            throw new InvalidOperationException("The supervisor is already started.");
+        _loop = Task.Run(RunAsync);
+    }
+
+    /// <summary>Tray Retry (SPEC/01 §5.1): in <c>start_failed</c>, start again; in <c>left_open</c>, replace the worker, which waits and replays again.</summary>
+    public void Retry() => _commands.Writer.TryWrite(Command.Retry);
+
+    /// <summary>Asks the worker to shut down and waits for the supervisor to end (the bridge is quitting).</summary>
+    /// <returns>A task that completes when the worker is gone or the wait is over.</returns>
+    public async Task StopAsync()
+    {
+        _commands.Writer.TryWrite(Command.Stop);
+        if (_loop is { } loop)
+        {
+            try
+            {
+                await loop.WaitAsync(_options.ShutdownWait + TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _log.Event("worker.stopTimedOut", "the supervisor did not end in time; the job object ends the worker with the bridge");
+            }
+        }
+        await _stop.CancelAsync().ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _stop.Dispose();
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> TrySendAsync(RunMessage run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        WorkerProcess worker;
+        lock (_gate)
+        {
+            if (EffectiveStateLocked() != BridgeState.Ready || _worker is null || _jobInFlight is not null)
+                return false;
+            worker = _worker;
+            _jobInFlight = run.JobId;
+        }
+        if (await worker.SendAsync(run).ConfigureAwait(false))
+            return true;
+        lock (_gate)
+        {
+            if (_jobInFlight == run.JobId)
+                _jobInFlight = null;
+        }
+        return false;
+    }
+
+    /// <inheritdoc/>
+    public async Task CancelAsync(JobId jobId)
+    {
+        WorkerProcess? worker;
+        lock (_gate)
+            worker = _jobInFlight == jobId ? _worker : null;
+        if (worker is not null && !await worker.SendAsync(new CancelMessage(jobId)).ConfigureAwait(false))
+            _log.Event("job.cancelNotSent", $"{jobId}: the pipe is closed");
+    }
+
+    /// <inheritdoc/>
+    public void DeadlinePassed(JobId jobId, string what)
+    {
+        if (_options.KillEnabled)
+        {
+            _commands.Writer.TryWrite(Command.KillFor(jobId));
+            return;
+        }
+        // GATE (spike 1): no kill. Ask the job to stop; a job that ignores it runs on.
+        _log.Event("deadline.killGated", $"{jobId}: {what}; cancel sent instead of a kill (SPEC/01 gate: spike 1)");
+        lock (_gate)
+            _notice = $"A call ({jobId}) passed its deadline and was asked to stop. If it does not stop, Quit SW-Agent to end it (stopping the worker by force waits for spike 1).";
+        RaiseChanged();
+        _ = CancelAsync(jobId);
+    }
+
+    private async Task RunAsync()
+    {
+        var failures = 0;
+        var recovering = false;
+        var cap = _options.RestartBackoff.Count;
+        while (true)
+        {
+            if (failures > 0)
+            {
+                var delay = _options.RestartBackoff[failures - 1];
+                SetState(recovering ? BridgeState.Recovering : BridgeState.Starting, keepProblem: true);
+                _log.Event("worker.restartWait", string.Create(CultureInfo.InvariantCulture, $"restart {failures} of {cap} in {delay.TotalSeconds:0.#} s"));
+                var wait = await WaitAsync(delay).ConfigureAwait(false);
+                if (wait == Command.Stop)
+                    break;
+            }
+            else
+            {
+                SetState(recovering ? BridgeState.Recovering : BridgeState.Starting, keepProblem: recovering);
+            }
+
+            var outcome = await RunWorkerAsync().ConfigureAwait(false);
+            switch (outcome.Kind)
+            {
+                case OutcomeKind.Stopped:
+                    _log.Event("worker.supervisorStopped");
+                    return;
+                case OutcomeKind.Replaced:
+                    failures = 0;
+                    recovering = false;
+                    continue;
+                case OutcomeKind.Ended:
+                    WorkerEnded?.Invoke(outcome.End!);
+                    recovering = true;
+                    failures = outcome.End!.Kind == WorkerEndKind.DeadlineKill || outcome.Uptime >= _options.StableUptime ? 0 : failures + 1;
+                    break;
+                case OutcomeKind.FailedStart:
+                    failures++;
+                    break;
+            }
+
+            if (failures > cap)
+            {
+                SetState(BridgeState.StartFailed, keepProblem: true);
+                _log.Event("worker.startFailed", $"{failures} failed starts in a row; waiting for Retry. Last: {Snapshot().Problem}");
+                if (await WaitForRetryAsync().ConfigureAwait(false) == Command.Stop)
+                    break;
+                _log.Event("worker.retry", "tray Retry");
+                failures = 0;
+                recovering = false;
+                lock (_gate)
+                    _problem = null;
+            }
+        }
+        _log.Event("worker.supervisorStopped");
+    }
+
+    private async Task<Outcome> RunWorkerAsync()
+    {
+        WorkerProcess worker;
+        try
+        {
+            worker = WorkerProcess.Start(_options.Launch, _job);
+        }
+        catch (WorkerStartException ex)
+        {
+            return FailedStart(ex.Message);
+        }
+
+        lock (_gate)
+        {
+            _worker = worker;
+            _ready = false;
+            _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _startClock = new StartClock(_time.GetUtcNow());
+            _jobInFlight = null;
+            _recycleRequested = false;
+            _recycleReason = null;
+            _kitVersion = null;
+            _readyConnectionState = null;
+            _connection = null;
+            _status = null;
+        }
+        _log.Event("worker.started", $"pid={worker.Pid} exe={_options.Launch.ExePath}");
+        try
+        {
+            return await ServeAsync(worker).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _worker = null;
+                _ready = false;
+                _jobInFlight = null;
+                _startClock = null;
+                if (_state == BridgeState.Ready)
+                    SetStateLocked(BridgeState.Recovering); // until the loop says what comes next
+            }
+            await worker.DisposeAsync().ConfigureAwait(false);
+            RaiseAvailability();
+        }
+    }
+
+    private async Task<Outcome> ServeAsync(WorkerProcess worker)
+    {
+        if (!await worker.WaitForConnectionAsync(_options.ConnectTimeout, _stop.Token).ConfigureAwait(false))
+        {
+            if (worker.Exited.IsCompleted)
+                return FailedStart($"the worker exited with code {ExitText(await worker.Exited.ConfigureAwait(false))} before connecting to its pipe");
+            await StopWorkerAsync(worker, "it did not connect to its pipe").ConfigureAwait(false);
+            return FailedStart(string.Create(CultureInfo.InvariantCulture, $"the worker did not connect to its pipe within {_options.ConnectTimeout.TotalSeconds:0} s"));
+        }
+
+        var reader = worker.ReadAsync(OnMessage);
+        DateTimeOffset? readyAt = null;
+        while (true)
+        {
+            // Each pass waits on fresh tasks; the ones that did not finish are cancelled with the pass.
+            using var pass = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            Task readyWait;
+            Task readyTimeout;
+            lock (_gate)
+            {
+                readyWait = _ready ? Task.Delay(Timeout.Infinite, pass.Token) : _readyReceived.Task;
+                var remaining = _ready ? null : _startClock!.Remaining(_time.GetUtcNow(), _options.ReadyTimeout);
+                readyTimeout = remaining is { } r ? Task.Delay(r, _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
+            }
+            var command = _commands.Reader.WaitToReadAsync(pass.Token).AsTask();
+            var first = await Task.WhenAny(worker.Exited, reader, readyWait, readyTimeout, command).ConfigureAwait(false);
+            await pass.CancelAsync().ConfigureAwait(false);
+
+            if (first == worker.Exited)
+                return await EndedAsync(worker, WorkerEndKind.Exited, "it exited", readyAt).ConfigureAwait(false);
+
+            if (first == reader)
+            {
+                var why = await reader.ConfigureAwait(false);
+                // The pipe closed: usually the worker is exiting; give it a moment before stopping it.
+                if (await Task.WhenAny(worker.Exited, Task.Delay(TimeSpan.FromSeconds(2), _time)).ConfigureAwait(false) == worker.Exited)
+                    return await EndedAsync(worker, WorkerEndKind.Exited, why ?? "it closed its pipe and exited", readyAt).ConfigureAwait(false);
+                _log.Event("worker.pipeClosed", why ?? "the worker closed its pipe but is still running");
+                await StopWorkerAsync(worker, why ?? "it closed its pipe").ConfigureAwait(false);
+                return await EndedAsync(worker, WorkerEndKind.Stopped, why ?? "it closed its pipe", readyAt).ConfigureAwait(false);
+            }
+
+            if (first == readyWait && readyAt is null)
+            {
+                readyAt = _time.GetUtcNow();
+                lock (_gate)
+                    _problem = null;
+                continue;
+            }
+
+            if (first == readyTimeout && readyTimeout.IsCompletedSuccessfully)
+            {
+                var why = string.Create(CultureInfo.InvariantCulture, $"the worker did not send ready within {_options.ReadyTimeout.TotalSeconds:0} s");
+                _log.Event("worker.readyTimeout", why);
+                await StopWorkerAsync(worker, why).ConfigureAwait(false);
+                return FailedStart(why);
+            }
+
+            if (first == command && command.IsCompletedSuccessfully)
+            {
+                while (_commands.Reader.TryRead(out var next))
+                {
+                    var outcome = await HandleCommandAsync(worker, next, readyAt).ConfigureAwait(false);
+                    if (outcome is not null)
+                        return outcome;
+                }
+                if (TryRecycleNow(out var recycleReason))
+                {
+                    _log.Event("worker.recycle", recycleReason);
+                    await StopWorkerAsync(worker, "replaced at its own request: " + recycleReason).ConfigureAwait(false);
+                    return new Outcome(OutcomeKind.Replaced);
+                }
+            }
+
+            if (_stop.IsCancellationRequested)
+                return new Outcome(OutcomeKind.Stopped);
+        }
+    }
+
+    private async Task<Outcome?> HandleCommandAsync(WorkerProcess worker, Command command, DateTimeOffset? readyAt)
+    {
+        switch (command.Kind)
+        {
+            case CommandKind.Stop:
+                SetState(BridgeState.Stopping);
+                _log.Event("worker.shutdown", "the bridge is quitting");
+                if (!await worker.SendAsync(new ShutdownMessage()).ConfigureAwait(false))
+                    _log.Event("worker.shutdownNotSent", "the pipe is closed");
+                if (await WaitForExitAsync(worker, _options.ShutdownWait).ConfigureAwait(false))
+                    _log.Event("worker.exited", $"code={ExitText(await worker.Exited.ConfigureAwait(false))}");
+                else if (_options.KillEnabled)
+                    worker.Kill();
+                else
+                    _log.Event("worker.killGated", "the worker did not exit after shutdown; it ends with the bridge (kill-on-close job)");
+                return new Outcome(OutcomeKind.Stopped);
+
+            case CommandKind.Retry:
+                bool leftOpen;
+                lock (_gate)
+                    leftOpen = _leftOpen;
+                if (!leftOpen)
+                    return null; // Retry only means something in left_open here (start_failed has no worker)
+                _log.Event("worker.retry", "tray Retry in left_open: replacing the worker");
+                await StopWorkerAsync(worker, "tray Retry in left_open").ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _leftOpen = false;
+                    _leftOpenInstance = null;
+                }
+                return new Outcome(OutcomeKind.Replaced);
+
+            case CommandKind.Kill:
+                bool current;
+                lock (_gate)
+                    current = _jobInFlight == command.JobId;
+                if (!current || !_options.KillEnabled)
+                    return null;
+                _log.Event("worker.deadlineKill", $"pid={worker.Pid} job={command.JobId}");
+                worker.Kill();
+                await worker.Exited.ConfigureAwait(false);
+                return await EndedAsync(worker, WorkerEndKind.DeadlineKill, $"killed: job {command.JobId} passed its deadline", readyAt).ConfigureAwait(false);
+
+            default:
+                return null; // Wake: re-evaluate the ready clock and a pending recycle
+        }
+    }
+
+    // Graceful first: shutdown, the pipe closed, then the exit awaited. A worker that does not exit is
+    // killed only when the gate allows; otherwise the supervisor waits for it (or for the bridge to quit).
+    private async Task StopWorkerAsync(WorkerProcess worker, string why)
+    {
+        _ = await worker.SendAsync(new ShutdownMessage()).ConfigureAwait(false);
+        worker.ClosePipe();
+        if (await WaitForExitAsync(worker, _options.ShutdownWait).ConfigureAwait(false))
+            return;
+        if (_options.KillEnabled)
+        {
+            _log.Event("worker.kill", $"pid={worker.Pid}: {why}; it did not exit within {_options.ShutdownWait.TotalSeconds:0} s");
+            worker.Kill();
+            await worker.Exited.ConfigureAwait(false);
+            return;
+        }
+        _log.Event("worker.killGated", $"pid={worker.Pid}: {why}; it did not exit and the kill waits for spike 1. Waiting for it to end.");
+        lock (_gate)
+            _notice = "The previous SolidWorks worker has not exited. Quit SW-Agent to end it (stopping it by force waits for spike 1).";
+        RaiseChanged();
+        try
+        {
+            await worker.Exited.WaitAsync(_stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The bridge is quitting: the job object ends the worker.
+        }
+    }
+
+    private async Task<bool> WaitForExitAsync(WorkerProcess worker, TimeSpan timeout)
+    {
+        try
+        {
+            await worker.Exited.WaitAsync(timeout, _time).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<Outcome> EndedAsync(WorkerProcess worker, WorkerEndKind kind, string why, DateTimeOffset? readyAt)
+    {
+        int? exitCode = worker.Exited.IsCompleted ? await worker.Exited.ConfigureAwait(false) : null;
+        var end = new WorkerEnd(kind, exitCode, why);
+        var text = $"the worker (pid {worker.Pid}) ended: {why}, exit code {(exitCode is { } c ? ExitText(c) : "unknown")}"
+            + (end.IsStackOverflow ? " (STATUS_STACK_OVERFLOW: a query probably recursed without end)" : "");
+        _log.Event("worker.ended", text);
+        lock (_gate)
+            _problem = text;
+        if (readyAt is null)
+            return FailedStart(text) with { End = end };
+        return new Outcome(OutcomeKind.Ended, end, _time.GetUtcNow() - readyAt.Value);
+    }
+
+    private Outcome FailedStart(string why)
+    {
+        _log.Event("worker.startFailed", why);
+        lock (_gate)
+            _problem = why;
+        return new Outcome(OutcomeKind.FailedStart);
+    }
+
+    private void OnMessage(IpcMessage message)
+    {
+        switch (message)
+        {
+            case ReadyMessage ready:
+                TaskCompletionSource readyReceived;
+                lock (_gate)
+                {
+                    _ready = true;
+                    _kitVersion = ready.KitVersion;
+                    _readyConnectionState = ready.State;
+                    _notice = null;
+                    SetStateLocked(BridgeState.Ready);
+                    readyReceived = _readyReceived;
+                }
+                _log.Event("worker.ready", $"kit={ready.KitVersion} state={ready.State}");
+                readyReceived.TrySetResult();
+                RaiseChanged();
+                RaiseAvailability();
+                break;
+
+            case StateMessage state:
+                bool cleared;
+                lock (_gate)
+                {
+                    _connection = state;
+                    if (state.State != ConnectionState.Attached)
+                        _status = null;
+                    cleared = UpdateLeftOpenLocked(state);
+                }
+                _log.Event("worker.state", $"{state.State} pid={state.SwPid?.ToString(CultureInfo.InvariantCulture) ?? "-"} revision={state.Revision ?? "-"}");
+                RaiseChanged();
+                if (cleared)
+                    RaiseAvailability();
+                break;
+
+            case StatusMessage status:
+                lock (_gate)
+                    _status = status;
+                RaiseChanged();
+                break;
+
+            case RecoveryMessage recovery:
+                OnRecovery(recovery);
+                break;
+
+            case PhaseMessage phase:
+                PhaseReceived?.Invoke(phase);
+                break;
+
+            case ResultMessage result:
+                lock (_gate)
+                {
+                    if (_jobInFlight == result.JobId)
+                        _jobInFlight = null;
+                    _notice = null;
+                }
+                ResultReceived?.Invoke(result);
+                _commands.Writer.TryWrite(Command.Wake); // a pending recycle can go ahead now
+                break;
+
+            case RecycleMessage recycle:
+                lock (_gate)
+                {
+                    _recycleRequested = true;
+                    _recycleReason = recycle.Reason;
+                }
+                _log.Event("worker.recycleRequested", recycle.Reason);
+                RaiseChanged();
+                RaiseAvailability();
+                _commands.Writer.TryWrite(Command.Wake);
+                break;
+
+            default:
+                _log.Event("worker.unexpectedMessage", message.GetType().Name);
+                break;
+        }
+    }
+
+    private void OnRecovery(RecoveryMessage recovery)
+    {
+        var now = _time.GetUtcNow();
+        lock (_gate)
+        {
+            switch (recovery.Stage)
+            {
+                case RecoveryStage.Waiting:
+                    _startClock?.Pause(now);
+                    SetStateLocked(BridgeState.WaitingForSolidWorks, recovery.Since);
+                    break;
+                case RecoveryStage.Replaying:
+                    _startClock?.Pause(now);
+                    SetStateLocked(BridgeState.Recovering, recovery.Since);
+                    break;
+                case RecoveryStage.LeftOpen:
+                    _startClock?.Resume(now);
+                    _leftOpen = true;
+                    _leftOpenInstance = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? (pid, start) : null;
+                    SetStateLocked(BridgeState.LeftOpen, recovery.Since);
+                    break;
+                case RecoveryStage.Done:
+                    _startClock?.Resume(now);
+                    break;
+            }
+        }
+        _log.Event("worker.recovery", $"{recovery.Stage} since {recovery.Since:O}");
+        RaiseChanged();
+        RaiseAvailability();
+        _commands.Writer.TryWrite(Command.Wake); // the ready clock changed
+    }
+
+    // Holds _gate. left_open lasts until a SolidWorks other than the one left open attaches (SPEC/01 §5.4).
+    private bool UpdateLeftOpenLocked(StateMessage state)
+    {
+        if (!_leftOpen || state is not { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start })
+            return false;
+        if (_leftOpenInstance is null)
+        {
+            _leftOpenInstance = (pid, start); // the instance the worker was left open on
+            return false;
+        }
+        if (_leftOpenInstance == (pid, start))
+            return false;
+        _leftOpen = false;
+        _leftOpenInstance = null;
+        if (_ready)
+            SetStateLocked(BridgeState.Ready);
+        _log.Event("worker.leftOpenCleared", $"another SolidWorks attached (pid {pid})");
+        return true;
+    }
+
+    private bool TryRecycleNow(out string reason)
+    {
+        lock (_gate)
+        {
+            reason = _recycleReason ?? "requested";
+            if (!_recycleRequested || _jobInFlight is not null)
+                return false;
+            SetStateLocked(BridgeState.Replacing);
+            return true;
+        }
+    }
+
+    // Holds _gate. The state the outside sees: left_open and a pending recycle hold over a ready worker.
+    private BridgeState EffectiveStateLocked()
+    {
+        if (_state == BridgeState.Ready)
+        {
+            if (_leftOpen)
+                return BridgeState.LeftOpen;
+            if (_recycleRequested)
+                return BridgeState.Replacing;
+        }
+        return _state;
+    }
+
+    private void SetState(BridgeState state, bool keepProblem = true)
+    {
+        lock (_gate)
+        {
+            SetStateLocked(state);
+            if (!keepProblem)
+                _problem = null;
+        }
+        RaiseChanged();
+        RaiseAvailability();
+    }
+
+    // Holds _gate.
+    private void SetStateLocked(BridgeState state, DateTimeOffset? since = null)
+    {
+        if (_state == state && since is null)
+            return;
+        _state = state;
+        _since = since ?? _time.GetUtcNow();
+    }
+
+    private async Task<Command> WaitAsync(TimeSpan delay)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        timeout.CancelAfter(delay);
+        try
+        {
+            while (await _commands.Reader.WaitToReadAsync(timeout.Token).ConfigureAwait(false))
+            {
+                while (_commands.Reader.TryRead(out var command))
+                {
+                    if (command.Kind is CommandKind.Stop or CommandKind.Retry)
+                        return command;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // the delay is over
+        }
+        return Command.Wake;
+    }
+
+    private async Task<Command> WaitForRetryAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                var command = await _commands.Reader.ReadAsync(_stop.Token).ConfigureAwait(false);
+                if (command.Kind is CommandKind.Stop or CommandKind.Retry)
+                    return command;
+            }
+            catch (OperationCanceledException)
+            {
+                return Command.Stop;
+            }
+        }
+    }
+
+    private void RaiseAvailability() => Raise(AvailabilityChanged, "availability");
+
+    private void RaiseChanged() => Raise(Changed, "changed");
+
+    private void Raise(Action? handler, string what)
+    {
+        try
+        {
+            handler?.Invoke();
+        }
+#pragma warning disable CA1031 // A listener must not break the supervisor.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("worker.listenerFailed", $"{what}: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static string ExitText(int code) => string.Create(CultureInfo.InvariantCulture, $"{code} (0x{code:X8})");
+
+    private enum OutcomeKind
+    {
+        FailedStart,
+        Ended,
+        Replaced,
+        Stopped,
+    }
+
+    private sealed record Outcome(OutcomeKind Kind, WorkerEnd? End = null, TimeSpan Uptime = default);
+
+    private enum CommandKind
+    {
+        Wake,
+        Stop,
+        Retry,
+        Kill,
+    }
+
+    private sealed record Command(CommandKind Kind, JobId? JobId = null)
+    {
+        public static Command Wake { get; } = new(CommandKind.Wake);
+
+        public static Command Stop { get; } = new(CommandKind.Stop);
+
+        public static Command Retry { get; } = new(CommandKind.Retry);
+
+        public static Command KillFor(JobId jobId) => new(CommandKind.Kill, jobId);
+    }
+
+    /// <summary>The ready clock: time since start, not counting recovery waiting and replaying.</summary>
+    private sealed class StartClock(DateTimeOffset start)
+    {
+        private TimeSpan _paused;
+        private DateTimeOffset? _pausedSince;
+
+        public void Pause(DateTimeOffset now) => _pausedSince ??= now;
+
+        public void Resume(DateTimeOffset now)
+        {
+            if (_pausedSince is { } since)
+                _paused += now - since;
+            _pausedSince = null;
+        }
+
+        /// <summary>Time left before the ready timeout; null while paused.</summary>
+        public TimeSpan? Remaining(DateTimeOffset now, TimeSpan timeout)
+        {
+            if (_pausedSince is not null)
+                return null;
+            var left = timeout - (now - start - _paused);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+    }
+}

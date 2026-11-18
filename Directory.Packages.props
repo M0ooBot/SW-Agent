@@ -9,8 +9,10 @@
     <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Bridge: the official MCP C# SDK (step 5). -->
-    <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
+    <!-- Bridge: the official MCP C# SDK (step 5). The Core package: the server, the stream transport
+         and the client the tests use, without the hosting and dependency-injection layer the bridge
+         does not use. -->
+    <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.0" />
     <!-- Bridge: knowledge index; the bundled SQLite includes FTS5 (step 7). -->
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <!-- Worker: query compiler (step 4). -->

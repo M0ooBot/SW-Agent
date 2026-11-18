@@ -15,7 +15,8 @@ namespace SwAgent.Bridge.Tools;
 /// </summary>
 internal sealed class ToolResult
 {
-    private static readonly JsonSerializerOptions WireOptions = new()
+    /// <summary>How results are written for the client; the cut measures with the same options.</summary>
+    internal static readonly JsonSerializerOptions WireOptions = new()
     {
         // Results go to an MCP client, never into HTML: keep non-ASCII text and <, >, &, ' as they are.
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -95,8 +96,18 @@ internal sealed class ToolResult
     /// <param name="message">What went wrong and what to do, for the agent.</param>
     /// <param name="summary">One line; by default the code and the message's first line.</param>
     /// <returns>The result.</returns>
-    public static ToolResult Failure(ErrorCode code, string message, string? summary = null)
+    public static ToolResult Failure(ErrorCode code, string message, string? summary = null) =>
+        Failure(code, message, [], summary);
+
+    /// <summary>A failure whose error carries more than code and message: <c>{ok: false, summary, error: {code, message, …details}}</c>.</summary>
+    /// <param name="code">The DESIGN.md §10.5 code.</param>
+    /// <param name="message">What went wrong and what to do, for the agent.</param>
+    /// <param name="details">More error fields, in order, such as <c>what</c> and <c>since</c> of <c>sw_busy</c>; names must not be <c>code</c> or <c>message</c>.</param>
+    /// <param name="summary">One line; by default the code and the message's first line.</param>
+    /// <returns>The result.</returns>
+    public static ToolResult Failure(ErrorCode code, string message, IReadOnlyList<(string Name, JsonNode? Value)> details, string? summary = null)
     {
+        ArgumentNullException.ThrowIfNull(details);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
         if (summary is null)
         {
@@ -110,11 +121,18 @@ internal sealed class ToolResult
         {
             throw new ArgumentException("A summary is one non-empty line.", nameof(summary));
         }
+        var error = new JsonObject { ["code"] = code.ToWire(), ["message"] = message };
+        foreach (var (name, value) in details)
+        {
+            if (name is "code" or "message")
+                throw new ArgumentException($"'{name}' is reserved in an error.", nameof(details));
+            error.Add(name, value);
+        }
         var body = new JsonObject
         {
             ["ok"] = false,
             ["summary"] = summary,
-            ["error"] = new JsonObject { ["code"] = code.ToWire(), ["message"] = message },
+            ["error"] = error,
         };
         return new ToolResult(body, code);
     }

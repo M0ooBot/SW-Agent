@@ -3,13 +3,15 @@
     The tray bridge (DESIGN.md §4): pipe server, MCP sessions, jobs, worker lifecycle, knowledge
     tools. WPF, plus WinForms for the tray NotifyIcon (WPF has none). No COM: it must not
     reference SwAgent.Kit (that would drag in the interop); it ships SwAgent.Kit.xml as content
-    instead (build step 5). Build step 5 fills it in.
+    instead: the dev install copies it next to the published bridge for kit_help (SPEC/01 §3).
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <RootNamespace>SwAgent.Bridge</RootNamespace>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- LibraryImport source generation (the worker's job object) emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,10 +21,17 @@
   <ItemGroup>
     <!-- The knowledge index (SPEC/01 §9); its bundled SQLite includes FTS5. -->
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <!-- MCP sessions over the agent pipe (SPEC/01 §3, §11): the official C# SDK's stream transport. -->
+    <PackageReference Include="ModelContextProtocol.Core" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="SwAgent.Bridge.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tool definitions, the same file the shim embeds (SPEC/01 §11): the one source of truth. -->
+    <EmbeddedResource Include="..\Shared\mcp-tools.json" LogicalName="SwAgent.Bridge.mcp-tools.json" Link="Mcp\mcp-tools.json" />
   </ItemGroup>
 
   <!--

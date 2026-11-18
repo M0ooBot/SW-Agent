@@ -1,0 +1,350 @@
+using System.Globalization;
+using SwAgent.Bridge.Tools;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
+
+namespace SwAgent.Bridge.Jobs;
+
+/// <summary>The scheduler's timings (SPEC/01 §5.3); tests shorten them.</summary>
+/// <param name="QueueWait">How long a call waits to reach the worker before <c>sw_busy</c>.</param>
+/// <param name="Retention">How long finished jobs stay readable through <c>sw_change</c>.</param>
+/// <param name="DeadlineCheck">How often the running job's deadlines are checked.</param>
+internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, TimeSpan DeadlineCheck)
+{
+    /// <summary>The spec's values: 5 s, 1 hour, checked every 250 ms.</summary>
+    public static SchedulerOptions Default { get; } = new(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(250));
+}
+
+/// <summary>
+/// The job queue (SPEC/01 §5.3, DESIGN.md §4.1, §10.2): every SolidWorks-touching call is a
+/// <see cref="Job"/>; one at a time goes to the worker, in arrival order. A call that cannot reach
+/// the worker within <see cref="SchedulerOptions.QueueWait"/> ends <c>sw_busy {what, since}</c>, at
+/// once when the worker cannot come back by itself (<c>left_open</c>, <c>start_failed</c>). The
+/// running job's deadlines are watched here and reported to the port, which stops the worker (or,
+/// while the kill is gated on spike 1, asks it to cancel). Finished jobs stay readable for an hour.
+/// Jobs survive their session: nothing here is per connection. Thread-safe.
+/// </summary>
+internal sealed class JobScheduler : IDisposable
+{
+    private readonly Lock _gate = new();
+    private readonly IWorkerPort _port;
+    private readonly IBridgeLog _log;
+    private readonly IPathSystem? _drives;
+    private readonly ResultCut _cut;
+    private readonly TimeProvider _time;
+    private readonly SchedulerOptions _options;
+    private readonly LinkedList<Job> _waiting = new();
+    private readonly Dictionary<JobId, Job> _jobs = [];
+    private readonly ITimer _deadlineTimer;
+    private Job? _running;
+    private bool _disposed;
+
+    /// <summary>A scheduler over a worker port.</summary>
+    /// <param name="port">The worker.</param>
+    /// <param name="log">The bridge log.</param>
+    /// <param name="drives">Mapped-drive answers for rendering paths for WSL callers; null treats every drive as fixed.</param>
+    /// <param name="cut">The result cap, applied to each job's result as it finishes.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="options">The timings.</param>
+    public JobScheduler(IWorkerPort port, IBridgeLog log, IPathSystem? drives, ResultCut cut, TimeProvider time, SchedulerOptions options)
+    {
+        _port = port ?? throw new ArgumentNullException(nameof(port));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _drives = drives;
+        _cut = cut ?? throw new ArgumentNullException(nameof(cut));
+        _time = time ?? throw new ArgumentNullException(nameof(time));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _port.AvailabilityChanged += Pump;
+        _port.PhaseReceived += OnPhase;
+        _port.ResultReceived += OnResult;
+        _port.WorkerEnded += OnWorkerEnded;
+        _deadlineTimer = _time.CreateTimer(_ => CheckDeadline(), null, _options.DeadlineCheck, _options.DeadlineCheck);
+    }
+
+    /// <summary>Raised when a job finishes, outside the lock (for the timing log and the tray).</summary>
+    public event Action<Job>? JobFinished;
+
+    /// <summary>The job the worker is running, if any.</summary>
+    public Job? Running
+    {
+        get
+        {
+            lock (_gate)
+                return _running;
+        }
+    }
+
+    /// <summary>Queues a job. It may finish at once (<c>sw_busy</c> when the worker cannot come back by itself).</summary>
+    /// <param name="request">What to run.</param>
+    /// <returns>The job.</returns>
+    public Job Submit(JobRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var now = _time.GetUtcNow();
+        var job = new Job(JobId.New(), request, now);
+        ToolResult? refused = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            Prune(now);
+            _jobs[job.Id] = job;
+            var availability = _port.Availability;
+            if (!availability.Ready && !availability.Waitable)
+            {
+                refused = Busy(availability.What, availability.Since);
+                job.Complete(refused, null, now);
+            }
+            else
+            {
+                _waiting.AddLast(job);
+                _log.Event("job.queued", $"{job.Id} {request.Tool} session={request.SessionId}");
+            }
+        }
+        if (refused is not null)
+        {
+            Finished(job);
+            return job;
+        }
+
+        StartQueueWait(job);
+        Pump();
+        return job;
+    }
+
+    /// <summary>A job by id, while it is running, queued or finished less than an hour ago.</summary>
+    /// <param name="id">The job id.</param>
+    /// <returns>The job, or null.</returns>
+    public Job? Find(JobId id)
+    {
+        lock (_gate)
+        {
+            Prune(_time.GetUtcNow());
+            return _jobs.GetValueOrDefault(id);
+        }
+    }
+
+    /// <summary><c>sw_cancel(id)</c>: only the owning session; a queued job ends at once, a running one is asked to stop.</summary>
+    /// <param name="id">The job.</param>
+    /// <param name="sessionId">The calling session.</param>
+    /// <returns>The answer.</returns>
+    public ToolResult Cancel(JobId id, string sessionId)
+    {
+        Job? job;
+        var sendCancel = false;
+        var removed = false;
+        lock (_gate)
+        {
+            Prune(_time.GetUtcNow());
+            job = _jobs.GetValueOrDefault(id);
+            if (job is null)
+                return ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {id}: it never existed, or finished more than an hour ago.");
+            if (!string.Equals(job.Request.SessionId, sessionId, StringComparison.Ordinal))
+                return ToolResult.Failure(ErrorCode.NotOwner, $"Call {id} belongs to another session; only the session that started it can cancel it.");
+            if (job.IsDone)
+                return ToolResult.Success($"Call {id} had already finished; nothing to cancel.", ("id", id.Value), ("stage", job.Stage.ToWire()));
+            job.CancelReason = CancelReason.Owner;
+            if (_waiting.Remove(job))
+            {
+                job.Complete(ToolResult.Failure(ErrorCode.Cancelled, "The call was cancelled before it reached the worker."), null, _time.GetUtcNow());
+                removed = true;
+            }
+            else
+            {
+                sendCancel = ReferenceEquals(_running, job);
+            }
+        }
+        _log.Event("job.cancel", $"{id} by {sessionId}: {(removed ? "removed from the queue" : sendCancel ? "sent to the worker" : "not running")}");
+        if (removed)
+        {
+            Finished(job);
+            return ToolResult.Success($"Call {id} was cancelled before it started.", ("id", id.Value));
+        }
+        if (sendCancel)
+            _ = _port.CancelAsync(id);
+        return ToolResult.Success($"Cancel sent to call {id}; it ends with cancelled as soon as it stops (poll sw_change).", ("id", id.Value));
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+        }
+        _deadlineTimer.Dispose();
+        _port.AvailabilityChanged -= Pump;
+        _port.PhaseReceived -= OnPhase;
+        _port.ResultReceived -= OnResult;
+        _port.WorkerEnded -= OnWorkerEnded;
+    }
+
+    private static ToolResult Busy(string what, DateTimeOffset since) =>
+        ToolResult.Failure(ErrorCode.SwBusy, $"SW-Agent cannot take SolidWorks calls now: {what}. Wait and retry; knowledge tools still answer.",
+            [("what", what), ("since", since.ToString("O", CultureInfo.InvariantCulture))]);
+
+    private void Pump()
+    {
+        Job? next;
+        lock (_gate)
+        {
+            if (_disposed || _running is not null || _waiting.Count == 0 || !_port.Availability.Ready)
+                return;
+            next = _waiting.First!.Value;
+            _waiting.RemoveFirst();
+            _running = next;
+            next.MarkDispatched(_time.GetUtcNow());
+        }
+        _log.Event("job.dispatched", $"{next.Id} {next.Request.Tool} queueWait={next.QueueWait.TotalMilliseconds:0}ms");
+        _ = SendAsync(next);
+    }
+
+    private async Task SendAsync(Job job)
+    {
+        if (await _port.TrySendAsync(job.ToRunMessage()).ConfigureAwait(false))
+            return;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_running, job) || job.IsDone)
+                return;
+            // The worker went away between the check and the send: back to the head of the queue.
+            _running = null;
+            job.MarkRequeued();
+            _waiting.AddFirst(job);
+        }
+        _log.Event("job.requeued", $"{job.Id}: the worker could not take it");
+        StartQueueWait(job); // dispatched again when the worker is ready (AvailabilityChanged)
+    }
+
+    // The wait ends at the job's first change (dispatched or finished) or when it expires.
+    private void StartQueueWait(Job job)
+    {
+        var changed = job.ChangedAsync();
+        var timer = _time.CreateTimer(_ => QueueWaitExpired(job), null, _options.QueueWait, Timeout.InfiniteTimeSpan);
+        _ = changed.ContinueWith(_ => timer.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void QueueWaitExpired(Job job)
+    {
+        ToolResult busy;
+        lock (_gate)
+        {
+            if (!_waiting.Remove(job))
+                return;
+            var (what, since) = Blocker();
+            busy = Busy(what, since);
+            job.Complete(busy, null, _time.GetUtcNow());
+        }
+        _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
+        Finished(job);
+    }
+
+    // Holds _gate.
+    private (string What, DateTimeOffset Since) Blocker()
+    {
+        if (_running is { } running)
+            return ($"another call is running ({running.Request.Tool}, {running.Id}, stage {running.Stage.ToWire()})", running.DispatchedAt ?? running.CreatedAt);
+        var availability = _port.Availability;
+        return availability.Ready
+            ? ("calls queued ahead of this one are running", _time.GetUtcNow())
+            : (availability.What, availability.Since);
+    }
+
+    private void OnPhase(PhaseMessage message)
+    {
+        lock (_gate)
+        {
+            if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+            {
+                job.EnterPhase(message.Phase, _time.GetUtcNow());
+                return;
+            }
+        }
+        _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
+    }
+
+    private void OnResult(ResultMessage message)
+    {
+        Job job;
+        lock (_gate)
+        {
+            if (_running is not { } running || running.Id != message.JobId || running.IsDone)
+            {
+                _log.Event("job.strayResult", $"{message.JobId}: not the running job");
+                return;
+            }
+            job = running;
+            _running = null;
+            var result = _cut.Apply(JobResults.FromWorker(job, message, _drives), job.Id.Value, job.Request.Caller);
+            job.Complete(result, message.Timing, _time.GetUtcNow());
+        }
+        _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
+        Finished(job);
+        Pump();
+    }
+
+    private void OnWorkerEnded(WorkerEnd end)
+    {
+        Job? job;
+        lock (_gate)
+        {
+            job = _running;
+            _running = null;
+            if (job is not null && !job.IsDone)
+                job.Complete(JobResults.FromWorkerEnd(job, end), null, _time.GetUtcNow());
+            else
+                job = null;
+        }
+        if (job is null)
+            return;
+        _log.Event("job.workerEnded", $"{job.Id} {job.Request.Tool}: {end.Kind} exit={end.ExitCode?.ToString("X8", CultureInfo.InvariantCulture) ?? "-"} {end.Reason}");
+        Finished(job);
+    }
+
+    private void CheckDeadline()
+    {
+        Job? job;
+        string? what;
+        lock (_gate)
+        {
+            job = _running;
+            if (_disposed || job is null || job.DeadlinePassed || !job.IsPastDeadline(_time.GetUtcNow(), out what))
+                return;
+            job.DeadlinePassed = true;
+            job.DeadlineWhat = what;
+            if (job.CancelReason == CancelReason.None)
+                job.CancelReason = CancelReason.Deadline;
+        }
+        _log.Event("job.deadline", $"{job.Id} {job.Request.Tool}: {what}");
+        _port.DeadlinePassed(job.Id, what!);
+    }
+
+    private void Finished(Job job)
+    {
+        try
+        {
+            JobFinished?.Invoke(job);
+        }
+#pragma warning disable CA1031 // A listener (the timing log, the tray) must not break the queue.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("job.listenerFailed", $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    // Holds _gate.
+    private void Prune(DateTimeOffset now)
+    {
+        List<JobId>? old = null;
+        foreach (var (id, job) in _jobs)
+        {
+            if (job.FinishedAt is { } finished && now - finished > _options.Retention)
+                (old ??= []).Add(id);
+        }
+        foreach (var id in old ?? [])
+            _jobs.Remove(id);
+    }
+}

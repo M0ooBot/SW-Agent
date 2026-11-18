@@ -1,0 +1,216 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using SwAgent.Core.Ipc;
+
+namespace SwAgent.Bridge.Worker;
+
+/// <summary>How to start a worker: its executable and the arguments it gets besides <c>--pipe</c>.</summary>
+/// <param name="ExePath">The worker executable (<c>SwAgent.Host.exe</c> next to the bridge; a fake in tests).</param>
+/// <param name="Arguments">More arguments: the forwarded test switches.</param>
+internal sealed record WorkerLaunch(string ExePath, IReadOnlyList<string> Arguments);
+
+/// <summary>
+/// One worker process and its private pipe (SPEC/01 §5.1): the bridge creates
+/// <c>\\.\pipe\SwAgent-worker-&lt;guid&gt;</c> (current user only), starts the worker with the name on its
+/// command line inside the kill-on-close job, and talks to it in frames once it connects. Reading
+/// stops at the first protocol error: a channel that broke the protocol is finished.
+/// </summary>
+internal sealed class WorkerProcess : IAsyncDisposable
+{
+    private readonly Process _process;
+    private readonly NamedPipeServerStream _pipe;
+    private readonly FramedChannel _channel;
+    private int _disposed;
+
+    private WorkerProcess(Process process, NamedPipeServerStream pipe)
+    {
+        _process = process;
+        _pipe = pipe;
+        _channel = new FramedChannel(pipe, leaveOpen: true);
+        Pid = process.Id;
+        Exited = WaitForExitAsync(process);
+    }
+
+    /// <summary>The worker's process id.</summary>
+    public int Pid { get; }
+
+    /// <summary>Completes with the exit code when the process ends.</summary>
+    public Task<int> Exited { get; }
+
+    /// <summary>Starts a worker.</summary>
+    /// <param name="launch">What to start.</param>
+    /// <param name="job">The kill-on-close job the process goes into; null only in tests that check the job object separately.</param>
+    /// <returns>The started worker; it has not connected yet.</returns>
+    /// <exception cref="WorkerStartException">The process could not be started.</exception>
+    public static WorkerProcess Start(WorkerLaunch launch, KillOnCloseJob? job)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        var name = Endpoints.NewWorkerPipeName();
+        var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var info = new ProcessStartInfo(launch.ExePath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            // Never inherit the bridge's working directory (a UNC folder when started from WSL).
+            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(launch.ExePath)) ?? AppContext.BaseDirectory,
+        };
+        info.ArgumentList.Add("--pipe");
+        info.ArgumentList.Add(name);
+        foreach (var argument in launch.Arguments)
+            info.ArgumentList.Add(argument);
+
+        Process? process;
+        try
+        {
+            process = Process.Start(info);
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException)
+        {
+            pipe.Dispose();
+            throw new WorkerStartException($"Could not start the worker {launch.ExePath}: {ex.Message}", ex);
+        }
+        if (process is null)
+        {
+            pipe.Dispose();
+            throw new WorkerStartException($"Could not start the worker {launch.ExePath}.");
+        }
+
+        try
+        {
+            job?.Assign(process);
+        }
+        catch (Win32Exception) when (process.HasExited)
+        {
+            // It ended at once (a crash at start): there is nothing to assign; its exit is the answer.
+        }
+        return new WorkerProcess(process, pipe);
+    }
+
+    /// <summary>Waits for the worker to connect to its pipe.</summary>
+    /// <param name="timeout">How long to wait.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    /// <returns>True when connected; false when the process ended first or the time ran out.</returns>
+    public async Task<bool> WaitForConnectionAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var connect = _pipe.WaitForConnectionAsync(wait.Token);
+        var first = await Task.WhenAny(connect, Exited, Task.Delay(timeout, wait.Token)).ConfigureAwait(false);
+        if (first == connect && connect.IsCompletedSuccessfully)
+            return true;
+        await wait.CancelAsync().ConfigureAwait(false);
+        try
+        {
+            await connect.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            // not connected
+        }
+        return false;
+    }
+
+    /// <summary>Reads messages until the pipe closes or breaks the protocol.</summary>
+    /// <param name="onMessage">Called for each message, on the reading thread.</param>
+    /// <returns>Why reading stopped: null when the pipe closed cleanly, else what went wrong.</returns>
+    public async Task<string?> ReadAsync(Action<IpcMessage> onMessage)
+    {
+        ArgumentNullException.ThrowIfNull(onMessage);
+        try
+        {
+            while (await _channel.ReceiveAsync().ConfigureAwait(false) is { } message)
+                onMessage(message);
+            return null;
+        }
+        catch (IpcProtocolException ex)
+        {
+            return "protocol error: " + ex.Message;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcChannelFaultedException or OperationCanceledException)
+        {
+            return null; // the pipe closed (the worker ended, or the bridge closed it)
+        }
+    }
+
+    /// <summary>Sends a message.</summary>
+    /// <param name="message">The message.</param>
+    /// <returns>False when the pipe is closed or broken.</returns>
+    public async Task<bool> SendAsync(IpcMessage message)
+    {
+        try
+        {
+            await _channel.SendAsync(message).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcChannelFaultedException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Closes the pipe: a worker reading it sees the bridge gone and ends by itself.</summary>
+    public void ClosePipe()
+    {
+        _channel.Dispose();
+        _pipe.Dispose();
+    }
+
+    /// <summary>
+    /// Ends the process and its children at once. GATE (SPEC/01, spike 1): only
+    /// <see cref="WorkerSupervisor"/> calls this, and only when <see cref="SupervisorOptions.KillEnabled"/>.
+    /// </summary>
+    public void Kill()
+    {
+        try
+        {
+            _process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            // It has exited already.
+        }
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        ClosePipe();
+        try
+        {
+            await Exited.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            _process.Dispose();
+        }
+        catch (TimeoutException)
+        {
+            // Still running (the kill is gated): the job object ends it with the bridge. The process
+            // object stays undisposed, since Exited still waits on it.
+        }
+    }
+
+    private static async Task<int> WaitForExitAsync(Process process)
+    {
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        return process.ExitCode;
+    }
+}
+
+/// <summary>The worker process could not be started at all.</summary>
+internal sealed class WorkerStartException : Exception
+{
+    public WorkerStartException()
+    {
+    }
+
+    public WorkerStartException(string message)
+        : base(message)
+    {
+    }
+
+    public WorkerStartException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
