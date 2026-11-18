@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 8, "WSL filesystem paths" (SPEC/00-phase0-spikes.md): whether SolidWorks opens, rebuilds, saves and
+       SaveAs-es model files under \\wsl.localhost\<distro>\..., timed against the same on C:\. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike08</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>
