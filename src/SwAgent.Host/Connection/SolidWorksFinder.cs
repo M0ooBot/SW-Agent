@@ -74,17 +74,10 @@ internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
             if (bound is not ISldWorks app)
                 return (new InstanceCandidate(entry.Pid, null, false, null, "its object does not answer for ISldWorks (still starting?)"), null);
 
-            var comPid = app.GetProcessID();
-            if (comPid != entry.Pid)
-                return (new InstanceCandidate(entry.Pid, null, false, null, $"its moniker names PID {entry.Pid} but it answers as PID {comPid}"), null);
-            var revision = app.RevisionNumber();
-            var stillStarting = !app.StartupProcessCompleted;
-            var active = app.ActiveDoc;
-            var hasActive = active is not null;
-            ComObjects.ReleaseFinal(active);
-            var candidate = new InstanceCandidate(entry.Pid, revision, hasActive, StartTimeOf(entry.Pid), StillStarting: stillStarting);
-            bound = null; // handed to the caller
-            return (candidate, app);
+            var probed = ProbeApp(entry.Pid, app, StartTimeOf);
+            if (probed.App is not null)
+                bound = null; // handed to the caller
+            return probed;
         }
         catch (Exception ex) when (ex is COMException or InvalidComObjectException or InvalidCastException)
         {
@@ -94,6 +87,35 @@ internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
         {
             ComObjects.ReleaseFinal(bound);
         }
+    }
+
+    /// <summary>
+    /// Asks a bound instance what ranking needs, in an order that asks a SolidWorks still starting
+    /// as little as possible: its process id, its revision, then, for 2024 or newer only, whether
+    /// its start-up has completed. One still starting is asked nothing more (not even its active
+    /// document: work asked of SolidWorks 2026 before its start-up completed hung it, spike runs
+    /// 2026-11-18) and is not handed back; the worker looks again at its next poll.
+    /// </summary>
+    /// <param name="pid">The process id its moniker names.</param>
+    /// <param name="app">The bound application object; the caller releases it unless it is handed back.</param>
+    /// <param name="startTimeOf">Reads a process's start time.</param>
+    /// <returns>The candidate, and <paramref name="app"/> when it may be attached to (owned by the caller from then on); otherwise null.</returns>
+    internal static (InstanceCandidate Candidate, ISldWorks? App) ProbeApp(int pid, ISldWorks app, Func<int, DateTimeOffset?> startTimeOf)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        ArgumentNullException.ThrowIfNull(startTimeOf);
+        var comPid = app.GetProcessID();
+        if (comPid != pid)
+            return (new InstanceCandidate(pid, null, false, null, $"its moniker names PID {pid} but it answers as PID {comPid}"), null);
+        var revision = app.RevisionNumber();
+        if (InstanceRanking.ParseRevision(revision) is not [>= InstanceRanking.MinimumMajor, ..])
+            return (new InstanceCandidate(pid, revision, false, startTimeOf(pid)), null); // unusable; ranking says why
+        if (!app.StartupProcessCompleted)
+            return (new InstanceCandidate(pid, revision, false, null, StillStarting: true), null);
+        var active = app.ActiveDoc;
+        var hasActive = active is not null;
+        ComObjects.ReleaseFinal(active);
+        return (new InstanceCandidate(pid, revision, hasActive, startTimeOf(pid)), app);
     }
 
     /// <summary>The process start time, or null when the process is gone or not readable (elevated).</summary>
