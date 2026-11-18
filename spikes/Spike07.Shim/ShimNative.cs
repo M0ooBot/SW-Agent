@@ -74,6 +74,13 @@ internal static partial class ShimNative
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool CloseHandle(nint handle);
 
+    public const uint SYNCHRONIZE = 0x00100000;
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const uint WAIT_TIMEOUT = 0x102;
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    public static partial nint OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
+
     [LibraryImport("kernel32.dll", SetLastError = true)]
     public static partial uint WaitForSingleObject(nint handle, uint milliseconds);
 

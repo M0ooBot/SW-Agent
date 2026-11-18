@@ -127,6 +127,9 @@ internal static unsafe partial class Native
     public static partial nint GetCurrentProcess();
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
+    public static partial uint GetPriorityClass(nint process);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     public static partial nint OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]

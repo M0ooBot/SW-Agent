@@ -28,6 +28,7 @@ public static class ProcessFacts
             ("stdio", Stdio()),
             ("startupInfo", StartupInfo()),
             ("hasConsoleWindow", GetConsoleWindow() != 0),
+            ("priorityClass", PriorityClass()),
             // Not RuntimeFeature.IsDynamicCodeSupported: PublishAot=true switches that off for the JIT build too.
             ("nativeAot", GetModuleHandle("coreclr.dll") == 0),
             ("runtime", RuntimeInformation.FrameworkDescription),
@@ -205,6 +206,18 @@ public static class ProcessFacts
             ("title", si.lpTitle == 0 ? null : Marshal.PtrToStringUni(si.lpTitle)),
         ];
     }
+
+    private static string PriorityClass() => GetPriorityClass(GetCurrentProcess()) switch
+    {
+        0 => Error("GetPriorityClass"),
+        0x40 => "idle",
+        0x4000 => "below-normal",
+        0x20 => "normal",
+        0x8000 => "above-normal",
+        0x80 => "high",
+        0x100 => "realtime",
+        var other => $"0x{other:X}",
+    };
 
     private static string Error(string what) => $"{what} failed (Win32 error {Marshal.GetLastPInvokeError()})";
 }

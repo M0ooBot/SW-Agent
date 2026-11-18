@@ -15,6 +15,10 @@ const string Usage = """
                                          IRegisteredTask.Run; (schtasks) schtasks /run, fully detached. Then
                                          live until stdin closes (stdin, the default) or exit at once (exit).
     Spike07.Shim stop-bridge             Set the stand-in bridge's stop event.
+    Spike07.Shim wait-exit --pid N [--timeout-seconds S]
+                                         Wait (default 60 s) for process N to exit and log when, with its exit
+                                         code: the spike's precise clock for "how fast the shim exits" when a
+                                         shim is killed and cannot log its own end.
 
     Options for all: --task <name> (default SwAgentSpike07), --tag <word> (log file shim-<tag>.jsonl;
     default shim-<pid>.jsonl). Exit codes: 0 done, 1 failed, 2 bad arguments, 4 lifetime cap reached.
@@ -30,7 +34,7 @@ if (args.Length == 0 || args[0] is "--help" or "-h")
 string command = args[0];
 string task = Spike07Names.TaskName;
 string? via = null, then = "stdin", tag = null;
-int maxMinutes = 30;
+int maxMinutes = 30, pid = 0, timeoutSeconds = 60;
 for (int i = 1; i < args.Length; i++)
 {
     string Next() => i + 1 < args.Length ? args[++i] : throw new ArgumentException($"{args[i]} needs a value.");
@@ -43,6 +47,8 @@ for (int i = 1; i < args.Length; i++)
             case "--then": then = Next(); break;
             case "--tag": tag = Next(); break;
             case "--max-minutes": maxMinutes = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture); break;
+            case "--pid": pid = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture); break;
+            case "--timeout-seconds": timeoutSeconds = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture); break;
             default: throw new ArgumentException($"Unknown option {args[i]}.");
         }
     }
@@ -56,6 +62,7 @@ bool valid = command switch
 {
     "info" or "probe" or "stop-bridge" => true,
     "trigger" => via is "com" or "schtasks" && then is "stdin" or "exit" && maxMinutes > 0,
+    "wait-exit" => pid > 0 && timeoutSeconds > 0,
     _ => false,
 };
 if (!valid || (tag is not null && tag.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
@@ -92,6 +99,9 @@ switch (command)
         log.Event("shim.stopBridge", ("eventFound", found), ("meaning", found ? "set" : "no bridge is running in this session"));
         return found ? 0 : 1;
     }
+
+    case "wait-exit":
+        return ExitWatch.Wait(log, pid, TimeSpan.FromSeconds(timeoutSeconds));
 
     default:
     {
