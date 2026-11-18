@@ -264,15 +264,16 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         await Task.Delay(TimeSpan.FromSeconds(4), ct);
         var after5s = Dialogs.Find(Sw.Pid);
 
-        // The new client: does it attach and answer while the box is still up?
+        // The new client: does it attach and answer while the box is still up? Its probe is sent without waiting, so
+        // an attempt that blocks (rather than being rejected) cannot keep the box up longer than planned.
         var probe = await Worker("probe", retryWindow: TimeSpan.Zero, waitAttached: false);
         var beforeLimit = TimeSpan.FromSeconds(o.Step5ProbeBeforeDismissSeconds);
         var attached = await TryWaitAttached(probe, beforeLimit);
-        JsonNode? probeBefore = null;
+        int? probeId = null;
         if (attached is not null && ChildProcess.Ev(attached) == "attach.done")
         {
-            probeBefore = (await probe.Request("probe", new { intervalMs = 250, maxSeconds = o.Step5ProbeBeforeDismissSeconds, stopOnAnswer = true },
-                beforeLimit + TimeSpan.FromMinutes(5), ct))["result"]!.DeepClone();
+            probeId = probe.Send("probe", new { intervalMs = 250, maxSeconds = o.Step5ProbeBeforeDismissSeconds, stopOnAnswer = true });
+            await TryWaitDone(probe, probeId.Value, beforeLimit + TimeSpan.FromSeconds(2));
         }
 
         bool stillUp = Dialogs.Find(Sw.Pid).Count > 0;
@@ -281,10 +282,25 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
         var probeLimit = TimeSpan.FromMinutes(o.ProbeLimitMinutes);
         attached ??= await TryWaitAttached(probe, probeLimit);
-        JsonNode? probeAfter = null;
-        if (attached is not null && ChildProcess.Ev(attached) == "attach.done")
+        bool attachedOk = attached is not null && ChildProcess.Ev(attached) == "attach.done";
+        JsonNode? probeBefore = null, probeAfter = null;
+        if (probeId is { } first)
+            probeBefore = (await probe.WaitFor(e => ChildProcess.IdOf(e) == first && ChildProcess.Ev(e) is "cmd.done" or "cmd.failed",
+                probeLimit, failOn: true, ct))["result"]!.DeepClone();
+        if (attachedOk)
             probeAfter = (await probe.Request("probe", new { intervalMs = 250, maxSeconds = (int)probeLimit.TotalSeconds, stopOnAnswer = true },
                 probeLimit + TimeSpan.FromMinutes(1), ct))["result"]!.DeepClone();
+
+        // Every RevisionNumber attempt, and whether it ended (answered or rejected) before the box was dismissed.
+        var attempts = new JsonArray(probe.Events()
+            .Where(e => ChildProcess.Ev(e) == "probe.attempt.end")
+            .Select(e => (JsonNode)new JsonObject
+            {
+                ["n"] = e["n"]?.DeepClone(),
+                ["ok"] = e["ok"]?.DeepClone(),
+                ["ms"] = e["ms"]?.DeepClone(),
+                ["endedBeforeDismiss"] = Time(e) < dismissedAt,
+            }).ToArray());
 
         var result = new JsonObject
         {
@@ -295,12 +311,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             ["dialogUpBeforeDismiss"] = stillUp,
             ["newClientAttach"] = attached?.DeepClone(),
             ["attachedBeforeDismiss"] = attached is not null && Time(attached) < dismissedAt,
-            ["probeBeforeDismiss"] = probeBefore,
+            ["probeSentBeforeDismiss"] = probeBefore,
             ["dismiss"] = dismiss,
             ["dismissedAt"] = Iso(dismissedAt),
             ["probeAfterDismiss"] = probeAfter,
+            ["probeAttempts"] = attempts,
         };
-        if (attached is not null && ChildProcess.Ev(attached) == "attach.done")
+        if (attachedOk)
         {
             result["snapshot"] = (await probe.Request("snap", null, TimeSpan.FromMinutes(2), ct))["result"]!.DeepClone();
             result["cleanup"] = await Cleanup(probe);
@@ -369,6 +386,16 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     {
         try { return await probe.WaitFor(x => ChildProcess.Ev(x) is "attach.done" or "worker.attachFailed", limit, ct: ct); }
         catch (TimeoutException) { return null; }
+    }
+
+    private async Task<bool> TryWaitDone(ChildProcess child, int id, TimeSpan limit)
+    {
+        try
+        {
+            await child.WaitFor(x => ChildProcess.IdOf(x) == id && ChildProcess.Ev(x) is "cmd.done" or "cmd.failed", limit, ct: ct);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
     }
 
     /// <summary>A fresh worker attaches and calls RevisionNumber every 250 ms until SolidWorks answers; then it takes
