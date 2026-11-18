@@ -31,6 +31,7 @@ public sealed class IpcMessageTests
         { "result", Json(ResultMessage.Success(Job, Element("[]"), JobTiming.Zero, @"C:\Users\me\AppData\Local\SwAgentData\results\x.json")) },
         { "result", Json(ResultMessage.Failure(Job, new JobError(ErrorCode.CompileError, "(1,5): error CS1002: ; expected"), JobTiming.Zero)) },
         { "shutdown", Json(new ShutdownMessage()) },
+        { "recycle", Json(new RecycleMessage("a query compilation ignored its budget")) },
     };
 
     [Theory]
@@ -55,6 +56,7 @@ public sealed class IpcMessageTests
             new CancelMessage(Job),
             new PhaseMessage(Job, JobPhase.Serialising),
             new ShutdownMessage(),
+            new RecycleMessage("runaway compilation"),
         ];
         foreach (var m in messages)
             Assert.Equal(m, IpcSerializer.Deserialize(IpcSerializer.Serialize(m)));
@@ -138,6 +140,7 @@ public sealed class IpcMessageTests
         { "negative open documents", """{"type":"status","openDocuments":-1,"asOf":"2026-11-18T08:00:00Z"}""" },
         { "integer phase", WithJob("""{"type":"phase","jobId":"JOBID","phase":2}""") },
         { "empty kit version", """{"type":"ready","kitVersion":"","state":"Attached"}""" },
+        { "empty recycle reason", """{"type":"recycle","reason":" "}""" },
     };
 
     [Theory]

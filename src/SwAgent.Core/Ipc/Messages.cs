@@ -21,6 +21,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
 [JsonDerivedType(typeof(ResultMessage), "result")]
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
+[JsonDerivedType(typeof(RecycleMessage), "recycle")]
 public abstract record IpcMessage
 {
     /// <summary>Checks what JSON cannot: defined enum values, fields that belong together.</summary>
@@ -236,6 +237,18 @@ public sealed record JobTiming(long CompileMs, long RunMs, long SerialiseMs, lon
 
 /// <summary>Bridge → worker: close what it opened, restore journaled state, exit.</summary>
 public sealed record ShutdownMessage : IpcMessage;
+
+/// <summary>
+/// Worker → bridge: replace this worker as soon as it has no job (SPEC/01 §8.2): a query compilation
+/// ignored its budget and still runs on a thread that cannot be stopped. The bridge stops sending
+/// jobs, asks the worker to shut down once the job in flight has ended, and starts a new one.
+/// </summary>
+/// <param name="Reason">Why, for the bridge's log.</param>
+public sealed record RecycleMessage(string Reason) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate() => Wire.Require(!string.IsNullOrWhiteSpace(Reason), "recycle: reason is empty.");
+}
 
 /// <summary>The worker's SolidWorks connection state (DESIGN.md §7.1; Phase A subset).</summary>
 [JsonConverter(typeof(StrictStringEnumConverter<ConnectionState>))]

@@ -148,6 +148,7 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
 | `phase` | `jobId`, `phase` (`compiling`, `opening-document`, `running`, `serialising`) |
 | `result` | `jobId`, `ok`, `value` or `error {code, message}`, `timing`, `truncated`, `fullResultPath?` |
 | `shutdown` | — |
+| `recycle` | `reason`; worker → bridge: replace this worker once its job has ended (§8.2's runaway compilation) |
 
 The worker writes `<data root>\results\<jobId>.json` for a truncated result and returns its path.
 Results older than 7 days are pruned by the bridge at start. Heartbeats and progress lines arrive in
