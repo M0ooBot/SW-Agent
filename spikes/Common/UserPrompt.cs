@@ -114,6 +114,10 @@ public static class UserPrompt
         await Task.WhenAny(line, Task.Delay(Timeout.Infinite, ct)).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested(); // also when Ctrl+C itself ended the read with null
         lock (LineGate) _pendingLine = null;
-        return await line.ConfigureAwait(false);
+        string? result = await line.ConfigureAwait(false);
+        // Ctrl+C can end the read with null a moment before its handler cancels the token: give it half a second, so
+        // a Ctrl+C is reported as one (OperationCanceledException), not as the end of the input.
+        if (result is null) await Task.Delay(500, ct).ConfigureAwait(false);
+        return result;
     }
 }

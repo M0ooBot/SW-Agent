@@ -15,6 +15,7 @@ internal sealed class VisibilityWindow : IAsyncDisposable
 {
     private static readonly TimeSpan RetryBudget = TimeSpan.FromMinutes(10);
     private static VisibilityWindow? _active;
+    private static HiddenOpenMark? _hiddenOpen;
     private static int _unrestoredPid;
     private static int _warned;
 
@@ -31,8 +32,42 @@ internal sealed class VisibilityWindow : IAsyncDisposable
         _before = before;
     }
 
-    /// <summary>True while a window is open (hidden, or not yet given back).</summary>
-    public static bool IsActive => Volatile.Read(ref _active) is not null;
+    /// <summary>True while a window is open (hidden, or not yet given back), or a hidden open is in progress.</summary>
+    public static bool IsActive => Volatile.Read(ref _active) is not null || Volatile.Read(ref _hiddenOpen) is not null;
+
+    /// <summary>
+    /// A hidden open in progress: one STA call that hides every document type, opens, and gives visibility back. While
+    /// it is marked, <see cref="RestoreActiveBlocking"/> waits for it, so a second Ctrl+C during the open never ends
+    /// the process with SolidWorks still opening everything hidden without saying so. The work that does the open
+    /// calls <see cref="Finish"/> when it has truly ended (not when an await on it was abandoned).
+    /// </summary>
+    public sealed class HiddenOpenMark
+    {
+        private readonly TaskCompletionSource<bool> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal HiddenOpenMark(int pid) => Pid = pid;
+
+        public int Pid { get; }
+
+        internal Task<bool> Done => _done.Task;
+
+        /// <summary>The open has ended; <paramref name="visibilityBack"/> says whether every type is visible again.</summary>
+        public void Finish(bool visibilityBack)
+        {
+            if (!visibilityBack) Volatile.Write(ref _unrestoredPid, Pid);
+            Interlocked.CompareExchange(ref _hiddenOpen, null, this);
+            _done.TrySetResult(visibilityBack);
+        }
+    }
+
+    /// <summary>Marks a hidden open in instance <paramref name="pid"/> as in progress until its
+    /// <see cref="HiddenOpenMark.Finish"/>.</summary>
+    public static HiddenOpenMark MarkHiddenOpen(int pid)
+    {
+        var mark = new HiddenOpenMark(pid);
+        Volatile.Write(ref _hiddenOpen, mark);
+        return mark;
+    }
 
     /// <summary>Reads the current values, registers the window (so Ctrl+C can restore it), then hides.</summary>
     public static async Task<VisibilityWindow> Begin(SwSession session, JsonLog log, TimeSpan callTimeout)
@@ -70,17 +105,28 @@ internal sealed class VisibilityWindow : IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await Restore().ConfigureAwait(false);
 
-    /// <summary>For the second Ctrl+C and process exit: restores an open window, waiting at most
-    /// <paramref name="limit"/>. True when no window is open or it was given back in time; false otherwise (the caller
-    /// then warns the user, <see cref="WarnNotRestored"/>).</summary>
+    /// <summary>For the second Ctrl+C and process exit: waits for a hidden open in progress to end, then restores an
+    /// open window, all within <paramref name="limit"/>. True when visibility is back (or was never taken); false
+    /// otherwise, also when a hidden open did not end in time (the caller then warns the user,
+    /// <see cref="WarnNotRestored"/>).</summary>
     public static bool RestoreActiveBlocking(TimeSpan limit)
     {
+        var clock = Stopwatch.StartNew();
+        TimeSpan Left() => limit > clock.Elapsed ? limit - clock.Elapsed : TimeSpan.Zero;
+
+        var open = Volatile.Read(ref _hiddenOpen);
+        if (open is not null && !(open.Done.Wait(Left()) && open.Done.Result))
+        {
+            Volatile.Write(ref _unrestoredPid, open.Pid);
+            return false;
+        }
+
         var window = Volatile.Read(ref _active);
         if (window is null) return Volatile.Read(ref _unrestoredPid) == 0;
         try
         {
             var restore = window.Restore();
-            return restore.Wait(limit) && restore.Result;
+            return restore.Wait(Left()) && restore.Result;
         }
         catch (AggregateException) { return false; /* logged by RestoreWithRetry */ }
     }

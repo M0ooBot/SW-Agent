@@ -346,16 +346,52 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     /// window's is (<see cref="VisibilityWindow.RestoreWithRetry"/>). An exception from the open itself is thrown only
     /// after that, unmasked.
     /// </summary>
+    /// <remarks>
+    /// The open is marked in progress (<see cref="VisibilityWindow.MarkHiddenOpen"/>) for as long as it truly runs, so a
+    /// second Ctrl+C waits for it and warns if it does not end. If visibility cannot be given back, the run ends here:
+    /// the user would otherwise be asked to File > Open in a SolidWorks that opens everything hidden. The finally block
+    /// of <see cref="Run"/> then warns, announces, and closes the spike's SolidWorks through the normal safe path.
+    /// </remarks>
     private async Task<OpenResult> HiddenOpen(string path)
     {
-        var (result, before, failures, error) = await Call(app => HiddenOpenOnSta(app, path));
-        if (failures.Count > 0)
+        var mark = VisibilityWindow.MarkHiddenOpen(Sw.Pid);
+        var (result, error, visibilityBack) = await HiddenOpenToEnd(path, mark).WaitAsync(CallTimeout, ct);
+        if (!visibilityBack)
         {
-            log.Event("hiddenOpen.restoreFailed", new { path, failures });
-            await VisibilityWindow.RestoreWithRetry(Sw, log, before);
+            log.Event("hiddenOpen.visibilityNotBack", new { path, pid = Sw.Pid, openError = error?.Message });
+            throw new InvalidOperationException(
+                $"Document visibility could not be given back after the hidden open of {Path.GetFileName(path)} in the spike's " +
+                $"SolidWorks (PID {Sw.Pid}); it may open every document hidden, so the run ends here.");
         }
         if (error is not null) ExceptionDispatchInfo.Throw(error);
         return result!;
+    }
+
+    /// <summary>The hidden open from start to end, not cancellable, so it always ends <paramref name="mark"/> when the
+    /// STA work (and any retried restore) has really finished, even after the caller stopped waiting.</summary>
+    private async Task<(OpenResult? Result, Exception? Error, bool VisibilityBack)> HiddenOpenToEnd(string path, VisibilityWindow.HiddenOpenMark mark)
+    {
+        bool back = false;
+        try
+        {
+            var (result, before, failures, error) = await Sw.Run(app => HiddenOpenOnSta(app, path)).ConfigureAwait(false);
+            back = failures.Count == 0;
+            if (!back)
+            {
+                log.Event("hiddenOpen.restoreFailed", new { path, failures });
+                back = await VisibilityWindow.RestoreWithRetry(Sw, log, before).ConfigureAwait(false);
+            }
+            return (result, error, back);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException)
+        {
+            back = true; // thrown while reading the old values, before anything was hidden
+            return (null, ex, true);
+        }
+        finally
+        {
+            mark.Finish(back);
+        }
     }
 
     private static (OpenResult? Result, Dictionary<int, bool> Before, List<string> Failures, Exception? Error) HiddenOpenOnSta(ISldWorks app, string path)
