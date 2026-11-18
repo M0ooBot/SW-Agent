@@ -31,6 +31,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     private readonly JsonArray _ops = [];
     private readonly JsonObject _summary = new() { ["runId"] = runId, ["started"] = JsonLog.Now() };
     private SwSession? _sw;
+    private string[] _closeFolders = [];
 
     private SwSession Sw => _sw ?? throw new InvalidOperationException("SolidWorks is not running.");
 
@@ -68,6 +69,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 OwnDocuments.ClaimFolder(alias); // the same fresh folder, reached through the other host name
                 locations.Add(new Location("wsl-alias", alias, "alias"));
             }
+            // Every close covers every location: a document opened through one spelling may report the other, and the
+            // copied assembly may load its parts from C:\.
+            _closeFolders = locations.Select(l => l.Folder).Append(cFolder).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             _summary["locations"] = JsonLog.ToNode(locations);
             _summary["ioBaseline"] = JsonLog.ToNode(locations.Where(l => l.How != "alias").Select(IoBaseline).ToList());
 
@@ -281,7 +285,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var (left, seconds) = await OwnOnly.Run(Sw, "spike 8 closing its own fixtures", app =>
         {
             var clock = Stopwatch.StartNew();
-            var stillOpen = OwnOnly.CloseUnder(app, location.Folder);
+            var stillOpen = OwnOnly.CloseUnder(app, _closeFolders);
             return (stillOpen, clock.Elapsed.TotalSeconds);
         }, CallTimeout, ct);
         Op(location, path, "close", repeat, left.Count == 0, seconds, new { leftOpen = left });

@@ -42,15 +42,18 @@ public static class OwnOnly
 
     /// <summary>
     /// For use inside <see cref="Run{T}"/> only: closes without saving every document of the harness's own whose file is
-    /// under <paramref name="folder"/> (drawings, then assemblies, then parts, so nothing is held by a document still
-    /// open), and returns what is still open there.
+    /// under one of <paramref name="folders"/> (drawings, then assemblies, then parts, so nothing is held by a document
+    /// still open), and returns what is still open there. Give every spelling of a folder SolidWorks may report (a
+    /// <c>\\wsl$\</c> path and its <c>\\wsl.localhost\</c> twin, say), and every folder an open may have dragged files in from.
     /// </summary>
-    public static IReadOnlyList<string> CloseUnder(ISldWorks app, string folder)
+    public static IReadOnlyList<string> CloseUnder(ISldWorks app, params string[] folders)
     {
         ArgumentNullException.ThrowIfNull(app);
-        string root = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
+        ArgumentNullException.ThrowIfNull(folders);
+        var roots = folders.Select(f => Path.GetFullPath(f).TrimEnd('\\') + "\\").ToList();
         bool Mine(Snapshot s, DocState d) =>
-            d.Path.Length > 0 && OwnDocuments.IsOwnIn(d, s.Pid) && Path.GetFullPath(d.Path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+            d.Path.Length > 0 && OwnDocuments.IsOwnIn(d, s.Pid)
+            && roots.Any(r => Path.GetFullPath(d.Path).StartsWith(r, StringComparison.OrdinalIgnoreCase));
 
         foreach (var type in new[] { swDocumentTypes_e.swDocDRAWING, swDocumentTypes_e.swDocASSEMBLY, swDocumentTypes_e.swDocPART })
         {
