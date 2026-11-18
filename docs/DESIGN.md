@@ -490,15 +490,24 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   so lookups bound each file-system probe to 1.5 s (on one probe thread; the waiting thread does
   not pump messages). Past that the identity is **incomplete**: drive mappings applied, links not
   resolved; the share that hung (`\\server\share`), or on a drive the parent folder of the path
-  that hung, is skipped by lookups for a minute.
+  that hung, is skipped by lookups for a minute. The parent-folder rule never climbs to the drive
+  root: when the parent would be `C:\`, the path that hung is the key itself (`C:\Vault`, a
+  junction to a dead share, skips `C:\Vault` and below, never all of `C:`).
+- **Probe outcomes.** A probe is Found, Missing (only "file not found" or "path not found"),
+  Error (any other failure, with its Win32 code: access denied, a share that does not exist or
+  refused) or Unresponsive. A lookup passes over an Error like a missing name, keeping the lexical
+  tail, but the identity is then not verified; neither is one whose walk reaches a root it cannot
+  open.
   An `SwPath` works out its identity once, on first comparison; its equality never throws.
 - **Lookup identity versus gate identity** (decided 2026-11-18). `SwPath` identity, complete or
   not, is for lookups and de-duplication only. Any destructive or gated operation (backup,
   replace, close by path; §12) resolves identity again itself with the gate's probe
   (`PathCanonicalizer.ResolveForGate`): every prefix it asks about is probed afresh, ignoring and
   not feeding the lookup skip list, within a total budget of 10 s, in preflight before the write
-  slot is taken. If it cannot complete, the operation refuses (`preflight_failed` naming the
-  prefix that did not answer); it never acts on an incomplete identity.
+  slot is taken. It is complete only when a prefix is found and every probe before it said "not
+  found"; an Error, an unanswered probe, the budget running out or a root that cannot be opened
+  makes it incomplete, and the operation refuses (`preflight_failed` naming the prefix and the
+  reason, with the Win32 code); it never acts on an incomplete identity.
 - **Outputs.** `Kit.Read` data objects and tool results carry paths as the type `SwPath`. The
   serialiser renders an `SwPath` in the caller's style; free strings are never rewritten. For a
   WSL caller only fixed drives become `<automount>/<drive>/…` (WSL automounts fixed drives, not
@@ -808,8 +817,9 @@ replace, close by path, restore) gets its identity from the gate's probe
 (`PathCanonicalizer.ResolveForGate`, §9), never from the lookup identity an `SwPath` carries.
 The probe runs in preflight, before the write slot is taken; it asks the file system afresh for
 every prefix it needs (the lookup skip list is neither read nor fed) and has 10 s in total per
-path. If it cannot complete (a share does not answer), preflight fails with `preflight_failed`
-naming the prefix that did not answer; the gate never falls back to the path's lexical form.
+path. If it cannot complete (a share does not answer or refuses, access is denied part-way down,
+the root cannot be opened), preflight fails with `preflight_failed` naming the prefix and the
+reason (with the Win32 code); the gate never falls back to the path's lexical form.
 
 | Stage | File profile | Document profile | Export profile |
 |---|---|---|---|
