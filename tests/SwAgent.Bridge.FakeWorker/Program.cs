@@ -69,7 +69,7 @@ internal static class Program
             }
         }
         if (starts is not null)
-            File.AppendAllText(starts, Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + Environment.NewLine);
+            AppendStart(starts);
         if (exit is { } code)
             return code;
         if (pipe is null)
@@ -149,6 +149,28 @@ internal static class Program
                             job.Cancel.Cancel();
                     }
                     break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Appends this start's line to the starts file, which the test reads while workers come and go:
+    /// shared for reading and writing, one write per line, retried while another process has it.
+    /// </summary>
+    private static void AppendStart(string path)
+    {
+        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "\n");
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                stream.Write(line);
+                return;
+            }
+            catch (IOException) when (attempt < 100)
+            {
+                Thread.Sleep(20);
             }
         }
     }

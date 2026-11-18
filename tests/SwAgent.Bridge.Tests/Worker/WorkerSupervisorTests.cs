@@ -23,7 +23,34 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
 
     private string StartsFile => Path.Combine(_temp.Path, "starts.txt");
 
-    private int Starts => File.Exists(StartsFile) ? File.ReadAllLines(StartsFile).Length : 0;
+    /// <summary>
+    /// The fake workers' starts so far: whole lines of the starts file. A fake worker may be appending
+    /// at that moment, so the file is read with sharing (a line counts once its newline is written),
+    /// and a sharing violation while one creates it is retried.
+    /// </summary>
+    private int Starts
+    {
+        get
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    using var stream = new FileStream(StartsFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    return reader.ReadToEnd().Count(c => c == '\n');
+                }
+                catch (FileNotFoundException)
+                {
+                    return 0;
+                }
+                catch (IOException) when (attempt < 100)
+                {
+                    Thread.Sleep(20);
+                }
+            }
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
