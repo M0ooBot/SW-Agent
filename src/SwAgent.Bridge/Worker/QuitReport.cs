@@ -15,6 +15,11 @@ namespace SwAgent.Bridge.Worker;
 /// only then, and the tray says once where to read it. The bridge never touches SolidWorks: the next worker replays the entries
 /// if that SolidWorks still runs then.
 /// </summary>
+/// <summary>A quit report found at bridge start.</summary>
+/// <param name="Text">The report.</param>
+/// <param name="KeptAt">Where the report file stays when the log could not take it (the tray points there); null once it is in the log and the file is gone.</param>
+internal sealed record QuitReportFound(string Text, string? KeptAt);
+
 internal static class QuitReport
 {
     /// <summary>The report's file name under the data root.</summary>
@@ -89,8 +94,8 @@ internal static class QuitReport
     /// <summary>At bridge start: the report a forced Quit left, written to the log in full and removed only after that; null when there is none.</summary>
     /// <param name="dataRoot">The data root.</param>
     /// <param name="log">The bridge log.</param>
-    /// <returns>The report, or null.</returns>
-    public static string? Take(DataRoot dataRoot, IBridgeLog log)
+    /// <returns>The report, with where it stays when the log could not take it; or null.</returns>
+    public static QuitReportFound? Take(DataRoot dataRoot, IBridgeLog log)
     {
         ArgumentNullException.ThrowIfNull(log);
         var path = PathIn(dataRoot);
@@ -99,9 +104,10 @@ internal static class QuitReport
             if (!File.Exists(path))
                 return null;
             var report = File.ReadAllText(path, Encoding.UTF8).Trim();
-            if (log.TryEvent("quit.report", report)) // in full first: the file goes only once the log has it
+            var logged = log.TryEvent("quit.report", report); // in full first: the file goes only once the log has it
+            if (logged)
                 File.Delete(path);
-            return report.Length == 0 ? null : report;
+            return report.Length == 0 ? null : new QuitReportFound(report, logged ? null : path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

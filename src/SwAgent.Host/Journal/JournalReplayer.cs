@@ -98,7 +98,11 @@ internal sealed class JournalReplayer<TDoc>(
         {
             try
             {
-                var scope = ScopeOf(entry, host);
+                // A too-old entry is dropped unswept: its dependencies are not read, and it accounts for
+                // nothing, so what it may have left open is listed with the strays.
+                var scope = time.GetUtcNow() - entry.At > _maxEntryAge
+                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    : ScopeOf(entry, host);
                 accountedFor.UnionWith(scope);
                 var replayed = hidden.Replay(entry, _maxEntryAge, scope);
                 stillOpen.AddRange(replayed.StillOpen);

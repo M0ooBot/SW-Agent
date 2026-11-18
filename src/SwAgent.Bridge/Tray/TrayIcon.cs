@@ -60,11 +60,8 @@ internal sealed class TrayIcon : IDisposable
         };
         _host.Supervisor.Changed += OnChanged;
         Refresh();
-        if (_host.QuitReportAtStart is not null)
-        {
-            // The report itself is in the bridge log, in full; the balloon only says where.
-            _icon.ShowBalloonTip(15_000, "SW-Agent", "When SW-Agent was last quit, SolidWorks may have been left with settings changed or documents open hidden. Details: the bridge log (tray menu, Open data folder, logs).", ToolTipIcon.Warning);
-        }
+        if (_host.QuitReportAtStart is { } quitReport)
+            _icon.ShowBalloonTip(15_000, "SW-Agent", QuitBalloon(quitReport), ToolTipIcon.Warning);
     }
 
     /// <inheritdoc/>
@@ -125,6 +122,16 @@ internal sealed class TrayIcon : IDisposable
                 ? "SolidWorks has not answered for 2 minutes; a SolidWorks dialog may be waiting: answer No."
                 : Capitalised(snapshot.What) + ".";
         _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
+    }
+
+    /// <summary>The quit report's balloon: short, pointing where the report is in full (the log, or the kept file when the log could not take it).</summary>
+    internal static string QuitBalloon(QuitReportFound report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        var where = report.KeptAt is null
+            ? "the bridge log (tray menu, Open data folder, logs)"
+            : $"{System.IO.Path.GetFileName(report.KeptAt)} (tray menu, Open data folder)";
+        return "When SW-Agent was last quit, SolidWorks may have been left with settings changed or documents open hidden. Details: " + where + ".";
     }
 
     private static string StatusLine(SupervisorSnapshot snapshot)

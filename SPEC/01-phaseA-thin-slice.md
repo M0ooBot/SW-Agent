@@ -327,7 +327,7 @@ the same rules, hold included, with the stages reported (the bridge sends no job
 what it can tie to the replayed open; each entry's scope is read once (and kept while the entry
 stays). Documents that look stray (invisible, not open before any replayed open, held by nothing)
 but in no replayed open's scope and not the worker's own leftovers, judged once per pass after
-every entry, and entries older than 24 hours (what was open then says too
+every entry, and entries older than 24 hours (not swept, their dependencies not read; what they may have left is listed with the strays) (what was open then says too
 little now), are logged (`replay.strays`, `replay.tooOld`) and carried in the `recovery` message's
 `report`; `sw_status` shows it as `recoveryReport` and the tray says it once. **Quit report:** when
 Quit has to kill a worker that did not shut down within its 30 s, the bridge reads the journal and,

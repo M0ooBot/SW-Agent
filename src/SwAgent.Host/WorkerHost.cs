@@ -291,6 +291,13 @@ internal sealed class WorkerHost
         }
     }
 
+    // Whether a replay started at a later attach still owns SolidWorks (jobs are refused meanwhile).
+    private bool ReplayRunning()
+    {
+        lock (_gate)
+            return !_laterRecovery.IsCompleted;
+    }
+
     /// <summary>
     /// A SolidWorks attached after the start (one that was not running then, a reattach, or the
     /// attach a recovery's 30 minutes ran out on) whose journal entries are still there: they are
@@ -299,12 +306,6 @@ internal sealed class WorkerHost
     /// <c>done</c> (SPEC/01 §5.4, §6). Called on the STA thread, inside the attach; the replay runs
     /// off it and queues its passes behind the attach.
     /// </summary>
-    private bool ReplayRunning()
-    {
-        lock (_gate)
-            return !_laterRecovery.IsCompleted;
-    }
-
     private void ReplayAtAttach(AttachedInstance instance)
     {
         if (!_replayer.HasEntries(instance))

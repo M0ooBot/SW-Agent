@@ -77,7 +77,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     public string DataRootPath => _dataRoot.Root;
 
     /// <summary>What the last Quit may have left in SolidWorks when it had to kill the worker (<see cref="QuitReport"/>), read at <see cref="Start"/>; null when nothing.</summary>
-    public string? QuitReportAtStart { get; private set; }
+    public QuitReportFound? QuitReportAtStart { get; private set; }
 
     /// <summary>Starts the worker, the pipe server, and (in the background) the knowledge package.</summary>
     /// <returns>The pipe server's task: it faults when the pipe name cannot be taken.</returns>

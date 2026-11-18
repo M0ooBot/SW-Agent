@@ -161,7 +161,11 @@ public sealed class JournalReplayerTests : IDisposable
         Assert.Equal(ReplayOutcome.Done, pass.Outcome);
         Assert.Equal([User, Assembly, Part], _host.Documents.Select(d => d.Path)); // nothing closed
         Assert.All(_host.Visible.Values, Assert.True); // visibility is still given back: it is the user's setting
-        Assert.Contains("older than 24 h", Assert.Single(pass.Report!), StringComparison.Ordinal);
+        Assert.Equal(2, pass.Report!.Count);
+        Assert.Contains("older than 24 h", pass.Report[0], StringComparison.Ordinal);
+        Assert.Contains(Assembly, pass.Report[1], StringComparison.Ordinal); // what it may have left: reported with the strays
+        Assert.Contains(Part, pass.Report[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("dependencies fixture.SLDASM", _events); // not read for an entry that is not swept
         Assert.Empty(Store.Load()?.EntriesFor(42, Start) ?? []);
         Assert.True(_log.Has("replay.tooOld"));
     }
