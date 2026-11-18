@@ -515,7 +515,7 @@ public static class Fixtures
             return f ?? throw new InvalidOperationException("The linear pattern was not made.");
         }
 
-/// <summary>
+        /// <summary>
         /// Selects, as the entity itself (<c>IEntity.Select4</c>), the straight edge of <paramref name="feature"/>'s
         /// faces that runs along <paramref name="along"/> and passes nearest <paramref name="near"/> (model space,
         /// metres). Not <c>SelectByID2("", "EDGE", x, y, z)</c>: that returned False for points exactly on the edge in
@@ -583,9 +583,10 @@ public static class Fixtures
                 throw new InvalidOperationException($"Could not select {what} (Select4 returned {ok}; {after} selected, {before + 1} expected).");
         }
 
-        /// <summary>The items of a COM array result (null when there are none), each added to <paramref name="com"/>.</summary>
-        private static IEnumerable<T> Items<T>(object? array, ComScope com) where T : class =>
-            array is object[] items ? items.Select(i => com.Add((T)i)) : [];
+        /// <summary>The items of a COM array result (null when there are none), every one added to <paramref name="com"/>
+        /// at once, so a caller that stops early still leaves none unreleased.</summary>
+        private static List<T> Items<T>(object? array, ComScope com) where T : class =>
+            array is object[] items ? items.Select(i => com.Add((T)i)).ToList() : [];
 
         private static double Dot(Vec a, Vec b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 

@@ -86,13 +86,6 @@ public static class Dialogs
         return found;
     }
 
-    /// <summary>
-    /// Presses OK on the harness's box in <paramref name="pid"/>'s instance by a posted message, then waits up to
-    /// <paramref name="waitClosed"/> for it to go. A task dialog is posted <c>TDM_CLICK_BUTTON(IDOK)</c> (its one
-    /// button, OK). A classic box is posted <c>WM_COMMAND(BN_CLICKED)</c> for the control with id <c>IDOK</c>, or, if
-    /// there is none but exactly one button, for that button (a message box with only OK may give its button another
-    /// id: needs verification, and the choice is logged).
-    /// </summary>
     /// <summary>What every dialog-class window of the instance holds, when none carries the marker: what the run needs
     /// to see why (its controls, and what UI Automation reads in it).</summary>
     private static void LogCandidates(int pid, JsonLog log)
@@ -109,6 +102,13 @@ public static class Dialogs
         log.Event("dialog.candidates", new { pid, candidates });
     }
 
+    /// <summary>
+    /// Presses OK on the harness's box in <paramref name="pid"/>'s instance by a posted message, then waits up to
+    /// <paramref name="waitClosed"/> for it to go. A task dialog is posted <c>TDM_CLICK_BUTTON(IDOK)</c> (its one
+    /// button, OK). A classic box is posted <c>WM_COMMAND(BN_CLICKED)</c> for the control with id <c>IDOK</c>, or, if
+    /// there is none but exactly one button, for that button (a message box with only OK may give its button another
+    /// id: needs verification, and the choice is logged).
+    /// </summary>
     public static async Task<DismissResult> Dismiss(int pid, JsonLog log, TimeSpan waitClosed)
     {
         ArgumentNullException.ThrowIfNull(log);
@@ -121,7 +121,7 @@ public static class Dialogs
         {
             var none = new DismissResult(false, false, false, null, null, null, null, null, foregroundBefore,
                 Win32Windows.Foreground(), all,
-                dialogs.Count == 0 ? "no visible window of this process carries the marker text" : $"{dialogs.Count} marked dialogs; refusing to guess");
+                dialogs.Count == 0 ? "no window of this process carries the marker text" : $"{dialogs.Count} marked dialogs; refusing to guess");
             log.Event("dialog.dismiss", none);
             return none;
         }
