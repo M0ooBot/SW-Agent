@@ -28,6 +28,7 @@ public sealed class WorkerRecoveryTests : IDisposable
         ReplayLimit = TimeSpan.FromSeconds(5),
         DialogPoll = TimeSpan.FromMilliseconds(20),
         ReplayRetry = TimeSpan.FromMilliseconds(10),
+        ProbeInterval = TimeSpan.FromMilliseconds(20),
     };
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Host.Tests", Guid.NewGuid().ToString("N"));
@@ -39,6 +40,7 @@ public sealed class WorkerRecoveryTests : IDisposable
     private readonly FakeDialogs _dialogs = new();
     private readonly List<RecoveryMessage> _sent = [];
     private readonly ManualResetEventSlim _hold = new(false);
+    private Func<int, DateTimeOffset, bool?> _isRunning = (pid, start) => pid == 42 && start == Start;
 
     public WorkerRecoveryTests()
     {
@@ -179,7 +181,8 @@ public sealed class WorkerRecoveryTests : IDisposable
     {
         var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Incomplete);
 
-        await RunAsync(recovering: false, replayer, Fast with { ReplayLimit = TimeSpan.FromMilliseconds(300), ReplayRetry = TimeSpan.FromMilliseconds(20) });
+        // The limit leaves room for several passes even when the first one is slow (a loaded machine).
+        await RunAsync(recovering: false, replayer, Fast with { ReplayLimit = TimeSpan.FromMilliseconds(1500), ReplayRetry = TimeSpan.FromMilliseconds(20) });
 
         Assert.Equal("Replaying,LeftOpen", Stages);
         Assert.True(replayer.Replays > 1, $"{replayer.Replays} passes");
@@ -215,11 +218,120 @@ public sealed class WorkerRecoveryTests : IDisposable
     public async Task A_recovering_worker_that_finds_no_solidworks_is_done()
     {
         _finder.Answer = null;
+        _isRunning = (_, _) => false;
 
         await RunAsync(recovering: true, new FakeReplayer(hasEntries: true));
 
         Assert.Equal("Waiting,Done", Stages);
         Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+        Assert.True(_log.Has("recovery.solidWorksGone"));
+    }
+
+    [Fact]
+    public async Task A_recovering_attach_that_fails_while_solidworks_runs_keeps_probing_and_waiting_then_replays()
+    {
+        _finder.FailFirst = 5; // SolidWorks runs but does not answer the probe yet
+        var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
+
+        await RunAsync(recovering: true, replayer);
+
+        Assert.Equal("Waiting,Replaying,Done", Stages); // never done before attached and replayed
+        Assert.Equal(6, _order.Count(o => o == "bind"));
+        Assert.Equal(1, replayer.Replays);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+        Assert.True(_log.Has("recovery.probing"));
+    }
+
+    [Fact]
+    public async Task A_recovering_attach_that_fails_is_done_once_that_solidworks_has_gone()
+    {
+        _finder.Answer = null;
+        var probes = 0;
+        _isRunning = (_, _) => Interlocked.Increment(ref probes) < 4;
+
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true));
+
+        Assert.Equal("Waiting,Done", Stages);
+        Assert.Equal(4, _order.Count(o => o == "bind"));
+        Assert.True(_log.Has("recovery.solidWorksGone"));
+    }
+
+    [Fact]
+    public async Task A_recovering_attach_that_keeps_failing_ends_left_open_never_done()
+    {
+        _finder.Answer = null;
+
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
+
+        Assert.Equal("Waiting,LeftOpen", Stages);
+        Assert.True(_order.Count(o => o == "bind") > 2);
+        Assert.Contains(_log.Lines, l => l.StartsWith("recovery.leftOpen SolidWorks PID 42 still runs", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_predecessor_instance_the_bridge_names_is_the_one_waited_for()
+    {
+        _finder.Answer = null;
+        var asked = new ConcurrentQueue<int>();
+        _isRunning = (pid, _) =>
+        {
+            asked.Enqueue(pid);
+            return pid == 42;
+        };
+
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), predecessor: (7, Start));
+
+        Assert.Equal("Waiting,Done", Stages); // PID 7 is gone: the SolidWorks in the table is not the one it waits for
+        Assert.Equal([7], asked.Distinct());
+    }
+
+    [Fact]
+    public async Task What_replay_reports_goes_with_done()
+    {
+        var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done) { Report = ["left open, not provably SW-Agent's: C:\\b.SLDPRT"] };
+
+        await RunAsync(recovering: true, replayer);
+
+        lock (_sent)
+        {
+            Assert.Equal("Waiting,Replaying,Done", Stages);
+            Assert.Equal("left open, not provably SW-Agent's: C:\\b.SLDPRT", _sent[^1].Report);
+            Assert.All(_sent.Take(_sent.Count - 1), m => Assert.Null(m.Report));
+        }
+    }
+
+    [Fact]
+    public async Task A_later_attach_replays_with_the_same_hold_and_reports_done()
+    {
+        _dialogs.Show("Save changes?");
+        var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
+        var recovery = Recovery(replayer);
+        Assert.True(await _sta.RunAsync(_connection.TryAttach));
+        var instance = _connection.Instance!;
+
+        var run = recovery.ReplayAttachedAsync(instance, Ct).WaitAsync(Generous, Ct);
+        await Until(() => Stages == "Waiting=Save changes?", "the dialog hold");
+        Assert.Equal(0, replayer.Replays);
+        _dialogs.Show(null);
+        await run;
+
+        Assert.Equal("Waiting=Save changes?,Replaying,Done", Stages);
+        Assert.Equal(1, replayer.Replays);
+        Assert.True(_log.Has("recovery.lateAttach"));
+    }
+
+    [Fact]
+    public async Task A_cancelled_hold_ends_without_done()
+    {
+        _dialogs.Show("Save changes?");
+        using var stop = new CancellationTokenSource();
+        var run = Recovery(new FakeReplayer(hasEntries: true)).RunAsync(true, null, stop.Token);
+        await Until(() => Stages == "Waiting,Waiting=Save changes?", "the dialog hold");
+
+        await stop.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(Generous, Ct));
+        Assert.Equal("Waiting,Waiting=Save changes?", Stages);
     }
 
     public void Dispose()
@@ -234,7 +346,10 @@ public sealed class WorkerRecoveryTests : IDisposable
 
     private JournalStore Store => new(new DataRoot(_root).JournalPath);
 
-    private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null)
+    private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, (int, DateTimeOffset)? predecessor = null) =>
+        Recovery(replayer, limits, pinned).RunAsync(recovering, predecessor, Ct).WaitAsync(Generous, Ct);
+
+    private WorkerRecovery Recovery(IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null)
     {
         var dataRoot = new DataRoot(_root);
         var services = new WorkerServices(_sta, _connection, new InstanceStateProvider(dataRoot, _log, TimeProvider.System, (_, _) => true),
@@ -245,6 +360,7 @@ public sealed class WorkerRecoveryTests : IDisposable
             Dialogs = _dialogs,
             SolidWorksPids = () => [42],
             StartTimeOf = pid => pid == 42 ? Start : null,
+            IsRunning = (pid, start) => _isRunning(pid, start),
         };
         return new WorkerRecovery(services, replayer, message =>
         {
@@ -252,7 +368,7 @@ public sealed class WorkerRecoveryTests : IDisposable
             _order.Enqueue(recovery.Stage.ToString().ToLowerInvariant());
             lock (_sent)
                 _sent.Add(recovery);
-        }).RunAsync(recovering, Ct).WaitAsync(Generous, Ct);
+        });
     }
 
     private static async Task Until(Func<bool> condition, string what)
@@ -273,10 +389,18 @@ public sealed class WorkerRecoveryTests : IDisposable
 
         public ManualResetEventSlim? Block { get; set; }
 
+        /// <summary>How many binds fail before <see cref="Answer"/> is given (a SolidWorks that runs but does not answer yet).</summary>
+        public int FailFirst { get; set; }
+
         public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
         {
             order.Enqueue("bind");
             Block?.Wait(Generous);
+            if (FailFirst > 0)
+            {
+                FailFirst--;
+                return (null, "not answering (scripted)");
+            }
             return Answer is { } answer ? (answer, "scripted") : (null, "no SolidWorks (scripted)");
         }
     }

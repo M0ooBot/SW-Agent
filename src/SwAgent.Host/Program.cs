@@ -98,6 +98,7 @@ internal static class Program
         {
             Queries = queries,
             Recovering = options.Recovering,
+            RecoveringInstance = options.RecoveringInstance,
             PinnedPid = options.SwPid,
         };
         return new WorkerHost(services).RunAsync(pipe, CancellationToken.None).GetAwaiter().GetResult();

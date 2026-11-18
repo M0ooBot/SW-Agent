@@ -128,7 +128,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Entries_of_a_solidworks_attached_after_ready_are_replayed_at_that_attach_unless_a_dialog_is_up()
+    public async Task Entries_of_a_solidworks_attached_after_ready_are_replayed_with_the_hold_and_reported()
     {
         var instance = FakeFinder.Instance();
         var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
@@ -139,19 +139,32 @@ public sealed class WorkerHostTests : IAsyncDisposable
 
         _finder.Next(instance); // the attach loop finds it
         Assert.Equal(ConnectionState.Attached, Assert.IsType<StateMessage>(await ReceiveAsync()).State);
-        for (var waited = 0; !_log.Has("attach.replayHeld") && waited < 3000; waited += 10)
-            await Task.Delay(10, Ct); // the state goes out from inside the attach, before its replay
-        Assert.True(_log.Has("attach.replayHeld"));
+        var held = await ReceiveRecoveryAsync();
+        Assert.Equal((RecoveryStage.Waiting, "Options"), (held.Stage, held.Dialog)); // the same hold as at the start, reported
+        await Task.Delay(200, Ct);
         Assert.Equal(0, replayer.Replays);
 
-        // The next attach to it, with the dialog closed, replays.
         dialogs.Show(null);
-        _connection.ReportLost(instance, "test");
-        _finder.Next(instance);
-        for (var waited = 0; replayer.Replays == 0 && waited < 5000; waited += 10)
-            await Task.Delay(10, Ct);
+        Assert.Equal(RecoveryStage.Replaying, (await ReceiveRecoveryAsync()).Stage);
+        Assert.Equal(RecoveryStage.Done, (await ReceiveRecoveryAsync()).Stage); // the bridge leaves left_open on this
         Assert.Equal(1, replayer.Replays);
         await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_shutdown_during_the_starts_hold_ends_the_worker_before_ready()
+    {
+        _finder.Next(FakeFinder.Instance());
+        var dialogs = new FakeDialogs();
+        dialogs.Show("Save changes?");
+        await StartAsync(replayer: new FakeReplayer(hasEntries: true), dialogs: dialogs, recovering: true);
+        Assert.Equal(RecoveryStage.Waiting, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
+        Assert.Equal("Save changes?", Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Dialog);
+
+        await SendAsync(new ShutdownMessage());
+
+        Assert.Equal(ExitCodes.Ok, await ExitCodeAsync());
+        Assert.True(_log.Has("worker.recoveryStopped"));
     }
 
     [Fact]
@@ -344,6 +357,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Dialogs = dialogs ?? new FakeDialogs(),
             SolidWorksPids = () => [FakeFinder.Instance().Pid], // never the real Running Object Table
             StartTimeOf = pid => pid == FakeFinder.Instance().Pid ? FakeFinder.Instance().Started : null,
+            IsRunning = (_, _) => true,
         };
         _worker = new WorkerHost(services).RunAsync(_client, Ct);
         _bridge = new FramedChannel(_server, leaveOpen: true);
@@ -386,6 +400,16 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     private Task SendAsync(IpcMessage message) => _bridge!.SendAsync(message, Ct);
+
+    // The next recovery message; status and state messages the loops send meanwhile are passed over.
+    private async Task<RecoveryMessage> ReceiveRecoveryAsync()
+    {
+        while (true)
+        {
+            if (await ReceiveAsync() is RecoveryMessage recovery)
+                return recovery;
+        }
+    }
 
     private async Task<IpcMessage> ReceiveAsync() =>
         await _bridge!.ReceiveAsync(Ct).WaitAsync(Generous, Ct) ?? throw new InvalidOperationException("The worker closed the pipe.");

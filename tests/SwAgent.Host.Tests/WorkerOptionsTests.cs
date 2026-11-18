@@ -24,6 +24,23 @@ public sealed class WorkerOptionsTests
         Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering"], testSwitchesAllowed));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Every_build_takes_the_instance_a_recovering_worker_waits_for(bool testSwitchesAllowed)
+    {
+        var started = new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+        var text = SwAgent.Core.Ipc.Endpoints.FormatInstance(4242, started);
+        Assert.Equal("4242@" + started.UtcTicks, text);
+
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering-instance", text], testSwitchesAllowed);
+
+        Assert.Equal(new WorkerOptions(Pipe, Recovering: true, RecoveringInstance: (4242, started)), options);
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering-instance", text], testSwitchesAllowed)); // only with --recovering
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering-instance", "4242"], testSwitchesAllowed));
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering-instance", "-1@5"], testSwitchesAllowed));
+    }
+
     [Fact]
     public void Debug_builds_take_the_test_switches()
     {

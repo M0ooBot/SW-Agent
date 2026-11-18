@@ -1,7 +1,6 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using SwAgent.Core.Journal;
+using SwAgent.Core.Processes;
 using SwAgent.Host.Logging;
 
 namespace SwAgent.Host.Journal;
@@ -154,36 +153,6 @@ internal sealed class WorkerJournal : IWorkerJournal
         return aside;
     }
 
-    /// <summary>
-    /// Whether the process with that id and start time runs: false for "no such process" or a
-    /// different start time; null when a process with that id runs but its start time cannot be read
-    /// (elevated), which may be it.
-    /// </summary>
-    internal static bool? IsRunning(int pid, DateTimeOffset start)
-    {
-        Process process;
-        try
-        {
-            process = Process.GetProcessById(pid);
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        using (process)
-        {
-            try
-            {
-                return new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero) == start;
-            }
-            catch (InvalidOperationException)
-            {
-                return false; // exited meanwhile
-            }
-            catch (Win32Exception)
-            {
-                return null; // not readable: unknown, kept
-            }
-        }
-    }
+    /// <summary>Whether the process with that id and start time runs (<see cref="ProcessIdentity.IsRunning"/>).</summary>
+    internal static bool? IsRunning(int pid, DateTimeOffset start) => ProcessIdentity.IsRunning(pid, start);
 }

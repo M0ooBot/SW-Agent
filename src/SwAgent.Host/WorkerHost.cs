@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Processes;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
@@ -48,8 +49,14 @@ internal sealed record WorkerServices(
     /// </summary>
     public bool Recovering { get; init; }
 
+    /// <summary>The SolidWorks the predecessor was attached to (<c>--recovering-instance</c>), when the bridge knows it.</summary>
+    public (int Pid, DateTimeOffset Start)? RecoveringInstance { get; init; }
+
     /// <summary>The only SolidWorks process id the worker attaches to (<c>--sw-pid</c>, Debug builds), or null.</summary>
     public int? PinnedPid { get; init; }
+
+    /// <summary>Whether a process with that id and start time runs (null: cannot tell).</summary>
+    public Func<int, DateTimeOffset, bool?> IsRunning { get; init; } = ProcessIdentity.IsRunning;
 
     /// <summary>The bounds of recovery: 30 minutes of waiting, 60 s of replay.</summary>
     public RecoveryLimits RecoveryLimits { get; init; } = new();
@@ -92,10 +99,10 @@ internal sealed record WorkerServices(
 /// never interleave and no thread blocks on the pipe.
 /// </summary>
 /// <remarks>
-/// Before <c>ready</c> the worker attaches and, when it is recovering or its SolidWorks has journal
-/// entries, waits and replays them, reporting the <c>recovery</c> stages (<see cref="WorkerRecovery"/>;
-/// SPEC/01 §5.4, §6). Entries found at a later attach (to a SolidWorks that was not there at start)
-/// are replayed once at that attach, unless a SolidWorks dialog is up.
+/// The pipe is read from the start. Before <c>ready</c> the worker attaches and, when it is recovering
+/// or its SolidWorks has journal entries, waits and replays them, reporting the <c>recovery</c> stages
+/// (<see cref="WorkerRecovery"/>; SPEC/01 §5.4, §6); a shutdown or a closed pipe meanwhile ends that.
+/// Entries of a SolidWorks attached later are replayed by the same rules, the stages reported again.
 /// </remarks>
 internal sealed class WorkerHost
 {
@@ -105,6 +112,8 @@ internal sealed class WorkerHost
     private readonly object _gate = new();
     private bool _ready;
     private ActiveJob? _active;
+    private Task _laterRecovery = Task.CompletedTask;
+    private CancellationToken _stopping;
 
     /// <summary>Creates the worker side of the pipe.</summary>
     /// <param name="services">What the worker is made of.</param>
@@ -127,31 +136,48 @@ internal sealed class WorkerHost
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var writer = WriteLoopAsync(channel, stop);
 
+        _stopping = stop.Token;
         _services.Connection.StateChanged += OnStateChanged;
         try
         {
+            // The pipe is read from the start: a shutdown, or a bridge that goes away, during the
+            // start's recovery (a hold can last 30 minutes) ends it at once.
+            var reading = ReadLoopAsync(channel, stop.Token);
             var warm = WarmQueriesAsync();
+            var recovery = new WorkerRecovery(_services, _replayer, Post).RunAsync(_services.Recovering, _services.RecoveringInstance, stop.Token);
+            if (await Task.WhenAny(recovery, reading).ConfigureAwait(false) == reading)
+            {
+                var early = await reading.ConfigureAwait(false);
+                log.Event("worker.recoveryStopped", "shutdown was asked, or the pipe closed, before ready: recovery stops");
+                await stop.CancelAsync().ConfigureAwait(false);
+                await ObserveAsync(recovery, "recovery").ConfigureAwait(false);
+                return await ExitAsync(writer, early).ConfigureAwait(false);
+            }
             try
             {
-                await new WorkerRecovery(_services, _replayer, Post).RunAsync(_services.Recovering, stop.Token).ConfigureAwait(false);
+                await recovery.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
-                // The bridge went away during the start (the pipe broke): there is no one to be ready for.
-                log.Event("worker.exit", "the bridge went away before ready");
-                await DetachAsync().ConfigureAwait(false);
-                return ExitCodes.Ok;
+                // A message could not be written: the bridge is gone, and there is no one to be ready for.
+                log.Event("worker.recoveryStopped", "the bridge went away before ready");
+                await ObserveAsync(reading, "the pipe reader").ConfigureAwait(false);
+                return await ExitAsync(writer, ExitCodes.Ok).ConfigureAwait(false);
             }
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
             var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
 
-            var exitCode = await ReadLoopAsync(channel, stop.Token).ConfigureAwait(false);
+            var exitCode = await reading.ConfigureAwait(false);
 
             await StopJobAsync().ConfigureAwait(false);
             await stop.CancelAsync().ConfigureAwait(false);
             await Task.WhenAll(attachLoop, statusLoop).ConfigureAwait(false);
+            Task later;
+            lock (_gate)
+                later = _laterRecovery;
+            await ObserveAsync(later, "a later replay").ConfigureAwait(false);
             await DetachAsync().ConfigureAwait(false);
             _outbox.Writer.TryComplete();
             await FlushAsync(writer).ConfigureAwait(false);
@@ -162,6 +188,34 @@ internal sealed class WorkerHost
         {
             _services.Connection.StateChanged -= OnStateChanged;
             _outbox.Writer.TryComplete();
+        }
+    }
+
+    private async Task<int> ExitAsync(Task writer, int exitCode)
+    {
+        await DetachAsync().ConfigureAwait(false);
+        _outbox.Writer.TryComplete();
+        await FlushAsync(writer).ConfigureAwait(false);
+        _services.Log.Event("worker.exit", $"code={exitCode} (before ready)");
+        return exitCode;
+    }
+
+    // Waits for a task the stopping worker cancelled; what it ended with is logged, never thrown.
+    private async Task ObserveAsync(Task task, string what)
+    {
+        try
+        {
+            await task.WaitAsync(_services.ShutdownJobWait).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // cancelled with the worker
+        }
+#pragma warning disable CA1031 // The worker is stopping: a failure here is logged, and the exit goes on.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _services.Log.Event("worker.stopFailed", $"{what}: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -238,22 +292,43 @@ internal sealed class WorkerHost
     }
 
     /// <summary>
-    /// Replays, once, the journal entries of a SolidWorks attached after the start (one that was not
-    /// running then, or a reattach): at once, before any job, unless one of its dialogs is up, which
-    /// replay must never race; what is left stays in the journal, and the next hidden read retries
-    /// it first (SPEC/01 §6). On the STA thread, inside the attach.
+    /// A SolidWorks attached after the start (one that was not running then, a reattach, or the
+    /// attach a recovery's 30 minutes ran out on) whose journal entries are still there: they are
+    /// replayed with the start's own rules, the dialog hold and the bounds included, and the stages
+    /// are reported, so the bridge sends no job meanwhile and leaves <c>left_open</c> when it ends
+    /// <c>done</c> (SPEC/01 §5.4, §6). Called on the STA thread, inside the attach; the replay runs
+    /// off it and queues its passes behind the attach.
     /// </summary>
     private void ReplayAtAttach(AttachedInstance instance)
     {
         if (!_replayer.HasEntries(instance))
             return;
-        if (_services.Dialogs.FindModal(instance.Pid) is { } dialog)
+        lock (_gate)
         {
-            _services.Log.Event("attach.replayHeld", $"'{dialog.Name}' is up in SolidWorks PID {instance.Pid}: its journal entries are not replayed now; the next hidden read sets visibility back and retries the worker's own leftovers");
-            return;
+            if (!_laterRecovery.IsCompleted)
+            {
+                _services.Log.Event("attach.replayRunning", $"SolidWorks PID {instance.Pid}: a replay is already running");
+                return;
+            }
+            var recovery = new WorkerRecovery(_services, _replayer, Post);
+            _laterRecovery = Task.Run(async () =>
+            {
+                try
+                {
+                    await recovery.ReplayAttachedAsync(instance, _stopping).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    _services.Log.Event("recovery.stopped", $"SolidWorks PID {instance.Pid}: the worker is stopping");
+                }
+#pragma warning disable CA1031 // A replay that fails is logged; the entries stay for the next attach or read.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    _services.Log.Event("recovery.failed", $"SolidWorks PID {instance.Pid}: {ex.GetType().Name}: {ex.Message}");
+                }
+            }, CancellationToken.None);
         }
-        var pass = _replayer.Replay(instance);
-        _services.Log.Event(pass.Outcome == ReplayOutcome.Incomplete ? "attach.replayIncomplete" : "attach.replayed", $"SolidWorks PID {instance.Pid}: {pass.Summary}");
     }
 
     private async Task<int> ReadLoopAsync(FramedChannel channel, CancellationToken stop)
@@ -305,6 +380,20 @@ internal sealed class WorkerHost
     {
         lock (_gate)
         {
+            if (!_ready)
+            {
+                // The bridge sends jobs only after ready; the pipe is read before it to see a shutdown.
+                _services.Log.Event("job.refused", $"{run.JobId}: the worker is not ready");
+                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, "The worker is not ready yet; jobs go to it after ready."), JobTiming.Zero));
+                return;
+            }
+            if (!_laterRecovery.IsCompleted)
+            {
+                // The bridge stops sending jobs on the replay's first stage; this one crossed it.
+                _services.Log.Event("job.refused", $"{run.JobId}: a replay is running");
+                Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, "The worker is setting SolidWorks back after an earlier stopped call; try again in a moment."), JobTiming.Zero));
+                return;
+            }
             if (_active is { } busy)
             {
                 _services.Log.Event("job.refused", $"{run.JobId}: {busy.Id} is still running");

@@ -21,6 +21,7 @@ namespace SwAgent.Host;
 /// The predecessor was killed or crashed while running a job or a replay (SPEC/01 §5.4): the worker
 /// reports <c>recovery {stage: waiting}</c> before it binds SolidWorks' moniker, then replays.
 /// </param>
+/// <param name="RecoveringInstance">With <paramref name="Recovering"/>: the SolidWorks the predecessor was attached to, which the worker waits for.</param>
 internal sealed record WorkerOptions(
     string PipeName,
     string? Instance = null,
@@ -28,11 +29,12 @@ internal sealed record WorkerOptions(
     bool TestCrashAtStart = false,
     TimeSpan TestDelayOpen = default,
     bool TestSleepJob = false,
-    bool Recovering = false)
+    bool Recovering = false,
+    (int Pid, DateTimeOffset Start)? RecoveringInstance = null)
 {
     /// <summary>The usage text.</summary>
     public const string Usage =
-        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid> [--recovering]\n" +
+        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid> [--recovering [--recovering-instance <pid>@<start ticks>]]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job]\n" +
         "The worker is started by SwAgent.Bridge; it is not meant to be run by hand.";
 
@@ -58,6 +60,7 @@ internal sealed record WorkerOptions(
         TimeSpan delay = default;
         var sleep = false;
         var recovering = false;
+        (int Pid, DateTimeOffset Start)? recoveringInstance = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < args.Count; i++)
@@ -65,7 +68,7 @@ internal sealed record WorkerOptions(
             var name = args[i];
             if (!seen.Add(name))
                 throw new ArgumentException($"{name} is given twice.");
-            if (name is not ("--pipe" or Endpoints.WorkerRecoveringSwitch) && !testSwitchesAllowed)
+            if (name is not ("--pipe" or Endpoints.WorkerRecoveringSwitch or Endpoints.WorkerRecoveringInstanceSwitch) && !testSwitchesAllowed)
                 throw new ArgumentException($"{name} is not accepted by a Release build (test switches exist in Debug builds only).");
             switch (name)
             {
@@ -102,6 +105,12 @@ internal sealed record WorkerOptions(
                 case Endpoints.WorkerRecoveringSwitch:
                     recovering = true;
                     break;
+                case Endpoints.WorkerRecoveringInstanceSwitch:
+                    var instanceText = Value(args, ref i, name);
+                    if (!Endpoints.TryParseInstance(instanceText, out var parsed))
+                        throw new ArgumentException($"{name} must be <pid>@<start ticks> (got '{instanceText}').");
+                    recoveringInstance = parsed;
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{name}'.");
             }
@@ -109,7 +118,9 @@ internal sealed record WorkerOptions(
 
         if (pipe is null)
             throw new ArgumentException("--pipe is required.");
-        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering);
+        if (recoveringInstance is not null && !recovering)
+            throw new ArgumentException($"{Endpoints.WorkerRecoveringInstanceSwitch} is given only with {Endpoints.WorkerRecoveringSwitch}.");
+        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering, recoveringInstance);
     }
 
     private static string Value(IReadOnlyList<string> args, ref int i, string name)

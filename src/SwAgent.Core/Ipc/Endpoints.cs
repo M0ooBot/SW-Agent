@@ -12,6 +12,37 @@ public static class Endpoints
     /// </summary>
     public const string WorkerRecoveringSwitch = "--recovering";
 
+    /// <summary>
+    /// The worker's switch naming the SolidWorks its predecessor was attached to, given with
+    /// <see cref="WorkerRecoveringSwitch"/> when the bridge knows it (SPEC/01 §5.4): the value is
+    /// <see cref="FormatInstance"/>'s. Every build takes it.
+    /// </summary>
+    public const string WorkerRecoveringInstanceSwitch = "--recovering-instance";
+
+    /// <summary>A SolidWorks instance on a command line: <c>&lt;pid&gt;@&lt;start time in UTC ticks&gt;</c>.</summary>
+    /// <param name="pid">The process id.</param>
+    /// <param name="start">The process start time.</param>
+    /// <returns>The text.</returns>
+    public static string FormatInstance(int pid, DateTimeOffset start) =>
+        pid.ToString(System.Globalization.CultureInfo.InvariantCulture) + "@" + start.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>Reads <see cref="FormatInstance"/>'s text.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="instance">The process id and start time (UTC).</param>
+    /// <returns>Whether the text is one.</returns>
+    public static bool TryParseInstance(string? text, out (int Pid, DateTimeOffset Start) instance)
+    {
+        instance = default;
+        var at = text?.IndexOf('@', StringComparison.Ordinal) ?? -1;
+        if (at <= 0
+            || !int.TryParse(text.AsSpan(0, at), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid) || pid <= 0
+            || !long.TryParse(text.AsSpan(at + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ticks)
+            || ticks < DateTimeOffset.MinValue.UtcTicks || ticks > DateTimeOffset.MaxValue.UtcTicks)
+            return false;
+        instance = (pid, new DateTimeOffset(ticks, TimeSpan.Zero));
+        return true;
+    }
+
     /// <summary>The agent pipe, <c>\\.\pipe\SwAgent-&lt;SID&gt;[-&lt;instance&gt;]</c>, as the name .NET pipe classes take (without <c>\\.\pipe\</c>).</summary>
     /// <param name="userSid">The user's SID, for example <c>S-1-5-21-…</c>.</param>
     /// <param name="instance">A test instance name, or null.</param>
