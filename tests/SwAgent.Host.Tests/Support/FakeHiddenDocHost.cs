@@ -79,7 +79,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
 
     public void SetDocumentVisible(bool visible, int type)
     {
-        if (visible && RestoreThrows is { } unexpected)
+        if (visible && RestoreThrows.TryGetValue(type, out var unexpected))
         {
             events.Add($"setVisible {type} {visible} threw");
             throw unexpected;
@@ -99,14 +99,20 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     /// <summary>How many times setting a type back to visible fails, by type (SolidWorks refusing the restore).</summary>
     public Dictionary<int, int> RestoreFailures { get; } = [];
 
-    /// <summary>Thrown when a type is set back to visible: something no COM failure, which nothing between the open and the cleanup may let escape.</summary>
-    public Exception? RestoreThrows { get; set; }
+    /// <summary>Thrown, by type, each time that type is set back to visible: any failure, a COM one or not.</summary>
+    public Dictionary<int, Exception> RestoreThrows { get; } = [];
+
+    /// <summary>How many times what visible documents hold was read (a walk of every visible assembly's components in SolidWorks).</summary>
+    public int HolderReads { get; private set; }
 
     /// <summary>Called with each close request before it is acted on (the user acting meanwhile).</summary>
     public Action<string>? OnQuit { get; set; }
 
-    public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() =>
-        [.. _open.Where(d => d.Visible).SelectMany(d => (Holds.GetValueOrDefault(d.Path) ?? []).Where(IsOpen).Select(h => (h, d.Path)))];
+    public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments()
+    {
+        HolderReads++;
+        return [.. _open.Where(d => d.Visible).SelectMany(d => (Holds.GetValueOrDefault(d.Path) ?? []).Where(IsOpen).Select(h => (h, d.Path)))];
+    }
 
     public FakeDoc? Open(string path, int type, out int errors, out int warnings)
     {

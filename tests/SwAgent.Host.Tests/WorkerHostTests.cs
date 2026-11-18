@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -5,6 +6,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
+using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
@@ -63,6 +65,22 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var state = Assert.IsType<StateMessage>(await ReceiveAsync());
         Assert.Equal(instance.Pid, state.SwPid);
         Assert.Equal(instance.Started, state.SwStart);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Visibility_an_earlier_worker_left_off_is_given_back_at_attach_before_ready()
+    {
+        var instance = FakeFinder.Instance();
+        new JournalStore(new DataRoot(_root).JournalPath).Save(JournalDocument.Empty
+            .WithEntry(instance.Pid, instance.Started, new DocumentVisibleEntry("left", instance.Started, 1, true)));
+        var set = new ConcurrentQueue<(bool Visible, int Type)>();
+        _finder.Next(instance);
+        await StartAsync(states: new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true, _ => (visible, type) => set.Enqueue((visible, type))));
+
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        Assert.Equal([(true, 1)], set);
+        Assert.True(_log.Has("attach.visibilityRestored"));
         await ShutdownAsync();
     }
 
@@ -188,7 +206,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private async Task StartAsync(TimeSpan? startAttachWait = null)
+    private async Task StartAsync(TimeSpan? startAttachWait = null, InstanceStateProvider? states = null)
     {
         await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
         var dataRoot = new DataRoot(_root);
@@ -203,7 +221,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             }),
             new FeatureTreeTool(),
         }.ToDictionary(t => t.Name);
-        var services = new WorkerServices(_sta, _connection, new InstanceStateProvider(dataRoot, _log, TimeProvider.System), tools, _log, TimeProvider.System, dataRoot, "0.1.0")
+        var services = new WorkerServices(_sta, _connection, states ?? new InstanceStateProvider(dataRoot, _log, TimeProvider.System), tools, _log, TimeProvider.System, dataRoot, "0.1.0")
         {
             PollInterval = TimeSpan.FromMilliseconds(50),
             StatusInterval = TimeSpan.FromMilliseconds(100),

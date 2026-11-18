@@ -117,7 +117,7 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
 |---|---|---|
 | `StaComRunner.cs` | the worker's STA thread | it is a `BlockingCollection` loop with no Win32 message pump; add a pump (`MsgWaitForMultipleObjectsEx` while waiting for work) and the message filter (§5.2) |
 | `ComActivation.cs` | ROT enumeration | add an enumerate-all method (today it returns only the first match; ranking needs every instance) |
-| `HiddenDoc.cs` | open-use-close of closed files | journal each `DocumentVisible` toggle and each open (§6); bring over the `SwFileTypes` and disconnect-check helpers it uses (failures throw instead of returning `OpResult`, so a job can tell `sw_lost` from `sw_rejected`); the close sweep is **changed** (decided 2026-11-18, after review): it closes only documents that are provably its own, the same rule as replay (§6): saved, not open before the open (matched by file name, since SolidWorks holds one document per file name), invisible, and not held in memory by a visible document (a loaded, unsuppressed component, or a drawing view's model); one a visible document holds belongs to that document's lifecycle, the user's: logged, never closed, never counted as the worker's (decided 2026-11-18, third review); every close reads the open documents afresh, leaves a target that has become visible (the user's now), and asks by the document's exact path or its title as listed, never by a name that any visible document or any document not being closed could answer to, and counts only when the listing no longer has it; `DocumentVisible` is off only for the open itself (restored, and its entries removed, as soon as `OpenDoc6` returns); a document with the same file name already open is read in place when it is the same file by canonical identity, and otherwise refused (`invalid_argument`), never opened |
+| `HiddenDoc.cs` | open-use-close of closed files | journal each `DocumentVisible` toggle and each open (§6); bring over the `SwFileTypes` and disconnect-check helpers it uses (failures throw instead of returning `OpResult`, so a job can tell `sw_lost` from `sw_rejected`); the close sweep is **changed** (decided 2026-11-18, after review): it closes only documents that are provably its own, the same rule as replay (§6): saved, not open before the open (matched by file name, since SolidWorks holds one document per file name), invisible, and not held in memory by a visible document (a loaded, unsuppressed component, or a drawing view's model); one a visible document holds belongs to that document's lifecycle, the user's: logged, never closed, never counted as the worker's (decided 2026-11-18, third review); every close reads the open documents afresh, leaves a target that has become visible (the user's now) or that a visible document now holds, and asks by the document's exact path or its title as listed, never by a name that any visible document or any document not being closed could answer to, and counts only when the listing no longer has it; what visible documents hold is read once per sweep pass (and once for the leftovers retried), and again only when a fresh listing shows another set of visible documents, since reading it walks every visible assembly's components across processes (decided 2026-11-18, fifth review); `DocumentVisible` is off only for the open itself (restored, and its entries removed, as soon as `OpenDoc6` returns); a document with the same file name already open is read in place when it is the same file by canonical identity, and otherwise refused (`invalid_argument`), never opened |
 | `SwConnector.cs` | only its dependency reading (`GetDocumentDependencies2`, lines ~150–190) for `Read.References` | everything else is **rewritten** (§5.2): ROT by moniker only, no ProgID, no launch |
 
 ## 5. Bridge and worker
@@ -222,12 +222,15 @@ will not close stay open hidden:
 the worker records them as its own (never counted among the user's documents, and tried again
 before its next hidden open), their `hiddenOpen` entry stays, and the read fails with `query_failed`
 naming them (results carry no warning field, D§10.1). A `documentVisible` entry whose old value
-cannot be set back stays, in the journal and in the worker's state for that instance: the next hidden
-open sets it back first, and while it is outstanding its type's old value is taken from the entry,
-not from the live setting (the worker's own "off"); the read that could not set it back fails
-saying so. When the worker's state for an instance is made, the `documentVisible` entries
-the journal already holds for it (an earlier worker's) count as outstanding too (decided
-2026-11-18), so the next hidden read gives that visibility back even before replay exists. Replay runs in every new worker after
+cannot be set back, whatever the failure, stays, in the journal and in the worker's state for that
+instance (a failure for one type never stops the others being set back): the next hidden open sets it
+back first, and while it is outstanding its type's old value is taken from the entry, not from the
+live setting (the worker's own "off"); the read that could not set it back fails saying so. When the
+worker's state for an instance is made, the `documentVisible` entries the journal already holds for
+it (an earlier worker's) count as outstanding too, and the worker gives that visibility back at
+attach, before `ready` (decided 2026-11-18, fifth review: it closes nothing and is cheap), even
+before replay exists; what it cannot give back there is logged loudly (`attach.visibilityNotRestored`)
+and stays outstanding for the next hidden read. Replay runs in every new worker after
 SolidWorks answers and before it reports `ready`, with a retry window set by spike 1: if a killed
 client's documents close only after N minutes, replay retries for N plus a margin; if never, it ends
 `left_open`.

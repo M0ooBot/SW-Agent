@@ -147,7 +147,7 @@ internal sealed class WorkerHost(WorkerServices services)
                     Post(message);
             }
             if (message.State == ConnectionState.Attached && services.Connection.Instance is { } instance && services.Sta.IsCurrentThread)
-                services.States.For(instance); // opened at attach, so entries an earlier worker left are logged at once
+                services.States.Attached(instance); // at attach: entries an earlier worker left are logged, and visibility left off given back, at once
         }
 #pragma warning disable CA1031 // A failure here (an unreadable journal folder) must not undo the attach; the next job meets it again.
         catch (Exception ex)

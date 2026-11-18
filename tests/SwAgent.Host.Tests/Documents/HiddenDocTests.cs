@@ -327,12 +327,93 @@ public sealed class HiddenDocTests
     public void Nothing_thrown_between_the_open_and_the_cleanup_skips_the_cleanup()
     {
         _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\p.SLDPRT")];
-        _host.RestoreThrows = new InvalidCastException("not a COM failure");
+        _host.RestoreThrows[1] = new InvalidCastException("not a COM failure");
 
-        Assert.Throws<InvalidCastException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        var ex = Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
 
+        Assert.IsType<InvalidCastException>(ex.InnerException);
         Assert.Equal([User], _host.Documents.Select(d => d.Path)); // the cleanup ran: nothing left hidden
         Assert.DoesNotContain(_journal.Entries, e => e is HiddenOpenEntry);
+        // Every type is back or outstanding: the failure for one did not stop the others.
+        Assert.True(_host.Visible[2]);
+        Assert.True(_host.Visible[3]);
+        Assert.False(_host.Visible[1]);
+        Assert.Equal(1, _unrestored.For(1)?.Type);
+        Assert.Equal([1], _journal.Entries.OfType<DocumentVisibleEntry>().Select(e => e.Type));
+    }
+
+    [Fact]
+    public void Visibility_left_off_by_any_failure_is_set_back_by_the_next_reads()
+    {
+        _host.RestoreThrows[1] = new InvalidCastException("not a COM failure");
+        _host.RestoreThrows[2] = new InvalidCastException("not a COM failure");
+        Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        Assert.NotNull(_unrestored.For(1));
+        Assert.NotNull(_unrestored.For(2));
+
+        // The next read sets back first what it can; type 1 failing again does not stop type 2.
+        _host.RestoreThrows.Remove(2);
+        Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None));
+        Assert.True(_host.Visible[2]);
+        Assert.Null(_unrestored.For(2));
+        Assert.Equal([1], _journal.Entries.OfType<DocumentVisibleEntry>().Select(e => e.Type).Distinct());
+
+        _host.RestoreThrows.Clear();
+        HiddenDoc().With(@"C:\Work\c.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.False(_unrestored.Any);
+        AssertSessionAsFound();
+    }
+
+    [Fact]
+    public void What_visible_documents_hold_is_read_once_a_sweep_pass_not_once_a_close()
+    {
+        // Reading it walks every visible assembly's components across processes: per close, a large
+        // assembly's read would make millions of calls.
+        _host.AddUserDocument(new FakeDoc(@"C:\Work\user.SLDASM"));
+        _host.Drags[Assembly] = [.. Enumerable.Range(0, 50).Select(i => new FakeDoc($@"C:\Work\p{i}.SLDPRT"))];
+
+        HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
+
+        Assert.Equal([User, @"C:\Work\user.SLDASM"], _host.Documents.Select(d => d.Path));
+        Assert.Equal(1, _host.HolderReads);
+    }
+
+    [Fact]
+    public void What_visible_documents_hold_is_read_once_for_all_the_leftovers_retried()
+    {
+        _host.Drags[Assembly] = [.. Enumerable.Range(0, 20).Select(i => new FakeDoc($@"C:\Work\stuck{i}.SLDPRT") { Stuck = true })];
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        Assert.Equal(20, _leftovers.Paths.Count);
+        var before = _host.HolderReads;
+
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.Equal(2, _host.HolderReads - before); // once for the twenty retried, once for the read's own sweep
+    }
+
+    [Fact]
+    public void What_visible_documents_hold_is_read_again_when_the_visible_documents_change()
+    {
+        // Mid-sweep the user opens an assembly that loads one of the call's parts: the next close
+        // sees another set of visible documents, reads the holders again, and leaves that part alone.
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\p1.SLDPRT"), new FakeDoc(@"C:\Work\p2.SLDPRT")];
+        var opened = false;
+        _host.OnQuit = _ =>
+        {
+            if (opened)
+                return;
+            opened = true;
+            _host.Holds[@"C:\Work\theirs.SLDASM"] = [@"C:\Work\p1.SLDPRT"];
+            _host.AddUserDocument(new FakeDoc(@"C:\Work\theirs.SLDASM"));
+        };
+
+        HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
+
+        Assert.Contains(_host.Documents, d => d.Path == @"C:\Work\p1.SLDPRT");
+        Assert.True(_log.Has("hidden.heldByVisible"));
+        Assert.Equal(3, _host.HolderReads); // pass 1, again once theirs.SLDASM is visible, and pass 2
+        Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
     }
 
     [Fact]
