@@ -1,6 +1,6 @@
 # SW-Agent design
 
-Status: **draft for build**, 2026-11-17. This becomes `SPEC/00-overview.md` plus one spec per
+Status: **build spec**, 2026-11-18. This becomes `SPEC/00-overview.md` plus one spec per
 phase, in the same style as SW File Manager's `SPEC/`.
 
 ## 1. What SW-Agent is
@@ -84,7 +84,7 @@ Mitigations, none of them a hard block on a determined agent:
 │  + sw-agent plugin  │   MCP    │ .Shim.exe  │ current user │  MCP sessions · job queue        │
 └─────────────────────┘          └────────────┘              │  write slot · gate · dialogs     │
  SwAgent.Monitor (TUI) ──────────── same pipe ─────────────► │  watchdog · db tools · packages  │
- SW File Manager (Phase G) ──────── same pipe ─────────────► │  status.json · timing log        │
+ SW File Manager (Phase H) ──────── same pipe ─────────────► │  status.json · timing log        │
                                                              └───────────────┬──────────────────┘
                                                                private pipe  │  job object
                                                              ┌───────────────▼──────────────────┐
@@ -690,7 +690,7 @@ the proven sequences from the database.
   manifest, and show "status unknown" for an id the installed package lacks (after a rollback). CI
   fails only when an `[Entry]` id is missing from the pinned manifest.
 - **First ports.** The entries behind `Docs`, `Batch`, `Features`, `Select` and `Prefs` are ported
-  to C# and verified on SolidWorks up front (Phases C and D). The rest follow demand: monitor flags
+  to C# and verified on SolidWorks up front (Phases D and E1). The rest follow demand: monitor flags
   and the contribution loop (§17).
 - **Promotion** touches both repos: code and tests here, the C# recipe and its evidence in
   SW-Macro-Database.
@@ -792,7 +792,7 @@ The bridge's dialog is shown when **any** of these holds:
 3. A packaged script is `irreversible`.
 4. More than 20 targets.
 5. A target is Sensitive or Critical by SW File Manager's criticality data. This rule is inactive
-   until Phase G, so until then a verified script on 20 or fewer critical files runs unconfirmed.
+   until Phase H, so until then a verified script on 20 or fewer critical files runs unconfirmed.
 6. `sw_undo_change` by the backup route (§12.8).
 
 **Not shown:** a document-profile `edits-open-document` change that trips none of 3–5, **from a
@@ -966,7 +966,7 @@ Where time goes today, biggest first: model turns (10–30 s each), expensive So
   and result size to `logs\timing-<date>.jsonl`. `SwAgent.Smoke --timing-report` summarises it.
 - **Targets** (to confirm once measured): a read tool adds < 50 ms over the SolidWorks work
   itself; a cached query adds < 20 ms; first query after start < 1 s.
-- **Later, only if the log shows it** (Phase H): running chatty walks in-process. SolidWorks loads
+- **Later, only if the log shows it** (Phase I): running chatty walks in-process. SolidWorks loads
   add-ins under .NET Framework, so this needs a separate .NET Framework build of the in-process
   part, not the .NET 10 `Kit` as is; the job dispatch between bridge and worker is the seam that
   stays. Whether an add-in can be registered per user (HKCU) or an in-process macro through
@@ -999,7 +999,7 @@ A constantly updating view of every tool call, for the user. It costs no tokens.
 - **`SwAgent.Monitor`**: a text UI in a WezTerm side pane, connected to the pipe with role
   `monitor` and subscribed to the event stream: connection state, current write, a rolling table
   of recent calls with their timings and flags, and per-turn model vs tool time. Layout and keys
-  are in the Phase E spec.
+  are in the Phase F spec.
 - **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
   reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
   pending confirmation, current write, last-call time and flag count. The WezTerm
@@ -1120,41 +1120,38 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
 
 ## 15. What SW-Agent needs from SW-Macro-Database
 
-This work is planned and done in the SW-Macro-Database repo. SW-Agent depends on the following
-contract; rows marked **A** are needed for Phase A, the rest before Phase B. Phase A publishes a
-v0 `Kit` reference assembly (`ScriptContext` and an empty `Kit`), so rows 4–6 can be met before
-`Kit` has content: they are accepted when the pipeline passes with zero C# recipes, and real
-recipes land with Phases C and D.
+The work is done in the SW-Macro-Database repo; **how** it gets there is
+`docs/SW-MACRO-DATABASE-PLAN.md` (the "plan" below). This section is the contract SW-Agent depends
+on. Phase A runs on today's v1.0.0 package as it is.
 
-| # | Contract |
-|---|---|
-| 1 | **A.** connect/05 states one ranking of running instances. Today it gives two: `choose()` sorts by revision, then has-document, then PID (lines 84–86), and the later example sorts by has-document, then revision (line 133). |
-| 2 | Manifest entries carry structured `verified_majors` (for example `[2024, 2026]`) next to the free-text `verified_on`; scripts likewise. |
-| 3 | **Per-language recipes.** An entry may carry a C# recipe block written against `Kit` with its own status, `verified_on` and `verified_majors`; the Python recipe stays as evidence. The manifest exposes both statuses and the recipe offsets. Today 62 of 98 entries are Python-only. |
-| 4 | Database CI compiles every C# recipe and packaged script against the SolidWorks interop and a **pinned `Kit` reference-assembly version**. Run-time verification on SolidWorks is done with `SwAgent.Smoke` and recorded as evidence. |
-| 5 | `package.json` carries the **minimum `Kit` version** its recipes and scripts need. |
-| 6 | The manifest is the single source of truth for C# status; `Kit`'s `[Entry]` ids are checked against the database tag this repo pins. |
-| 7 | GOTCHAS split into a short always-list plus items tagged by API member and by language (`pywin32`, `late-bound`, `csharp`, `all`); tags emitted into the manifest by `tools/build_manifest.py`. |
-| 8 | The package defines the FTS5 search schema and ships the stand-alone lookup script; no prebuilt index in the zip (`tools/build_package.py` promises byte-identical output). |
-| 9 | `effects` gains `edits-open-document` (`tools/validate.py:34` allows three values today), with its parameter-role rules. |
-| 10 | The release asset is renamed from `swfm-skills-<version>.zip` (`tools/build_package.py:297`) to a name not tied to SW File Manager; proposed `sw-macro-database-<version>.zip`. |
-| 11 | `CONTRIBUTING.md` describes the host as SW-Agent and documents the `ctx` + `Kit` contract (§11.2). |
-| 12 | The `sw-macro-contribute` skill accepts a contribution bundle from the bridge (§17). |
-| 13 | The three packaged scripts are ported to `Kit.Docs` and declare `openTargets` where they support open documents (§12.1); `validate` flags a script that opens or closes documents directly. |
-| 14 | Database CI compiles scripts with the script-wrapper template published next to the `Kit` reference assembly, so both repos compile scripts the same way. |
+| # | Contract | Plan | Needed by |
+|---|---|---|---|
+| 1 | connect/05 states one ranking of running instances. Today it gives two: `choose()` sorts by revision, then has-document, then PID (lines 84–86), and the later example sorts by has-document, then revision (line 133). | step 1 | Phase A |
+| 2 | **Per-language recipes**: front matter schema 2, one recipe per language with its own status and evidence; a C# recipe is a script body against `ctx` and `Kit`. The manifest exposes each language's status. | §4, step 3 | Phase C |
+| 3 | **Evidence records**, one per verification, with `verified_majors` derived from them for recipes, scripts and ledger rows; never hand-edited. | §7, step 3 | Phase C |
+| 4 | **Gotchas** one file each, numbers kept, tagged by API member and language, with an `always` flag; `GOTCHAS.md` generated. | §5, step 4 | Phase C |
+| 5 | **API ledger** as `api-ledger.json`, per-language status and evidence. | §6, step 5 | Phase C |
+| 6 | `script.json`: `effects` gains `edits-open-document`; `openTargets` (default false); evidence-derived status; `validate` flags direct open and close calls. | §8, step 6 | Phase C |
+| 7 | Manifest schema 2, `fts-schema.sql` and the stand-alone `lookup.py` in the package, no prebuilt index; package schema 2 with `minKit`; asset renamed from `swfm-skills-<version>.zip` (`tools/build_package.py:297`) to `sw-macro-database-<version>.zip`; skills rewritten. Released as **v2.0.0**. | §10–11, step 7 | Phase C |
+| 8 | Database CI compiles every C# recipe and packaged script with the shared script-wrapper template against a **pinned `Kit` reference-assembly version** and the SolidWorks 2024 interop; passes with zero C# recipes. | §9, step 8 | Phase D |
+| 9 | The three packaged scripts ported to `Kit.Docs`. | step 9 | Phase E2 |
+| 10 | C# recipes, with SolidWorks 2024 evidence, for the entries behind the first `Kit` functions. | step 10 | Phases D–E1 |
+| 11 | The manifest is the one source of truth for C# status; `Kit`'s `[Entry]` ids are checked against the database tag this repo pins. | §4 | Phase D |
 
-Pinning runs both ways: this repo's CI pins a database tag; the database's CI pins a `Kit` version.
-Neither repo's CI tracks the other's head.
+Phase A publishes a v0 `Kit` reference assembly (`ScriptContext` and an empty `Kit`) and the
+wrapper template on the public release feed, so row 8 can land before `Kit` has content.
+Pinning runs both ways: this repo's CI pins a database tag; the database's CI pins a `Kit`
+version. Neither repo's CI tracks the other's head.
 
 ## 16. SW File Manager
 
-**Now** (a small change in the SW File Manager repo, shipped with Phase C):
+**Now** (a small change in the SW File Manager repo, shipped with Phase D):
 
 - Take the shared mutex around hidden-open sequences and `DocumentVisible` toggles (§8.6).
 - If the hidden-document cache is ever built (§8.3): read `heldFiles` and hold the named event.
 - Separately, and not blocking SW-Agent: move SW File Manager from .NET 8 to .NET 10.
 
-**Later** (Phase G, in the SW File Manager repo):
+**Later** (Phase H, in the SW File Manager repo):
 
 - SW File Manager stops driving COM and uses the bridge for **all** SolidWorks access, as a plain
   MCP client on the pipe (hello role `app`). Its live polling uses the bridge's cached status, so
@@ -1233,67 +1230,100 @@ spikes 1–7 are in.
 | 7 | Bridge start and shim life from WSL | Does a WSL-launched shim start the bridge through the scheduled task, detached, with the right token, without holding the interop call or its stdio? Which trigger works under Native AOT? Does the Windows shim exit when its WSL client dies? | COM trigger from the shim (§6.4) | Detached `schtasks /run`; failing that, Run key only, and `bridge_unavailable` tells the user to start SW-Agent |
 | 8 | WSL filesystem paths | Does SolidWorks open and save model files under `\\wsl.localhost\` correctly? | Supported, with the note of §9 | Refused in preflight, with advice to work under a Windows drive |
 
-### Phase A — skeleton
+### Order
 
-- Supervisor bridge and worker, private IPC with heartbeat, bridge-side queue, hard deadlines with
-  kill and capped restart, connection states including `Unresponsive` and `ModalDialog`, message
-  filter, watchdog, journal and replay, worker recycle handover.
+Agents build it. The order puts a usable read-only tool in front of the user first, then adds the
+robustness layers one at a time; nothing in this document is dropped, only sequenced.
+
+| Phase | What the user has at the end |
+|---|---|
+| **A — Thin slice** | Agents query SolidWorks through `sw_query` and look things up in the database, from WSL and Windows |
+| **B — Robust core** | The same, surviving hangs, dialogs, crashes and bridge restarts |
+| **C — Knowledge package** | The restructured database installs and updates itself |
+| **D — Shared state** | Reads that never disturb the user's session; SW File Manager can run alongside |
+| **E1 — Gate core** | Writes to closed files and exports, through the gate |
+| **E2 — Document profile** | Safe edits of open documents, with undo |
+| **F — Front end** | Monitor, hints, WezTerm profile, agent setup from the tray |
+| **G — Team release** | Installer, updates, signing |
+| **H — SW File Manager client** | SW File Manager drives SolidWorks only through the bridge |
+| **I — In-process** | Only if the timing log asks for it |
+
+**Alongside:** Phase 0 spikes run during A and B; E1 and E2 are not specced in detail before spikes
+1–7 are in. The SW-Macro-Database restructure (`docs/SW-MACRO-DATABASE-PLAN.md`) runs during A–C;
+Phase A uses today's v1.0.0 package as it is, and Phase C installs v2.0.0.
+
+### Phase A — thin slice
+
+- Bridge and worker as §4.1, without recovery yet: private IPC, bridge-side queue, hard deadlines
+  that kill and restart the worker. Attach through the ROT with the rewritten connector and the
+  message filter.
 - **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel`, progress.
-- AOT reconnecting shim at its stable path, WSL launcher, hello with role, protocol and session id,
-  `tools.json`. Run key and scheduled task installed by a dev install script.
-- Path translation and `SwPath`. `sw_status`, error codes, timing log, `status.json`.
-- Minimal plugin: MCP entry, SolidWorks-file deny hook, skill stub; the dev install script
-  registers its marketplace (agent setup comes in Phase E).
+- AOT shim (relay only, no reconnect yet: a bridge restart needs `/mcp` → reconnect until Phase B),
+  `--caller`, hello with role, protocol and session id; WSL launcher. The bridge starts from the
+  Run key, installed with the data root by a dev install script.
+- Path translation and `SwPath`.
+- **Tools:** `sw_status`; `sw_query` with the allowlist, collectible compilation and limits;
+  `Kit.Read` for open documents, references, feature tree, properties and configurations;
+  `sw_feature_tree`, `sw_references`, `kit_help`. Closed files are read open-use-close through
+  `HiddenDoc` (until Phase D, don't run SW File Manager scans at the same time).
+- **Knowledge, read-only:** the v1.0.0 package copied in by the dev install script; `db_search`
+  (FTS5 built locally from the manifest), `db_entry`, `api_status`, `gotchas_for` (text search
+  until tags exist), `scripts_list`.
+- Minimal plugin: MCP entry, SolidWorks-file deny hook, skill stub; the dev install script registers
+  its marketplace.
 - The public releases-only repo (§18) is created, and the v0 `Kit` reference assembly and
   script-wrapper template are published there (§15).
 
 Acceptance:
-- Claude Code from WSL **and** Windows-native lists and calls `sw_status`.
+- Claude Code from WSL **and** Windows-native lists and calls the tools.
+- The §11.1 example runs. Every excluded construct is rejected by name in tests. `while(true){}`
+  ends at the deadline and the next query runs; a second session is unaffected.
+- A read of a closed file leaves no hidden document. A document that takes minutes to open returns
+  `pending` and completes; a synthetic 3-minute job completes under a client with a 60 s tool
+  timeout.
+- A fixed set of test questions each finds its entry in the top 5 of `db_search`.
+- Memory is flat over 1,000 distinct queries. `Read` of a `.sldprt` is denied. Every path form of
+  §9 round-trips in tests.
+
+### Phase B — robust core
+
+Connection states including `Unresponsive` and `ModalDialog`, watchdog and the dialog rules of
+§7.3, recovery order and capped restarts (§7.4), journal and replay, worker recycle handover,
+instance pinning; reconnecting shim with session grace and `tools.json`; scheduled-task start and
+`RegisterApplicationRestart`; complete error codes; timing log; `status.json`.
+
+Acceptance:
 - With SolidWorks closed: `sw_not_running`; starting it attaches without a restart; closing it
   gives `Lost`, then a reattach.
-- A synthetic job that sleeps 3 minutes completes through `pending` and `sw_change` under a client
-  with a 60 s tool timeout.
-- A test job that hangs is killed at its deadline, the next call succeeds, a second session is
-  unaffected. A job blocked in a COM call behind a modal dialog (raised with
-  `ISldWorks.SendMsgToUser2`) is not killed, `sw_modal_dialog` is reported, and the job finishes
-  when the box is answered. If spike 1 proved the signal, a looping job is killed even while a
-  SolidWorks options dialog is open.
-- Killing the worker with a preference toggled and a hidden document open (a raw hidden open;
-  `HiddenDoc` arrives in Phase C) leaves both restored after replay. A recycle never has two
-  workers attached.
-- Killing the bridge mid-session: the shim's scheduled-task trigger brings it back, and the
-  session works again without a manual reconnect and keeps its session id. With no bridge running
-  a new session gets working tools through the scheduled task.
-- `Read` of a `.sldprt` is denied. Every path form of §9 round-trips in tests.
+- A job blocked in a COM call behind a modal dialog (raised with `ISldWorks.SendMsgToUser2`) is not
+  killed, `sw_modal_dialog` is reported, and the job finishes when the box is answered. If spike 1
+  proved the signal, a looping job is killed even while a SolidWorks options dialog is open.
+- Killing the worker with a preference toggled and a hidden document open leaves both restored
+  after replay. A recycle never has two workers attached.
+- Killing the bridge mid-session: the shim's scheduled-task trigger brings it back, and the session
+  works again without a manual reconnect and keeps its session id. With no bridge running a new
+  session gets working tools through the scheduled task.
 
-### DB plan (in SW-Macro-Database)
+### Phase C — knowledge package
 
-The contract of §15; row 1 is needed for Phase A, the rest before Phase B. Accepted when a tagged
-release package satisfies every row (rows 4–6 with zero C# recipes) and this repo's CI pins it.
-
-### Phase B — knowledge
-
-Package install, update, review, rollback; FTS5 index; `db_search`, `db_entry`, `api_status`,
-`gotchas_for`, `scripts_list`, `kit_help`.
+Package install, update, review and rollback (§14.1) against SW-Macro-Database v2.0.0; minimum
+`Kit` check; `db_entry` with per-language recipes; `gotchas_for` with member and language tags;
+the always-list in the skill.
 
 Acceptance: a release installs with its digest checked; a tampered zip, an unlisted file and a
-too-new minimum `Kit` are each refused; a changed script waits for review; rollback works. A fixed
-set of test questions each finds its entry in the top 5. Lookups answer while a long job runs.
+too-new minimum `Kit` are each refused; a changed script waits for review; rollback works. The test
+questions still find their entries in the top 5. Lookups answer while a long job runs.
 
-### Phase C — query
+### Phase D — shared state
 
-Stamp and snapshot, hidden open-use-close, the SW File Manager mutex (shipped in both apps), `Kit.Read`, `sw_query` with allowlist, collectible compilation and limits,
-`sw_feature_tree`, `sw_references`, first C# ports behind `Kit.Docs` and `Kit.Features`.
+Stamp and snapshot (§8.2), the SW File Manager mutex shipped in both apps, the user-busy precheck
+and `Kit.Select`, `Kit.Read` breadth, the first C# ports behind `Kit.Docs` and `Kit.Features`.
 
-Acceptance: the §11.1 example runs. Every excluded construct is rejected by name in tests.
-`while(true){}` ends at the deadline and the next query runs. A read of a closed file leaves no
-hidden document once the cache is released; a cached file the user opens is never closed by the
-bridge; a cached file changed on disk is reopened. Bridge and SW File Manager doing hidden opens at
-once never show a window. A document that takes minutes to open returns `pending` and completes.
-Memory is flat over 1,000 distinct queries. Read overhead meets the §13.1 target with a large
-assembly open.
+Acceptance: bridge and SW File Manager doing hidden opens at once never show a window. A read never
+changes the user's active document or selection. Read overhead meets the §13.1 target with a large
+assembly open. The first ported recipes compile in the database's CI and pass `SwAgent.Smoke`.
 
-### Phase D1 — gate core
+### Phase E1 — gate core
 
 Change jobs and records, write slot, file profile, dialog, backups, verification, cancel,
 interrupted-change recovery, `Kit` write helpers with their C# ports, `sw_run_script`,
@@ -1310,7 +1340,7 @@ restored. Disk-space refusal works. Stop now restores. A `dryRun` takes a backup
 nothing. `upgrade-file-version` on a file the user has open fails preflight with "close it first".
 An export of a closed part writes the STEP and backs up an existing file of the same name.
 
-### Phase D2 — document profile
+### Phase E2 — document profile
 
 Document profile, user-busy precheck, input hold-off, SaveAs copies, the explicit save path,
 `newDocument`, exports from open documents, `sw_undo_change` by undo and by close → replace →
@@ -1331,7 +1361,7 @@ of the same name, and leaves the part at its path, dirty and unsaved. An edit on
 a visible part that undo closes. Killing the worker mid-act on an open document ends `partial`
 with the document left open.
 
-### Phase E — front end
+### Phase F — front end
 
 `SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray agent setup
 for Claude Code (WSL and Windows) and Codex, plugin regeneration and update.
@@ -1341,7 +1371,7 @@ its hint reaches the agent once per turn. The WezTerm status bar updates with no
 Agent setup on a machine prepared only with the dev install script gives working tools on both
 sides. A bridge update that changes the skill reaches a new session on both sides. Thresholds keep being tuned after this phase.
 
-### Phase F — team release
+### Phase G — team release
 
 Velopack installer and auto-update, signing, public release feed, bundled package, uninstall.
 
@@ -1350,12 +1380,12 @@ open does not drop it and waits while the write slot is held. Reinstall and unin
 data root intact; uninstall removes the Run entry and the task, and points to **Remove agent
 setup**, which removes the plugin on each side.
 
-### Phase G — SW File Manager client (in that repo, §16)
+### Phase H — SW File Manager client (in that repo, §16)
 
 Acceptance: SW File Manager makes no COM call of its own; agents see both servers; a Critical
 target raises the dialog.
 
-### Phase H — in-process (only if the timing log shows cross-process COM is the bottleneck)
+### Phase I — in-process (only if the timing log shows cross-process COM is the bottleneck)
 
 Acceptance: a chatty walk runs in-process (a .NET Framework build, §13.1) and measurably faster,
 with the same results as out of process.
