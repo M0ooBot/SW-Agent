@@ -144,10 +144,12 @@ public sealed class SwSession
     {
         ArgumentNullException.ThrowIfNull(sta);
         ArgumentNullException.ThrowIfNull(log);
+        ct.ThrowIfCancellationRequested(); // Ctrl+C during a restart's Stop must never launch another SolidWorks
         Preflight(policy, log);
 
         string exe = SwInstalls.Exe(version);
         if (!File.Exists(exe)) throw new FileNotFoundException($"SolidWorks {(int)version} is not installed where expected.", exe);
+        ct.ThrowIfCancellationRequested();
 
         var before = ProcessInfo.SolidWorksProcesses().Select(p => p.Pid).ToHashSet();
         var foregroundBefore = Win32Windows.Foreground();
@@ -385,15 +387,19 @@ public sealed class SwSession
     /// <summary>True once the started process has exited (always false for a session that attached).</summary>
     public bool HasExited => _process?.HasExited ?? false;
 
-    /// <summary>The open documents the harness does not own (<see cref="OwnDocuments"/>), or null if SolidWorks did
-    /// not answer within <paramref name="timeout"/> (or is gone).</summary>
+    /// <summary>The open documents the harness does not own (<see cref="OwnDocuments"/>), or null if they cannot be
+    /// known: SolidWorks did not answer within <paramref name="timeout"/>, is gone, or could not say completely which
+    /// documents are open (an unreadable <see cref="Snapshot"/>). Callers treat null like foreign documents.</summary>
     public async Task<IReadOnlyList<DocState>?> ReadForeignDocuments(TimeSpan timeout)
     {
         if (_app is null || HasExited) return null;
         try
         {
             var snapshot = await Sta.Run(() => Snap.Of(App)).WaitAsync(timeout).ConfigureAwait(false);
-            return OwnDocuments.Foreign(snapshot);
+            var foreign = snapshot.Pid == Pid ? OwnDocuments.ForeignOrUnknown(snapshot) : null;
+            if (foreign is null)
+                _log.Event("session.documentsUnreadable", new { pid = Pid, snapshotPid = snapshot.Pid, snapshot.Errors });
+            return foreign;
         }
         catch (Exception ex) when (ex is TimeoutException or COMException or InvalidComObjectException)
         {
@@ -418,9 +424,13 @@ public sealed class SwSession
         bool exited = false;
         await UserPrompt.WaitUntil(_log, "foreignDocuments",
             () => foreign is null
-                ? $"The SolidWorks the spike started (PID {Pid}) is not answering ({context}), so the spike cannot tell " +
-                  "whether a document of yours is open in it, and will not close it. Please look at that window, save " +
-                  "anything of yours, then close that SolidWorks yourself (from Task Manager if it does not respond)."
+                ? (SpikeBoxUp()
+                    ? $"The SolidWorks the spike started (PID {Pid}) is held by the spike's own message box \"{Dialogs.Marker}\" " +
+                      $"({context}), which the spike could not close itself. Please click OK on that box, and only that one."
+                    : $"The SolidWorks the spike started (PID {Pid}) is not answering, or would not say which documents are open " +
+                      $"({context}), so the spike cannot tell whether a document of yours is open in it, and will not close it. " +
+                      "Please look at that window, save anything of yours, then close that SolidWorks yourself " +
+                      "(from Task Manager if it does not respond).")
                 : $"The SolidWorks the spike started (PID {Pid}) has documents open that the spike did not make ({context}):\n" +
                   string.Join("\n", foreign.Select(d => $"  - {d.Title}  {d.Path}")) + "\n" +
                   "The spike will not close, save or discard them, and will not close that SolidWorks while they are open. " +
@@ -471,7 +481,7 @@ public sealed class SwSession
             catch (TimeoutException) { outcome = "COM call timed out"; }
             catch (Exception ex) { outcome = $"COM call failed: {ex.Message}"; }
             _log.Event("stop.exitApp", new { pid = Pid, outcome });
-            if (outcome == "foreign") continue; // a foreign document appeared: ask again
+            if (outcome is "foreign" or "unreadable") continue; // ask again; nothing was closed
 
             using (var cts = new CancellationTokenSource(exitWait ?? TimeSpan.FromSeconds(60)))
             {
@@ -494,13 +504,27 @@ public sealed class SwSession
         await Finish().ConfigureAwait(false);
     }
 
-    /// <summary>On the STA: QuitDoc every document the harness owns, then ExitApp; or "foreign", touching nothing,
-    /// if a document it does not own is open.</summary>
+    /// <summary>Whether the spike's own box is up in this instance (Win32 only, so it works while COM is blocked).</summary>
+    private bool SpikeBoxUp()
+    {
+        try { return Dialogs.Find(Pid).Count > 0; }
+        catch (Exception ex) when (ex is NotStartedByHarnessException or InvalidOperationException) { return false; }
+    }
+
+    /// <summary>On the STA: QuitDoc every document the harness owns, then ExitApp; or, touching nothing, "foreign" if
+    /// a document it does not own is open and "unreadable" if the open documents cannot all be read (unknown counts
+    /// as foreign).</summary>
     private string CloseOwnDocumentsAndExit()
     {
         var app = App;
         var snapshot = Snap.Of(app);
-        if (OwnDocuments.Foreign(snapshot).Count > 0) return "foreign";
+        var foreign = snapshot.Pid == Pid ? OwnDocuments.ForeignOrUnknown(snapshot) : null;
+        if (foreign is null)
+        {
+            _log.Event("stop.documentsUnreadable", new { pid = Pid, snapshotPid = snapshot.Pid, snapshot.Errors });
+            return "unreadable";
+        }
+        if (foreign.Count > 0) return "foreign";
         foreach (var doc in snapshot.Documents)
         {
             try { app.QuitDoc(doc.Title); }
@@ -514,6 +538,7 @@ public sealed class SwSession
     {
         await ReleaseApp().ConfigureAwait(false);
         OwnedInstances.Remove(Pid);
+        OwnDocuments.ForgetInstance(Pid);
         _log.Event("stop.done", new { pid = Pid, exited = _process!.HasExited, exitCode = _process.HasExited ? _process.ExitCode : (int?)null });
         _process.Dispose();
     }

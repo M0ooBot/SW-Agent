@@ -126,9 +126,9 @@ public static class Fixtures
         OwnedInstances.Require(session2024.Pid);
         if (session2024.Version != SwVersion.Sw2024)
             throw new InvalidOperationException($"The older-version part is made by SolidWorks 2024; this session is {(int)session2024.Version}.");
-        Directory.CreateDirectory(folder);
+        PrepareFolder(folder); // fresh, as for Create: everything the harness closes in it is its own
+        OwnDocuments.ClaimFolder(folder);
         string path = Path.Combine(folder, "part-2024.SLDPRT");
-        OwnDocuments.ClaimFile(path); // only this file: the folder may hold other things
         string template = Template(SwInstalls.PartTemplate(SwVersion.Sw2024));
         var features = await session2024.Run(app => Builder.TenFeaturePart(app, template, path, log)).ConfigureAwait(false);
         CollectRcws();
@@ -388,21 +388,30 @@ public static class Fixtures
             return (rebuild, open);
         }
 
-        /// <summary>Closes, without saving, every open document whose file is under <paramref name="folder"/>
-        /// (drawings, then assemblies, then parts); returns what is still open there.</summary>
+        /// <summary>Closes, without saving, every document of the harness's own (<see cref="OwnDocuments"/>) that is
+        /// under <paramref name="folder"/> or untitled (a build that failed half way): drawings, then assemblies, then
+        /// parts. Anything else is left alone. Returns the harness's documents still open.</summary>
         public static List<string> CloseAllUnder(ISldWorks app, string folder, JsonLog log)
         {
             string root = Path.GetFullPath(folder).TrimEnd('\\') + "\\";
             bool Under(DocState d) => d.Path.Length > 0 && Path.GetFullPath(d.Path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+            bool Mine(Snapshot s, DocState d) => OwnDocuments.IsOwnIn(d, s.Pid) && (Under(d) || d.Path.Length == 0);
 
             foreach (var type in new[] { swDocumentTypes_e.swDocDRAWING, swDocumentTypes_e.swDocASSEMBLY, swDocumentTypes_e.swDocPART })
             {
-                foreach (var d in Snap.Of(app).Documents.Where(d => d.Type == (int)type && Under(d)))
+                var now = Snap.Of(app);
+                foreach (var d in now.Documents.Where(d => d.Type == (int)type && Mine(now, d)))
                     app.QuitDoc(d.Title);
             }
             var after = Snap.Of(app);
-            var left = after.Documents.Where(d => Under(d) || d.Path.Length == 0).Select(d => d.Title).ToList();
-            log.Event("fixtures.closed", new { leftOpen = left, documentsOpen = after.Documents.Count });
+            var left = after.Documents.Where(d => Mine(after, d)).Select(d => d.Title).ToList();
+            log.Event("fixtures.closed", new
+            {
+                leftOpen = left,
+                documentsOpen = after.Documents.Count,
+                readable = after.Readable,
+                foreign = OwnDocuments.ForeignOrUnknown(after),
+            });
             return left;
         }
 
@@ -412,7 +421,7 @@ public static class Fixtures
         {
             var doc = com.Add(app.NewDocument(template, 0, 0, 0) as ModelDoc2)
                       ?? throw new InvalidOperationException($"NewDocument made nothing from {template}.");
-            OwnDocuments.ClaimUntitled(doc.GetTitle());
+            OwnDocuments.ClaimUntitled(app.GetProcessID(), doc.GetTitle());
             if (doc.GetType() != (int)type)
                 throw new InvalidOperationException($"{template} made a document of type {doc.GetType()}, not {type}.");
             if (type != swDocumentTypes_e.swDocDRAWING) SetMillimetres(doc, com);
