@@ -80,7 +80,11 @@ internal sealed class QueryEmitter
         _allowlist = allowlist;
         _options = new CSharpCompilationOptions(
             OutputKind.DynamicallyLinkedLibrary,
-            optimizationLevel: OptimizationLevel.Release,
+            // Debug: the JIT then keeps every frame of the query's. Optimised, a call in tail position
+            // (`return list.Single(...);`) became a tail call and the query's line was lost from the
+            // error (first Smoke run against SolidWorks 2026, 2026-11-18). A query's time is
+            // SolidWorks', not its own code's, so the unoptimised code costs nothing that shows.
+            optimizationLevel: OptimizationLevel.Debug,
             checkOverflow: false,
             allowUnsafe: false,
             platform: Platform.AnyCpu,

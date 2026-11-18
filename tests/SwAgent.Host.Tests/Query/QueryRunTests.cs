@@ -17,6 +17,23 @@ public sealed class QueryRunTests
         Assert.Equal("System.DivideByZeroException: Attempted to divide by zero. (at query line 2)", error.Message);
     }
 
+    /// <summary>
+    /// A call in tail position returning a reference needs no frame of the query's after it, so an
+    /// optimising JIT made it a tail call and the query's line was lost (first Smoke run against
+    /// SolidWorks 2026, 2026-11-18: <c>return docs[docs.Count];</c> came back with no line).
+    /// </summary>
+    [Theory]
+    [InlineData("var list = Enumerable.Empty<string>().ToList();\nreturn list[list.Count];")]
+    [InlineData("IReadOnlyList<string> list = Enumerable.Empty<string>().ToList();\nreturn list[list.Count];")]
+    [InlineData("IReadOnlyList<string> list = new List<string>().AsReadOnly();\nreturn list[list.Count];")]
+    [InlineData("var list = new List<string>();\nreturn list.Single(s => s.Length > 0);")]
+    public void An_exception_from_a_call_in_tail_position_names_the_querys_line(string code)
+    {
+        var error = RunFails(code);
+        Assert.Equal(ErrorCode.QueryFailed, error.Code);
+        Assert.EndsWith("(at query line 2)", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_lazy_sequence_that_throws_while_materialised_is_query_failed()
     {
