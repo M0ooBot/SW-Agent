@@ -15,7 +15,7 @@ public sealed class QueryMemoryRunsAlone;
 /// <summary>
 /// SPEC/01 §14 item 10 without SolidWorks: worker memory is flat. A thousand distinct queries go
 /// through a full-size cache (50) with a fake Kit runtime, each compiled, run and materialised as
-/// the runner will; the managed heap after a forced full GC at query 1,000 is within 10% of the
+/// the runner does (the JSON walker inside Execute); the managed heap after a forced full GC at query 1,000 is within 10% of the
 /// same measure at query 300, and the live query contexts never exceed the cache's capacity.
 /// The acceptance run repeats the measure in the real worker against SolidWorks.
 /// </summary>
@@ -77,7 +77,7 @@ public sealed class QueryMemoryTests
             """);
         using var result = cache.GetOrCompile(code, TestContext.Current.CancellationToken);
         Assert.True(result.Succeeded, result.Error?.Message);
-        var text = result.Query.Execute(runtime, Render);
+        var text = result.Query.Execute(runtime, value => QueryResultWalker.ToJson(value, runtime.Caller, runtime.Cancel)?.ToJsonString() ?? "null");
         Assert.Contains(string.Create(CultureInfo.InvariantCulture, $"part{i}.sldprt"), text, StringComparison.Ordinal);
     }
 
