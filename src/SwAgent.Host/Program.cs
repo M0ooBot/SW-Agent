@@ -44,7 +44,7 @@ internal static class Program
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var log = new FileWorkerLog(dataRoot.LogsDir);
-        log.Event("worker.start", $"pipe={options.PipeName} instance={options.Instance ?? "-"} swPid={options.SwPid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} debug={WorkerOptions.TestSwitchesAllowed}");
+        log.Event("worker.start", $"pipe={options.PipeName} instance={options.Instance ?? "-"} swPid={options.SwPid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} recovering={options.Recovering} debug={WorkerOptions.TestSwitchesAllowed}");
         if (options.TestCrashAtStart)
         {
             log.Event("worker.testCrash", "--test-crash-at-start");
@@ -97,6 +97,8 @@ internal static class Program
             options.TestDelayOpen)
         {
             Queries = queries,
+            Recovering = options.Recovering,
+            PinnedPid = options.SwPid,
         };
         return new WorkerHost(services).RunAsync(pipe, CancellationToken.None).GetAwaiter().GetResult();
     }

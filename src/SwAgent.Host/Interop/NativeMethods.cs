@@ -51,6 +51,41 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll", EntryPoint = "DispatchMessageW")]
     public static partial nint DispatchMessage(in Msg msg);
 
+    /// <summary>GW_OWNER: the window's owner.</summary>
+    public const uint GwOwner = 4;
+
+    /// <summary>GA_ROOTOWNER: the root of the parent and owner chain.</summary>
+    public const uint GaRootOwner = 3;
+
+    /// <summary>Calls <paramref name="callback"/> for every top-level window; returning 0 stops the walk.</summary>
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static unsafe partial bool EnumWindows(delegate* unmanaged<nint, nint, int> callback, nint state);
+
+    [LibraryImport("user32.dll")]
+    public static partial uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsWindowVisible(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsWindowEnabled(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    public static partial nint GetWindow(nint hwnd, uint command);
+
+    [LibraryImport("user32.dll")]
+    public static partial nint GetAncestor(nint hwnd, uint flags);
+
+    /// <summary>For another process's window this reads the caption Windows keeps, without sending it a message (so a hung SolidWorks cannot hang the caller).</summary>
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int GetWindowText(nint hwnd, [Out] char[] text, int maxCount);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int GetClassName(nint hwnd, [Out] char[] className, int maxCount);
+
     // The three below pass COM interfaces, which LibraryImport cannot marshal; they use the
     // built-in COM interop that the SolidWorks interop itself relies on.
 #pragma warning disable SYSLIB1054 // Use LibraryImport: not possible for [ComImport] interface parameters.

@@ -33,6 +33,10 @@ internal sealed class LeftoverDocuments
             _byEntry[entryId] = set;
     }
 
+    /// <summary>Forgets every document one hidden open left (all of them are closed, or the entry is replayed).</summary>
+    /// <param name="entryId">The open's journal entry id.</param>
+    public void Remove(string entryId) => _byEntry.Remove(entryId);
+
     /// <summary>Forgets documents that are closed (or no longer the worker's); returns the entry ids left with none.</summary>
     /// <param name="entryId">The open's journal entry id.</param>
     /// <param name="paths">The documents to forget.</param>

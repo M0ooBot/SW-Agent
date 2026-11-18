@@ -3,6 +3,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
@@ -42,11 +43,28 @@ internal sealed record WorkerServices(
     public TimeSpan ShutdownJobWait { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>
-    /// How long the start waits for the first attach before sending <c>ready</c> anyway. A
-    /// SolidWorks that does not answer must not keep the worker from reporting that it started;
-    /// the attach goes on and its state follows.
+    /// The bridge started this worker with <c>--recovering</c>: its predecessor was killed or crashed
+    /// while running a job or a replay (SPEC/01 §5.4).
     /// </summary>
-    public TimeSpan StartAttachWait { get; init; } = TimeSpan.FromSeconds(20);
+    public bool Recovering { get; init; }
+
+    /// <summary>The only SolidWorks process id the worker attaches to (<c>--sw-pid</c>, Debug builds), or null.</summary>
+    public int? PinnedPid { get; init; }
+
+    /// <summary>The bounds of recovery: 30 minutes of waiting, 60 s of replay.</summary>
+    public RecoveryLimits RecoveryLimits { get; init; } = new();
+
+    /// <summary>Sees SolidWorks' dialogs through Win32 (replay holds while one is up).</summary>
+    public IDialogDetector Dialogs { get; init; } = new Win32DialogDetector();
+
+    /// <summary>Replays an attached instance's journal entries; null builds the real one over <see cref="States"/>.</summary>
+    public IJournalReplayer? Replayer { get; init; }
+
+    /// <summary>The process ids in SolidWorks' Running Object Table monikers, read without binding (STA thread).</summary>
+    public Func<IReadOnlyList<int>> SolidWorksPids { get; init; } = () => [.. RunningObjectTable.SolidWorksEntries().Select(e => e.Pid)];
+
+    /// <summary>A process's start time, or null when it is gone or unreadable.</summary>
+    public Func<int, DateTimeOffset?> StartTimeOf { get; init; } = SolidWorksFinder.StartTimeOf;
 
     /// <summary>How long the exit waits for the last messages to be written.</summary>
     public TimeSpan FlushWait { get; init; } = TimeSpan.FromSeconds(5);
@@ -74,15 +92,28 @@ internal sealed record WorkerServices(
 /// never interleave and no thread blocks on the pipe.
 /// </summary>
 /// <remarks>
-/// Journal replay and the <c>recovery</c> stages are gated on spike 1 (SPEC/01 gate) and not built:
-/// a starting worker logs journal entries an earlier worker left and keeps them.
+/// Before <c>ready</c> the worker attaches and, when it is recovering or its SolidWorks has journal
+/// entries, waits and replays them, reporting the <c>recovery</c> stages (<see cref="WorkerRecovery"/>;
+/// SPEC/01 §5.4, §6). Entries found at a later attach (to a SolidWorks that was not there at start)
+/// are replayed once at that attach, unless a SolidWorks dialog is up.
 /// </remarks>
-internal sealed class WorkerHost(WorkerServices services)
+internal sealed class WorkerHost
 {
+    private readonly WorkerServices _services;
+    private readonly IJournalReplayer _replayer;
     private readonly Channel<IpcMessage> _outbox = Channel.CreateUnbounded<IpcMessage>(new UnboundedChannelOptions { SingleReader = true });
     private readonly object _gate = new();
     private bool _ready;
     private ActiveJob? _active;
+
+    /// <summary>Creates the worker side of the pipe.</summary>
+    /// <param name="services">What the worker is made of.</param>
+    public WorkerHost(WorkerServices services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        _services = services;
+        _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App), services.Log, services.Time);
+    }
 
     /// <summary>Serves the bridge on <paramref name="pipe"/> until shutdown or the pipe closes.</summary>
     /// <param name="pipe">The connected pipe.</param>
@@ -91,19 +122,29 @@ internal sealed class WorkerHost(WorkerServices services)
     public async Task<int> RunAsync(Stream pipe, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(pipe);
-        var log = services.Log;
+        var log = _services.Log;
         await using var channel = new FramedChannel(pipe, leaveOpen: true);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var writer = WriteLoopAsync(channel, stop);
 
-        services.Connection.StateChanged += OnStateChanged;
+        _services.Connection.StateChanged += OnStateChanged;
         try
         {
             var warm = WarmQueriesAsync();
-            await AttachAtStartAsync().ConfigureAwait(false);
+            try
+            {
+                await new WorkerRecovery(_services, _replayer, Post).RunAsync(_services.Recovering, stop.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // The bridge went away during the start (the pipe broke): there is no one to be ready for.
+                log.Event("worker.exit", "the bridge went away before ready");
+                await DetachAsync().ConfigureAwait(false);
+                return ExitCodes.Ok;
+            }
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
-            var attachLoop = services.Connection.RunAttachLoopAsync(services.PollInterval, stop.Token);
+            var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
 
             var exitCode = await ReadLoopAsync(channel, stop.Token).ConfigureAwait(false);
@@ -119,24 +160,8 @@ internal sealed class WorkerHost(WorkerServices services)
         }
         finally
         {
-            services.Connection.StateChanged -= OnStateChanged;
+            _services.Connection.StateChanged -= OnStateChanged;
             _outbox.Writer.TryComplete();
-        }
-    }
-
-    private async Task AttachAtStartAsync()
-    {
-        try
-        {
-            await services.Sta.RunAsync(services.Connection.TryAttach).WaitAsync(services.StartAttachWait).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            services.Log.Event("attach.slow", $"no answer within {services.StartAttachWait.TotalSeconds:0} s; ready is sent now and the state follows");
-        }
-        catch (Exception ex) when (ex is not ObjectDisposedException)
-        {
-            services.Log.Event("attach.failed", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -145,20 +170,20 @@ internal sealed class WorkerHost(WorkerServices services)
     // A failed warm-up is logged; tools still work and each query reports its own compile failure.
     private Task WarmQueriesAsync()
     {
-        if (services.Queries is not { } queries)
+        if (_services.Queries is not { } queries)
             return Task.CompletedTask;
         return Task.Run(() =>
         {
             try
             {
                 var elapsed = queries.Compiler.Warm();
-                services.Log.Event("query.warm", $"the query compiler is warm ({elapsed.TotalMilliseconds:0} ms, compile server pid {queries.Compiler.Server.ServerProcessId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"})");
+                _services.Log.Event("query.warm", $"the query compiler is warm ({elapsed.TotalMilliseconds:0} ms, compile server pid {queries.Compiler.Server.ServerProcessId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"})");
             }
 #pragma warning disable CA1031 // A broken compiler must not stop the worker: tools still run, and each query says why it cannot compile.
             catch (Exception ex)
 #pragma warning restore CA1031
             {
-                services.Log.Event("query.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
+                _services.Log.Event("query.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
             }
         });
     }
@@ -167,11 +192,11 @@ internal sealed class WorkerHost(WorkerServices services)
     {
         try
         {
-            await warm.WaitAsync(services.WarmWait).ConfigureAwait(false);
+            await warm.WaitAsync(_services.WarmWait).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            services.Log.Event("query.warmSlow", $"not warm within {services.WarmWait.TotalSeconds:0} s; ready is sent now and the warm-up goes on");
+            _services.Log.Event("query.warmSlow", $"not warm within {_services.WarmWait.TotalSeconds:0} s; ready is sent now and the warm-up goes on");
         }
     }
 
@@ -179,13 +204,13 @@ internal sealed class WorkerHost(WorkerServices services)
     {
         lock (_gate)
         {
-            var state = services.Connection.Describe();
-            Post(new ReadyMessage(services.KitVersion, state.State));
+            var state = _services.Connection.Describe();
+            Post(new ReadyMessage(_services.KitVersion, state.State));
             if (state.State != ConnectionState.NoSolidWorks)
                 Post(state);
             _ready = true;
         }
-        services.Log.Event("worker.ready", $"kit={services.KitVersion}");
+        _services.Log.Event("worker.ready", $"kit={_services.KitVersion}");
     }
 
     private void OnStateChanged(StateMessage message)
@@ -197,15 +222,38 @@ internal sealed class WorkerHost(WorkerServices services)
                 if (_ready)
                     Post(message);
             }
-            if (message.State == ConnectionState.Attached && services.Connection.Instance is { } instance && services.Sta.IsCurrentThread)
-                services.States.Attached(instance); // at attach: entries an earlier worker left are logged, and visibility left off given back, at once
+            bool ready;
+            lock (_gate)
+                ready = _ready;
+            // The start's own attach is recovery's (it replays with the dialog hold); a later one replays here.
+            if (ready && message.State == ConnectionState.Attached && _services.Connection.Instance is { } instance && _services.Sta.IsCurrentThread)
+                ReplayAtAttach(instance);
         }
 #pragma warning disable CA1031 // A failure here (an unreadable journal folder) must not undo the attach; the next job meets it again.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            services.Log.Event("state.handlerFailed", $"{message.State}: {ex.GetType().Name}: {ex.Message}");
+            _services.Log.Event("state.handlerFailed", $"{message.State}: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Replays, once, the journal entries of a SolidWorks attached after the start (one that was not
+    /// running then, or a reattach): at once, before any job, unless one of its dialogs is up, which
+    /// replay must never race; what is left stays in the journal, and the next hidden read retries
+    /// it first (SPEC/01 §6). On the STA thread, inside the attach.
+    /// </summary>
+    private void ReplayAtAttach(AttachedInstance instance)
+    {
+        if (!_replayer.HasEntries(instance))
+            return;
+        if (_services.Dialogs.FindModal(instance.Pid) is { } dialog)
+        {
+            _services.Log.Event("attach.replayHeld", $"'{dialog.Name}' is up in SolidWorks PID {instance.Pid}: its journal entries are not replayed now; the next hidden read sets visibility back and retries the worker's own leftovers");
+            return;
+        }
+        var pass = _replayer.Replay(instance);
+        _services.Log.Event(pass.Outcome == ReplayOutcome.Incomplete ? "attach.replayIncomplete" : "attach.replayed", $"SolidWorks PID {instance.Pid}: {pass.Summary}");
     }
 
     private async Task<int> ReadLoopAsync(FramedChannel channel, CancellationToken stop)
@@ -223,19 +271,19 @@ internal sealed class WorkerHost(WorkerServices services)
             }
             catch (IpcProtocolException ex)
             {
-                services.Log.Event("pipe.protocolError", ex.Message);
+                _services.Log.Event("pipe.protocolError", ex.Message);
                 return ExitCodes.ProtocolError;
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcChannelFaultedException)
             {
-                services.Log.Event("pipe.closed", $"{ex.GetType().Name}: {ex.Message}");
+                _services.Log.Event("pipe.closed", $"{ex.GetType().Name}: {ex.Message}");
                 return ExitCodes.Ok;
             }
 
             switch (message)
             {
                 case null:
-                    services.Log.Event("pipe.closed", "the bridge closed the pipe");
+                    _services.Log.Event("pipe.closed", "the bridge closed the pipe");
                     return ExitCodes.Ok;
                 case RunMessage run:
                     StartJob(run);
@@ -244,10 +292,10 @@ internal sealed class WorkerHost(WorkerServices services)
                     CancelJob(cancel.JobId);
                     break;
                 case ShutdownMessage:
-                    services.Log.Event("worker.shutdown", "asked by the bridge");
+                    _services.Log.Event("worker.shutdown", "asked by the bridge");
                     return ExitCodes.Ok;
                 default:
-                    services.Log.Event("pipe.protocolError", $"the bridge sent '{message.GetType().Name}', which only the worker sends");
+                    _services.Log.Event("pipe.protocolError", $"the bridge sent '{message.GetType().Name}', which only the worker sends");
                     return ExitCodes.ProtocolError;
             }
         }
@@ -259,7 +307,7 @@ internal sealed class WorkerHost(WorkerServices services)
         {
             if (_active is { } busy)
             {
-                services.Log.Event("job.refused", $"{run.JobId}: {busy.Id} is still running");
+                _services.Log.Event("job.refused", $"{run.JobId}: {busy.Id} is still running");
                 Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, $"The worker is running another job ({busy.Id}); jobs go to it one at a time."), JobTiming.Zero));
                 return;
             }
@@ -277,9 +325,9 @@ internal sealed class WorkerHost(WorkerServices services)
         try
         {
             var runner = new JobRunner(new JobRunnerServices(
-                services.Sta, services.Connection, services.States.For, services.Tools, services.Log, services.Time, services.DataRoot, Post, services.TestDelayOpen)
+                _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
             {
-                Queries = services.Queries,
+                Queries = _services.Queries,
             });
             result = await runner.RunAsync(run, job.Cancel.Token).ConfigureAwait(false);
         }
@@ -287,7 +335,7 @@ internal sealed class WorkerHost(WorkerServices services)
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            services.Log.Event("job.crashed", $"{run.JobId}: {ex}");
+            _services.Log.Event("job.crashed", $"{run.JobId}: {ex}");
             result = ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, $"The worker failed running the job: {ex.GetType().Name}: {ex.Message}"), JobTiming.Zero);
         }
 
@@ -309,12 +357,12 @@ internal sealed class WorkerHost(WorkerServices services)
         {
             if (_active is { } job && job.Id == id)
             {
-                services.Log.Event("job.cancel", id.Value);
+                _services.Log.Event("job.cancel", id.Value);
                 job.Cancel.Cancel();
                 return;
             }
         }
-        services.Log.Event("job.cancelIgnored", $"{id.Value} is not running");
+        _services.Log.Event("job.cancelIgnored", $"{id.Value} is not running");
     }
 
     private async Task StopJobAsync()
@@ -330,17 +378,17 @@ internal sealed class WorkerHost(WorkerServices services)
             return;
         try
         {
-            await task.WaitAsync(services.ShutdownJobWait).ConfigureAwait(false);
+            await task.WaitAsync(_services.ShutdownJobWait).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            services.Log.Event("worker.shutdown", $"job {job.Id} did not end within {services.ShutdownJobWait.TotalSeconds:0} s; exiting without it");
+            _services.Log.Event("worker.shutdown", $"job {job.Id} did not end within {_services.ShutdownJobWait.TotalSeconds:0} s; exiting without it");
         }
     }
 
     private async Task StatusLoopAsync(CancellationToken stop)
     {
-        using var timer = new PeriodicTimer(services.StatusInterval, services.Time);
+        using var timer = new PeriodicTimer(_services.StatusInterval, _services.Time);
         try
         {
             while (await timer.WaitForNextTickAsync(stop).ConfigureAwait(false))
@@ -360,12 +408,12 @@ internal sealed class WorkerHost(WorkerServices services)
 
     private async Task SendStatusAsync()
     {
-        if (services.Connection.Instance is not { } instance)
+        if (_services.Connection.Instance is not { } instance)
             return;
         try
         {
-            var status = await services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, services.Time)).ConfigureAwait(false);
-            if (ReferenceEquals(services.Connection.Instance, instance))
+            var status = await _services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false);
+            if (ReferenceEquals(_services.Connection.Instance, instance))
                 Post(status);
         }
 #pragma warning disable CA1031 // Status is best effort: a failed read is logged and the next one tried.
@@ -373,9 +421,9 @@ internal sealed class WorkerHost(WorkerServices services)
 #pragma warning restore CA1031
         {
             if (ComErrors.IsDisconnect(ex))
-                services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
+                _services.Connection.ReportLost(instance, "a status read failed with a disconnect error");
             else
-                services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+                _services.Log.Event("status.failed", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
         }
     }
 
@@ -383,11 +431,11 @@ internal sealed class WorkerHost(WorkerServices services)
     {
         try
         {
-            await services.Sta.RunAsync(services.Connection.Detach).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            await _services.Sta.RunAsync(_services.Connection.Detach).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is TimeoutException or ObjectDisposedException)
         {
-            services.Log.Event("worker.detachSkipped", ex.GetType().Name);
+            _services.Log.Event("worker.detachSkipped", ex.GetType().Name);
         }
     }
 
@@ -397,11 +445,11 @@ internal sealed class WorkerHost(WorkerServices services)
     {
         try
         {
-            await writer.WaitAsync(services.FlushWait).ConfigureAwait(false);
+            await writer.WaitAsync(_services.FlushWait).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            services.Log.Event("pipe.flushTimedOut", $"messages still queued after {services.FlushWait.TotalSeconds:0} s; exiting without them");
+            _services.Log.Event("pipe.flushTimedOut", $"messages still queued after {_services.FlushWait.TotalSeconds:0} s; exiting without them");
         }
     }
 
@@ -415,7 +463,7 @@ internal sealed class WorkerHost(WorkerServices services)
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcChannelFaultedException or IpcProtocolException)
         {
             // The bridge is gone (or a message could not be framed): stop the worker.
-            services.Log.Event("pipe.writeFailed", $"{ex.GetType().Name}: {ex.Message}");
+            _services.Log.Event("pipe.writeFailed", $"{ex.GetType().Name}: {ex.Message}");
             _outbox.Writer.TryComplete();
             await stop.CancelAsync().ConfigureAwait(false);
         }

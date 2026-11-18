@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -70,32 +69,88 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Visibility_an_earlier_worker_left_off_is_given_back_at_attach_before_ready()
+    public async Task What_an_earlier_worker_left_is_replayed_at_attach_before_ready()
     {
         var instance = FakeFinder.Instance();
-        new JournalStore(new DataRoot(_root).JournalPath).Save(JournalDocument.Empty
+        var dataRoot = new DataRoot(_root);
+        new JournalStore(dataRoot.JournalPath).Save(JournalDocument.Empty
             .WithEntry(instance.Pid, instance.Started, new DocumentVisibleEntry("left", instance.Started, 1, true)));
-        var set = new ConcurrentQueue<(bool Visible, int Type)>();
+        var events = new List<string>();
+        var host = new FakeHiddenDocHost(events);
+        host.Visible[1] = false;
+        var states = new InstanceStateProvider(dataRoot, _log, TimeProvider.System, (_, _) => true);
         _finder.Next(instance);
-        await StartAsync(states: new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true, _ => (visible, type) => set.Enqueue((visible, type))));
+        await StartAsync(states: states, replayer: new JournalReplayer<FakeDoc>(states, _ => host, _log, TimeProvider.System));
 
+        // The ROT check found it (the same process id and start time): waiting before the bind.
+        Assert.Equal(RecoveryStage.Waiting, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
+        Assert.Equal(RecoveryStage.Replaying, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
+        Assert.Equal(RecoveryStage.Done, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
         Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
-        Assert.Equal([(true, 1)], set);
-        Assert.True(_log.Has("attach.visibilityRestored"));
+        Assert.Equal(["setVisible 1 True"], events);
+        Assert.Empty(new JournalStore(dataRoot.JournalPath).Load()?.EntriesFor(instance.Pid, instance.Started) ?? []);
         await ShutdownAsync();
     }
 
     [Fact]
-    public async Task A_solidworks_that_does_not_answer_does_not_hold_ready_back()
+    public async Task A_plain_start_waits_for_solidworks_to_answer_and_reports_nothing_meanwhile()
+    {
+        // SPEC/01 §5.4: a start that is not recovering sends nothing new; the bridge says "SolidWorks
+        // is not answering" after 20 s and its 60 s start timeout ends a start that never answers.
+        using var release = new ManualResetEventSlim(false);
+        _finder.Block = release;
+        _finder.Next(FakeFinder.Instance());
+        await StartAsync();
+
+        var first = _bridge!.ReceiveAsync(Ct);
+        await Task.Delay(300, Ct);
+        Assert.False(first.IsCompleted);
+        release.Set();
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await first.WaitAsync(Generous, Ct)).State);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_worker_started_recovering_reports_waiting_before_it_binds()
     {
         using var release = new ManualResetEventSlim(false);
         _finder.Block = release;
         _finder.Next(FakeFinder.Instance());
-        await StartAsync(startAttachWait: TimeSpan.FromMilliseconds(200));
+        await StartAsync(recovering: true);
 
-        Assert.Equal(ConnectionState.NoSolidWorks, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        var waiting = Assert.IsType<RecoveryMessage>(await ReceiveAsync());
+        Assert.Equal(RecoveryStage.Waiting, waiting.Stage);
+        Assert.Null(waiting.Dialog);
         release.Set();
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<StateMessage>(await ReceiveAsync()).State); // the state follows
+        Assert.Equal(RecoveryStage.Done, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage); // nothing in the journal
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Entries_of_a_solidworks_attached_after_ready_are_replayed_at_that_attach_unless_a_dialog_is_up()
+    {
+        var instance = FakeFinder.Instance();
+        var replayer = new FakeReplayer(hasEntries: true, ReplayOutcome.Done);
+        var dialogs = new FakeDialogs();
+        dialogs.Show("Options");
+        await StartAsync(replayer: replayer, dialogs: dialogs);
+        Assert.Equal(ConnectionState.NoSolidWorks, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+
+        _finder.Next(instance); // the attach loop finds it
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<StateMessage>(await ReceiveAsync()).State);
+        for (var waited = 0; !_log.Has("attach.replayHeld") && waited < 3000; waited += 10)
+            await Task.Delay(10, Ct); // the state goes out from inside the attach, before its replay
+        Assert.True(_log.Has("attach.replayHeld"));
+        Assert.Equal(0, replayer.Replays);
+
+        // The next attach to it, with the dialog closed, replays.
+        dialogs.Show(null);
+        _connection.ReportLost(instance, "test");
+        _finder.Next(instance);
+        for (var waited = 0; replayer.Replays == 0 && waited < 5000; waited += 10)
+            await Task.Delay(10, Ct);
+        Assert.Equal(1, replayer.Replays);
         await ShutdownAsync();
     }
 
@@ -263,7 +318,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private async Task StartAsync(TimeSpan? startAttachWait = null, InstanceStateProvider? states = null, QueryCache? queries = null, TimeSpan? warmWait = null)
+    private async Task StartAsync(InstanceStateProvider? states = null, QueryCache? queries = null, TimeSpan? warmWait = null, IJournalReplayer? replayer = null, FakeDialogs? dialogs = null, bool recovering = false)
     {
         await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
         var dataRoot = new DataRoot(_root);
@@ -282,9 +337,13 @@ public sealed class WorkerHostTests : IAsyncDisposable
         {
             PollInterval = TimeSpan.FromMilliseconds(50),
             StatusInterval = TimeSpan.FromMilliseconds(100),
-            StartAttachWait = startAttachWait ?? Generous,
             Queries = queries,
             WarmWait = warmWait ?? Generous,
+            Recovering = recovering,
+            Replayer = replayer,
+            Dialogs = dialogs ?? new FakeDialogs(),
+            SolidWorksPids = () => [FakeFinder.Instance().Pid], // never the real Running Object Table
+            StartTimeOf = pid => pid == FakeFinder.Instance().Pid ? FakeFinder.Instance().Started : null,
         };
         _worker = new WorkerHost(services).RunAsync(_client, Ct);
         _bridge = new FramedChannel(_server, leaveOpen: true);

@@ -1,0 +1,132 @@
+using System.Runtime.InteropServices;
+using SwAgent.Core.Journal;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Host.Logging;
+
+namespace SwAgent.Host.Journal;
+
+/// <summary>How one replay pass ended.</summary>
+internal enum ReplayOutcome
+{
+    /// <summary>Nothing is left: every entry for the instance is undone and gone from the journal.</summary>
+    Done,
+
+    /// <summary>Something is still open or still off; the entries for it stay (the pass may be tried again).</summary>
+    Incomplete,
+
+    /// <summary>SolidWorks went away during the pass: nothing is left open in a SolidWorks that no longer runs.</summary>
+    SolidWorksLost,
+}
+
+/// <summary>What one replay pass did.</summary>
+/// <param name="Outcome">How it ended.</param>
+/// <param name="Summary">What is left, or what was done, for the log.</param>
+internal sealed record ReplayPass(ReplayOutcome Outcome, string Summary);
+
+/// <summary>Replays the attached instance's journal entries (SPEC/01 §6, DESIGN.md §7.4 step 4, §7.5). STA thread only.</summary>
+internal interface IJournalReplayer
+{
+    /// <summary>Whether the journal holds entries for the instance (an earlier worker's, or this worker's own leftovers).</summary>
+    /// <param name="instance">The attached instance.</param>
+    /// <returns>True when there is something to replay.</returns>
+    bool HasEntries(AttachedInstance instance);
+
+    /// <summary>One replay pass over every entry the instance has; never throws for a SolidWorks failure.</summary>
+    /// <param name="instance">The attached instance.</param>
+    /// <returns>How the pass ended.</returns>
+    ReplayPass Replay(AttachedInstance instance);
+}
+
+/// <summary>
+/// The journal's replay for one attached SolidWorks (SPEC/01 §6): first every <c>DocumentVisible</c>
+/// default left off is set back to its old value (every type is tried; a failure for one never
+/// stops the others), then each <c>hiddenOpen</c> entry, newest first, is closed by
+/// <see cref="HiddenDoc{TDoc}.Replay"/>: every document not open before that open (by file name),
+/// invisible and not held in memory by a visible document, with <c>QuitDoc</c>, newest first until a
+/// pass closes nothing. An entry is removed once what it describes is undone; what is still open
+/// is recorded as the worker's own leftovers. A pass changes nothing it cannot prove is the
+/// worker's, so it may be repeated (DESIGN.md §7.4 step 4: a close that fails is retried within
+/// replay's deadline, which the caller keeps). STA thread only.
+/// </summary>
+/// <typeparam name="TDoc">The document type (<c>ModelDoc2</c> for the real one).</typeparam>
+/// <param name="states">The attached instance's journal, leftovers and visibility record.</param>
+/// <param name="hostFor">The SolidWorks calls for an instance.</param>
+/// <param name="log">The worker log.</param>
+/// <param name="time">The clock.</param>
+internal sealed class JournalReplayer<TDoc>(
+    InstanceStateProvider states,
+    Func<AttachedInstance, IHiddenDocHost<TDoc>> hostFor,
+    IWorkerLog log,
+    TimeProvider time) : IJournalReplayer
+    where TDoc : class
+{
+    /// <inheritdoc/>
+    public bool HasEntries(AttachedInstance instance) => states.For(instance).Journal.Entries.Count > 0;
+
+    /// <inheritdoc/>
+    public ReplayPass Replay(AttachedInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        var state = states.For(instance);
+        var host = hostFor(instance);
+
+        if (state.Unrestored.Any && RestoreVisibility(instance, state, host) == OutstandingVisibility.SolidWorksLost)
+            return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while DocumentVisible was being set back");
+
+        var hidden = new HiddenDoc<TDoc>(host, state.Journal, state.Leftovers, state.Unrestored, log, time);
+        var stillOpen = new List<string>();
+        foreach (var entry in state.Journal.Entries.OfType<HiddenOpenEntry>().Reverse().ToList())
+        {
+            try
+            {
+                stillOpen.AddRange(hidden.Replay(entry));
+            }
+            catch (Exception ex) when (ComErrors.IsDisconnect(ex))
+            {
+                return new ReplayPass(ReplayOutcome.SolidWorksLost, $"SolidWorks went away while the open of '{entry.Path}' was being closed");
+            }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException)
+            {
+                // The entry stays; the next pass tries it again. Other entries are still replayed.
+                log.Event("replay.failed", $"the open of '{entry.Path}' (entry {entry.Id}): {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+                stillOpen.Add($"{entry.Path} ({ex.GetType().Name}: {ex.Message})");
+            }
+        }
+
+        var visibilityOff = state.Unrestored.Entries.Select(e => e.Type).ToList();
+        if (stillOpen.Count == 0 && visibilityOff.Count == 0)
+            return new ReplayPass(ReplayOutcome.Done, "every journal entry for this SolidWorks is undone");
+        var left = new List<string>(2);
+        if (stillOpen.Count > 0)
+            left.Add("still open hidden: " + string.Join(", ", stillOpen));
+        if (visibilityOff.Count > 0)
+            left.Add("DocumentVisible still off for types " + string.Join(", ", visibilityOff));
+        return new ReplayPass(ReplayOutcome.Incomplete, string.Join("; ", left));
+    }
+
+    // Visibility an earlier worker left off (or a read could not set back) is given back first: it
+    // closes nothing, and until it is back the user's own documents open hidden.
+    private OutstandingVisibility RestoreVisibility(AttachedInstance instance, InstanceState state, IHiddenDocHost<TDoc> host)
+    {
+        var outcome = new VisibilityRestorer(host.SetDocumentVisible, state.Journal, state.Unrestored, log, "attach").RetryOutstanding();
+        switch (outcome)
+        {
+            case OutstandingVisibility.AllBack:
+                log.Event("attach.visibilityRestored", "DocumentVisible left off is set back");
+                break;
+            case OutstandingVisibility.SolidWorksLost:
+                // Not the loud warning: a SolidWorks that went away has nothing left off; the connection
+                // reports the loss, and the journal's entries go with the instance (SPEC/01 §6).
+                log.Event("attach.visibilityRestoreLost", $"SolidWorks (pid {instance.Pid}) went away while DocumentVisible was being set back");
+                break;
+            default:
+                log.Event(
+                    "attach.visibilityNotRestored",
+                    $"DocumentVisible is STILL OFF in SolidWorks (pid {instance.Pid}) for types {string.Join(", ", state.Unrestored.Entries.Select(e => e.Type))}: " +
+                    "documents the user opens there may open hidden; kept in the journal and set back first by the next hidden read");
+                break;
+        }
+        return outcome;
+    }
+}

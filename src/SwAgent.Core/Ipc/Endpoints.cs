@@ -6,6 +6,12 @@ public static class Endpoints
     /// <summary>The prefix of the bridge-to-worker pipe names.</summary>
     public const string WorkerPipePrefix = "SwAgent-worker-";
 
+    /// <summary>
+    /// The worker's command-line switch for a recovering start (SPEC/01 §5.4): the bridge adds it when
+    /// the previous worker was killed or crashed while running a job or a replay. Every build takes it.
+    /// </summary>
+    public const string WorkerRecoveringSwitch = "--recovering";
+
     /// <summary>The agent pipe, <c>\\.\pipe\SwAgent-&lt;SID&gt;[-&lt;instance&gt;]</c>, as the name .NET pipe classes take (without <c>\\.\pipe\</c>).</summary>
     /// <param name="userSid">The user's SID, for example <c>S-1-5-21-…</c>.</param>
     /// <param name="instance">A test instance name, or null.</param>

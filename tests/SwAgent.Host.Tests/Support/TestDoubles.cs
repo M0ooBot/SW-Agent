@@ -44,6 +44,52 @@ internal sealed class FakeFinder : ISolidWorksFinder
         new(pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.0.0", new object());
 }
 
+/// <summary>A dialog check the test sets: the dialog "up" now, or none.</summary>
+internal sealed class FakeDialogs : IDialogDetector
+{
+    private volatile SolidWorksDialog? _up;
+    private int _asked;
+
+    /// <summary>How many times the check was asked.</summary>
+    public int Asked => Volatile.Read(ref _asked);
+
+    /// <summary>Puts a dialog up (a title), or takes it down (null).</summary>
+    public void Show(string? title) => _up = title is null ? null : new SolidWorksDialog(1, "#32770", title);
+
+    public SolidWorksDialog? FindModal(int swPid)
+    {
+        Interlocked.Increment(ref _asked);
+        return _up;
+    }
+
+    public string Describe(int swPid) => _up is { } dialog ? $"'{dialog.Title}' (#32770)" : "no dialog (fake)";
+}
+
+/// <summary>A replayer the test scripts: whether there are entries, and what each pass returns (the last one repeats).</summary>
+internal sealed class FakeReplayer(bool hasEntries, params ReplayOutcome[] passes) : IJournalReplayer
+{
+    private readonly ConcurrentQueue<ReplayOutcome> _passes = new(passes);
+    private ReplayOutcome _last = passes.Length > 0 ? passes[^1] : ReplayOutcome.Done;
+    private int _replays;
+
+    /// <summary>How many passes ran.</summary>
+    public int Replays => Volatile.Read(ref _replays);
+
+    /// <summary>Called on each pass, on the STA thread, before it answers.</summary>
+    public Action? OnReplay { get; set; }
+
+    public bool HasEntries(AttachedInstance instance) => hasEntries;
+
+    public ReplayPass Replay(AttachedInstance instance)
+    {
+        Interlocked.Increment(ref _replays);
+        OnReplay?.Invoke();
+        if (_passes.TryDequeue(out var next))
+            _last = next;
+        return new ReplayPass(_last, "fake pass: " + _last);
+    }
+}
+
 /// <summary>A journal that records, in order, what was written, into a shared event list.</summary>
 internal sealed class RecordingJournal(List<string> events) : IWorkerJournal
 {

@@ -5,9 +5,10 @@ using SwAgent.Core.Ipc;
 namespace SwAgent.Host;
 
 /// <summary>
-/// The worker's command line (SPEC/01 §2, §5.1): <c>--pipe &lt;name&gt;</c>, the private pipe the bridge
-/// created. Debug builds also take the test switches the bridge forwards, which Release builds
-/// refuse: <c>--instance &lt;name&gt;</c>, <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>,
+/// The worker's command line (SPEC/01 §2, §5.1, §5.4): <c>--pipe &lt;name&gt;</c>, the private pipe the
+/// bridge created, and <c>--recovering</c> when the bridge starts it after its predecessor was
+/// killed or crashed while running a job or a replay. Debug builds also take the test switches the
+/// bridge forwards, which Release builds refuse: <c>--instance &lt;name&gt;</c>, <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>,
 /// <c>--test-delay-open &lt;s&gt;</c>, <c>--test-sleep-job</c>.
 /// </summary>
 /// <param name="PipeName">The private pipe, <c>SwAgent-worker-&lt;guid&gt;</c> (without <c>\\.\pipe\</c>).</param>
@@ -16,17 +17,22 @@ namespace SwAgent.Host;
 /// <param name="TestCrashAtStart">Exit at once with <see cref="ExitCodes.TestCrash"/>, before connecting.</param>
 /// <param name="TestDelayOpen">Hold each hidden open this long after its journal entry is written.</param>
 /// <param name="TestSleepJob">Offer the <c>test_sleep</c> tool.</param>
+/// <param name="Recovering">
+/// The predecessor was killed or crashed while running a job or a replay (SPEC/01 §5.4): the worker
+/// reports <c>recovery {stage: waiting}</c> before it binds SolidWorks' moniker, then replays.
+/// </param>
 internal sealed record WorkerOptions(
     string PipeName,
     string? Instance = null,
     int? SwPid = null,
     bool TestCrashAtStart = false,
     TimeSpan TestDelayOpen = default,
-    bool TestSleepJob = false)
+    bool TestSleepJob = false,
+    bool Recovering = false)
 {
     /// <summary>The usage text.</summary>
     public const string Usage =
-        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid>\n" +
+        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid> [--recovering]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job]\n" +
         "The worker is started by SwAgent.Bridge; it is not meant to be run by hand.";
 
@@ -51,6 +57,7 @@ internal sealed record WorkerOptions(
         var crash = false;
         TimeSpan delay = default;
         var sleep = false;
+        var recovering = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < args.Count; i++)
@@ -58,7 +65,7 @@ internal sealed record WorkerOptions(
             var name = args[i];
             if (!seen.Add(name))
                 throw new ArgumentException($"{name} is given twice.");
-            if (name != "--pipe" && !testSwitchesAllowed)
+            if (name is not ("--pipe" or Endpoints.WorkerRecoveringSwitch) && !testSwitchesAllowed)
                 throw new ArgumentException($"{name} is not accepted by a Release build (test switches exist in Debug builds only).");
             switch (name)
             {
@@ -92,6 +99,9 @@ internal sealed record WorkerOptions(
                 case "--test-sleep-job":
                     sleep = true;
                     break;
+                case Endpoints.WorkerRecoveringSwitch:
+                    recovering = true;
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{name}'.");
             }
@@ -99,7 +109,7 @@ internal sealed record WorkerOptions(
 
         if (pipe is null)
             throw new ArgumentException("--pipe is required.");
-        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep);
+        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering);
     }
 
     private static string Value(IReadOnlyList<string> args, ref int i, string name)

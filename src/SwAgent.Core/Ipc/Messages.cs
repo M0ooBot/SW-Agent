@@ -94,10 +94,19 @@ public sealed record ActiveDocumentInfo(string Path, DocumentKind Type, string? 
 /// <summary>Worker → bridge: a starting worker's recovery stage, sent before <see cref="ReadyMessage"/> (SPEC/01 §5.4).</summary>
 /// <param name="Stage">The stage.</param>
 /// <param name="Since">When the stage began.</param>
-public sealed record RecoveryMessage(RecoveryStage Stage, DateTimeOffset Since) : IpcMessage
+/// <param name="Dialog">
+/// With <see cref="RecoveryStage.Waiting"/> only: the title of the SolidWorks dialog replay is holding
+/// for (SPEC/01 §5.4: the bridge then answers "a SolidWorks dialog is waiting: &lt;title&gt;"); null while
+/// SolidWorks itself has not answered.
+/// </param>
+public sealed record RecoveryMessage(RecoveryStage Stage, DateTimeOffset Since, string? Dialog = null) : IpcMessage
 {
     /// <inheritdoc/>
-    public override void Validate() => Wire.Defined(Stage, "recovery.stage");
+    public override void Validate()
+    {
+        Wire.Defined(Stage, "recovery.stage");
+        Wire.Require(Dialog is null || Stage == RecoveryStage.Waiting, "recovery: only the waiting stage names a dialog.");
+    }
 }
 
 /// <summary>Bridge → worker: run one job.</summary>

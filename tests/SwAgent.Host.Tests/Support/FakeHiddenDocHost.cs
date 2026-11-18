@@ -75,6 +75,9 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         _open.Add(doc);
     }
 
+    /// <summary>Adds a document as it is (visible or not): what an earlier worker's open left, say.</summary>
+    public void AddDocument(FakeDoc doc) => _open.Add(doc);
+
     public bool GetDocumentVisible(int type) => Visible[type];
 
     public void SetDocumentVisible(bool visible, int type)

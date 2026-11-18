@@ -218,6 +218,34 @@ internal sealed class HiddenDoc<TDoc>
         return result;
     }
 
+    /// <summary>
+    /// Replays one <see cref="HiddenOpenEntry"/> an earlier worker left (SPEC/01 §6, DESIGN.md §7.5):
+    /// closes, with <c>QuitDoc</c>, every document not in the entry's <c>openBefore</c> (by file name)
+    /// that is invisible and not held in memory by a visible document, newest first until a pass
+    /// closes nothing, by the same rules as the close after a read (every wrapper released at once).
+    /// The entry leaves the journal when nothing of its open is left; otherwise what is left is
+    /// recorded as the worker's own (a later hidden read tries it again first and never counts it as
+    /// the user's), and the entry stays.
+    /// </summary>
+    /// <param name="entry">The journal entry.</param>
+    /// <returns>The documents of that open still open.</returns>
+    /// <exception cref="IOException">The journal could not be written (the documents may be closed; the entry stays).</exception>
+    public IReadOnlyList<string> Replay(HiddenOpenEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var left = Sweep(FileNames(entry.OpenBefore), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        if (left.Count > 0)
+        {
+            _leftovers.Add(entry.Id, left);
+            _log.Event("replay.leftOpen", $"the open of '{entry.Path}' (entry {entry.Id}): {string.Join(", ", left)} would not close; the entry stays");
+            return left;
+        }
+        _leftovers.Remove(entry.Id);
+        _journal.Remove([entry.Id]);
+        _log.Event("replay.openClosed", $"the open of '{entry.Path}' (entry {entry.Id}) left nothing open");
+        return [];
+    }
+
     private bool ReadVisible(int type)
     {
         try

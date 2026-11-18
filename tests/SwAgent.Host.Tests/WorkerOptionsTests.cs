@@ -14,6 +14,16 @@ public sealed class WorkerOptionsTests
         Assert.Equal(new WorkerOptions(Pipe), options);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Every_build_takes_recovering_from_the_bridge(bool testSwitchesAllowed)
+    {
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--recovering"], testSwitchesAllowed);
+        Assert.Equal(new WorkerOptions(Pipe, Recovering: true), options);
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering"], testSwitchesAllowed));
+    }
+
     [Fact]
     public void Debug_builds_take_the_test_switches()
     {

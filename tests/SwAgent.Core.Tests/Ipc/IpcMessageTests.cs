@@ -23,6 +23,7 @@ public sealed class IpcMessageTests
         { "status", Json(new StatusMessage(3, When, new ActiveDocumentInfo(@"C:\Work\a.SLDASM", DocumentKind.Assembly, "Default"))) },
         { "status", Json(new StatusMessage(0, When)) },
         { "recovery", Json(new RecoveryMessage(RecoveryStage.LeftOpen, When)) },
+        { "recovery", Json(new RecoveryMessage(RecoveryStage.Waiting, When, "SOLIDWORKS")) },
         { "run", Json(new RunMessage(Job, JobKind.Query, Element("""{"code":"OpenDocuments()","timeoutSeconds":30}"""), CallerInfo.Wsl("Ubuntu"), new JobDeadlines(30_000, 600_000))) },
         { "run", Json(new RunMessage(Job, JobKind.Tool, Element("""{"file":"/mnt/c/a.sldprt"}"""), CallerInfo.Windows, new JobDeadlines(30_000, 600_000), "sw_feature_tree")) },
         { "cancel", Json(new CancelMessage(Job)) },
@@ -52,6 +53,7 @@ public sealed class IpcMessageTests
             new ReadyMessage("0.1.0", ConnectionState.Lost),
             new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"),
             new RecoveryMessage(RecoveryStage.Waiting, When),
+            new RecoveryMessage(RecoveryStage.Waiting, When, "Save changes?"),
             new CancelMessage(Job),
             new PhaseMessage(Job, JobPhase.Serialising),
             new ShutdownMessage(),
@@ -80,6 +82,8 @@ public sealed class IpcMessageTests
 
         Assert.Equal("NoSolidWorks", (string?)JsonNode.Parse(Json(new StateMessage(ConnectionState.NoSolidWorks)))!["state"]);
         Assert.Equal("left_open", (string?)JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.LeftOpen, When)))!["stage"]);
+        Assert.Null(JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.Waiting, When)))!["dialog"]);
+        Assert.Equal("Save changes?", (string?)JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.Waiting, When, "Save changes?")))!["dialog"]);
         Assert.Equal("opening-document", (string?)JsonNode.Parse(Json(new PhaseMessage(Job, JobPhase.OpeningDocument)))!["phase"]);
 
         var failure = JsonNode.Parse(Json(ResultMessage.Failure(Job, new JobError(ErrorCode.SwNotRunning, "no SolidWorks"), JobTiming.Zero)))!;
@@ -138,6 +142,7 @@ public sealed class IpcMessageTests
         { "negative open documents", """{"type":"status","openDocuments":-1,"asOf":"2026-11-18T08:00:00Z"}""" },
         { "integer phase", WithJob("""{"type":"phase","jobId":"JOBID","phase":2}""") },
         { "empty kit version", """{"type":"ready","kitVersion":"","state":"Attached"}""" },
+        { "a dialog outside the waiting stage", """{"type":"recovery","stage":"replaying","since":"2026-11-18T08:00:00Z","dialog":"SOLIDWORKS"}""" },
     };
 
     [Theory]

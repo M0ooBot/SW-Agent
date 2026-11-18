@@ -30,8 +30,9 @@ internal interface IWorkerJournal
 /// (DESIGN.md §7.5). Used on the STA thread only.
 /// </summary>
 /// <remarks>
-/// Replaying a journal is gated on spike 1 (SPEC/01 gate) and not built yet. Opening one keeps
-/// entries an earlier worker left for this instance (a later replay needs them) and logs them.
+/// Opening one keeps the entries an earlier worker left for this instance and logs them; the
+/// worker replays them (<see cref="JournalReplayer{TDoc}"/>) before it reports ready, or at a later
+/// attach to that instance.
 /// </remarks>
 internal sealed class WorkerJournal : IWorkerJournal
 {
@@ -118,7 +119,7 @@ internal sealed class WorkerJournal : IWorkerJournal
 
         var pending = document.EntriesFor(swPid, swStart);
         if (pending.Count > 0)
-            log.Event("journal.pending", $"{pending.Count} entries left by an earlier worker for this instance ({string.Join(", ", pending.Select(e => e.GetType().Name))}); kept, since replay waits for spike 1.");
+            log.Event("journal.pending", $"{pending.Count} entries left by an earlier worker for this instance ({string.Join(", ", pending.Select(e => e.GetType().Name))}); kept for the replay");
         return new WorkerJournal(store, swPid, swStart, document);
     }
 
