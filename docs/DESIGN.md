@@ -1212,7 +1212,8 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
 
 Each phase gets its own spec under `SPEC/` with the detail; this section fixes the order, the
 scope and the acceptance tests. Each phase ends runnable. Acceptance runs on copies of real files,
-on SolidWorks 2024 and the newest installed.
+on **SolidWorks 2024** for now (the oldest supported version and the build target); newer
+versions join the test matrix once teammates' versions are known (§20).
 
 ### Phase 0 — spikes
 
@@ -1366,7 +1367,8 @@ file name from the user's machine in it.
 
 ## 20. Open questions
 
-1. **Team SolidWorks versions.** Which versions teammates run, for the interop and test matrix.
+1. **Team SolidWorks versions.** Testing runs on SolidWorks 2024 for now; which newer versions
+   teammates run decides what joins the test matrix.
 2. **CI access to the interop DLLs — settle before Phase A.** Both this repo's CI and the database's
    need them. SW File Manager references them by `HintPath` into the SolidWorks install's
    `api\redist` folder (`src/SwFm.Core/SwFm.Core.csproj`), which suggests they are redistributable
