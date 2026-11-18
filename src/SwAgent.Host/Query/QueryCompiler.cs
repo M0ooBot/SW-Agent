@@ -26,13 +26,14 @@ internal sealed class QueryCompiler : IDisposable
     /// <param name="limits">What a compilation may cost; <see cref="QueryLimits.Default"/> when null.</param>
     /// <param name="kitVersion">The Kit version in the cache key; the loaded Kit's by default.</param>
     /// <param name="serverExecutable">SwAgent.Host.exe, run as the compile server; the one next to this assembly by default.</param>
-    internal QueryCompiler(QueryLimits? limits = null, string? kitVersion = null, string? serverExecutable = null)
+    /// <param name="serverArguments">Extra compile-server arguments (tests: a Debug-only fault to inject).</param>
+    internal QueryCompiler(QueryLimits? limits = null, string? kitVersion = null, string? serverExecutable = null, IReadOnlyList<string>? serverArguments = null)
     {
         Limits = limits ?? QueryLimits.Default;
         Limits.Validate();
         KitVersion = kitVersion ?? KitVersionOf(typeof(Kit).Assembly);
         ArgumentException.ThrowIfNullOrEmpty(KitVersion, nameof(kitVersion));
-        _server = new CompileServerClient(serverExecutable);
+        _server = new CompileServerClient(serverExecutable, serverArguments);
     }
 
     /// <summary>The Kit version queries compile against; part of every cache key.</summary>
@@ -125,8 +126,10 @@ internal sealed class QueryCompiler : IDisposable
                 return QueryCompileResult.Compiled(Load(key, compiled), fromCache: false, Stopwatch.GetElapsedTime(started), response.ServerElapsed);
             case CompileResponse.Refused refused:
                 return QueryCompileResult.Failed(refused.Error, Stopwatch.GetElapsedTime(started), response.ServerElapsed);
-            case CompileResponse.Exhausted exhausted:
-                return QueryCompileResult.Failed(QueryError.Compile("the query is too costly to compile: " + exhausted.Reason + "; simplify it"), Stopwatch.GetElapsedTime(started), response.ServerElapsed);
+            case CompileResponse.Exhausted { Costly: true } costly:
+                return QueryCompileResult.Failed(QueryError.Compile("the query is too costly to compile: " + costly.Reason + "; simplify it"), Stopwatch.GetElapsedTime(started), response.ServerElapsed);
+            case CompileResponse.Exhausted failed:
+                return QueryCompileResult.Failed(QueryError.Compile("the query could not be compiled: " + failed.Reason + "; try again"), Stopwatch.GetElapsedTime(started), response.ServerElapsed);
             default:
                 throw new UnreachableException();
         }

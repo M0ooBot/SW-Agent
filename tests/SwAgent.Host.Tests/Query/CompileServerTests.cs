@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using SwAgent.Core.Errors;
 using SwAgent.Host.Query;
+using SwAgent.Host.Query.Server;
 using Xunit;
 using static SwAgent.Host.Tests.Query.Queries;
 
@@ -82,7 +83,7 @@ public sealed class CompileServerTests
         using var compiler = new QueryCompiler(new QueryLimits
         {
             MaxLambdaNesting = 10,
-            MaxBindingCost = long.MaxValue,
+            MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
             CompileBudget = TimeSpan.FromSeconds(1),
             ServerWallClockLimit = TimeSpan.FromSeconds(3),
         });
@@ -105,7 +106,7 @@ public sealed class CompileServerTests
     [Fact]
     public void Cancelling_a_compilation_kills_the_server_and_the_next_one_compiles()
     {
-        using var compiler = new QueryCompiler(new QueryLimits { MaxLambdaNesting = 10, MaxBindingCost = long.MaxValue });
+        using var compiler = new QueryCompiler(new QueryLimits { MaxLambdaNesting = 10, MaxBindingCost = QueryLimits.MaxBindingCostCeiling });
         compiler.Warm();
         var pid = compiler.Server.ServerProcessId!.Value;
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
@@ -113,6 +114,94 @@ public sealed class CompileServerTests
         Assert.True(HasExited(pid));
         using var next = compiler.Compile("2 + 2", Token);
         Assert.True(next.Succeeded, next.Error?.Message);
+    }
+
+    // --- Review of the compile server: a broken server is a dead server ----------------------------
+
+    private static QueryCompiler FaultyCompiler(CompileServer.Fault fault) =>
+        new(serverArguments: [CompileServer.FaultSwitch, fault.ToString()]);
+
+    [Fact]
+    public void A_server_that_answers_junk_is_killed_and_the_query_gets_a_compile_error()
+    {
+        Assert.SkipUnless(WorkerOptions.TestSwitchesAllowed, "Fault injection exists in Debug builds only.");
+        using var compiler = FaultyCompiler(CompileServer.Fault.Junk);
+        compiler.Server.Start(compiler.Limits, Token);
+        var pid = compiler.Server.ServerProcessId!.Value;
+        using var result = compiler.Compile("1 + 1", Token);
+        Assert.False(result.Succeeded);
+        Assert.Equal(ErrorCode.CompileError, result.Error.Code);
+        Assert.Contains("the query could not be compiled: the compiler failed: it answered something that could not be read (InvalidDataException", result.Error.Message, StringComparison.Ordinal);
+        Assert.Null(compiler.Server.ServerProcessId);
+        Assert.True(HasExited(pid), "the out-of-step server is still running");
+    }
+
+    [Fact]
+    public void A_server_that_dies_inside_a_frame_is_reported_by_its_exit_code()
+    {
+        Assert.SkipUnless(WorkerOptions.TestSwitchesAllowed, "Fault injection exists in Debug builds only.");
+        using var compiler = FaultyCompiler(CompileServer.Fault.DieMidFrame);
+        using var result = compiler.Compile("1 + 1", Token);
+        Assert.False(result.Succeeded);
+        Assert.Contains("the compiler failed: it stopped with exit code 0x00000005", result.Error.Message, StringComparison.Ordinal);
+        Assert.Null(compiler.Server.ServerProcessId);
+    }
+
+    [Fact]
+    public void What_the_server_prints_on_standard_output_does_not_disturb_the_protocol()
+    {
+        Assert.SkipUnless(WorkerOptions.TestSwitchesAllowed, "Fault injection exists in Debug builds only.");
+        using var compiler = FaultyCompiler(CompileServer.Fault.Chatty);
+        for (var i = 0; i < 3; i++)
+        {
+            using var result = compiler.Compile(string.Create(CultureInfo.InvariantCulture, $"{i} + 1"), Token);
+            Assert.True(result.Succeeded, result.Error?.Message);
+        }
+        Assert.Equal(1, compiler.Server.Starts);
+    }
+
+    [Fact]
+    public void A_program_that_is_not_the_compile_server_is_a_compile_error()
+    {
+        // The reviewer's reproduction: cmd.exe as the "server" (it ignores the pipes and exits).
+        using var compiler = new QueryCompiler(serverExecutable: Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+        using var result = compiler.Compile("1 + 1", Token);
+        Assert.False(result.Succeeded);
+        Assert.Contains("the query could not be compiled: the compiler failed", result.Error.Message, StringComparison.Ordinal);
+        Assert.Null(compiler.Server.ServerProcessId);
+    }
+
+    [Fact]
+    public void A_server_that_cannot_start_is_a_compile_error()
+    {
+        using var compiler = new QueryCompiler(serverExecutable: Path.Combine(AppContext.BaseDirectory, "no-such-compile-server.exe"));
+        using var result = compiler.Compile("1 + 1", Token);
+        Assert.False(result.Succeeded);
+        Assert.Contains("the query could not be compiled: the compiler could not be started", result.Error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Waiting_behind_another_compilation_observes_cancellation()
+    {
+        using var compiler = new QueryCompiler(new QueryLimits
+        {
+            MaxLambdaNesting = 10,
+            MaxBindingCost = QueryLimits.MaxBindingCostCeiling,
+            CompileBudget = TimeSpan.FromSeconds(1),
+            ServerWallClockLimit = TimeSpan.FromSeconds(6),
+        });
+        compiler.Warm();
+        var slow = Task.Run(() =>
+        {
+            using var result = compiler.Compile(NestedSums(7), Token);
+            return result.Error?.Message;
+        }, Token);
+        await Task.Delay(300, Token); // let it take the server
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        var waited = Stopwatch.StartNew();
+        Assert.ThrowsAny<OperationCanceledException>(() => compiler.Compile("1 + 1", cancel.Token));
+        Assert.True(waited.Elapsed < TimeSpan.FromSeconds(3), $"the cancelled wait took {waited.Elapsed}");
+        Assert.Contains("took longer than 6 s", await slow, StringComparison.Ordinal);
     }
 
     [Fact]

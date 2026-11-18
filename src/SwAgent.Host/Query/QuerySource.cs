@@ -244,6 +244,8 @@ internal sealed class QuerySource
     /// </summary>
     private static long BindingCost(SyntaxNode root, long limit)
     {
+        // Every value saturates at just past the limit, which Validate keeps far from overflow.
+        var cap = limit + 1;
         long total = 0;
         var pending = new Stack<(SyntaxNode Node, long Factor)>();
         pending.Push((root, 1));
@@ -253,21 +255,22 @@ internal sealed class QuerySource
             var inner = factor;
             if (node is AnonymousFunctionExpressionSyntax && IsCallArgument(node))
             {
-                total += factor;
-                inner = factor * 10;
+                total = Math.Min(cap, total + factor);
+                inner = Times(factor, 10, cap);
             }
             else if (node is QueryExpressionSyntax)
             {
-                total += factor;
-                inner = factor * 2;
+                total = Math.Min(cap, total + factor);
+                inner = Times(factor, 2, cap);
             }
             if (total > limit)
                 return total;
-            inner = Math.Min(inner, limit + 1);
             foreach (var child in node.ChildNodes())
                 pending.Push((child, inner));
         }
         return total;
+
+        static long Times(long factor, long multiplier, long cap) => factor > cap / multiplier ? cap : Math.Min(cap, factor * multiplier);
     }
 
     /// <summary>

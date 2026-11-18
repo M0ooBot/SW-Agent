@@ -23,10 +23,12 @@ internal abstract record CompileResponse
     internal sealed record Refused(QueryError Error) : CompileResponse;
 
     /// <summary>
-    /// The compilation exhausted the server (memory, or an unexpected failure); the server ends
-    /// after sending this. Also made by the worker when it had to kill the server.
+    /// The server could not compile the query and ends after sending this; also made by the worker
+    /// when it had to kill the server, or could not start one.
     /// </summary>
-    internal sealed record Exhausted(string Reason) : CompileResponse;
+    /// <param name="Reason">What happened, for the agent.</param>
+    /// <param name="Costly">Whether the query's cost was the cause (memory, time), rather than a failure of the compiler.</param>
+    internal sealed record Exhausted(string Reason, bool Costly) : CompileResponse;
 }
 
 /// <summary>
@@ -129,6 +131,7 @@ internal static class CompileProtocol
                 case CompileResponse.Exhausted exhausted:
                     writer.Write(ResponseExhausted);
                     writer.Write(exhausted.Reason);
+                    writer.Write(exhausted.Costly);
                     break;
                 default:
                     throw new ArgumentException("Unknown response.", nameof(response));
@@ -148,7 +151,7 @@ internal static class CompileProtocol
         {
             ResponseCompiled => new CompileResponse.Compiled(ReadBytes(reader), ReadBytes(reader)),
             ResponseRefused => new CompileResponse.Refused(ReadError(reader)),
-            ResponseExhausted => new CompileResponse.Exhausted(reader.ReadString()),
+            ResponseExhausted => new CompileResponse.Exhausted(reader.ReadString(), reader.ReadBoolean()),
             var kind => throw new InvalidDataException($"Unknown compile response kind {kind}."),
         };
         return response with { ServerElapsed = TimeSpan.FromTicks(reader.ReadInt64()) };

@@ -52,6 +52,9 @@ internal sealed record QueryLimits
     /// </summary>
     internal long MaxBindingCost { get; init; } = 10_000;
 
+    /// <summary>The highest <see cref="MaxBindingCost"/> accepted (far from overflow; "unlimited" for tests).</summary>
+    internal const long MaxBindingCostCeiling = 1_000_000_000_000_000;
+
     /// <summary>
     /// The longest constant string the query may build, estimated from the code before binding
     /// (string literals, and constant locals concatenated, interpolated or chosen between, each
@@ -96,6 +99,8 @@ internal sealed record QueryLimits
             throw new ArgumentOutOfRangeException(nameof(CompileBudget), CompileBudget, "The compile budget must be positive.");
         if (ServerWallClockLimit <= CompileBudget)
             throw new ArgumentOutOfRangeException(nameof(ServerWallClockLimit), ServerWallClockLimit, "The server wall-clock limit must be longer than the compile budget.");
+        if (MaxBindingCost is < 1 or > MaxBindingCostCeiling)
+            throw new ArgumentOutOfRangeException(nameof(MaxBindingCost), MaxBindingCost, "The binding-cost limit must be between 1 and 10^15.");
         if (ServerMemoryLimitBytes < 64L * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(ServerMemoryLimitBytes), ServerMemoryLimitBytes, "The compile server needs at least 64 MiB.");
     }
