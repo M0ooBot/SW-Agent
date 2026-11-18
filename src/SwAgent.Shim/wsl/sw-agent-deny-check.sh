@@ -9,8 +9,9 @@
 # still denied by name, and says so on stderr. It does not block every call then: a broken install
 # must not stop all file work (DESIGN.md §2: the agent is cooperative).
 #
-# This is a template, filled in like the launcher (sw-agent-shim.sh): @DATA_ROOT_WSL@ is the data
-# root's WSL path from wslpath -u (so the automount root is honoured), with each ' written as '\''.
+# This is a template, filled in like the launcher (sw-agent-shim.sh): the placeholder in shim= below
+# becomes the data root's WSL path from wslpath -u (so the automount root is honoured), with each '
+# written as '\''.
 # Keep it LF, UTF-8 without a BOM. tools/test-wsl-launcher.sh checks it.
 shim='@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe'
 deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}'

@@ -5,8 +5,8 @@
 # exec, so stdio passes straight through and the shim's exit is the server's exit. Arguments given
 # to the launcher follow the caller's (the dev install's test instances add --instance <name>).
 #
-# This is a template. The dev install (and later the installer) writes it with @DATA_ROOT_WSL@
-# replaced by the data root's WSL path (wslpath -u), with each ' in that path written as '\'' (the
+# This is a template. The dev install (and later the installer) writes it with the placeholder in
+# the exec line below replaced by the data root's WSL path (wslpath -u), with each ' in that path written as '\'' (the
 # path sits in single quotes, so nothing in it is expanded). Keep it LF, UTF-8 without a BOM.
 # tools/test-wsl-launcher.sh checks it.
 root=$(awk -F= '
