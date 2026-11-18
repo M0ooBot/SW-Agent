@@ -8,4 +8,10 @@
     <AssemblyName>SwAgent.Spikes.Common</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- UIAutomationClient (UiaText: the text of SolidWorks 2026's task-dialog boxes) ships with WPF's framework. Not
+         UseWPF, which would also change the implicit usings and the build. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
+
 </Project>

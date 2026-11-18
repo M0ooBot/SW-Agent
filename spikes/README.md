@@ -39,7 +39,9 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
   click OK on the spike's own box if that is what holds SolidWorks, otherwise to close that SolidWorks yourself.
   **Please do not open SolidWorks files while a spike runs.**
 - It never answers a SolidWorks dialog. The one exception is the box the spike itself raises, whose text reads
-  "SW-Agent spike: do not answer": it is closed by posting `WM_COMMAND` to that box (no keys, no mouse, no focus).
+  "SW-Agent spike: do not answer": it is closed by posting a message to that box (no keys, no mouse, no focus). In
+  SolidWorks 2026 that box is a task dialog, whose text no control holds: the spike reads it through UI Automation
+  and presses OK with `TDM_CLICK_BUTTON`; a classic message box is read from its controls and gets `WM_COMMAND`.
 - At the end, and on Ctrl+C or a failure, it closes the SolidWorks it started: its own box first if one is up,
   then its own documents without saving, then `ExitApp`; killed only if it has not exited a minute later and
   has no foreign document open. A second Ctrl+C abandons the run at once, and then nothing more is printed: the
