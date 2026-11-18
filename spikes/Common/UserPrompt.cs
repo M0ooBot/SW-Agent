@@ -84,7 +84,8 @@ public static class UserPrompt
         return yes;
     }
 
-    /// <summary>A question the user answers in one line (what they saw or tried), logged as <c>user.answer</c>.</summary>
+    /// <summary>A question the user answers in one line (what they saw or tried), logged as <c>user.answer</c>. Throws
+    /// <see cref="EndOfStreamException"/> if the terminal's input ends.</summary>
     public static async Task<string> Answer(JsonLog log, string what, string question, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(log);
@@ -93,7 +94,7 @@ public static class UserPrompt
         await Console.Error.WriteLineAsync($"*** SW-Agent spike: question ({what}) ***").ConfigureAwait(false);
         await Console.Error.WriteLineAsync(question).ConfigureAwait(false);
         await Console.Error.WriteLineAsync("Type one line, then Enter:").ConfigureAwait(false);
-        string answer = (await ReadLine(ct).ConfigureAwait(false))?.Trim() ?? "";
+        string answer = (await ReadLineOrThrow(log, what, ct).ConfigureAwait(false)).Trim();
         log.Event("user.answer", new { what, question, answer });
         return answer;
     }
