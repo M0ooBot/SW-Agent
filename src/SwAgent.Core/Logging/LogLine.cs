@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 
 namespace SwAgent.Core.Logging;
@@ -15,7 +16,10 @@ public static class LogLine
     /// <summary>What stands for a line break inside an event's detail.</summary>
     public const string BreakMark = " | ";
 
-    private static readonly char[] Breaks = ['\r', '\n'];
+    // Every character .NET or a text viewer may take as the end of a line.
+    private static readonly char[] BreakChars = ['\r', '\n', '\v', '\f', '\u0085', '\u2028', '\u2029'];
+
+    private static readonly SearchValues<char> Breaks = SearchValues.Create(BreakChars);
 
     /// <summary>The log line for an event, ending with a line break.</summary>
     /// <param name="now">When it happened.</param>
@@ -26,9 +30,9 @@ public static class LogLine
     public static string Format(DateTimeOffset now, int processId, string name, string? detail)
     {
         ArgumentNullException.ThrowIfNull(name);
-        var flat = detail is null || detail.IndexOfAny(Breaks) < 0
+        var flat = detail is null || !detail.AsSpan().ContainsAny(Breaks)
             ? detail
-            : string.Join(BreakMark, detail.Split(Breaks, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            : string.Join(BreakMark, detail.Split(BreakChars, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         return string.Create(CultureInfo.InvariantCulture, $"{now.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffZ} [{processId}] {name} {flat}").TrimEnd() + Environment.NewLine;
     }
 }

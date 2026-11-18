@@ -24,6 +24,15 @@ public sealed class LogLineTests
             line);
     }
 
+    [Theory]
+    [InlineData("\v")]
+    [InlineData("\f")]
+    [InlineData("\u0085")]
+    [InlineData("\u2028")]
+    [InlineData("\u2029")]
+    public void Every_kind_of_line_break_is_joined(string lineBreak) =>
+        Assert.Equal("2026-11-18T20:23:22.772Z [42] job.failed a | b" + Environment.NewLine, LogLine.Format(At, 42, "job.failed", "a" + lineBreak + "b"));
+
     [Fact]
     public void An_empty_detail_leaves_no_trailing_space() =>
         Assert.Equal("2026-11-18T20:23:22.772Z [42] worker.exit" + Environment.NewLine, LogLine.Format(At, 42, "worker.exit", ""));
