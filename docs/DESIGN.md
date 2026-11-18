@@ -1,7 +1,8 @@
 # SW-Agent design
 
-Status: **build spec**, 2026-11-18. This becomes `SPEC/00-overview.md` plus one spec per
-phase, in the same style as SW File Manager's `SPEC/`.
+Status: **build spec**, 2026-11-18. This document is the overview; each phase has its own spec
+under `SPEC/` (`00-phase0-spikes.md`, `01-phaseA-thin-slice.md`, …), in the style of SW File
+Manager's `SPEC/`.
 
 ## 1. What SW-Agent is
 
@@ -551,9 +552,9 @@ the gate; its id is the `changeId`.
 | `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
 | `sw_change(id, waitSeconds = 45)` | State or final report of a job or change (§10.2). |
 | `sw_changes_list(limit = 10)` | Recent changes from the persisted records: id, tool, summary, stage, outcome, session, started, undo availability. Works after a restart or a context compaction. |
-| `db_search(query, k = 5)` | Best-matching entries by BM25: id, title, each language's status, majors, answers. On a v1.0.0 package, the one entry-level status and free-text `verified_on`. |
-| `db_entry(id, section = "recipe" \| "full")` | One entry. `recipe` returns the C# recipe (the entry's `.csx` sidecar) if it has one; otherwise the whole entry marked "no C# recipe; translation needed". On a v1.0.0 package, the whole entry. |
-| `api_status(member)` | Ledger rows for one API member: call form, status, purpose, provenance. On a v1.0.0 package, parsed from the `API-LEDGER.md` tables, with one status per row and no language. |
+| `db_search(query, k = 5)` | Best-matching entries by BM25: id, title, each language's status, majors, answers. On a schema-1 package, the one entry-level status and free-text `verified_on`. |
+| `db_entry(id, section = "recipe" \| "full")` | One entry. `recipe` returns the C# recipe (the entry's `.csx` sidecar) if it has one; otherwise the whole entry marked "no C# recipe; translation needed". On a schema-1 package, the whole entry. |
+| `api_status(member)` | Ledger rows for one API member: call form, status, purpose, provenance. On a schema-1 package, parsed from the `API-LEDGER.md` tables, with one status per row and no language. |
 | `gotchas_for(members[] \| topic, language = "csharp")` | Gotchas tagged with those members or that topic, filtered by language tag (`csharp` and `all` by default; `pywin32` and `late-bound` on request). `topic: "always"` returns the short always-list. |
 | `scripts_list()` | Packaged scripts: id, title, params, effects, irreversible, status, majors. |
 | `kit_help(name?)` | The `Kit` reference generated from the assembly's documentation: an index with no argument, one class or member with one. |
@@ -1066,7 +1067,7 @@ The bridge installs and updates the SW-Macro-Database release package under `<da
 - `db_search` queries a SQLite **FTS5** index (BM25 over title, answers, keywords, api), **built at
   install from the manifest**, so the package stays byte-identical. From v2.0.0 the package ships
   `search.sql`: the table definition and the ranking query with its weights, which the stand-alone
-  `lookup.py` runs too, so both rank the same. For v1.0.0 (Phase A) the bridge carries the same
+  `lookup.py` runs too, so both rank the same. For schema-1 packages (Phase A) the bridge carries the same
   definition itself.
 - `db_entry` returns the C# recipe when there is one, else the whole entry (§10.3).
 - `gotchas_for` filters by member and language tag. The short **always-list** is in the skill body
@@ -1135,7 +1136,8 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
 
 The work is done in the SW-Macro-Database repo; **how** it gets there is
 `docs/SW-MACRO-DATABASE-PLAN.md` (the "plan" below). This section is the contract SW-Agent depends
-on. Phase A runs on today's v1.0.0 package as it is; nothing in the database blocks Phase A or B.
+on. Phase A runs on a schema-1 package (today's format, built from a pinned commit); nothing in the
+database blocks Phase A or B.
 
 | # | Contract | Plan | Needed by |
 |---|---|---|---|
@@ -1263,7 +1265,7 @@ robustness layers one at a time; nothing in this document is dropped, only seque
 **Alongside:** Phase 0 spikes run first and alongside A and B. Each phase that depends on a spike
 is specced in detail only after it: A needs spike 1 (for its kill and replay), B needs 1 and 7, D needs 4 and 5, E1 needs 1–3, E2 needs 2–6. The
 SW-Macro-Database restructure (`docs/SW-MACRO-DATABASE-PLAN.md`) runs during A–C; Phase A uses
-today's v1.0.0 package as it is, and Phase C installs v2.0.0.
+a schema-1 package built from a pinned commit (today's format), and Phase C installs v2.0.0.
 
 ### Phase A — thin slice
 
@@ -1285,7 +1287,8 @@ today's v1.0.0 package as it is, and Phase C installs v2.0.0.
   `Kit.Read` for open documents, references, feature tree, properties and configurations;
   `sw_feature_tree`, `sw_references`, `kit_help`. Closed files are read open-use-close through
   `HiddenDoc` (until Phase D, don't run SW File Manager scans at the same time).
-- **Knowledge, read-only:** the v1.0.0 package copied in by the dev install script; `db_search`
+- **Knowledge, read-only:** a schema-1 package (today's format, built by the dev install script
+  from a pinned SW-Macro-Database commit with that repo's own build script); `db_search`
   (FTS5 with the definition the bridge carries, §14.2), `db_entry` (whole entries),
   `api_status`, `gotchas_for` (text search until tags exist), `scripts_list`.
 - Minimal plugin: MCP entry, SolidWorks-file deny hook, skill stub; the dev install script registers
