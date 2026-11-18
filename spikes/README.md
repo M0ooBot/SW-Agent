@@ -23,9 +23,9 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
 - **If any SolidWorks is already running, it stops before launching anything** and lists them, asking you to
   close them yourself. Only the explicit flag `--run-beside-existing-solidworks` (your confirmation) lets it run
   beside them; it then still touches only its own instance, by PID.
-- **It never closes, saves or discards a document it did not make.** Only documents under `C:\SwAgentSpikes\`
-  (and a fresh folder FixtureTool was told to fill), and untitled documents it made itself in that very
-  SolidWorks, are the spike's. If anything else is open in the spike's SolidWorks (for instance a file of yours
+- **It never closes, saves or discards a document it did not make.** Only documents under
+  `C:\SwAgentSpikes\fixtures\` (and a fresh folder FixtureTool was told to fill), and untitled documents it made
+  itself in that very SolidWorks, are the spike's. If anything else is open in the spike's SolidWorks (for instance a file of yours
   that an Explorer double-click sent there), the spike stops, lists it in the terminal and asks you to save and
   close it yourself; it does not close, exit or kill that SolidWorks until you have. If it cannot read which
   documents are open (SolidWorks not answering, or not saying), it treats that as "maybe yours" and asks too: to
@@ -39,6 +39,13 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
   SolidWorks it started may be left running (see the next point). Otherwise the last line in the terminal says
   whether a SolidWorks started by the run is still running, and its PID. Fixtures and logs stay in
   `C:\SwAgentSpikes\`.
+- **The spikes folder is the spikes' own.** `C:\SwAgentSpikes` (or the folder in `SWAGENT_SPIKES_ROOT`) may hold
+  only `state`, `runs`, `fixtures` and `src`; the programs and `run.ps1` refuse to run if it holds anything
+  else, so the variable can never point the spike at a folder of yours.
+- If a SolidWorks it is starting fails to come up, the spike ends it at once only if it never registered and
+  never showed a window (nothing can be open in it). Otherwise it treats it like any other instance it stops: it
+  closes it only if it can read that nothing of yours is open, and asks you otherwise. A start that times out
+  while SolidWorks shows a window (a licence or recovery dialog) is left for you, and the message says so.
 - Worker children are in a kill-on-close job, so they die with the spike. **If the spike itself is killed** (the
   terminal closed, a second Ctrl+C), the SolidWorks it started is left running: its PID is in the log
   (`start.ready`) and in `C:\SwAgentSpikes\state\owned\`. Please look at it, save anything of yours, and close
@@ -81,12 +88,15 @@ SolidWorks is running, 130 cancelled.
 
 Expect **40 to 60 minutes** when SolidWorks answers promptly after each kill, which is the usual case.
 
-The worst case is **about 5 hours**, and it happens only if SolidWorks stops answering after kills: each of
-step 2's nine kill points then waits up to 10 minutes for an answer and restarts SolidWorks (up to about 5 more
-minutes), after up to 3 short retries of a kill that missed its call; step 3's two kill variants can each retry
-for 15 minutes and then restart; step 5 can wait 10 minutes after its box. `--probe-limit-minutes`,
-`--hold-minutes` and `--uncounted-retries` shorten these bounds. Time spent waiting for you, when the spike
-asks something in the terminal, comes on top: it waits until it is done.
+It takes longer only if SolidWorks stops answering after kills, and then **it needs you**: a SolidWorks that
+does not answer cannot be restarted without you, because the spike cannot see whether a document of yours is open
+in it. Each time that happens (after step 2's 10-minute wait for an answer at one of its nine kill points, or
+after step 5's), the spike **stops and asks you in the terminal to close that SolidWorks**, waits until you have,
+then starts a new one and goes on. Apart from those waits, the longest a run can take is **about 4 hours**: all
+nine kill points of step 2 waiting their full 10 minutes (each after up to 3 short retries of a kill that missed
+its call) plus a restart, step 3's two kill variants each retrying for 15 minutes, and step 5 waiting 10 minutes.
+`--probe-limit-minutes`, `--hold-minutes` and `--uncounted-retries` shorten these bounds. Anything else the
+spike asks in the terminal also waits until it is done.
 
 Please do not type or click in SolidWorks while it runs, and leave its message boxes alone: a key pressed while a
 box has focus can answer it.
@@ -97,10 +107,10 @@ box has focus can answer it.
 | Fixtures | Inside the minimised SolidWorks, parts, an assembly and a drawing are built and closed; then the heavy part is built at growing sizes (up to 5) until its open takes about 3 s, each size rebuilt, saved, closed and reopened. Nothing should come forward. | 5–12 min |
 | Restart | SolidWorks closes and starts again, minimised (also whenever a step could not leave it clean). | about 1 min each, up to 5 |
 | Step 1 | The heavy part is opened (hidden, then visible) and rebuilt, ten times each, inside the minimised window. | 3–8 min |
-| Step 2 | Nine trials (each repeated up to 3 times if the call finished before the kill): a worker opens or rebuilds the heavy part and is killed; a new worker checks SolidWorks answers and closes what was left. | 10–20 min usually; up to about 3 hours if SolidWorks stops answering after every kill |
+| Step 2 | Nine trials (each repeated up to 3 times if the call finished before the kill): a worker opens or rebuilds the heavy part and is killed; a new worker checks SolidWorks answers and closes what was left. | 10–20 min usually; up to about 2.5 hours if SolidWorks stops answering after every kill, plus your time closing it each time |
 | Step 3 | Three times: the assembly is opened hidden by a worker; twice that worker is killed and another tries to close the documents every 10 s, for up to 15 minutes each. | 2–3 min usually; up to about 40 min |
 | Step 4 | A SolidWorks message box, **"SW-Agent spike: do not answer…"**, appears three times and stays **about 60 s** each time; the spike closes it itself. It belongs to the minimised SolidWorks and may or may not show over your other windows (logged). | about 3.5 min |
-| Step 5 | The same box for **about 40 s** (its text says so), while the worker that raised it is killed; the spike closes it. | about 1 min; up to about 17 min |
+| Step 5 | The same box for **about 40 s** (its text says so), while the worker that raised it is killed; the spike closes it. | about 1 min; up to about 12 min, plus your time if SolidWorks stops answering |
 | End | SolidWorks closes. | under 1 min |
 
 If the spike cannot close its own box (the log says why), it prints a request in the terminal to click **OK** on

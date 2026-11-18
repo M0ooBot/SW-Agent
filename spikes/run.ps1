@@ -44,6 +44,13 @@ $source = Split-Path -Parent $PSCommandPath
 $root = if ($env:SWAGENT_SPIKES_ROOT) { $env:SWAGENT_SPIKES_ROOT } else { 'C:\SwAgentSpikes' }
 $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
 if ($root.Length -le 3) { throw "The spikes root '$root' is a drive root; refusing to mirror into it." }
+# The same rule the programs apply (SpikePaths): the root holds only what the spikes make.
+if (Test-Path $root) {
+    $others = @(Get-ChildItem -Force $root | Where-Object { @('state', 'runs', 'fixtures', 'src') -notcontains $_.Name })
+    if ($others.Count -gt 0) {
+        throw "The spikes root '$root' holds $(($others | Select-Object -First 5 | ForEach-Object Name) -join ', '), which the spikes did not make; point SWAGENT_SPIKES_ROOT at a new or empty folder."
+    }
+}
 $destination = Join-Path $root 'src'
 if ((Test-Path $destination) -and
     @(Get-ChildItem -Force $destination).Count -gt 0 -and
