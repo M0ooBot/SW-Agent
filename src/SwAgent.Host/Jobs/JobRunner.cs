@@ -80,7 +80,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         var shaped = ResultShaper.Shape(full);
         string? fullPath = null;
         if (shaped.Truncated)
-            fullPath = await WriteFullResultAsync(run, full.ToJsonString()).ConfigureAwait(false);
+            fullPath = await WriteFullResultAsync(run, full.ToJsonString(ResultJson.Options)).ConfigureAwait(false);
         var value = ToElement(shaped.Value);
         var timing = new JobTiming(0, outcome.RunMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
@@ -299,7 +299,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         return path;
     }
 
-    private static string ToText(JsonNode? node) => node?.ToJsonString() ?? "null";
+    // As results are written everywhere: readable non-ASCII, measured the way the bridge measures it.
+    private static string ToText(JsonNode? node) => node?.ToJsonString(ResultJson.Options) ?? "null";
 
     private static JsonElement ToElement(JsonNode? node)
     {

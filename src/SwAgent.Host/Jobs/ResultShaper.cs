@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using SwAgent.Core;
 
 namespace SwAgent.Host.Jobs;
 
@@ -13,7 +14,8 @@ internal sealed record ShapedQueryValue(JsonNode? Value, bool Truncated);
 internal sealed record ShapedResult(JsonObject Value, bool Truncated);
 
 /// <summary>
-/// The size cap on results (DESIGN.md §10.1): past 20,000 characters of JSON the rows of a
+/// The size cap on results (DESIGN.md §10.1): past 20,000 characters of JSON (measured as written,
+/// with <see cref="ResultJson.Options"/>) the rows of a
 /// <c>{columns, rows}</c> list are cut, keeping valid JSON and the first rows that fit; the
 /// caller writes the full value to <c>results\&lt;jobId&gt;.json</c> and returns its path.
 /// </summary>
@@ -41,7 +43,7 @@ internal static class ResultShaper
     public static ShapedQueryValue ShapeQuery(JsonNode? value, int capCharacters = DefaultCapCharacters)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capCharacters, QueryEnvelopeCharacters + 2);
-        if (value is not JsonArray items || items.ToJsonString().Length <= capCharacters)
+        if (value is not JsonArray items || items.ToJsonString(ResultJson.Options).Length <= capCharacters)
             return new ShapedQueryValue(value, false);
 
         var allowance = capCharacters - QueryEnvelopeCharacters;
@@ -49,7 +51,7 @@ internal static class ResultShaper
         var size = 2; // []
         foreach (var item in items)
         {
-            var cost = (item?.ToJsonString().Length ?? 4) + (kept.Count > 0 ? 1 : 0);
+            var cost = (item?.ToJsonString(ResultJson.Options).Length ?? 4) + (kept.Count > 0 ? 1 : 0);
             if (size + cost > allowance)
                 break;
             kept.Add(item?.DeepClone());
@@ -66,7 +68,7 @@ internal static class ResultShaper
     {
         ArgumentNullException.ThrowIfNull(value);
         ArgumentOutOfRangeException.ThrowIfLessThan(capCharacters, 1);
-        var text = value.ToJsonString();
+        var text = value.ToJsonString(ResultJson.Options);
         if (text.Length <= capCharacters || value["rows"] is not JsonArray rows || rows.Count == 0)
             return new ShapedResult(value, false);
 
@@ -74,10 +76,10 @@ internal static class ResultShaper
         var shown = (JsonObject)value.DeepClone();
         var kept = new JsonArray();
         shown["rows"] = kept;
-        var size = shown.ToJsonString().Length;
+        var size = shown.ToJsonString(ResultJson.Options).Length;
         foreach (var row in rows)
         {
-            var rowText = row?.ToJsonString() ?? "null";
+            var rowText = row?.ToJsonString(ResultJson.Options) ?? "null";
             var cost = rowText.Length + (kept.Count > 0 ? 1 : 0);
             if (size + cost > capCharacters)
                 break;

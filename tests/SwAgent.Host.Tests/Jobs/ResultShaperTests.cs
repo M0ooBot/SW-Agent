@@ -34,6 +34,30 @@ public sealed class ResultShaperTests
     }
 
     [Fact]
+    public void Non_ascii_text_costs_its_own_length_against_the_cap()
+    {
+        // Measured as written (ResultJson.Options), a Japanese name is not six characters a letter.
+        var value = ReadTools.Table("many", ["name"], Enumerable.Range(0, 2_000).Select(i => new JsonArray($"押し出し{i}")), 2_000);
+        var shaped = ResultShaper.Shape(value, 5_000);
+
+        Assert.True(shaped.Truncated);
+        var text = shaped.Value.ToJsonString(SwAgent.Core.ResultJson.Options);
+        Assert.InRange(text.Length, 4_900, 5_000);
+        Assert.Contains("押し出し0", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_cut_query_list_of_non_ascii_text_fills_its_allowance()
+    {
+        var value = new JsonArray([.. Enumerable.Range(0, 5_000).Select(i => (JsonNode?)$"部品{i}")]);
+        var shaped = ResultShaper.ShapeQuery(value);
+
+        Assert.True(shaped.Truncated);
+        var length = shaped.Value!.ToJsonString(SwAgent.Core.ResultJson.Options).Length;
+        Assert.InRange(length, ResultShaper.DefaultCapCharacters - ResultShaper.QueryEnvelopeCharacters - 20, ResultShaper.DefaultCapCharacters - ResultShaper.QueryEnvelopeCharacters);
+    }
+
+    [Fact]
     public void A_big_value_without_rows_is_left_whole()
     {
         var value = new JsonObject { ["summary"] = new string('x', 30_000) };

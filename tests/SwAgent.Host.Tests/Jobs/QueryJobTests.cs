@@ -178,6 +178,19 @@ public sealed class QueryJobTests : IDisposable
     }
 
     [Fact]
+    public async Task Non_ascii_text_is_measured_and_saved_as_written()
+    {
+        var run = QueryJob("Enumerable.Range(0, 5_000).Select(i => new { Name = \"部品\" + i })");
+        var result = await Run(run, Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.True(result.Truncated);
+        Assert.True(result.Value!.Value.GetArrayLength() > 600, $"only {result.Value.Value.GetArrayLength()} items kept: measured escaped?");
+        var full = await File.ReadAllTextAsync(result.FullResultPath!, Ct);
+        Assert.Contains("\"部品4999\"", full, StringComparison.Ordinal); // readable, not \\u escapes
+    }
+
+    [Fact]
     public async Task A_large_value_that_is_not_a_list_is_sent_whole_for_the_bridge_to_cut()
     {
         var result = await Run(QueryJob("new { Text = new string('x', 30_000) }"), Ct);

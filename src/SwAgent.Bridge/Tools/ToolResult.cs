@@ -1,6 +1,6 @@
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 
 namespace SwAgent.Bridge.Tools;
@@ -16,11 +16,7 @@ namespace SwAgent.Bridge.Tools;
 internal sealed class ToolResult
 {
     /// <summary>How results are written for the client; the cut measures with the same options.</summary>
-    internal static readonly JsonSerializerOptions WireOptions = new()
-    {
-        // Results go to an MCP client, never into HTML: keep non-ASCII text and <, >, &, ' as they are.
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
+    internal static readonly JsonSerializerOptions WireOptions = ResultJson.Options;
 
     private readonly JsonObject _body;
 
