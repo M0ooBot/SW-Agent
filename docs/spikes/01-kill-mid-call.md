@@ -8,14 +8,15 @@
 
 | Question | Answer |
 |---|---|
-| What SolidWorks does when its COM client is killed during a call | **It runs the call to completion and carries on.** In all 9 counted kills (`OpenDoc6` hidden, `OpenDoc6` visible, `ForceRebuild3`, each killed at 10%, 50% and 90% of T) the document ended as the whole call leaves it, and SolidWorks never exited. Kill time plus time to answer equals T plus 20–185 ms every time (open visible: killed 2.7 s into a 26.8 s open, answered 24.2 s later). |
+| What SolidWorks does when its COM client is killed during a call | **It runs the call to completion and carries on.** In all 9 counted kills (`OpenDoc6` hidden, `OpenDoc6` visible, `ForceRebuild3`, each killed at 10%, 50% and 90% of T) the document ended as the whole call leaves it, and SolidWorks never exited. Kill time plus time to answer equals T plus 18–184 ms every time (open visible: killed 2.7 s into a 26.8 s open, answered 24.2 s later). |
 | How soon it answers a new client | **As soon as the dead client's call ends, not before:** 177–322 ms after the kill for the hidden open (T = 337 ms), 2.8–24.2 s for the visible open (T = 26.8 s), 0.5–3.0 s for the rebuild (T = 3.1 s). Even binding the Running Object Table moniker waits for it (the probe's `attach.monikerBound` came 24.1 s after the 10% kill of the visible open). |
 | Whether the document ends open, visible or hidden; `DocumentVisible` | **Open, in the state the call leaves.** Hidden open killed: the document stays loaded **invisible**, and `DocumentVisible` stays **false for all three types** (the killed client had turned it off). Visible open killed: open and visible. Rebuild killed: open, rebuilt and dirty. |
 | Can a new client close a document the dead client still referenced, and how soon | **Yes, at once.** `QuitDoc` on the assembly closed it and its three components on the **first attempt, 0.20–0.21 s after the kill**, both when the client was killed holding its `ModelDoc2` and five `Feature` pointers and when it released them first. It also closed them while the holder was **still alive** (control, 0.027 s): a client's references do not keep a document open in 2026. The 15-minute retry loop was never needed. |
 | Does a message posted every second make `MessagePending` fire while a call is blocked behind a dialog | **Yes, reliably:** 60 calls in 60 s (0.999/s) behind a `SendMsgToUser2` box, with the message posted to a window **or** to the thread alike; **0** with nothing posted; `RetryRejectedCall` 0 in every run. Posts made while no outgoing call is in progress are consumed by the pump and never reach `MessagePending` (idle control: 3 posts, 0 calls), so it marks "inside a COM call" and nothing else. |
 | Step 5: kill behind a dialog | **The dialog stays** (up 1 s, 5 s after the kill and until the harness dismissed it, 15.3 s after it was raised). **SolidWorks still answers a new client while it is up** (attach 18 ms, `RevisionNumber` 2.3 ms) and after it is dismissed (0.4 ms). |
 
-The same numbers came out of three full runs (130147, 140115, 150151) and the step 4–5 run 135640;
+The same numbers came out of two full runs (140115, 150151), steps 1–3 of run 130147 (its step 4
+was cancelled) and the step 4–5 run 135640;
 see Evidence.
 
 ## Decision
@@ -35,7 +36,8 @@ the rule.
   window (P1-1).
 - **§7.3:** the refinement is the rule; the old rule is removed; what a worker that dies behind a
   dialog leaves.
-- **§7.4** step 3 (the call runs to completion; the new worker's attach itself can wait for it),
+- **§7.4** step 3 (the call runs to completion; busy calls block other clients, a dialog does not;
+  `waiting` sent before the bind; replay holds while a dialog is up),
   step 4 (closes retried within replay's 60 s). Step 2 is unchanged (P1-2).
 - **§7.5:** the `hiddenOpen` and `DocumentVisible` entries are confirmed as exactly what a kill
   inside a hidden open leaves.
@@ -55,14 +57,24 @@ gate's condition is met, and enabling it is a separate change the coordinator sc
 - **P1-2. Kill behind a dialog: adopted, §7.4 step 2 unchanged** (wait for the dialog to close,
   then kill). Reason: killing first would work for SolidWorks (it keeps answering, the box stays),
   but the box would then answer nobody while the user's answer still takes effect (GOTCHAS §22).
+- **Replay holds while a dialog is up: decided** (D§7.4 step 3, Phase A). Replay waits while any
+  dialog owned by the target SolidWorks' frame is up (a cheap Win32 check). Reason: step 5 shows
+  SolidWorks blocks other clients only during busy calls (open, rebuild), not while a dialog holds
+  the dead call, so an answered probe does not mean replay is safe.
+- **`recovery {stage: waiting}` before the ROT bind: decided** (SPEC/01 §5.4). Reason: the bind
+  itself waited 24.1 s for the dead call, and that wait must count as waiting, not against the
+  start timeout.
+- Both are part of the gate-enabling change listed in SPEC/01's gate paragraph, with the WSL
+  refusal (spike 8), before `KillGate` is switched on.
 
 **Limits of the evidence:**
 - The held `Feature` pointers were the first five tree nodes (Comments, Favorites, History,
   Selection Sets, Sensors folders), not geometric features. The `ModelDoc2` was held too, and the
   close succeeded even with the holder alive, so this does not change the outcome.
 - Whether replay's heavier calls (`QuitDoc`, setting `DocumentVisible`) run while a dead
-  client's box is still up was not measured; only `RevisionNumber` was. If they block, replay's
-  60 s deadline ends it as `left_open`, which is the designed outcome.
+  client's box is still up was not measured; only `RevisionNumber` was. Replay therefore holds
+  while any dialog owned by SolidWorks' frame is up (decided above), so it never needs them to.
+
 - One heavy part (6,241 pattern instances), one assembly; SolidWorks 2026 only.
 
 ## Evidence
@@ -107,7 +119,7 @@ Step 2, the nine counted kills:
 | open visible (26.8 s) | 2.7 / 13.4 / 24.1 s | 24.2 / 13.5 / 2.8 s | 26.9 / 26.9 / 26.9 s |
 | rebuild (3.1 s) | 0.31 / 1.56 / 2.80 s | 2.98 / 1.73 / 0.50 s | 3.29 / 3.28 / 3.29 s |
 
-Earlier full runs: 140115 answered 176–249 ms / 3.7–25.5 s / 0.5–3.2 s; 130147 171–322 ms /
+Run 140115 (full) answered 176–249 ms / 3.7–25.5 s / 0.5–3.2 s; run 130147 (steps 1–3 only) 171–322 ms /
 2.7–23.3 s / 0.5–2.9 s, every kill counted, every document left as above.
 
 Step 3, held reference (fixture assembly opened hidden by the child, with its three components):

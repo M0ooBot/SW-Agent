@@ -54,8 +54,8 @@ even when fresh. `DESIGN.md` edits made:
   `route: "undo"` is not offered, and the recording broke undo of the dimension change (after a
   recorded "all" edit it could no longer be undone; unrecorded, the second undo reverted it).
 - **P2-2. The stamp's blind spots: recorded as a known limitation in §8.4.** The update stamp misses
-  renames, custom-property changes and unrebuilt dimension changes (and a property change does not
-  set the save flag), so the stamp-diff fallback also compares a cheap snapshot (feature names and
+  renames, custom-property changes and unrebuilt dimension changes (and a property set through the
+  API with `Add3` does not set the save flag; hand edits are the user half), so the stamp-diff fallback also compares a cheap snapshot (feature names and
   count, a custom-property hash); that snapshot's design is Phase D work. Reason: stamp, count and
   save flag alone would miss those user edits.
 - **P2-3. Re-run S and T with a rebuilt dimension change as the recorded step: listed as a
@@ -73,7 +73,8 @@ even when fresh. `DESIGN.md` edits made:
 3. Re-run S (save, `EditRebuild3`, `ForceRebuild3`, configuration switch after a recorded
    step) and T (recordings on two documents) with a dimension change as the step (P2-3;
    automatic, before Phase E2).
-4. Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the
+4. Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members (listed in
+   D§19's follow-up re-runs: automatic, before Phase E2), since the
    running instance's type information could not be read.
 
 ## Evidence
@@ -133,7 +134,8 @@ Parts T and S (why they answer nothing):
 1. **`Feature.Name = …` from the API is not undoable**: `EditUndo2` never reverts it, and a
    recording around it finishes false.
 2. **`CustomPropertyManager.Add3` neither moves the update stamp nor sets the save flag**, and
-   undo does not revert it. A document whose only change is a property can be closed "clean".
+   undo does not revert it. A document whose only change is a property set through the API can be
+   closed "clean". (Whether a property changed by hand behaves the same is the user half.)
 3. **`FinishRecordingUndoObject2` returns false when nothing undoable was recorded**, and true
    does not mean one undo step: a recorded sketch + boss is undone one feature at a time (and the
    sketch not at all), and a recorded multi-edit can leave earlier edits **less** undoable than

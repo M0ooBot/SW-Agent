@@ -36,7 +36,10 @@ Both runs (142021 and 145846) gave the same results in every cell.
   `SetReadOnlyState(true)` and leaves the choice to the implementation. Reason: equal evidence.
 - **P3-2. Never write over a file SolidWorks has loaded, even read-only: adopted** (§12.8 order,
   §12.10 file-profile restore). Reason: a read-only open, as every `HiddenDoc` open is, does not
-  stop another process overwriting the file, so "the copy succeeded" proves nothing.
+  stop another process overwriting the file, so "the copy succeeded" proves nothing. The one
+  exception is the component being reloaded in place, which its release made read-only for that
+  copy. §12.8 also defines the restore as all or nothing: a failure after the first replacement
+  puts every replaced file back from the restore's own pre-restore backup.
 - **P3-3. A dirty drawing, and a component whose own window is open and dirty before
   `ReloadOrReplace`: listed as a follow-up re-run** in §19 (automatic, before Phase E2). Reason:
   neither was covered here.

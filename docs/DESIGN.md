@@ -339,7 +339,7 @@ user is told which dialog is waiting and the call continues when they answer it.
   dialog is up, is not needed.)
 - A worker that dies behind a dialog anyway (a crash) leaves the dialog up for the user, and
   SolidWorks still answers the next worker while it is up (spike 1); the user's answer then returns
-  to nobody but still takes effect.
+  to nobody but still takes effect. Replay holds until the dialog closes (§7.4 step 3).
 - When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
 
@@ -353,20 +353,27 @@ order:
    held in that state (§12.10).
 2. **Kill** the worker if it is alive. If a SolidWorks dialog is holding its COM call (§7.3), wait
    for the dialog to close first, telling the user; then kill.
-3. **Wait for SolidWorks to answer.** A call in SolidWorks runs to completion after its client dies,
-   and SolidWorks answers no one until it ends (spike 1: every killed open and rebuild was
-   answered exactly when the call would have ended, 0.2 s to 24 s after the kill; even the new
-   worker's attach through the Running Object Table waits for it). A new worker attaches and
-   probes with a trivial call; the state is `Unresponsive` until it returns. Probing continues (a
+3. **Wait for SolidWorks to answer.** A call in SolidWorks runs to completion after its client dies.
+   While that call keeps SolidWorks busy (an open, a rebuild) it answers no other client (spike 1:
+   every killed open and rebuild was answered exactly when the call would have ended, 0.2 s to
+   24 s after the kill; even the new worker's bind through the Running Object Table waits for it).
+   While a dialog holds the dead call instead, SolidWorks does answer other clients (spike 1 step 5:
+   `RevisionNumber` in 2 ms with the box up), so an answer alone does not mean replay is safe. A
+   new worker reports `recovery {stage: waiting}` **before** it binds the moniker, so the bind's
+   wait counts as waiting, then attaches and probes with a trivial call; and **replay holds while
+   any dialog owned by that SolidWorks' main frame is up** (a cheap Win32 check, done in Phase A
+   already: the dialog may be the dead call's, or a "save?" box replay must not race). The state is
+   `Unresponsive` until the probe returns and no such dialog is up. Probing continues (a
    killed worker's call can legitimately run for minutes); the user is told after 2 minutes, and
    the outcome is `left_open` only if SolidWorks has not answered after 30 minutes. If SolidWorks
    exited, skip to step 5.
 4. **Replay the journal** (§7.5) under its own deadline (default 60 s); a close that fails is
-   retried within it. Spike 1 found a dead worker's documents close at once (on the first try,
-   0.2 s after the kill, whether it held pointers to them or not), so a minute is ample. If
-   replay cannot finish (a dialog, a hang), the outcome is `left_open`: the tray and the report
-   say "SolidWorks was left with documents open or settings changed; restart SolidWorks", and no
-   further kill is attempted.
+   retried within it, and replay holds (the clock stopped) while a dialog owned by SolidWorks'
+   frame is up, bounded by step 3's 30 minutes. Spike 1 found a dead worker's documents close at
+   once (on the first try, 0.2 s after the kill, whether it held pointers to them or not), so a
+   minute is ample. If replay cannot finish (a hang), the outcome is `left_open`: the tray and the
+   report say "SolidWorks was left with documents open or settings changed; restart SolidWorks",
+   and no further kill is attempted.
 5. **Restore** per §12.10, only if the interruption happened inside `acting`. The record is set to
    `restore_pending` before the first copy and that state is persisted; an unfinished restore
    resumes at the next attach or bridge start.
@@ -392,8 +399,9 @@ and the next worker read it. Entries:
 | user input held off during act (§8.4) | release (if the mechanism does not already end with the worker) |
 | SW File Manager mutex held (§8.6) | nothing to do: the system marks it abandoned |
 
-Spike 1 confirmed these are what a kill leaves: a hidden open killed at any point leaves the document
-loaded invisible and `DocumentVisible` off for every type; nothing else in SolidWorks needs undoing.
+Spike 1 confirmed the hidden-open and `DocumentVisible` entries against a real kill: a hidden open
+killed at any point leaves the document loaded invisible and `DocumentVisible` off for every type,
+and nothing else the open did needs undoing. The other entries were not part of the spike.
 
 An entry is removed when the worker restores that state normally. Entries keyed to an instance that
 no longer exists are dropped. A new worker replays before it accepts jobs. Only the attached worker
@@ -482,8 +490,8 @@ file that is already open hidden.
   document stamp after act, and report user changes as "changed during the job".
   `CommandInProgress` is a performance hint, not an input lock (needs verification).
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
-  custom-property change or a dimension change not yet rebuilt, and a custom-property change does
-  not even set the save flag. So the stamp-diff fallback also compares a cheap snapshot taken
+  custom-property change or a dimension change not yet rebuilt, and a custom property set through
+  the API (`Add3`) does not even set the save flag (hand edits are spike 2's user half). So the stamp-diff fallback also compares a cheap snapshot taken
   before and after act (feature names and count, a hash of the custom properties); the snapshot's
   design is Phase D work.
 
@@ -679,7 +687,7 @@ added only when a snippet pattern keeps recurring (§17).
 | `timeout` | hard deadline passed; the worker was restarted | read the report: it says what was restored |
 | `verify_failed` | verification found a problem; names it | say so plainly; decide on `sw_undo_change` |
 | `verify_incomplete` | the act finished but verification was interrupted; nothing was restored | check the result yourself; decide on `sw_undo_change` |
-| `stale_change` | the document or files changed since the change; undo refused | consider `route: "backup"` |
+| `stale_change` | reserved for `route: "undo"`, which is not offered (§12.8); not returned today | — |
 | `compile_error` | the code did not compile; diagnostics with lines | fix the code |
 | `rejected_symbol` | `sw_query` used something outside the allowlist; names it | use allowed members, or `sw_run_snippet` |
 | `query_failed` | the query threw at run time; the message carries the exception type and message, and no stack frames beyond the query's own | fix the query |
@@ -862,7 +870,7 @@ later by an export with `doc:<title>` as its target: the **first save** of an un
 is the one export that may give a target a path, and the record remaps its identity.
 
 Several document-profile targets: one `Kit.Batch` and one baseline per document. A snippet's own `Kit.Batch` on a document the gate already batches is a no-op. A restore
-is all or nothing across the targets (§12.8).
+is all or nothing across the targets, as §12.8 defines.
 
 ### 12.2 Write slot
 
@@ -1035,12 +1043,22 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
       assemblies and drawings reopened the replaced file with no errors and no rebuild errors.
     - **Parents:** a top-level document that is dirty or untitled, other than the target, and
       would have to close refuses the restore (its unsaved state is not in the backup); the user
-      saves or closes it first. One that stays open through a reload keeps its state.
+      saves or closes it first. One that stays open through a reload stays open and keeps its
+      dirty flag (spike 3); whether unsaved edits of its own that depend on the replaced component
+      survive the reload was not tested.
     - **Order:** the worker releases every reference it holds to those documents (and collects
       them); the reloads release their files; the closing documents close without saving; the
       files are replaced, never while any SolidWorks document still has one loaded, even read-only
-      (decided 2026-11-18: spike 3 found a read-only load does not stop the copy); the reloads complete and
-      every closed top-level document is reopened.
+      (decided 2026-11-18: spike 3 found a read-only load does not stop the copy), except the
+      component being reloaded, which its release made read-only for exactly this copy; the
+      reloads complete and every closed top-level document is reopened.
+    - **All or nothing across the targets.** The files of all the change's targets and their
+      closure are restored as one unit, whichever route each takes. If any step fails once the
+      first file has been replaced (a copy, a reload, a reopen), every file already replaced is put
+      back from this restore's own pre-restore backup (taken in its backup stage, above) by the same
+      route, and the restore fails naming the step that failed; the change being undone is left as
+      it was. If putting a file back fails too, the record stays `restore_pending` and the report
+      lists the state of each file.
     - The dialog says that the user's earlier unsaved edits are written to disk this way. Never
       part of automatic recovery.
 
@@ -1360,7 +1378,7 @@ spikes 1–7 are in.
 | # | Spike | Questions | Preferred | Fallback |
 |---|---|---|---|---|
 | 1 | Kill mid-call | What does SolidWorks do when its COM client is killed during a call; how soon does it answer a new client? Can a new client close a document the dead client still referenced, and how soon (`HiddenDoc.cs` notes SolidWorks will not close a document a client holds)? Does the heartbeat's posted message make `MessagePending` fire reliably while a call is blocked behind a SolidWorks dialog (§4.1)? | Recovery order of §7.4; the dialog refinement of §7.3 | `left_open`, restore after a SolidWorks restart; if the posted message does not make `MessagePending` fire, deadlines are suspended for as long as any dialog is up (§7.3) |
-| 2 | Undo | Do `StartRecordingUndoObject` / `FinishRecordingUndoObject` out of process give one named undo step that undo reverts? Does recording survive `Kit.Batch` and `CommandInProgress`? Can the undo list be read out of process? Which user edits move the update stamp, feature count and save flag? Do save, rebuild or a configuration switch clear the undo stack? Can recordings be open on several documents at once? | `route: "undo"` with the freshness rule of §12.8 | Backup route only; the user undoes the named step by hand |
+| 2 | Undo | Do `StartRecordingUndoObject` / `FinishRecordingUndoObject` out of process give one named undo step that undo reverts? Does recording survive `Kit.Batch` and `CommandInProgress`? Can the undo list be read out of process? Which user edits move the update stamp, feature count and save flag? Do save, rebuild or a configuration switch clear the undo stack? Can recordings be open on several documents at once? | `route: "undo"` with the freshness rule of §12.8 | Backup route only |
 | 3 | SaveAs copy and replace | Does a silent SaveAs copy of a dirty part, assembly, drawing or untitled document leave its path, title, dirty flag and references untouched? Can an open document's file be overwritten or deleted? After close → replace → reopen, do referencing assemblies and drawings accept the replaced file? Can `ReloadOrReplace` with a read-only toggle replace a component's file without closing the user's assembly? | Dirty-document backup and restore (§12.3, §12.8) | Disk-file copy only; the report says the unsaved pre-change state has no backup |
 | 4 | User-busy detection | Can an active sketch, a running command (`GetRunningCommandInfo`) and an open PropertyManager page be detected cheaply? Does a hidden open during a user command disturb it? | Precheck of §8.4 | Detect what is possible (active sketch at least); rely on the input hold-off or the stamp diff |
 | 5 | Hidden documents and the user | With a file open hidden and read-only: what happens when the user opens it, or an assembly using it; is it read-only for them; does a later close take their window? Are references dragged in by a read-only hidden open read-only for the user? Does a document the user opens from Explorer during a `DocumentVisible(false)` window open invisible? | Settles the `DocumentVisible` race for open-use-close, and is the input for a later cache (§8.3) | Keep the visibility window as short as possible and document the race |
@@ -1386,6 +1404,7 @@ Follow-up re-runs, all automatic (no user steps):
 |---|---|---|
 | 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | before Phase E2 |
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | before Phase E2 |
+| 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | before Phase E2 |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | before Phase B ends |
 
 ### Order
@@ -1423,7 +1442,9 @@ a schema-1 package built from a pinned commit (today's format), and Phase C inst
   `docs/spikes/01-kill-mid-call.md`): the preferred one. A killed worker's call runs to completion,
   then SolidWorks answers, and the documents it left close at once, so this recovery stands as
   written; replay retries a failing close within its 60 s deadline, and `left_open` remains only
-  for a replay that cannot finish (a dialog, a hang).
+  for a replay that cannot finish (a hang). Phase A also has the two parts of §7.4 step 3 that do
+  not need the watchdog: `recovery {stage: waiting}` sent before the moniker bind, and replay
+  holding while a dialog owned by SolidWorks' frame is up (a Win32 check).
 - **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel` (progress
   notifications arrive in Phase B).
 - AOT shim, relay only: `--caller`, hello with role, protocol and session id; WSL launcher. It
@@ -1455,8 +1476,8 @@ Acceptance:
   running query stops it.
 - A read of a closed file leaves no hidden document. Killing the worker during a hidden open of an
   assembly leaves `DocumentVisible` restored and no hidden document, its references included, after
-  replay (spike 1 took the preferred outcome; `left_open` with the tray message is only for a replay
-  that cannot finish). A worker that
+  replay. Ending `left_open` here is a failure: spike 1 took the preferred outcome, so `left_open` is
+  only for a replay that cannot finish for another reason (a hang). A worker that
   crashes at start stops after three attempts with the tray error, and **Retry** starts it again.
 - A document that takes minutes to open returns `pending` and completes; a synthetic 3-minute job
   completes under a client with a 60 s tool timeout.
@@ -1551,7 +1572,7 @@ changes nothing. Editing a part inside the user's open assembly passes, with the
 `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. If spike 6 chose the
 input hold-off, the user cannot click into SolidWorks during act and can again after a worker kill.
 An export from a dirty open part writes the STEP, backs up an existing file of the same name, and
-leaves the part at its path, dirty and unsaved. An edit on two documents undoes all or nothing.
+leaves the part at its path, dirty and unsaved. An edit on two documents is restored all or nothing (§12.8).
 `newDocument` creates a visible part that undo closes. Killing the worker mid-act on an open
 document ends `partial` with the document left open.
 

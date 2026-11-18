@@ -16,14 +16,22 @@ worker: a job past its deadline is sent `cancel` and, if it stops, ends `timeout
 the cancel runs on (the tray says so), and a worker that will not exit is left to end by itself or
 with the bridge (its kill-on-close job object). The known limits this leaves are listed under §14.
 **Spike 1 is finished (2026-11-18, `docs/spikes/01-kill-mid-call.md`), and `DESIGN.md` states its
-outcome** (D§7.3–D§7.5, D§19 Phase A): the preferred one. A killed worker's call runs to completion
-before SolidWorks answers anyone (0.2 s to 24 s after the kill, by how much of the call was left),
-the documents it left close at once (first try, 0.2 s after the kill, held pointers or not), and the
-heartbeat makes `MessagePending` fire once a second behind a dialog. So the gate's condition is met;
-`KillGate.Spike1Settled` stays `false` until the change that enables it, which is scheduled
-separately, and until then the limits under §14 still apply. **Phase A follow-up, scheduled with
-enabling the gate:** the refusal of SolidWorks documents and outputs on the WSL filesystem
-(`\\wsl.localhost\…` and `\\wsl$\…`, reads included; D§9, spike 8) is not in Phase A code yet.
+outcome** (D§7.3–D§7.5, D§19 Phase A): the preferred one. A killed worker's call runs to completion;
+while it keeps SolidWorks busy (an open, a rebuild) SolidWorks answers no other client (0.2 s to 24 s
+after the kill, by how much of the call was left), but while a dialog holds the dead call SolidWorks
+does answer other clients (spike 1 step 5: 2 ms with the box up). The documents it left close at once
+(first try, 0.2 s after the kill, held pointers or not), and the heartbeat makes `MessagePending`
+fire once a second behind a dialog. So the gate's condition is met; `KillGate.Spike1Settled` stays
+`false` until **the gate-enabling change**, scheduled separately, which in this order:
+1. adds the refusal of SolidWorks documents and outputs on the WSL filesystem (`\\wsl.localhost\…`
+   and `\\wsl$\…`, reads included: `invalid_argument`; D§9, spike 8; §7.1, §14 item 15);
+2. makes replay hold while any dialog owned by the target SolidWorks' frame is up (a Win32 check;
+   §5.4, §6, D§7.4 step 3);
+3. makes a starting worker send `recovery {stage: waiting}` before its ROT bind, so the bind's wait
+   counts as waiting and the start timeout skips it (§5.4);
+4. then sets `KillGate.Spike1Settled = true`.
+
+Until it lands the limits under §14 still apply.
 
 ## Out of scope (later phases)
 
@@ -207,12 +215,17 @@ As D§10.2, for reads:
 ### 5.4 Deadline kill, restart cap, recovery states
 
 Phase A has no watchdog: a deadline kill happens **even when a SolidWorks dialog is holding the
-call** (D§7.3's rule arrives in Phase B).
+call** (D§7.3's rule arrives in Phase B). The dialog stays up after the kill, and SolidWorks still
+answers the new worker's probe meanwhile (spike 1 step 5), so replay checks for it itself: it holds
+while any dialog owned by the target SolidWorks' main frame is up (Win32 window enumeration, no COM;
+D§7.4 step 3).
 
 - Past a deadline the bridge kills the worker (`Process.Kill(entireProcessTree: true)`), returns
   `timeout` for that job and starts a new worker.
 - **Start timeout:** a worker that does not send `ready` within 60 s of start counts as a failed
-  start; time spent in `recovery` stages `waiting` and `replaying` is excluded. The worker replays by
+  start; time spent in `recovery` stages `waiting` and `replaying` is excluded. A starting worker
+  sends `recovery {stage: waiting}` **before** it binds a SolidWorks moniker in the ROT, since the
+  bind itself waits while a dead worker's call keeps SolidWorks busy (24 s in spike 1). The worker replays by
   itself before `ready`; the bridge does not drive replay.
 - **Restart cap:** the first start and three restarts, after 2 s, 10 s and 30 s (D§7.4); when all
   four fail the tray shows an error with **Retry**. A worker that ends while it runs a job, or is
@@ -223,7 +236,7 @@ call** (D§7.3's rule arrives in Phase B).
 | State | Entered | Tools that need SolidWorks return | Cleared by |
 |---|---|---|---|
 | `recovering` | a kill or crash | `sw_busy {what: "recovering after a stopped call"}` | the new worker's `ready` |
-| `waiting_for_solidworks` | `recovery {stage: waiting}`: the new worker's probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`; the tray says the same after 2 minutes | an answer (then replay), or 30 minutes (then `left_open`) |
+| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind, and held while the bind or the probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) or a dialog owned by SolidWorks' frame is up | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`; the tray says the same after 2 minutes | an answer (then replay), or 30 minutes (then `left_open`) |
 | `left_open` | `recovery {stage: left_open}`: replay failed or SolidWorks never answered | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, or tray **Retry** |
 | `start_failed` | the restart cap | `sw_busy {what: "worker failed to start"}` | tray **Retry** |
 
@@ -258,9 +271,11 @@ it (an earlier worker's) count as outstanding too, and the worker gives that vis
 attach, before `ready` (decided 2026-11-18, fifth review: it closes nothing and is cheap), even
 before replay exists; what it cannot give back there is logged loudly (`attach.visibilityNotRestored`)
 and stays outstanding for the next hidden read. Replay runs in every new worker after
-SolidWorks answers and before it reports `ready`; a close that fails is retried within replay's 60 s
-deadline (D§7.4 step 4: spike 1 found a killed client's documents close at once), and what is still
-open then ends `left_open`.
+SolidWorks answers and before it reports `ready`. It holds while any dialog owned by the target
+SolidWorks' frame is up (the hold counts as `waiting`, not against replay's deadline, and is bounded
+by the 30 minutes of D§7.4 step 3); a close that fails is retried within replay's 60 s deadline
+(D§7.4 step 4: spike 1 found a killed client's documents close at once), and what is still open then
+ends `left_open`.
 
 ## 7. Tools
 
@@ -273,8 +288,10 @@ is cut instead at the last heading before the cap (else a paragraph break, else 
 headings inside fenced code do not count; a boundary counts only if it keeps at least half the
 allowance, else the text is cut at the allowance without splitting a surrogate pair), with `truncated: true` and `fullResultPath` naming a
 file that holds the whole text: for `db_entry`, the entry's own file in the package, rendered for
-the caller (no copy is written). A failure carries a one-line `summary` too. Paths are `SwPath` values rendered in the caller's style (D§9); a model path
-on the WSL filesystem gets a one-line note (D§9). Every tool carries `readOnlyHint: true`.
+the caller (no copy is written). A failure carries a one-line `summary` too. Paths are `SwPath` values rendered in the caller's style (D§9). A SolidWorks
+document path on the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, including a WSL caller's
+`/home/…`) is refused with `invalid_argument` naming the path and advising a Windows drive, before
+anything is opened (D§9, spike 8; part of the gate-enabling change, see the gate). Every tool carries `readOnlyHint: true`.
 Descriptions and the server instructions stay under 2,048 characters. Server instructions: what
 SW-Agent is, start with `sw_status`, use `sw_query` for reads, on `pending` poll `sw_change`.
 
@@ -840,7 +857,8 @@ From D§19 Phase A, with how each is checked:
    before and after).
 5. Killing the worker inside a hidden open of the fixture assembly (`--test-delay-open` holds the
    open so the kill lands inside it) leaves `DocumentVisible` restored and no hidden document, its
-   references included, after replay; or ends `left_open` with its message, as spike 1 decided.
+   references included, after replay. Ending `left_open` is a failure of this item: spike 1 took the
+   preferred outcome.
 6. A worker that crashes at start (`--test-crash-at-start`) stops after the first start and three
    restarts (D§7.4) with the tray error, and **Retry** starts it again.
 7. A document that takes minutes to open (`--test-delay-open`) returns `pending` and completes; a
@@ -859,6 +877,9 @@ From D§19 Phase A, with how each is checked:
     types, `SwPath`, `CallerContext`, `ScriptContext`) and the script-wrapper template are published
     there as a release `kit-v0.1.0` with assets `SwAgent.Kit.Reference-0.1.0.zip` and
     `script-wrapper-0.1.0.cs` (the names SW-Macro-Database's `kit.version` and CI will pin).
+15. A read tool given a part, an assembly or a drawing under `\\wsl.localhost\…`, under `\\wsl$\…`, or
+    as `/home/…` from a WSL caller returns `invalid_argument` naming the path, and SolidWorks' open
+    documents are unchanged (part of the gate-enabling change).
 
 **Known limits until the gate opens** (the kill is disabled, see the gate above): in item 3,
 `while(true){}` does not end at its deadline, since a loop that never calls `Kit` never sees the
@@ -874,7 +895,8 @@ Each step is one or more PRs, reviewed before merge; `main` stays green.
 1. Interop decision (§1); solution skeleton, `Directory.Build.props`, CI.
 2. `SwAgent.Core` and `SwAgent.Kit`'s types: paths, `SwPath`, messages, error codes, `IKitRuntime`.
 3. Worker: STA runner with pump, connection and message filter, `Kit.Read`, `HiddenDoc` with the
-   journal (kill and replay code waits for spike 1).
+   journal (kill and replay code merges disabled and is switched on by the gate-enabling change,
+   see the gate).
 4. Query shape check, analyzer and compiler.
 5. Bridge: pipe server and handshake, MCP sessions, jobs, worker lifecycle and recovery states,
    tools, timing log, `--dump-tools`.
