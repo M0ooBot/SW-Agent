@@ -1,0 +1,120 @@
+using System.Globalization;
+using SwAgent.Core.Jobs;
+
+namespace SwAgent.Core;
+
+/// <summary>
+/// The layout of the data root, <c>%LOCALAPPDATA%\SwAgentData\</c> (DESIGN.md §5): everything the
+/// bridge and worker write, and the shim. A test instance (<c>--instance &lt;name&gt;</c>, Debug
+/// builds only) uses <c>SwAgentData-&lt;name&gt;</c> (SPEC/01 §2).
+/// </summary>
+public sealed class DataRoot
+{
+    /// <summary>The data root folder name for the default instance.</summary>
+    public const string FolderName = "SwAgentData";
+
+    /// <summary>Uses <paramref name="root"/> as the data root.</summary>
+    /// <param name="root">An absolute folder path.</param>
+    public DataRoot(string root)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        if (!Path.IsPathFullyQualified(root))
+            throw new ArgumentException($"The data root must be an absolute path (got '{root}').", nameof(root));
+        Root = Path.TrimEndingDirectorySeparator(root);
+    }
+
+    /// <summary>The data root folder.</summary>
+    public string Root { get; }
+
+    /// <summary><c>bin\</c>: the shim and the monitor under fixed names (DESIGN.md §6.3).</summary>
+    public string BinDir => Path.Combine(Root, "bin");
+
+    /// <summary><c>bin\SwAgent.Shim.exe</c>.</summary>
+    public string ShimPath => Path.Combine(BinDir, "SwAgent.Shim.exe");
+
+    /// <summary><c>journal.json</c>: the worker's write-ahead journal (DESIGN.md §7.5).</summary>
+    public string JournalPath => Path.Combine(Root, "journal.json");
+
+    /// <summary><c>results\</c>: full results of truncated calls, pruned after 7 days.</summary>
+    public string ResultsDir => Path.Combine(Root, "results");
+
+    /// <summary><c>logs\</c>: timing logs.</summary>
+    public string LogsDir => Path.Combine(Root, "logs");
+
+    /// <summary><c>skills\</c>: installed knowledge packages.</summary>
+    public string SkillsDir => Path.Combine(Root, "skills");
+
+    /// <summary><c>index\</c>: search indexes built from packages.</summary>
+    public string IndexDir => Path.Combine(Root, "index");
+
+    /// <summary><c>plugin\</c>: the generated Claude Code marketplaces.</summary>
+    public string PluginDir => Path.Combine(Root, "plugin");
+
+    /// <summary><c>plugin\windows\</c>: the marketplace for Windows-native clients.</summary>
+    public string PluginWindowsDir => Path.Combine(PluginDir, "windows");
+
+    /// <summary><c>plugin\wsl\</c>: the marketplace for WSL clients.</summary>
+    public string PluginWslDir => Path.Combine(PluginDir, "wsl");
+
+    /// <summary><c>cache\</c>: working copies, such as the SW-Macro-Database clone the dev install keeps.</summary>
+    public string CacheDir => Path.Combine(Root, "cache");
+
+    /// <summary><c>backups\</c>: change backups (Phase E).</summary>
+    public string BackupsDir => Path.Combine(Root, "backups");
+
+    /// <summary><c>changes\</c>: change records (Phase E).</summary>
+    public string ChangesDir => Path.Combine(Root, "changes");
+
+    /// <summary><c>contrib\</c>: contribution captures (later phase).</summary>
+    public string ContribDir => Path.Combine(Root, "contrib");
+
+    /// <summary><c>tools.json</c>: the bridge's last initialize result and tool list.</summary>
+    public string ToolsJsonPath => Path.Combine(Root, "tools.json");
+
+    /// <summary><c>status.json</c>: live status for status bars (Phase B).</summary>
+    public string StatusJsonPath => Path.Combine(Root, "status.json");
+
+    /// <summary><c>settings.json</c>: pinned instance and deadline settings.</summary>
+    public string SettingsJsonPath => Path.Combine(Root, "settings.json");
+
+    /// <summary><c>monitor.json</c>: monitor flag thresholds.</summary>
+    public string MonitorJsonPath => Path.Combine(Root, "monitor.json");
+
+    /// <summary>The data root of the current user: <c>%LOCALAPPDATA%\SwAgentData</c>, or <c>SwAgentData-&lt;instance&gt;</c>.</summary>
+    /// <param name="instance">A test instance name, or null for the default instance.</param>
+    /// <returns>The data root.</returns>
+    public static DataRoot ForCurrentUser(string? instance = null)
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return new DataRoot(Path.Combine(localAppData, FolderName + InstanceName.Suffix(instance)));
+    }
+
+    /// <summary><c>results\&lt;jobId&gt;.json</c>: the full result of a truncated job.</summary>
+    /// <param name="jobId">The job.</param>
+    /// <returns>The file path.</returns>
+    public string ResultPath(JobId jobId) => Path.Combine(ResultsDir, jobId.Value + ".json");
+
+    /// <summary><c>logs\timing-&lt;yyyy-MM-dd&gt;.jsonl</c>.</summary>
+    /// <param name="date">The local date of the log.</param>
+    /// <returns>The file path.</returns>
+    public string TimingLogPath(DateOnly date) =>
+        Path.Combine(LogsDir, "timing-" + date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");
+
+    /// <summary><c>skills\&lt;version&gt;\</c>: one installed package.</summary>
+    /// <param name="version">The package version, for example <c>0.0.0+1a2b3c4</c>.</param>
+    /// <returns>The folder path.</returns>
+    public string SkillsVersionDir(string version) => Path.Combine(SkillsDir, CheckVersion(version));
+
+    /// <summary><c>index\&lt;version&gt;.db</c>: the search index of one package.</summary>
+    /// <param name="version">The package version.</param>
+    /// <returns>The file path.</returns>
+    public string IndexPath(string version) => Path.Combine(IndexDir, CheckVersion(version) + ".db");
+
+    private static string CheckVersion(string version)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(version);
+        if (version.AsSpan().IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || version is "." or "..")
+            throw new ArgumentException($"'{version}' is not usable as a folder name.", nameof(version));
+        return version;
+    }
+}

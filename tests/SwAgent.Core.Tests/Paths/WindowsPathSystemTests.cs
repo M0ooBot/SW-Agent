@@ -1,0 +1,96 @@
+using System.Diagnostics;
+using SwAgent.Core.Paths;
+using Xunit;
+
+namespace SwAgent.Core.Tests.Paths;
+
+/// <summary>
+/// The real Windows resolver, on things a test can create without changing the machine:
+/// a junction in a temporary folder (no elevation needed), case, 8.3 names. subst and mapped
+/// drives would change the user's session, so they are covered with the fake resolver
+/// (<see cref="PathCanonicalizerTests"/>).
+/// </summary>
+public sealed class WindowsPathSystemTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Tests", Guid.NewGuid().ToString("N"));
+
+    public WindowsPathSystemTests() => Directory.CreateDirectory(_root);
+
+    [Fact]
+    public void Existing_file_gets_its_on_disk_case()
+    {
+        var file = Path.Combine(_root, "Bracket.SLDPRT");
+        File.WriteAllText(file, "not a model");
+        var c = PathCanonicalizer.Windows;
+        var canonical = c.Canonicalize(file.ToUpperInvariant());
+        Assert.EndsWith(@"\Bracket.SLDPRT", canonical, StringComparison.Ordinal);
+        Assert.True(c.AreSame(file, file.ToLowerInvariant()));
+    }
+
+    [Fact]
+    public void Junction_resolves_to_its_target_for_existing_and_new_files()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(_root, "Real")).FullName;
+        var link = Path.Combine(_root, "Link");
+        CreateJunction(link, target);
+        File.WriteAllText(Path.Combine(target, "a.sldprt"), "not a model");
+
+        var c = PathCanonicalizer.Windows;
+        Assert.True(c.AreSame(Path.Combine(link, "a.sldprt"), Path.Combine(target, "a.sldprt")));
+        Assert.True(c.AreSame(Path.Combine(link, "sub", "new.sldprt"), Path.Combine(target, "sub", "new.sldprt")));
+        Assert.False(c.AreSame(Path.Combine(link, "a.sldprt"), Path.Combine(_root, "a.sldprt")));
+    }
+
+    [Fact]
+    public void Missing_path_resolves_through_its_existing_ancestor()
+    {
+        var c = PathCanonicalizer.Windows;
+        var missing = Path.Combine(_root, "no", "such", "file.sldprt");
+        Assert.True(c.AreSame(missing, missing.ToUpperInvariant()));
+    }
+
+    [Fact]
+    public void System_drive_is_neither_subst_nor_mapped()
+    {
+        var fs = new WindowsPathSystem();
+        var drive = Path.GetPathRoot(Environment.SystemDirectory)![0];
+        Assert.Null(fs.GetSubstTarget(drive));
+        Assert.Null(fs.GetNetworkDriveTarget(drive));
+    }
+
+    [Fact]
+    public void Final_path_of_a_missing_path_is_null() =>
+        Assert.Null(new WindowsPathSystem().TryGetFinalPath(Path.Combine(_root, "missing")));
+
+    public void Dispose()
+    {
+        try
+        {
+            // Deleting the junction first keeps Directory.Delete from following it.
+            var link = Path.Combine(_root, "Link");
+            if (Directory.Exists(link))
+                Directory.Delete(link);
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Leftovers in %TEMP% are harmless.
+        }
+    }
+
+    private static void CreateJunction(string link, string target)
+    {
+        var start = new ProcessStartInfo("cmd.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in new[] { "/c", "mklink", "/J", link, target })
+            start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, "mklink /J failed: " + process.StandardError.ReadToEnd());
+    }
+}
