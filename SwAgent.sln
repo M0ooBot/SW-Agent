@@ -22,6 +22,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SwAgent.Core.Tests", "tests
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SwAgent.Host.Tests", "tests\SwAgent.Host.Tests\SwAgent.Host.Tests.csproj", "{0CB5816B-83CC-49AE-A3E7-E5F8D3F11A96}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SwAgent.Bridge.Tests", "tests\SwAgent.Bridge.Tests\SwAgent.Bridge.Tests.csproj", "{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -60,6 +62,10 @@ Global
 		{0CB5816B-83CC-49AE-A3E7-E5F8D3F11A96}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{0CB5816B-83CC-49AE-A3E7-E5F8D3F11A96}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{0CB5816B-83CC-49AE-A3E7-E5F8D3F11A96}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -73,5 +79,6 @@ Global
 		{CA2D9787-AAD0-4B63-B9B0-271A41B22D79} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{FAF78722-7FC7-4CCB-A2B3-E2EFFEDDBFDE} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{0CB5816B-83CC-49AE-A3E7-E5F8D3F11A96} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{E7C2B0D4-5A3F-4B8E-9C1D-2F6A8B3E4D51} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 	EndGlobalSection
 EndGlobal

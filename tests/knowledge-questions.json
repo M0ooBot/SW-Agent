@@ -1,0 +1,125 @@
+{
+  "description": "Questions an agent would ask db_search, each with the SW-Macro-Database entry expected in the top 5 (SPEC/01 section 13, section 14 item 9). Run against the package pinned in knowledge.pin by SwAgent.Bridge.Tests (KnowledgeQuestionsTests); update the ids when the pin moves.",
+  "questions": [
+    {
+      "question": "How do I list the references of a closed assembly without opening it?",
+      "expect": "reading-01-dependencies-closed-file"
+    },
+    {
+      "question": "GetDocumentDependencies2",
+      "expect": "reading-01-dependencies-closed-file"
+    },
+    {
+      "question": "export a single body of a part to a STEP file without the document changing its name",
+      "expect": "files-04-export-a-body-to-step"
+    },
+    {
+      "question": "add a coincident mate between two assembly components",
+      "expect": "assemblies-02-mates-from-code"
+    },
+    {
+      "question": "check an assembly for interference between components and get the volume",
+      "expect": "assemblies-03-interference-detection"
+    },
+    {
+      "question": "attach to a running SolidWorks from C# on .NET 8, Marshal.GetActiveObject is missing",
+      "expect": "connect-03-attach-csharp"
+    },
+    {
+      "question": "find a feature in the feature tree by its name",
+      "expect": "connect-08-find-feature-by-name"
+    },
+    {
+      "question": "put a bill of materials on an assembly drawing and balloon the parts",
+      "expect": "drawings-02-bom-table-and-balloons"
+    },
+    {
+      "question": "add and change global variables in the equation manager",
+      "expect": "equations-01-global-variables-from-code"
+    },
+    {
+      "question": "circular pattern of a feature around an axis",
+      "expect": "features-03-circular-pattern"
+    },
+    {
+      "question": "measure a part's bounding box",
+      "expect": "reading-09-bounding-box"
+    },
+    {
+      "question": "use mass properties volume to verify a cut removed material",
+      "expect": "reading-10-mass-properties-as-an-oracle"
+    },
+    {
+      "question": "which rebuild call stops SolidWorks marking every part as modified",
+      "expect": "assemblies-12-rebuild-scope-and-the-save-flag"
+    },
+    {
+      "question": "is the sketch fully defined",
+      "expect": "sketches-10-is-the-sketch-fully-defined"
+    },
+    {
+      "question": "convert sketch coordinates to model coordinates",
+      "expect": "reading-05-sketch-to-model-transform"
+    },
+    {
+      "question": "rename a component's part file without breaking the assembly references",
+      "expect": "files-05-rename-a-component-file"
+    },
+    {
+      "question": "save a new document to a path and close it without a save prompt",
+      "expect": "documents-02-save-as-and-close"
+    },
+    {
+      "question": "make a section view of an assembly in a drawing",
+      "expect": "drawings-08-section-views-from-code"
+    },
+    {
+      "question": "why is my part transparent, remove the appearance",
+      "expect": "appearance-01-read-and-remove-a-part-appearance"
+    },
+    {
+      "question": "read what the user clicked in SolidWorks",
+      "expect": "reading-04-read-the-selection"
+    },
+    {
+      "question": "batch convert a folder of STEP files to SolidWorks parts",
+      "expect": "files-01-batch-convert-step"
+    },
+    {
+      "question": "several SolidWorks versions are installed, which one should I attach to",
+      "expect": "connect-05-choosing-among-versions"
+    },
+    {
+      "question": "suppressing one feature suppressed others, how do I restore the suppression state",
+      "expect": "reading-12-snapshot-suppression-before-you-suppress"
+    },
+    {
+      "question": "list every mate in an assembly with the gear mate ratio",
+      "expect": "assemblies-06-read-every-mate"
+    },
+    {
+      "question": "drive Windows SolidWorks from WSL",
+      "expect": "connect-10-driving-from-outside-windows"
+    },
+    {
+      "question": "detect that the part changed without slow polling",
+      "expect": "reading-11-cheap-change-detection"
+    },
+    {
+      "question": "insert a curve from a sldcrv file as a feature",
+      "expect": "curves-02-insert-curve-from-file"
+    },
+    {
+      "question": "add dimensions with a tolerance or ISO fit to a drawing",
+      "expect": "drawings-09-add-dimensions-and-tolerances"
+    },
+    {
+      "question": "exploded view of an assembly from code",
+      "expect": "assemblies-08-exploded-view-from-code"
+    },
+    {
+      "question": "AddConstraint relation string for a tangent relation",
+      "expect": "sketches-03-relation-constants"
+    }
+  ]
+}

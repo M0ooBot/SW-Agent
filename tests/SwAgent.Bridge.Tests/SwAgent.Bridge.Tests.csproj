@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Unit tests of the bridge's own logic (knowledge tools and index, tool results); no SolidWorks,
+    no interop, so CI builds and runs them (SwAgent.CI.slnf). The real-package tests read the
+    package built from knowledge.pin and skip, saying how to build it, when it is not there.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SwAgent.Bridge\SwAgent.Bridge.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The hand-made fixture package, copied byte for byte (its API-LEDGER.md keeps CRLF). -->
+    <None Update="Knowledge\Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The repository root, for knowledge.pin, tests/knowledge-questions.json and artifacts/knowledge/. -->
+    <AssemblyMetadata Include="RepoRoot" Value="$(RepoRoot)" />
+  </ItemGroup>
+</Project>
