@@ -369,9 +369,9 @@ order:
    entry's PID and process start time (the PID from the moniker's name, the start time from the
    process, both read without binding), reports `recovery {stage: waiting}` **before** it binds the
    moniker, so the bind's wait counts as waiting; a kill for a failed start does not count. It then
-   attaches and probes with a trivial call; while the bind or the probe fails and the SolidWorks it
-   waits for (the predecessor's, by PID and start time, which the bridge passes when it knows it)
-   still runs, it tries again every 250 ms, still waiting, and it reports `done` only once attached
+   attaches and probes with a trivial call, binding only the SolidWorks it waits for (the
+   predecessor's, by PID and start time, which the bridge passes when it knows it); while the bind
+   or the probe fails and that SolidWorks still runs, it tries again every 250 ms, still waiting, and it reports `done` only once attached
    and replayed or once that SolidWorks has gone. **Replay holds while a dialog of that SolidWorks
    is up** (a cheap, read-only Win32 check, done in Phase A already: the dialog may be the dead
    call's, or a "save?" box replay must not race): a shown SolidWorks top-level window that is
@@ -395,8 +395,8 @@ order:
    and no further kill is attempted. What replay finds and leaves alone on purpose (§7.5: strays,
    entries too old) is reported with `done` or `left_open`, never acted on. A kill at **Quit**
    (the worker did not stop when asked) cannot be followed by a replay; when the journal then holds
-   entries for a SolidWorks that still runs, the bridge writes a quit report that the tray shows at
-   the next bridge start, and the next worker replays them if that SolidWorks still runs.
+   entries for a SolidWorks that still runs, the bridge writes a quit report that the next bridge start
+   logs in full (the tray points at it), and the next worker replays them if that SolidWorks still runs.
 5. **Restore** per §12.10, only if the interruption happened inside `acting`. The record is set to
    `restore_pending` before the first copy and that state is persisted; an unfinished restore
    resumes at the next attach or bridge start. **Exception:** an interrupted document-profile

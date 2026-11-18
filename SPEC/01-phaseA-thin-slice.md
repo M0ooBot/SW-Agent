@@ -264,8 +264,9 @@ frame is minimized with itself or a window it owns disabled. Windows' input-meth
   start time from the process, both read without binding). A kill for a failed start does not count.
   While its bind or probe fails and the SolidWorks it waits for (the one `--recovering-instance`
   names, else those the journal or the ROT shows, by PID and start time) still runs, it tries again
-  every 250 ms, still `waiting`, within the 30 minutes; it sends `done` only once attached and
-  replayed, or once that SolidWorks has gone.
+  every 250 ms, still `waiting`, within the 30 minutes, binding only that SolidWorks' moniker (an
+  attach to any other instance while it still runs is let go); it sends `done` only once attached
+  to it and replayed, or once that SolidWorks has gone.
   Any other start sends nothing new: if it has not sent `ready` 20 s after it started, the bridge
   reports `starting` (below) and the normal 60 s start timeout still applies. The worker replays by
   itself before `ready`; the bridge does not drive replay.
@@ -323,14 +324,17 @@ the same rules, hold included, with the stages reported (the bridge sends no job
 `done` clears `left_open`).
 
 **Reported, not touched (decided 2026-11-18, first review of the gate change):** replay closes only
-what it can tie to the replayed open. Documents that look stray (invisible, not open before, held by
-nothing) but are not the open's own, and entries older than 24 hours (what was open then says too
+what it can tie to the replayed open; each entry's scope is read once (and kept while the entry
+stays). Documents that look stray (invisible, not open before any replayed open, held by nothing)
+but in no replayed open's scope and not the worker's own leftovers, judged once per pass after
+every entry, and entries older than 24 hours (what was open then says too
 little now), are logged (`replay.strays`, `replay.tooOld`) and carried in the `recovery` message's
 `report`; `sw_status` shows it as `recoveryReport` and the tray says it once. **Quit report:** when
 Quit has to kill a worker that did not shut down within its 30 s, the bridge reads the journal and,
 when it holds entries for a SolidWorks that still runs (`DocumentVisible` left off, documents opened
-hidden), writes `<data root>\quit-report.txt`; the next bridge start shows it once (tray balloon,
-log) and removes it. The bridge never touches SolidWorks: the next worker replays those entries if
+hidden), writes `<data root>\quit-report.txt`; the next bridge start writes it to the bridge log in
+full and removes the file only once that write succeeded, and the tray says once, briefly, that
+details are in the log. The bridge never touches SolidWorks: the next worker replays those entries if
 that SolidWorks still runs.
 
 ## 7. Tools
