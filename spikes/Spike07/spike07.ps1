@@ -6,7 +6,9 @@
 .DESCRIPTION
   Nothing here touches SolidWorks. Registering the task is a change on the user's machine, so it is its own explicit
   action, never part of a build, and -Action Unregister undoes it. Everything lives under the spikes root
-  (C:\SwAgentSpikes, or SWAGENT_SPIKES_ROOT), inside the folders the harness allows there (SpikePaths.Owned):
+  (C:\SwAgentSpikes, or SWAGENT_SPIKES_ROOT), inside the folders the harness allows there (SpikePaths.Owned). The task
+  starts the bridge with --root <root> (Task Scheduler gives it the user's environment, not this one's), so Build,
+  Register and spike07_wsl.py must all run with the same root:
 
     <root>\src\                      the mirrored, built spikes (run.ps1 -BuildOnly)
     <root>\state\spike07\bridge\     the stand-in bridge the task starts (a copy, so rebuilding never breaks the task)
@@ -114,11 +116,13 @@ switch ($Action) {
         $xml = $xml.Replace('{{BRIDGE_EXE}}', (& $esc $bridgeExe))
         $xml = $xml.Replace('{{BRIDGE_DIR}}', (& $esc $bridgeDir))
         $xml = $xml.Replace('{{BRIDGE_MINUTES}}', "$BridgeMinutes")
+        # The bridge is told the root: Task Scheduler starts it with the user's environment, not this one.
+        $xml = $xml.Replace('{{SPIKES_ROOT}}', (& $esc $root))
         # Only real placeholder names count: the file's own comments may mention braces.
         $left = @([regex]::Matches($xml, '\{\{[A-Z_]+\}\}') | ForEach-Object Value | Select-Object -Unique)
         if ($left.Count -gt 0) { throw "SwAgentSpike07.xml has placeholders spike07.ps1 does not fill in: $($left -join ', ')." }
         Register-ScheduledTask -TaskPath '\' -TaskName $TaskName -Xml $xml | Out-Null
-        Write-Host "Registered \$TaskName for $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) ($sid): starts $bridgeExe on demand."
+        Write-Host "Registered \$TaskName for $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) ($sid): starts $bridgeExe on demand, logging under $root."
         Write-Host "Remove it with: spike07.ps1 -Action Unregister"
     }
 

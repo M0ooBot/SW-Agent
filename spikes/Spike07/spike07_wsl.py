@@ -26,14 +26,20 @@ reads from the shim's log why it exited (stdin EOF, an error, the lifetime cap) 
 A shim still alive after --orphan-seconds is recorded as orphaned and then ended with taskkill (it is the spike's
 own process; nothing else is ever killed).
 
-Output: JSON lines on stdout and in C:\SwAgentSpikes\runs\spike07\wsl-<time>.jsonl, and a summary in
-wsl-<time>-summary.json beside it, next to the stand-ins' own logs (bridge-<pid>.jsonl, shim-<tag>.jsonl).
+Output: JSON lines on stdout and in <root>\runs\spike07\wsl-<time>.jsonl, and a summary in wsl-<time>-summary.json
+beside it, next to the stand-ins' own logs (bridge-<pid>.jsonl, shim-<tag>.jsonl). The spikes root <root> is
+C:\SwAgentSpikes, or the Windows path in SWAGENT_SPIKES_ROOT (or --spikes-root); it must be the root spike07.ps1
+built and registered the task with, which the preflight checks:
+    SWAGENT_SPIKES_ROOT='C:\SwAgentSpikes7' python3 spikes/Spike07/spike07_wsl.py
 """
 
 import argparse
 import datetime
+import html
 import json
+import ntpath
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -108,16 +114,22 @@ class Log:
         self.file.flush()
 
 
-def windows_spikes_root():
-    """The spikes root as Windows and as WSL see it. SWAGENT_SPIKES_ROOT (a Windows path) moves it, for the shim and
-    this script only (it is passed on through WSLENV); the bridge, started by the task, always logs under
-    C:\\SwAgentSpikes unless the variable is set for the Windows user too."""
-    windows = os.environ.get("SWAGENT_SPIKES_ROOT") or r"C:\SwAgentSpikes"
+def windows_spikes_root(given=None):
+    """The spikes root as Windows and as WSL see it: 'given', else SWAGENT_SPIKES_ROOT (a Windows path), else
+    C:\\SwAgentSpikes. It is passed on to the shims through WSLENV; the bridge, started by the task, gets it from the
+    task's --root (filled in by spike07.ps1 -Action Register), which the preflight checks against this one."""
+    windows = ntpath.normpath(given or os.environ.get("SWAGENT_SPIKES_ROOT") or r"C:\SwAgentSpikes").rstrip("\\")
     os.environ["SWAGENT_SPIKES_ROOT"] = windows
     if "SWAGENT_SPIKES_ROOT" not in os.environ.get("WSLENV", "").split(":"):
         os.environ["WSLENV"] = ":".join(filter(None, [os.environ.get("WSLENV"), "SWAGENT_SPIKES_ROOT"]))
     out = subprocess.run(["wslpath", "-u", windows], capture_output=True, text=True, check=True)
-    return Path(out.stdout.strip())
+    return windows, Path(out.stdout.strip())
+
+
+def task_bridge_root(xml):
+    """The spikes root the registered task passes its bridge (--root "..."), or None if its XML has none."""
+    found = re.search(r'--root\s+"([^"]+)"', html.unescape(xml or ""))
+    return ntpath.normpath(found.group(1)).rstrip("\\") if found else None
 
 
 def read_events(path):
@@ -172,7 +184,7 @@ def linux_pid_alive(pid):
 class Spike:
     def __init__(self, args):
         self.args = args
-        self.root = windows_spikes_root()
+        self.windows_root, self.root = windows_spikes_root(args.spikes_root)
         if not (self.root / ".swagent-spikes-root").is_file():
             sys.exit(f"{self.root} is missing or has no .swagent-spikes-root: run spike07.ps1 -Action Build first "
                      "(it prepares the spikes root).")
@@ -234,7 +246,7 @@ class Spike:
     # ---- preflight -------------------------------------------------------------------------
 
     def preflight(self):
-        self.log.event("run.begin", shim=str(self.shim), shimKind=self.shim_kind, logs=str(self.logs),
+        self.log.event("run.begin", shim=str(self.shim), shimKind=self.shim_kind, root=self.windows_root, logs=str(self.logs),
                        cwd=str(Path.home()), wslDistro=os.environ.get("WSL_DISTRO_NAME"))
         tag = self.tag("probe")
         result = self.run_shim("probe", tag=tag)
@@ -247,6 +259,11 @@ class Spike:
             sys.exit(f"The task \\{TASK} is not registered (or not readable): run spike07.ps1 -Action Register first. "
                      f"Shim log: {self.logs / f'shim-{tag}.jsonl'}")
         self.summary["taskXml"] = task.get("xml")
+        bridge_root = task_bridge_root(task.get("xml"))
+        if bridge_root is None or bridge_root.lower() != self.windows_root.lower():
+            sys.exit(f"The task \\{TASK} starts its bridge with the spikes root {bridge_root or '(none: registered by an older '
+                     f'spike07.ps1)'}, but this run uses {self.windows_root}: the bridge's logs would not be where this script "
+                     "reads them. Run spike07.ps1 -Action Unregister, then -Action Register with the same SWAGENT_SPIKES_ROOT.")
         if not self.no_bridge_running("preflight"):
             sys.exit("A stand-in bridge is still running and did not stop: see the log; it exits by itself within its "
                      "--minutes, or stop it with spike07.ps1 -Action Unregister.")
@@ -478,6 +495,8 @@ class Spike:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--shim", help="the Windows shim to run, as a WSL path (default: the AOT shim if built, else the JIT one)")
+    parser.add_argument("--spikes-root", help="the spikes root as a Windows path (default: SWAGENT_SPIKES_ROOT, else "
+                        "C:\\SwAgentSpikes); the shims get it through WSLENV")
     parser.add_argument("--part", choices=["all", "start", "life"], default="all")
     parser.add_argument("--life-via", choices=["com", "schtasks"], default="com",
                         help="trigger the life part's shims use (default com)")

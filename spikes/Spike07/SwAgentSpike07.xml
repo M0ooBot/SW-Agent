@@ -42,7 +42,7 @@
   <Actions Context="Author">
     <Exec>
       <Command>{{BRIDGE_EXE}}</Command>
-      <Arguments>--minutes {{BRIDGE_MINUTES}}</Arguments>
+      <Arguments>--root "{{SPIKES_ROOT}}" --minutes {{BRIDGE_MINUTES}}</Arguments>
       <WorkingDirectory>{{BRIDGE_DIR}}</WorkingDirectory>
     </Exec>
   </Actions>
