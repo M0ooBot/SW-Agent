@@ -181,8 +181,11 @@ internal sealed class Commands(SwSession session, JsonLog log)
         }
         Snap.Release(f); // the one after the last kept
 
+        // Only the spike's own files: something else that appeared meanwhile (a user's file sent to this instance)
+        // is never handed to the closer.
         var after = Snap.Of(app);
-        var added = after.Documents.Where(d => d.Path.Length > 0 && !before.Contains(d.Path)).Select(d => d.Path).ToList();
+        var added = after.Documents.Where(d => d.Path.Length > 0 && !before.Contains(d.Path) && OwnDocuments.IsOwnPath(d.Path))
+            .Select(d => d.Path).ToList();
         added.Sort((a, b) => string.Equals(a, path, StringComparison.OrdinalIgnoreCase) ? -1
                            : string.Equals(b, path, StringComparison.OrdinalIgnoreCase) ? 1 : 0);
         log.Event("hold.holding", new { title, features = names, documentsAdded = added });
@@ -214,8 +217,12 @@ internal sealed class Commands(SwSession session, JsonLog log)
     /// have passed. Openness is read with GetOpenDocumentByName and the pointer released at once, so the probe never
     /// holds what it waits to close.
     /// </summary>
-    private async Task<object> CloseRetry(IReadOnlyList<string> paths, int intervalSeconds, int maxSeconds)
+    private async Task<object> CloseRetry(IReadOnlyList<string> requested, int intervalSeconds, int maxSeconds)
     {
+        // QuitDoc discards: only the spike's own files are ever closed, whatever the parent asked for.
+        var paths = requested.Where(OwnDocuments.IsOwnPath).ToList();
+        var refused = requested.Where(p => !OwnDocuments.IsOwnPath(p)).ToList();
+        if (refused.Count > 0) log.Event("close.refusedForeign", new { paths = refused });
         var closedAt = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in paths) closedAt[p] = null;
         var clock = Stopwatch.StartNew();
@@ -253,6 +260,7 @@ internal sealed class Commands(SwSession session, JsonLog log)
         {
             closedAt,
             stillOpen = closedAt.Where(kv => kv.Value is null).Select(kv => kv.Key).ToList(),
+            refused,
             seconds = clock.Elapsed.TotalSeconds,
         };
     }
@@ -297,7 +305,8 @@ internal sealed class Commands(SwSession session, JsonLog log)
     /// save) and set DocumentVisible back to true for every type. Only ever run in the harness's own instance, and
     /// only documents under the spikes' folder are closed: anything else open there (a user's file an Explorer
     /// double-click sent to this instance) is left exactly as it is and reported as <c>foreign</c>, for the parent to
-    /// ask the user about.
+    /// ask the user about. If the open documents cannot all be read, <c>foreign</c> is null, <c>readable</c> false and
+    /// <c>clean</c> false: unknown counts as foreign.
     /// </summary>
     private async Task<object> Cleanup()
     {
@@ -310,7 +319,8 @@ internal sealed class Commands(SwSession session, JsonLog log)
             foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(true, type);
             for (int pass = 0; pass < 3; pass++)
             {
-                var own = Snap.Of(app).Documents.Where(OwnDocuments.IsOwn).ToList();
+                var now = Snap.Of(app);
+                var own = now.Documents.Where(d => OwnDocuments.IsOwnIn(d, now.Pid)).ToList();
                 if (own.Count == 0) break;
                 foreach (var d in own.OrderByDescending(d => d.Type == (int)swDocumentTypes_e.swDocDRAWING)
                                      .ThenByDescending(d => d.Type == (int)swDocumentTypes_e.swDocASSEMBLY))
@@ -320,9 +330,12 @@ internal sealed class Commands(SwSession session, JsonLog log)
                 }
             }
             var after = Snap.Of(app);
-            var foreign = OwnDocuments.Foreign(after);
-            bool clean = after.Documents.All(d => !OwnDocuments.IsOwn(d)) && after.DocumentVisible.Values.All(v => v == true);
-            return new { before, after, foreign, clean };
+            bool readable = after.Readable && after.Pid == session.Pid;
+            var foreign = readable ? OwnDocuments.ForeignOrUnknown(after) : null;
+            bool clean = readable
+                         && after.Documents.All(d => !OwnDocuments.IsOwnIn(d, after.Pid))
+                         && after.DocumentVisible.Values.All(v => v == true);
+            return new { before, after, readable, foreign, clean };
         });
     }
 

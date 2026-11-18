@@ -107,20 +107,23 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     }
 
     /// <summary>
-    /// One kill point, repeated (up to <see cref="Options.UncountedRetries"/> more times) while the call returned
+    /// One kill point, repeated (up to <see cref="Options.UncountedRetries"/> more times) only while the call returned
     /// before the kill landed: such an attempt says nothing about a kill inside the call. Every attempt is kept.
     /// </summary>
     private async Task<JsonObject> CountedTrial(FixtureSet fx, string call, double fraction, double tMs)
     {
         var attempts = new JsonArray();
-        bool counted = false;
-        for (int attempt = 1; attempt <= 1 + o.UncountedRetries && !counted; attempt++)
+        bool counted = false, retry = true;
+        for (int attempt = 1; attempt <= 1 + o.UncountedRetries && retry; attempt++)
         {
             var result = await Guarded($"step 2 {call} at {fraction:0.##} T, attempt {attempt}", () => KillTrial(fx, call, fraction, tMs));
             result["attempt"] = attempt;
             attempts.Add(result);
             counted = result["counted"]?.GetValue<bool>() == true;
-            log.Event("step2.attempt", new { call, fraction, attempt, counted });
+            // Only a call that returned before the kill is tried again; a failed trial is recorded once (Guarded
+            // has already restarted SolidWorks for it) and not repeated.
+            retry = !counted && result["returnedBeforeKill"] is JsonObject;
+            log.Event("step2.attempt", new { call, fraction, attempt, counted, failed = result["failed"]?.DeepClone(), retry });
         }
         return new JsonObject
         {
@@ -402,6 +405,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         var old = _sw;
         _sw = null;
         if (old is not null) await old.Stop();
+        ct.ThrowIfCancellationRequested(); // Ctrl+C while the old instance was closing: start nothing new
         _sw = await StartSolidWorks();
     }
 
@@ -484,7 +488,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         {
             var done = await worker.Request("cleanup", null, TimeSpan.FromMinutes(3), ct);
             var result = done["result"]!.DeepClone();
-            if (result["foreign"] is JsonArray { Count: > 0 } && !await Sw.WaitUntilNoForeignDocuments("between spike steps"))
+            // Unknown counts as foreign: a cleanup that could not read the open documents also waits for the user.
+            bool askUser = result["readable"]?.GetValue<bool>() != true || result["foreign"] is JsonArray { Count: > 0 };
+            if (askUser && !await Sw.WaitUntilNoForeignDocuments("between spike steps"))
             {
                 await Restart("SolidWorks exited while the user was asked about their documents");
                 return result;
