@@ -85,6 +85,16 @@ public sealed class HandshakeTests
     }
 
     [Fact]
+    public void A_pipe_owned_by_someone_else_names_a_possible_elevation_mismatch()
+    {
+        var why = BridgeConnector.PipeNotOwned("Access to the path is denied.");
+        Assert.Equal("SW-Agent could not be reached.", why.Summary);
+        Assert.Contains("Access to the path is denied.", why.Message, StringComparison.Ordinal);
+        Assert.Contains("different elevation", why.Message, StringComparison.Ordinal);
+        Assert.Contains("different elevation", why.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Connecting_to_a_pipe_nobody_serves_is_not_running()
     {
         var link = await BridgeConnector.ConnectAsync("SwAgent-test-nobody-" + Guid.NewGuid().ToString("N"), Hello, Ct);

@@ -7,7 +7,7 @@ namespace SwAgent.Shim;
 
 /// <summary>
 /// The shim's own minimal MCP server for a session with no bridge (SPEC/01 §11): newline-delimited
-/// JSON-RPC 2.0 on stdio. <c>initialize</c> negotiates the version and says SW-Agent is not
+/// JSON-RPC 2.0 on stdio (batches only when 2025-03-26, the one version that has them, is negotiated). <c>initialize</c> negotiates the version and says SW-Agent is not
 /// available; <c>ping</c> answers <c>{}</c>; <c>tools/list</c> answers the embedded list;
 /// <c>tools/call</c> answers every listed tool with <c>bridge_unavailable</c>; notifications and
 /// responses are ignored; any other method is -32601.
@@ -26,6 +26,9 @@ internal sealed class NoBridgeServer
 
     /// <summary>The server name in <c>serverInfo</c>.</summary>
     public const string ServerName = "sw-agent";
+
+    /// <summary>The one protocol version with JSON-RPC batches (added in 2025-03-26, removed in 2025-06-18).</summary>
+    public const string BatchProtocolVersion = "2025-03-26";
 
     /// <summary>JSON-RPC: the line is not JSON.</summary>
     public const int ParseError = -32700;
@@ -51,6 +54,7 @@ internal sealed class NoBridgeServer
     private readonly BridgeUnavailable _why;
     private readonly string _version;
     private readonly string _failureText;
+    private string? _protocolVersion;
 
     /// <summary>A server answering from a tool list, for a session with no bridge.</summary>
     /// <param name="tools">The embedded tool list.</param>
@@ -106,9 +110,9 @@ internal sealed class NoBridgeServer
         }
     }
 
-    /// <summary>Answers one message.</summary>
-    /// <param name="line">One line of the stream: a JSON-RPC message.</param>
-    /// <returns>The answer as UTF-8 JSON (one line, no newline), or null for a message that gets none.</returns>
+    /// <summary>Answers one line: a message, or (once 2025-03-26 is negotiated) a batch of them.</summary>
+    /// <param name="line">One line of the stream: a JSON-RPC message or batch.</param>
+    /// <returns>The answer as UTF-8 JSON (one line, no newline), or null for a line that gets none.</returns>
     public byte[]? Handle(ReadOnlySpan<byte> line)
     {
         if (line.Trim(" \t\r"u8).IsEmpty)
@@ -126,43 +130,81 @@ internal sealed class NoBridgeServer
 
         using (document)
         {
-            var message = document.RootElement;
-            if (message.ValueKind != JsonValueKind.Object)
-                return Error(default, InvalidRequest, message.ValueKind == JsonValueKind.Array ? "Batches are not supported." : "A message is a JSON object.");
-
-            var hasId = message.TryGetProperty("id", out var id);
-            if (hasId && id.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
-                return Error(default, InvalidRequest, "The id must be a string or a number.");
-
-            if (!message.TryGetProperty("method", out var methodElement))
-            {
-                // A response to a server request: this server sends none, so there is nothing to match.
-                if (message.TryGetProperty("result", out _) || message.TryGetProperty("error", out _))
-                    return null;
-                return Error(id, InvalidRequest, "The message has no method.");
-            }
-            if (methodElement.ValueKind != JsonValueKind.String)
-                return hasId ? Error(id, InvalidRequest, "The method must be a string.") : null;
-            if (!hasId)
-                return null; // A notification: none needs an answer here.
-            if (!message.TryGetProperty("jsonrpc", out var version) || version.ValueKind != JsonValueKind.String || version.GetString() != "2.0")
-                return Error(id, InvalidRequest, "The message is not JSON-RPC 2.0.");
-
-            message.TryGetProperty("params", out var parameters);
-            var method = methodElement.GetString()!;
-            return method switch
-            {
-                "initialize" => Initialize(id, parameters),
-                "ping" => Result(id, static w =>
-                {
-                    w.WriteStartObject();
-                    w.WriteEndObject();
-                }),
-                "tools/list" => Result(id, w => _tools.ListResult.WriteTo(w)),
-                "tools/call" => CallTool(id, parameters),
-                _ => Error(id, MethodNotFound, $"Method not found: {method}. SW-Agent is not available, and this session answers only initialize, ping, tools/list and tools/call."),
-            };
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Array)
+                return HandleMessage(root);
+            if (!BatchesAllowed)
+                return Error(default, InvalidRequest, $"Batches are not supported in protocol version {_protocolVersion ?? "(not initialized)"}; only {BatchProtocolVersion} has them.");
+            if (root.GetArrayLength() == 0)
+                return Error(default, InvalidRequest, "The batch is empty.");
+            return HandleBatch(root);
         }
+    }
+
+    /// <summary>Whether the negotiated protocol version has JSON-RPC batches (only 2025-03-26 does).</summary>
+    private bool BatchesAllowed => _protocolVersion == BatchProtocolVersion;
+
+    /// <summary>Answers each message of a batch; the answers form one array, or nothing when none is due.</summary>
+    private byte[]? HandleBatch(JsonElement batch)
+    {
+        var answers = new List<byte[]>();
+        foreach (var message in batch.EnumerateArray())
+        {
+            if (HandleMessage(message) is { } answer)
+                answers.Add(answer);
+        }
+        if (answers.Count == 0)
+            return null;
+
+        using var joined = new MemoryStream();
+        joined.WriteByte((byte)'[');
+        for (var i = 0; i < answers.Count; i++)
+        {
+            if (i > 0)
+                joined.WriteByte((byte)',');
+            joined.Write(answers[i]);
+        }
+        joined.WriteByte((byte)']');
+        return joined.ToArray();
+    }
+
+    private byte[]? HandleMessage(JsonElement message)
+    {
+        if (message.ValueKind != JsonValueKind.Object)
+            return Error(default, InvalidRequest, "A message is a JSON object.");
+
+        var hasId = message.TryGetProperty("id", out var id);
+        if (hasId && id.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
+            return Error(default, InvalidRequest, "The id must be a string or a number.");
+
+        if (!message.TryGetProperty("method", out var methodElement))
+        {
+            // A response to a server request: this server sends none, so there is nothing to match.
+            if (message.TryGetProperty("result", out _) || message.TryGetProperty("error", out _))
+                return null;
+            return Error(id, InvalidRequest, "The message has no method.");
+        }
+        if (methodElement.ValueKind != JsonValueKind.String)
+            return hasId ? Error(id, InvalidRequest, "The method must be a string.") : null;
+        if (!hasId)
+            return null; // A notification: none needs an answer here.
+        if (!message.TryGetProperty("jsonrpc", out var version) || version.ValueKind != JsonValueKind.String || version.GetString() != "2.0")
+            return Error(id, InvalidRequest, "The message is not JSON-RPC 2.0.");
+
+        message.TryGetProperty("params", out var parameters);
+        var method = methodElement.GetString()!;
+        return method switch
+        {
+            "initialize" => Initialize(id, parameters),
+            "ping" => Result(id, static w =>
+            {
+                w.WriteStartObject();
+                w.WriteEndObject();
+            }),
+            "tools/list" => Result(id, w => _tools.ListResult.WriteTo(w)),
+            "tools/call" => CallTool(id, parameters),
+            _ => Error(id, MethodNotFound, $"Method not found: {method}. SW-Agent is not available, and this session answers only initialize, ping, tools/list and tools/call."),
+        };
     }
 
     /// <summary>The text of every tool call's result: the DESIGN.md §10.1 failure shape, <c>{ok: false, summary, error: {code, message}}</c>.</summary>
@@ -194,6 +236,7 @@ internal sealed class NoBridgeServer
             && asked.ValueKind == JsonValueKind.String)
             requested = asked.GetString();
         var protocolVersion = McpProtocolVersions.Negotiate(requested);
+        _protocolVersion = protocolVersion;
 
         return Result(id, w =>
         {

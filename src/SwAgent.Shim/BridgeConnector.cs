@@ -39,7 +39,7 @@ internal static class BridgeConnector
             }
             catch (UnauthorizedAccessException ex)
             {
-                return new BridgeLink(null, BridgeUnavailable.Failed($"the SW-Agent pipe is not owned by this user ({ex.Message})"));
+                return new BridgeLink(null, PipeNotOwned(ex.Message));
             }
             catch (IOException ex)
             {
@@ -60,6 +60,16 @@ internal static class BridgeConnector
                 await pipe.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// The reason when the pipe's owner check fails. Besides another user's pipe, that happens when
+    /// SW-Agent runs elevated and this agent does not (an elevated process's objects belong to
+    /// Administrators), or the other way round.
+    /// </summary>
+    /// <param name="detail">The exception message.</param>
+    /// <returns>The reason.</returns>
+    public static BridgeUnavailable PipeNotOwned(string detail) => BridgeUnavailable.Failed(
+        $"the SW-Agent pipe is not owned by this user ({detail}); this happens when SW-Agent and this agent run at different elevation (one as administrator): run both at the same level");
 
     /// <summary>
     /// Writes the hello and reads the reply, together within <paramref name="timeout"/>. The reply is

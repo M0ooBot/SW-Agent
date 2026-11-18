@@ -145,7 +145,6 @@ public sealed class NoBridgeServerTests
     [InlineData("not json", NoBridgeServer.ParseError)]
     [InlineData("{\"jsonrpc\":", NoBridgeServer.ParseError)]
     [InlineData("[]", NoBridgeServer.InvalidRequest)]
-    [InlineData("""[{"jsonrpc":"2.0","id":1,"method":"ping"}]""", NoBridgeServer.InvalidRequest)]
     [InlineData("42", NoBridgeServer.InvalidRequest)]
     [InlineData("""{"jsonrpc":"2.0","id":{},"method":"ping"}""", NoBridgeServer.InvalidRequest)]
     [InlineData("""{"jsonrpc":"2.0","id":null,"method":"ping"}""", NoBridgeServer.InvalidRequest)]
@@ -166,6 +165,70 @@ public sealed class NoBridgeServerTests
         var answer = Answer(line);
         Assert.Equal(NoBridgeServer.InvalidRequest, ErrorCode(answer));
         Assert.Equal(1, answer.GetProperty("id").GetInt32());
+    }
+
+    private static JsonElement[] Batch(NoBridgeServer server, string batch)
+    {
+        var bytes = server.Handle(Encoding.UTF8.GetBytes(batch));
+        Assert.NotNull(bytes);
+        using var document = JsonDocument.Parse(bytes);
+        Assert.Equal(JsonValueKind.Array, document.RootElement.ValueKind);
+        return [.. document.RootElement.EnumerateArray().Select(e => e.Clone())];
+    }
+
+    private static NoBridgeServer Initialized(string version)
+    {
+        var server = Server();
+        Assert.NotNull(server.Handle(Encoding.UTF8.GetBytes("""{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"VERSION"}}""".Replace("VERSION", version, StringComparison.Ordinal))));
+        return server;
+    }
+
+    [Fact]
+    public void After_2025_03_26_a_batch_gets_an_array_of_the_answers_due()
+    {
+        var server = Initialized(NoBridgeServer.BatchProtocolVersion);
+        var answers = Batch(server, """
+            [{"jsonrpc":"2.0","id":1,"method":"ping"},
+             {"jsonrpc":"2.0","method":"notifications/initialized"},
+             {"jsonrpc":"2.0","id":"c","method":"tools/call","params":{"name":"sw_status"}},
+             {"jsonrpc":"2.0","id":3,"method":"resources/list"},
+             42]
+            """.ReplaceLineEndings(""));
+
+        Assert.Equal(4, answers.Length);
+        Assert.Equal(1, answers[0].GetProperty("id").GetInt32());
+        Assert.Equal("{}", answers[0].GetProperty("result").GetRawText());
+        Assert.Equal("c", answers[1].GetProperty("id").GetString());
+        Assert.True(answers[1].GetProperty("result").GetProperty("isError").GetBoolean());
+        Assert.Equal(NoBridgeServer.MethodNotFound, ErrorCode(answers[2]));
+        Assert.Equal(NoBridgeServer.InvalidRequest, ErrorCode(answers[3]));
+        Assert.Equal(JsonValueKind.Null, answers[3].GetProperty("id").ValueKind);
+    }
+
+    [Fact]
+    public void A_batch_of_notifications_gets_no_answer() =>
+        Assert.Null(Initialized(NoBridgeServer.BatchProtocolVersion).Handle(
+            Encoding.UTF8.GetBytes("""[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":1,"result":{}}]""")));
+
+    [Fact]
+    public void An_empty_batch_is_invalid()
+    {
+        var answer = Initialized(NoBridgeServer.BatchProtocolVersion).Handle("[]"u8);
+        using var document = JsonDocument.Parse(answer!);
+        Assert.Equal(NoBridgeServer.InvalidRequest, document.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("2024-11-05")]
+    [InlineData("2025-06-18")]
+    [InlineData("2025-11-25")]
+    public void Without_2025_03_26_a_batch_is_invalid(string? version)
+    {
+        var server = version is null ? Server() : Initialized(version);
+        using var document = JsonDocument.Parse(server.Handle("""[{"jsonrpc":"2.0","id":1,"method":"ping"}]"""u8)!);
+        Assert.Equal(NoBridgeServer.InvalidRequest, document.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("Batches are not supported", document.RootElement.GetProperty("error").GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
