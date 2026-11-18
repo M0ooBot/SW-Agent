@@ -54,7 +54,8 @@ Tests drive a real SolidWorks on the user's machine, so:
   `--instance <name>`, `--sw-pid <pid>` and the `--test-*` switches (`--test-crash-at-start`,
   `--test-delay-open <s>`, `--test-sleep-job`) and forwards the worker's ones. `--instance` suffixes
   the bridge mutex, the agent pipe name and the data root (`SwAgentData-<name>`), so Smoke runs its
-  own bridge beside a dev-installed one and never talks to it; the shim's Debug-only
+  own bridge beside a dev-installed one and never talks to it (names are lower-case letters,
+  digits and `-`: the pipe and folder names ignore case but the mutex name does not); the shim's Debug-only
   `--instance <name>` connects to that pipe.
 
 ## 3. Solution layout
@@ -88,7 +89,12 @@ knowledge.pin                  the SW-Macro-Database commit Phase A uses (one li
   checks that no public or protected Kit signature names a Core type). Host installs the per-job runtime through an `internal` setter visible only to Host
   (`InternalsVisibleTo("SwAgent.Host")`); queries cannot reach it.
 - The bridge does not reference Kit (that would drag in the interop); it ships `SwAgent.Kit.xml` as
-  content for `kit_help` and the `sw_query` description.
+  content for `kit_help` and the `sw_query` description. **Decided:** the bridge build does not
+  copy it (CI cannot build Kit). `tools/dev-install.ps1` (and later the installer) builds Kit
+  and copies `SwAgent.Kit.xml` from Kit's output next to the published bridge. No copy is checked
+  in, since it would drift from the code. A bridge without the file still starts: `kit_help`
+  answers that the Kit reference is not installed, and the `sw_query` description falls back to
+  a fixed short text.
 - All projects that touch the interop reference it with `EmbedInteropTypes = false` (D§4.1).
 - `SwAgent.Host` is `OutputType = WinExe` with no window, self-contained, **not** single-file and
   **not** trimmed (D§4.1 worker build).
@@ -237,7 +243,10 @@ SW-Agent is, start with `sw_status`, use `sw_query` for reads, on `pending` poll
 | `scripts_list()` | — | id, title, params, effects, irreversible, status |
 
 Error codes used in Phase A (D§10.5): `bridge_unavailable`, `sw_not_running`, `sw_lost`, `sw_busy`,
-`sw_rejected`, `timeout`, `cancelled`, `compile_error`, `rejected_symbol`, `not_found`, `not_owner`.
+`sw_rejected`, `timeout`, `cancelled`, `compile_error`, `rejected_symbol`, `query_failed`,
+`invalid_argument`, `not_found`, `not_owner`. A refused path (D§9) is `invalid_argument`; a query
+that throws is `query_failed`, its message the exception type and message, with no stack frames
+beyond the query's own.
 
 ## 8. `Kit.Read` and `sw_query`
 

@@ -99,7 +99,7 @@ Mitigations, none of them a hard block on a determined agent:
 |---|---|
 | `SwAgent.Bridge` | WPF tray app, single instance per user. Owns the agent pipe and MCP sessions, the job queue, the write slot, gate orchestration (dialog, backup file copies, change records, reports), the Win32 watchdog, worker lifecycle, knowledge tools and package manager, `status.json`, the event stream and the timing log. No COM, no agent code. |
 | `SwAgent.Host` | The worker. Windowless process with one STA thread: SolidWorks connection and message filter, Roslyn compilation and collectible load contexts, `Kit`, snapshots, journal writes. Runs every job that touches SolidWorks. |
-| `SwAgent.Core` | Shared by bridge and worker: IPC messages, path translation and `SwPath`, error codes, change-record and journal schemas. No UI, no COM. |
+| `SwAgent.Core` | Shared by bridge, worker and shim: IPC messages, path translation and identity, error codes, change-record and journal schemas. No UI, no COM. `SwPath` itself lives in `SwAgent.Kit`, which references Core and uses it only internally, so Kit's public surface (and the published `Kit` reference assembly) needs no Core type. |
 | `SwAgent.Kit` | The helper library (§11.3). `Kit.Read` is the query surface. |
 | `SwAgent.Shim` | Native AOT console exe: reconnecting relay stdin ↔ pipe ↔ stdout, and `--hook` (§6). |
 | `SwAgent.Monitor` | Console TUI for a WezTerm side pane; subscribes to the bridge's event stream (§13.2). |
@@ -485,9 +485,17 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
 
   Relative paths are refused. The distro and automount root come from the hello.
 - **Canonical identity** for every comparison (snapshot, slot, gate): full path,
-  case-insensitive, with `subst` drives, junctions and mapped drives ↔ UNC resolved.
+  case-insensitive, with `subst` drives, junctions and mapped drives ↔ UNC resolved. Resolving
+  junctions opens handles, which can block for tens of seconds on a share that does not answer,
+  so each file-system probe is limited to 1.5 s; past that the path keeps its normalised form and
+  the share is skipped for a minute. An `SwPath` works out its identity once, on first comparison.
 - **Outputs.** `Kit.Read` data objects and tool results carry paths as the type `SwPath`. The
-  serialiser renders an `SwPath` in the caller's style; free strings are never rewritten.
+  serialiser renders an `SwPath` in the caller's style; free strings are never rewritten. For a
+  WSL caller only fixed drives become `<automount>/<drive>/…` (WSL automounts fixed drives, not
+  mapped network drives); a mapped drive, a UNC share or another distro stays a Windows path.
+- **Names.** Windows drops trailing dots and spaces from a name, so Windows-form inputs are trimmed
+  the same way; a POSIX name ending in a dot or a space cannot be reached from Windows and is
+  refused. UNC server and share names are checked.
 - **Snippet and script code.** Path literals inside code are not translated. `Kit` functions accept
   any form above; raw `ISldWorks` calls need Windows paths. The skill says so.
 - **Files on the WSL filesystem.** SolidWorks opening or saving under `\\wsl.localhost\` is
@@ -596,6 +604,8 @@ added only when a snippet pattern keeps recurring (§17).
 | `stale_change` | the document or files changed since the change; undo refused | consider `route: "backup"` |
 | `compile_error` | the code did not compile; diagnostics with lines | fix the code |
 | `rejected_symbol` | `sw_query` used something outside the allowlist; names it | use allowed members, or `sw_run_snippet` |
+| `query_failed` | the query threw at run time; the message carries the exception type and message, and no stack frames beyond the query's own | fix the query |
+| `invalid_argument` | an argument was refused, such as a relative path (§9); names it and says why | fix the argument |
 | `not_owner` | cancel or undo of another session's running change | — |
 | `not_found` | unknown id, entry, script or member | — |
 
