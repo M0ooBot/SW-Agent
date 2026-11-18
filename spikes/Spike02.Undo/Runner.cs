@@ -240,7 +240,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             if (rec.RestoreFailures.Count > 0)
             {
                 log.Event("R.restoreFailed", new { title, mode = mode.Name, rec.RestoreFailures });
-                await Restore.WithRetry(Sw, log, SettingsWhat, SettingsConsequence, app => RestoreSettings(app, title, rec.Previous));
+                // Throws RestoreFailedException (after the loud warning) if they do not come back: the run stops here.
+                await Restore.Require(Sw, log, SettingsWhat, SettingsConsequence, app => RestoreSettings(app, title, rec.Previous));
             }
             return rec;
         }

@@ -5,6 +5,13 @@ using SolidWorks.Interop.sldworks;
 namespace SwAgent.Spikes;
 
 /// <summary>
+/// Thrown when a setting a spike changed in its SolidWorks could not be given back (the user has already been warned
+/// loudly, with the PID). It ends the run: no further step, least of all a user step, runs in a SolidWorks left wrong.
+/// Deliberately not an <see cref="InvalidOperationException"/>, so no handler meant for an ordinary failed call catches it.
+/// </summary>
+public sealed class RestoreFailedException(string message) : Exception(message);
+
+/// <summary>
 /// Giving back a setting a spike changed in its SolidWorks (DocumentVisible, CommandInProgress, a view's graphics
 /// updates, the feature tree): the restore is retried while SolidWorks rejects the call or is busy behind a dialog,
 /// returns whether it succeeded, and when it never does, warns the user loudly in the terminal, naming the PID and what
@@ -52,6 +59,15 @@ public static class Restore
         log.Event("restore.failed", new { pid = session.Pid, what, error = last?.Message, exited = session.HasExited });
         if (!session.HasExited) WarnLoudly(session.Pid, what, consequence);
         return session.HasExited; // a SolidWorks that is gone has nothing left to restore
+    }
+
+    /// <summary><see cref="WithRetry"/>, then <see cref="RestoreFailedException"/> if it failed: for callers whose run
+    /// must stop there.</summary>
+    public static async Task Require(
+        SwSession session, JsonLog log, string what, string consequence, Action<ISldWorks> restore, TimeSpan? budget = null)
+    {
+        if (!await WithRetry(session, log, what, consequence, restore, budget).ConfigureAwait(false))
+            throw new RestoreFailedException($"Could not restore {what} in SolidWorks PID {session?.Pid}; the run stops here.");
     }
 
     /// <summary>The loud warning: a restore did not happen, in which SolidWorks, and what that means for the user.</summary>

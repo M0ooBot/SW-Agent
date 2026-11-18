@@ -9,7 +9,8 @@ namespace SwAgent.Spikes;
 /// An open as SW File Manager's HiddenDoc makes it: every document type hidden (<c>DocumentVisible(false)</c>),
 /// <c>OpenDoc6</c> silent and read-only, visibility given back, all in one STA work item so no window is left for
 /// anyone else's open to fall into. Each type's restore is tried on its own; if any failed, the restore is retried
-/// (<see cref="Restore.WithRetry"/>, loud on failure) before an exception from the open itself is rethrown, unmasked.
+/// (<see cref="Restore.Require"/>: loud, and <see cref="RestoreFailedException"/> ends the run if it never comes back)
+/// before an exception from the open itself is rethrown, unmasked.
 /// The document stays open; the pointer is released.
 /// </summary>
 public static class HiddenOpen
@@ -72,8 +73,10 @@ public static class HiddenOpen
         if (outcome.RestoreFailures.Count > 0)
         {
             log.Event("hiddenOpen.restoreFailed", new { path, failures = outcome.RestoreFailures });
-            await Restore.WithRetry(session, log, What, Consequence,
-                app =>
+            // Throws RestoreFailedException (after the loud warning) if visibility does not come back: the run stops.
+            try
+            {
+                await Restore.Require(session, log, What, Consequence, app =>
                 {
                     foreach (var (type, visible) in outcome.Before)
                     {
@@ -81,7 +84,11 @@ public static class HiddenOpen
                         if (app.GetDocumentVisible(type) != visible) throw new InvalidOperationException($"DocumentVisible({type}) did not take.");
                     }
                 }).ConfigureAwait(false);
-            PendingRestore.End(What); // back, or warned about loudly by WithRetry
+            }
+            finally
+            {
+                PendingRestore.End(What); // back, or warned about loudly
+            }
         }
         if (outcome.Error is not null) ExceptionDispatchInfo.Throw(outcome.Error);
         return outcome.Result!;

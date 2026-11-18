@@ -115,7 +115,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         {
             _summary[$"step{id}"] = await body();
         }
-        catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException or SolidWorksUnavailableException))
+        catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException or SolidWorksUnavailableException or RestoreFailedException))
         {
             log.Event("step.failed", new { step = id, error = ex.Message, type = ex.GetType().FullName, stack = ex.ToString() });
             _summary[$"step{id}"] = new JsonObject { ["failed"] = $"{ex.GetType().Name}: {ex.Message}" };
