@@ -31,7 +31,8 @@ job is killed even while a dialog is up. "Suspend every deadline while a dialog 
 the rule.
 
 `DESIGN.md` edits made with this finding:
-- **§4.1** (`heartbeat` row): the signal is proven, with the numbers.
+- **§4.1** (`heartbeat` row): the signal is proven, with the numbers; posted to a message-only
+  window (P1-1).
 - **§7.3:** the refinement is the rule; the old rule is removed; what a worker that dies behind a
   dialog leaves.
 - **§7.4** step 3 (the call runs to completion; the new worker's attach itself can wait for it),
@@ -46,16 +47,14 @@ the rule.
 `KillGate.Spike1Settled` stays `false` in code; with `DESIGN.md` now stating the outcome, the
 gate's condition is met, and enabling it is a separate change the coordinator schedules.
 
-**Proposed (not applied; for the coordinator):**
-- **P1-1. Heartbeat target.** Post the heartbeat to a message-only window owned by the STA thread,
-  not with `PostThreadMessage`. Both worked here (60/60 each), but a thread message (no window)
-  is dropped by any modal loop the STA thread itself enters, while a window message is not. §4.1
-  still says "posts a message to the STA thread", which both satisfy.
-- **P1-2. Kill behind a dialog.** §7.4 step 2 keeps "wait for the dialog to close first, then
-  kill". The spike shows the alternative would work for SolidWorks (it keeps answering, the box
-  stays for the user), but the box would then answer nobody, and on a "save in the newer
-  version?" box the user's answer still takes effect (GOTCHAS §22). No change proposed; recorded
-  here so the question is not re-opened.
+**Decided by the coordinator (2026-11-18):**
+- **P1-1. Heartbeat target: adopted.** The heartbeat is posted to a message-only window owned by
+  the STA thread, not with `PostThreadMessage` (§4.1); Phase B implements it. Reason: both reached
+  `MessagePending` here (60/60 each), but only a window message survives the STA thread entering a
+  modal loop.
+- **P1-2. Kill behind a dialog: adopted, §7.4 step 2 unchanged** (wait for the dialog to close,
+  then kill). Reason: killing first would work for SolidWorks (it keeps answering, the box stays),
+  but the box would then answer nobody while the user's answer still takes effect (GOTCHAS §22).
 
 **Limits of the evidence:**
 - The held `Feature` pointers were the first five tree nodes (Comments, Favorites, History,

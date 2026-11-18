@@ -23,19 +23,20 @@ tools, is not installed), so the runs used the **JIT build of the same shim**
   `wsl.exe` (started hours before the test, still alive after it), which a liveness check could not
   use anyway. Nothing may depend on the shim's own exit path running, since it is often killed.
 - **§6.4** (On demand): both triggers proven from WSL under JIT; the COM trigger stays preferred
-  and `schtasks /run` (fully detached) the proven fallback; the AOT half is open.
-- **§19** Phase 0 status; **§20** question 3, with the AOT build as the remaining part.
+  and `schtasks /run` (fully detached) the proven fallback; the AOT half is open; the task's
+  priority value (P7-2).
+- **§19** Phase 0 status; **§20** question 3, with the AOT build as a question for the user.
 
-**Proposed (not applied; for the coordinator):**
-- **P7-1. Finish the AOT half before Phase B ships the scheduled-task start:** install the MSVC
-  build tools (the C++ workload) on the development machine, publish the stand-in shim with AOT,
-  and re-run `spikes/Spike07` (`spike07.ps1 -Action Build`, then `spike07_wsl.py`). If the COM
-  trigger fails under AOT, Phase B uses the detached `schtasks /run`, which is already proven to
-  meet every requirement here. Phase A's AOT shim needs the same linker, so this is due anyway.
-- **P7-2. Task priority.** The spike's task XML used `<Priority>5</Priority>` (normal priority
-  class), which §6.4's "normal priority" needs; Task Scheduler's default (7) is below normal.
-  Proposed: write 5 into the installer's XML explicitly (§6.4 already says "normal priority"; this
-  is the value that gives it).
+**Decided by the coordinator (2026-11-18):**
+- **P7-1. Finishing the AOT half: left to the user**, as an open question in §20: install the MSVC
+  build tools (the C++ workload) on the development machine? With them, publish the stand-in shim
+  with AOT and re-run `spikes/Spike07` (`spike07.ps1 -Action Build`, then `spike07_wsl.py`).
+  Reason: installing software on the user's machine is the user's call; Phase A's AOT shim needs
+  the same linker. Until then the COM trigger stays preferred and the detached `schtasks /run`,
+  already proven here, is the fallback.
+- **P7-2. Task priority: adopted.** The installer's task XML writes `<Priority>5</Priority>`
+  explicitly (§6.4). Reason: 5 gives the normal priority class §6.4 asks for (the bridge ran at
+  normal here); Task Scheduler's default, 7, is below normal.
 
 ## Evidence
 

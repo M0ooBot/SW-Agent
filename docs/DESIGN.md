@@ -120,7 +120,7 @@ Mitigations, none of them a hard block on a determined agent:
   | bridge → worker | `run {jobId, kind, payload, caller, deadlines}` | run one job: `tool`, `query`, `snippet`, `script`, `gate-step`, `replay` |
   | bridge → worker | `cancel {jobId}` | set the job's cancellation token |
   | worker → bridge | `progress {jobId, line}` | a `ctx.Log` line or a heartbeat |
-  | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message to the STA thread every second, so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proved the signal: 60 `MessagePending` calls in 60 s behind a dialog, none without the posted message, none outside a call (`docs/spikes/01-kill-mid-call.md`) |
+  | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message every second to a message-only window owned by the STA thread (decided 2026-11-18: a window message survives the STA thread entering a modal loop, a thread message would not; Phase B implements it), so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proved the signal: 60 `MessagePending` calls in 60 s behind a dialog, none without the posted message, none outside a call (`docs/spikes/01-kill-mid-call.md`) |
   | worker → bridge | `phase {jobId, phase}` | `compiling`, `opening-document`, `running`, `serialising`, and for changes `preflight`, `backup`, `acting`, `verifying` (deadline accounting, §10.2) |
   | worker → bridge | `result {jobId, ok, value \| error, timing, stamp}` | job finished |
   | bridge → worker | `shutdown` | close what it opened, restore journaled state, exit |
@@ -269,7 +269,8 @@ working directory of a WSL-launched exe is unreliable).
   install. The bridge is never launched as a child of the shim: a child of a WSL-launched process
   can hold the interop call open and inherit stdio and a UNC working directory. The task is
   registered from explicit XML: runs on battery and keeps running on battery, no execution time
-  limit, normal priority, `MultipleInstances = IgnoreNew`, interactive token, not elevated.
+  limit, normal priority (`<Priority>5</Priority>` written explicitly: Task Scheduler's default, 7,
+  is below normal; spike 7), `MultipleInstances = IgnoreNew`, interactive token, not elevated.
   Trigger: preferred, the Task Scheduler COM API from the shim (source-generated COM interop);
   fallback, `schtasks /run` started fully detached (`CreateProcess`, no inherited handles,
   `DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`, never waited on). Spike 7 proved
@@ -388,7 +389,6 @@ and the next worker read it. Entries:
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled (old value per type) | set old values |
 | hidden document opened by the worker | close without saving, unless it has become visible (§8.3) |
-| undo recording open on a document | finish it if SolidWorks allows; either way the change is marked "undo unavailable" |
 | user input held off during act (§8.4) | release (if the mechanism does not already end with the worker) |
 | SW File Manager mutex held (§8.6) | nothing to do: the system marks it abandoned |
 
@@ -481,6 +481,11 @@ file that is already open hidden.
   hold-off with a **Release** item as the user's way out. Chosen by Phase 0. Fallback: leave input alone, compare the
   document stamp after act, and report user changes as "changed during the job".
   `CommandInProgress` is a performance hint, not an input lock (needs verification).
+- **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
+  custom-property change or a dimension change not yet rebuilt, and a custom-property change does
+  not even set the save flag. So the stamp-diff fallback also compares a cheap snapshot taken
+  before and after act (feature names and count, a hash of the custom properties); the snapshot's
+  design is Phase D work.
 
 ### 8.5 Several agents
 
@@ -565,9 +570,11 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   is on the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, which is where a WSL caller's
   `/home/…` translates to), or that saves one there, refuses it: `invalid_argument` from read tools,
   `preflight_failed` from the gate, saying that SolidWorks resolves references wrongly there and to
-  copy the files to a Windows drive (for example under `/mnt/c/`). The translation above still
-  applies, so the refusal names the path the caller gave. (Scope proposed in the finding, P8-1;
-  outputs that are not SolidWorks documents, such as an export, are not covered, P8-2.)
+  copy the files to a Windows drive (for example under `/mnt/c/`). Any output SolidWorks writes
+  (SaveAs, an export such as STEP or PDF) to a WSL path is refused the same way until tested. The
+  translation above still applies, so the refusal names the path the caller gave. (Decided
+  2026-11-18: the widest refusal, both host names, reads included, because it is the simplest safe
+  rule while the cause is unknown; revisited after spike 8's re-run, §19.)
 - `sw_status` shows the caller kind and distro the session was registered with.
 
 ## 10. Tools
@@ -854,8 +861,7 @@ nothing behind", noted in the report), and its undo is closing it without saving
 later by an export with `doc:<title>` as its target: the **first save** of an untitled document
 is the one export that may give a target a path, and the record remaps its identity.
 
-Several document-profile targets: one undo recording, one `Kit.Batch` and one baseline per
-document. A snippet's own `Kit.Batch` on a document the gate already batches is a no-op. A restore
+Several document-profile targets: one `Kit.Batch` and one baseline per document. A snippet's own `Kit.Batch` on a document the gate already batches is a no-op. A restore
 is all or nothing across the targets (§12.8).
 
 ### 12.2 Write slot
@@ -890,7 +896,7 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Preflight** (worker) | Targets exist, are writable, are file-profile (§12.1), are not someone else's. **No document in a target's reference closure is open and dirty in the user's session.** Output folder creatable; files already under it listed. Script params valid. Free disk space ≥ 2 × estimated backup size. | User not busy (§8.4), else `user_busy`. No target open read-only when the change saves. Lists every **dirty document in each target's loaded reference closure**; for `modifies-models`, one that is not itself a target refuses preflight ("saving X would also save Y, which has unsaved changes"). Baseline per target: dirty flag, feature list, rebuild errors and warnings (one `GetWhatsWrong` call), active configuration, update stamp; and for every open document referencing a target, directly or not: feature count and update stamp. Disk-space check. | Open targets: user not busy (dirty documents allowed). Closed targets: as the file profile, but opened hidden and read-only. Output folder creatable; files already under it listed. Disk-space check. |
 | **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. |
 | **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** (`SaveAs3`, `Copy \| Silent`) of the in-memory state of every one of them that is dirty, which leaves the document's path, title, dirty flag and references as they were (spike 3: parts, assemblies, untitled documents). An assembly's copy is the assembly file only, still referencing the original component paths, so each dirty component gets its own copy. | Files already under the output folder and the targets' disk files; no SaveAs copies. |
-| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | Full snapshot, user input held off (§8.4), then the code inside **one undo recording and one `Kit.Batch` per target**, the recording named `SW-Agent: <purpose>` so the user can see it in SolidWorks' undo list (spike 2: a recording does not make one step that undo reverts, and may leave earlier edits less undoable; whether it stays is open, §20). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
+| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | Full snapshot, user input held off (§8.4), then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; every open target still has its path (except a first save) and its dirty flag; a target's disk file changed → failure. |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
@@ -1003,8 +1009,8 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
   step (a recorded sketch and boss came back one feature at a time and the sketch not at all; API
   renames and custom properties are not undoable at all). The `route` parameter stays, so the route
   can return without a tool change if a later SolidWorks gives both; until then `route: "undo"` is
-  refused with `invalid_argument` naming the backup route. Whether the report can point the user to
-  a named step in SolidWorks' own undo list waits for spike 2's user half (§20).
+  refused with `invalid_argument` naming the backup route. Act records no undo step (§12.3), so the
+  report never points the user to SolidWorks' own undo list; the backup route is the way back.
 - **`route: "backup"`** (every profile). Always confirmed.
   The dialog lists the files modified since the change, which the restore would overwrite.
   - File profile: preflight as §12.3 (the bridge's own hidden copies are closed first; a target the
@@ -1019,8 +1025,8 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
       otherwise by its disk-file copy.
     - **A file loaded only as a component** of a top-level document is **reloaded in place**,
       preferred: the worker makes the component read-only, which releases the file
-      (`ReloadOrReplace(true, same path, …)` or `SetReadOnlyState(true)`, both proven; which one is
-      proposed in finding 03, P3-1), replaces the file, and reloads it
+      (`ReloadOrReplace(true, same path, …)` or `SetReadOnlyState(true)`, both proven; the choice is
+      left to the implementation), replaces the file, and reloads it
       (`ReloadOrReplace(false, same path, discard, force)`); the user's assembly stays open, then
       rebuilds. Spike 3 did this under an open, dirty assembly with no rebuild errors.
     - **A file open as a top-level document** (or one whose reload fails): **close → replace →
@@ -1032,8 +1038,8 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
       saves or closes it first. One that stays open through a reload keeps its state.
     - **Order:** the worker releases every reference it holds to those documents (and collects
       them); the reloads release their files; the closing documents close without saving; the
-      files are replaced (proposed, finding 03 P3-2: never while any SolidWorks document still
-      has one loaded, since a read-only load does not stop the copy); the reloads complete and
+      files are replaced, never while any SolidWorks document still has one loaded, even read-only
+      (decided 2026-11-18: spike 3 found a read-only load does not stop the copy); the reloads complete and
       every closed top-level document is reopened.
     - The dialog says that the user's earlier unsaved edits are written to disk this way. Never
       part of automatic recovery.
@@ -1063,7 +1069,8 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
 - **Interrupted before `acting`:** nothing was touched; outcome `timeout` for a deadline kill,
   `sw_lost` if SolidWorks exited, otherwise `cancelled`.
 - **Interrupted inside `acting`:**
-  - **File-profile targets** are restored once SolidWorks no longer holds them: backups copied
+  - **File-profile targets** are restored once no SolidWorks document has them loaded, even
+    read-only (§12.8): backups copied
     back, newly created outputs deleted, result verified against the manifest. Outcome `restored`.
   - **Document-profile targets** are never restored on disk while open. Outcome `partial`: the
     report says the open document holds a partial edit and offers the confirmed restore of §12.8
@@ -1373,6 +1380,14 @@ with the user's consent:
 | 7 | `07-bridge-start-wsl.md`, partial (Native AOT untested) | Both triggers start the bridge correctly from WSL under JIT; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (cause of the failure unknown) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9) |
 
+Follow-up re-runs, all automatic (no user steps):
+
+| Spike | Re-run | When |
+|---|---|---|
+| 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | before Phase E2 |
+| 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | before Phase E2 |
+| 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | before Phase B ends |
+
 ### Order
 
 Agents build it. The order puts a usable read-only tool in front of the user first, then adds the
@@ -1454,7 +1469,7 @@ Acceptance:
 ### Phase B — robust core
 
 Connection states including `Unresponsive` and `ModalDialog`, watchdog and the dialog rules of
-§7.3, the full recovery order (§7.4), the rest of the journal, worker recycle handover, instance
+§7.3 with the heartbeat's message-only window (§4.1), the full recovery order (§7.4), the rest of the journal, worker recycle handover, instance
 pinning and the elevation diagnosis; reconnecting shim with session grace and `tools.json`;
 scheduled-task start and `RegisterApplicationRestart`; complete error codes; `status.json`.
 
@@ -1610,14 +1625,13 @@ file name from the user's machine in it.
    2026-11-18: spike 1 (preferred), spike 3 (preferred), spike 8 (fallback), spike 2 (fallback for
    the undo route), spike 7 except Native AOT; status table in §19. Still open:
    - spikes 4, 5 and 6 (they need the user at the keyboard);
-   - spike 2's user half: which hand edits move the stamp, count and save flag, and what
-     SolidWorks' own undo list shows for a recorded `SW-Agent: …` step; plus re-runs of its parts
-     S and T with an undoable step. With them, **whether act keeps its undo recording** (§12.3;
-     finding 02 proposes dropping it);
-   - spike 7 under Native AOT (needs the MSVC linker on the development machine); the COM trigger
-     stays preferred until then, `schtasks /run` is the proven fallback;
-   - spike 8's cause, and with it whether `\\wsl$\…` could be supported (finding 08, P8-3);
-   - the "proposed" items in findings 01, 02, 03, 07 and 08, for the coordinator to accept or drop.
+   - spike 2's user half: which hand edits move the stamp, count and save flag;
+   - the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0, and with spike 8's, whether
+     `\\wsl$\…` could be supported;
+   - **for the user: install the MSVC linker** (Visual Studio's "Desktop development with C++"
+     workload, or the C++ build tools) on the development machine? Spike 7's Native AOT half needs
+     it, and so does Phase A's AOT shim. Until it is answered the COM trigger stays preferred and
+     `schtasks /run` is the proven fallback (§6.4).
 4. **Worker recycle thresholds** (200 scripts, 1.5 GB): defaults proposed, not confirmed.
 5. **To verify while building:** whether Claude Code passes a session or agent id to MCP servers,
    which would bring back monitor hooks (§13.2); Claude Code's description limit, 2,048 or 4,096

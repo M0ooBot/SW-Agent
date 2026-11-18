@@ -16,24 +16,23 @@ and a save then re-pointed its references there.
 **Fallback of §19: refused in preflight, with advice to work under a Windows drive.** An assembly
 that resolves its components to other files is a wrong read and, once saved, a corrupted file,
 and nothing in the result tells the agent or the user. `DESIGN.md` edits made:
-- **§9** ("Files on the WSL filesystem"): the "untested, add a note" rule is replaced by the refusal,
-  with the reason and the error codes (`invalid_argument` from read tools, `preflight_failed` from
+- **§9** ("Files on the WSL filesystem"): the "untested, add a note" rule is replaced by the refusal
+  (documents and outputs, P8-1 and P8-2), with the reason and the error codes (`invalid_argument` from read tools, `preflight_failed` from
   the gate); the path-translation table is unchanged (a POSIX path still has to be recognised to be
   refused clearly).
 - **§19** Phase 0 status, and Phase A (the refusal is part of its path handling); **§20** question 3.
 
-**Proposed (not applied; for the coordinator):**
-- **P8-1. Scope of the refusal.** Applied in `DESIGN.md` as proposed: every tool that opens,
-  reads or saves a SolidWorks document (part, assembly or drawing), reads of closed files included,
-  for both `\\wsl.localhost\…` and `\\wsl$\…`, and SaveAs to either. Reasons: the cause is
-  unknown; a part's references (derived parts, in-context links) could be hit the same way;
-  `\\wsl$` is the legacy alias and worked on one fixture set only. The alternatives: refuse only
-  assemblies and drawings (parts were fine), or translate WSL paths to `\\wsl$\…` and support them
-  with a note (it worked here). Neither recommended without the re-run of P8-3.
-- **P8-2. Non-model outputs** (an export such as STEP or PDF to a WSL folder) are not covered by
-  the refusal and were not tested; proposed: allowed, since no reference resolution is involved,
-  with one WSL export target added to the `Kit.Docs.Export` tests to confirm it.
-- **P8-3. Re-run to find the cause**, before revisiting: fixtures with names that exist nowhere
+**Decided by the coordinator (2026-11-18):**
+- **P8-1. Scope of the refusal: the widest, adopted for now.** Every tool that opens, reads or
+  saves a SolidWorks document (part, assembly or drawing), reads of closed files included, for both
+  `\\wsl.localhost\…` and `\\wsl$\…`. Reason: simplest and safe while the cause is unknown (a
+  part's references could be hit the same way, and `\\wsl$` worked on one fixture set only);
+  revisited after the P8-3 re-run. Not taken: refusing only assemblies and drawings, or translating
+  WSL paths to `\\wsl$\…` with a note.
+- **P8-2. Outputs SolidWorks writes to a WSL path (SaveAs, exports such as STEP or PDF): refused
+  too until tested.** Reason: untested, and the same rule everywhere is simpler.
+- **P8-3. Re-run to find the cause: listed as a follow-up re-run** in §19 (automatic, before Phase B
+  ends): fixtures with names that exist nowhere
   else; the `C:\` fixtures deleted before the WSL session; `Tools > Options > File Locations >
   Referenced Documents` and the "search file locations for external references" setting read and
   logged; one run each with `\\wsl.localhost` and `\\wsl$` first.

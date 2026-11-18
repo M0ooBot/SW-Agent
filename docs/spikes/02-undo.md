@@ -40,28 +40,27 @@ recording does not make one step that undo reverts, so `route: "undo"` could not
 even when fresh. `DESIGN.md` edits made:
 - **§12.8:** `route: "undo"` is not offered (refused with `invalid_argument` naming the backup
   route; the parameter stays); the route is always `backup`; why; what would reopen it.
-- **§12.3** (Act, document profile): the recording no longer promises an undoable step; its fate is
-  an open question (P2-1).
+- **§12.3** (Act, document profile): no undo recording (P2-1), and with it the §7.5 journal entry
+  for an open recording.
+- **§8.4:** the stamp's blind spots as a known limitation (P2-2).
 - Ripples of the same: **§10.4** (`sw_undo_change`), **§12.1** (several targets: a restore is all
   or nothing), **§12.4** (the named undo step is no longer a safety net), **§12.7** (`undo` field),
   **§19** Phase E2 (scope and acceptance).
-- **§19** Phase 0 status; **§20** question 3, with the user half and the recording's fate.
+- **§19** Phase 0 status and the follow-up re-run (P2-3); **§20** question 3, with the user half.
 
-**Proposed (not applied; for the coordinator):**
-- **P2-1. Drop the undo recording from act** (§12.3) unless the user half shows that SolidWorks'
-  undo list displays the named step and that undoing it there reverts the whole change. The
-  evidence suggests the recording can make things worse: after a recorded "all" edit the dimension
-  change could no longer be undone, while the unrecorded run undid it at the second step. If it is
-  dropped, the §7.5 journal entry "undo recording open on a document" goes with it, and §12.8's
-  "the user can undo by hand" becomes "the user's own undo reverts at most the last API edit;
-  restore from the backup".
-- **P2-2. The stamp is blind to renames, custom properties and unrebuilt dimension changes, and a
-  property change does not even set the save flag.** §8.4's stamp-diff fallback (spike 6) and any
-  freshness check must not rely on stamp, count and save flag alone for those edits; a
-  feature-name list and a custom-property hash would cover the gaps (cost to be measured).
-- **P2-3. Re-run S and T with a dimension change (rebuilt) as the recorded step**, the one edit
-  undo reverts, so "save/rebuild/configuration switch clears it" and "two documents at once" get a
-  real answer.
+**Decided by the coordinator (2026-11-18):**
+- **P2-1. No undo recording in the act stage: adopted** (§12.3; the §7.5 journal entry for an open
+  recording goes too, and §12.8 never points the user to SolidWorks' undo list). Reason:
+  `route: "undo"` is not offered, and the recording broke undo of the dimension change (after a
+  recorded "all" edit it could no longer be undone; unrecorded, the second undo reverted it).
+- **P2-2. The stamp's blind spots: recorded as a known limitation in §8.4.** The update stamp misses
+  renames, custom-property changes and unrebuilt dimension changes (and a property change does not
+  set the save flag), so the stamp-diff fallback also compares a cheap snapshot (feature names and
+  count, a custom-property hash); that snapshot's design is Phase D work. Reason: stamp, count and
+  save flag alone would miss those user edits.
+- **P2-3. Re-run S and T with a rebuilt dimension change as the recorded step: listed as a
+  follow-up re-run** in §19 (automatic, before Phase E2). Reason: the rename used here is never
+  undone, so S and T observed nothing.
 
 ## Still to answer (the user-edit half, and the re-runs)
 
@@ -69,11 +68,11 @@ even when fresh. `DESIGN.md` edits made:
    suppress a feature, change a dimension (with and without the rebuild), add a sketch; record
    update stamp, feature count and save flag before and after each, **on a fresh document per
    edit**, so the save flag is seen for each.
-2. **(user)** After a recorded API step, open SolidWorks' undo list (the arrow beside Undo) and
-   report what it shows: is "SW-Agent: …" there as one entry, and does undoing it there revert all
-   of the step (sketch and boss, rename, property, dimension)?
+2. ~~(user) What SolidWorks' undo list shows for a recorded step~~: no longer needed, since act
+   records no undo step (P2-1).
 3. Re-run S (save, `EditRebuild3`, `ForceRebuild3`, configuration switch after a recorded
-   step) and T (recordings on two documents) with a dimension change as the step (P2-3).
+   step) and T (recordings on two documents) with a dimension change as the step (P2-3;
+   automatic, before Phase E2).
 4. Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the
    running instance's type information could not be read.
 

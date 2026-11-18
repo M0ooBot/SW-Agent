@@ -27,21 +27,19 @@ Both runs (142021 and 145846) gave the same results in every cell.
   replaced file is loaded only as a component of a top-level document (release it read-only,
   replace the file, reload it); close → replace → reopen remains for a replaced file that is
   itself a top-level document, and as the fallback when the reload route fails. Both proven.
-- **§12.10** (document-profile targets offer the restore of §12.8, by either route); **§19** Phase 0
+- **§12.10** (document-profile targets offer the restore of §12.8, by either route; file-profile
+  targets are restored only once nothing has them loaded, P3-2); **§19** Phase 0
   status and Phase E2 acceptance; **§20** question 3.
 
-**Proposed (not applied; for the coordinator):**
-- **P3-1. Which toggle.** `SetReadOnlyState(true)` and `ReloadOrReplace(true, same file)` both
-  released the file. Proposed: `ReloadOrReplace(true, …)` for the release too, so one API does both
-  halves; `SetReadOnlyState` as its fallback. Equal evidence; a choice.
-- **P3-2. A read-only open does not lock the file against writes.** Overwriting the file of a
-  document SolidWorks has open read-only (as every `HiddenDoc` open is) succeeds. Proposed: the
-  restore path (§12.8, §12.10) never writes over a file that any SolidWorks document has loaded,
-  read-only or not (the "SolidWorks no longer holds them" test must be "not loaded", not "the copy
-  succeeded"), and the gate's lock probe of §7.2 does not count "writable" as "not open".
-- **P3-3. Test a dirty drawing.** Dirty it with a real edit (a note, a view move), not a custom
-  property, and SaveAs-copy it; and test a component whose part window is also open and dirty
-  before `ReloadOrReplace` (not covered here).
+**Decided by the coordinator (2026-11-18):**
+- **P3-1. Which toggle: kept neutral.** §12.8 names both `ReloadOrReplace(true, …)` and
+  `SetReadOnlyState(true)` and leaves the choice to the implementation. Reason: equal evidence.
+- **P3-2. Never write over a file SolidWorks has loaded, even read-only: adopted** (§12.8 order,
+  §12.10 file-profile restore). Reason: a read-only open, as every `HiddenDoc` open is, does not
+  stop another process overwriting the file, so "the copy succeeded" proves nothing.
+- **P3-3. A dirty drawing, and a component whose own window is open and dirty before
+  `ReloadOrReplace`: listed as a follow-up re-run** in §19 (automatic, before Phase E2). Reason:
+  neither was covered here.
 
 ## Evidence
 

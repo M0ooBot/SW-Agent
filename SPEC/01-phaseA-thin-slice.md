@@ -21,7 +21,9 @@ before SolidWorks answers anyone (0.2 s to 24 s after the kill, by how much of t
 the documents it left close at once (first try, 0.2 s after the kill, held pointers or not), and the
 heartbeat makes `MessagePending` fire once a second behind a dialog. So the gate's condition is met;
 `KillGate.Spike1Settled` stays `false` until the change that enables it, which is scheduled
-separately, and until then the limits under §14 still apply.
+separately, and until then the limits under §14 still apply. **Phase A follow-up, scheduled with
+enabling the gate:** the refusal of SolidWorks documents and outputs on the WSL filesystem
+(`\\wsl.localhost\…` and `\\wsl$\…`, reads included; D§9, spike 8) is not in Phase A code yet.
 
 ## Out of scope (later phases)
 
