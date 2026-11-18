@@ -27,5 +27,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SwAgent.Host.Tests" />
+    <!-- Smoke reuses the STA runner and the Running Object Table reader for its own SolidWorks. -->
+    <InternalsVisibleTo Include="SwAgent.Smoke" />
   </ItemGroup>
 </Project>
