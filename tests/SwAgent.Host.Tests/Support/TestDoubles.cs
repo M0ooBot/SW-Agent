@@ -78,6 +78,9 @@ internal sealed class FakeReplayer(bool hasEntries, params ReplayOutcome[] passe
     /// <summary>Called on each pass, on the STA thread, before it answers.</summary>
     public Action? OnReplay { get; set; }
 
+    /// <summary>What each pass reports.</summary>
+    public IReadOnlyList<string>? Report { get; set; }
+
     public bool HasEntries(AttachedInstance instance) => hasEntries;
 
     public ReplayPass Replay(AttachedInstance instance)
@@ -86,7 +89,7 @@ internal sealed class FakeReplayer(bool hasEntries, params ReplayOutcome[] passe
         OnReplay?.Invoke();
         if (_passes.TryDequeue(out var next))
             _last = next;
-        return new ReplayPass(_last, "fake pass: " + _last);
+        return new ReplayPass(_last, "fake pass: " + _last, Report);
     }
 }
 

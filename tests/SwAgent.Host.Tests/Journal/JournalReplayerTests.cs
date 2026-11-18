@@ -26,6 +26,7 @@ public sealed class JournalReplayerTests : IDisposable
     private readonly List<string> _events = [];
     private readonly TestLog _log = new();
     private readonly FakeHiddenDocHost _host;
+    private readonly FixedClock _clock = new(Start.AddHours(1));
 
     public JournalReplayerTests()
     {
@@ -73,6 +74,7 @@ public sealed class JournalReplayerTests : IDisposable
         _host.AddDocument(new FakeDoc(@"C:\Work\held.SLDPRT") { Dirty = true });
         _host.Holds[@"C:\Work\holder.SLDASM"] = [@"C:\Work\held.SLDPRT"];
         LeaveAKilledHiddenOpen(openBefore: [User, @"C:\Elsewhere\before.SLDPRT"]);
+        _host.Deps[Assembly] = [Part, @"C:\Other\before.SLDPRT", @"C:\Work\shown-since.SLDPRT", @"C:\Work\holder.SLDASM", @"C:\Work\held.SLDPRT"]; // all within the open's reach
 
         var pass = Replayer().Replay(Instance);
 
@@ -81,6 +83,53 @@ public sealed class JournalReplayerTests : IDisposable
             [User, @"C:\Other\before.SLDPRT", @"C:\Work\shown-since.SLDPRT", @"C:\Work\holder.SLDASM", @"C:\Work\held.SLDPRT"],
             _host.Documents.Select(d => d.Path));
         Assert.DoesNotContain(_events, e => e.StartsWith("LOST UNSAVED WORK", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Only_the_opens_own_documents_are_closed_and_other_strays_are_reported()
+    {
+        // Invisible, not open before, held by nothing, but neither the opened file nor one of its
+        // dependencies: not provably the open's.
+        _host.AddDocument(new FakeDoc(@"C:\Work\stray.SLDPRT") { Dirty = true });
+        LeaveAKilledHiddenOpen();
+
+        var pass = Replayer().Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.Equal([User, @"C:\Work\stray.SLDPRT"], _host.Documents.Select(d => d.Path));
+        var report = Assert.Single(pass.Report!);
+        Assert.Contains(@"C:\Work\stray.SLDPRT", report, StringComparison.Ordinal);
+        Assert.True(_log.Has("replay.strays"));
+        Assert.Contains("dependencies fixture.SLDASM", _events);
+    }
+
+    [Fact]
+    public void Dependencies_that_cannot_be_read_limit_the_close_to_the_opened_document()
+    {
+        LeaveAKilledHiddenOpen();
+        _host.DependenciesThrow = Marshal.GetExceptionForHR(unchecked((int)0x80010001))!; // RPC_E_CALL_REJECTED
+
+        var pass = Replayer().Replay(Instance);
+
+        Assert.Equal([User, Part], _host.Documents.Select(d => d.Path));
+        Assert.Contains(Part, Assert.Single(pass.Report!), StringComparison.Ordinal);
+        Assert.True(_log.Has("replay.dependenciesUnread"));
+    }
+
+    [Fact]
+    public void An_entry_older_than_a_day_is_reported_and_dropped_not_swept()
+    {
+        LeaveAKilledHiddenOpen();
+        _clock.Now = Start.AddHours(25);
+
+        var pass = Replayer().Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.Equal([User, Assembly, Part], _host.Documents.Select(d => d.Path)); // nothing closed
+        Assert.All(_host.Visible.Values, Assert.True); // visibility is still given back: it is the user's setting
+        Assert.Contains("older than 24 h", Assert.Single(pass.Report!), StringComparison.Ordinal);
+        Assert.Empty(Store.Load()?.EntriesFor(42, Start) ?? []);
+        Assert.True(_log.Has("replay.tooOld"));
     }
 
     [Fact]
@@ -174,7 +223,14 @@ public sealed class JournalReplayerTests : IDisposable
     private InstanceStateProvider Provider() => new(new DataRoot(_root), _log, TimeProvider.System, (_, _) => true);
 
     private JournalReplayer<FakeDoc> Replayer(InstanceStateProvider? provider = null) =>
-        new(provider ?? Provider(), _ => _host, _log, TimeProvider.System);
+        new(provider ?? Provider(), _ => _host, _log, _clock);
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
 
     /// <summary>
     /// What spike 1 found a hidden open killed inside it leaves: <c>DocumentVisible</c> off for every
@@ -185,6 +241,7 @@ public sealed class JournalReplayerTests : IDisposable
         _host.Visible[1] = _host.Visible[2] = _host.Visible[3] = false;
         _host.AddDocument(new FakeDoc(Assembly));
         _host.AddDocument(new FakeDoc(Part) { HeldBy = Assembly });
+        _host.Deps[Assembly] = [Part];
         var journal = JournalDocument.Empty;
         foreach (var type in new[] { 1, 2, 3 })
             journal = journal.WithEntry(42, Start, new DocumentVisibleEntry("visible-" + type, Start, type, true));

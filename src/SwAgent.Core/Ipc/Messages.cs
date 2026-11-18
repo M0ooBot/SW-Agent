@@ -99,13 +99,19 @@ public sealed record ActiveDocumentInfo(string Path, DocumentKind Type, string? 
 /// for (SPEC/01 §5.4: the bridge then answers "a SolidWorks dialog is waiting: &lt;title&gt;"); null while
 /// SolidWorks itself has not answered.
 /// </param>
-public sealed record RecoveryMessage(RecoveryStage Stage, DateTimeOffset Since, string? Dialog = null) : IpcMessage
+/// <param name="Report">
+/// With <see cref="RecoveryStage.Done"/> or <see cref="RecoveryStage.LeftOpen"/> only: what replay found
+/// and left alone on purpose, for the user (documents that look stray but are not the replayed opens'
+/// own, entries too old to replay); null when there is nothing to tell.
+/// </param>
+public sealed record RecoveryMessage(RecoveryStage Stage, DateTimeOffset Since, string? Dialog = null, string? Report = null) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Defined(Stage, "recovery.stage");
         Wire.Require(Dialog is null || Stage == RecoveryStage.Waiting, "recovery: only the waiting stage names a dialog.");
+        Wire.Require(Report is null || Stage is RecoveryStage.Done or RecoveryStage.LeftOpen, "recovery: only the done and left_open stages carry a report.");
     }
 }
 

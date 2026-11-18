@@ -121,6 +121,26 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The flat array alternates name and path (SW-Macro-Database reading/01). A virtual component
+    /// (its name has <c>^</c>) lives inside its assembly, not as a file, and is left out.
+    /// </remarks>
+    public IReadOnlyList<string> Dependencies(string path)
+    {
+        var paths = new List<string>();
+        foreach (var search in new[] { false, true })
+        {
+            var flat = ComObjects.AsStrings(app.GetDocumentDependencies2(path, true, search, false));
+            for (var i = 0; i + 1 < flat.Length; i += 2)
+            {
+                if (!flat[i].Contains('^', StringComparison.Ordinal) && flat[i + 1].Length > 0)
+                    paths.Add(flat[i + 1]);
+            }
+        }
+        return paths;
+    }
+
+    /// <inheritdoc/>
     public ModelDoc2? Open(string path, int type, out int errors, out int warnings)
     {
         errors = 0;

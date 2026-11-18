@@ -25,6 +25,12 @@ internal enum CloseOutcome
     StillOpen,
 }
 
+/// <summary>What replaying one hidden open did (<see cref="HiddenDoc{TDoc}.Replay"/>).</summary>
+/// <param name="StillOpen">The open's own documents that would not close.</param>
+/// <param name="Strays">Other documents that look stray, reported and not closed.</param>
+/// <param name="TooOld">The entry was too old to sweep: reported and dropped.</param>
+internal sealed record ReplayedOpen(IReadOnlyList<string> StillOpen, IReadOnlyList<string> Strays, bool TooOld);
+
 /// <summary>What <see cref="HiddenDoc{TDoc}"/> reports while it works, and the Debug-only open delay.</summary>
 /// <param name="OnOpening">Called with true just before the open and false when it has returned (the job's <c>opening-document</c> phase).</param>
 /// <param name="TestDelayOpen">
@@ -223,31 +229,65 @@ internal sealed class HiddenDoc<TDoc>
     }
 
     /// <summary>
-    /// Replays one <see cref="HiddenOpenEntry"/> an earlier worker left (SPEC/01 §6, DESIGN.md §7.5):
-    /// closes, with <c>QuitDoc</c>, every document not in the entry's <c>openBefore</c> (by file name)
-    /// that is invisible and not held in memory by a visible document, newest first until a pass
-    /// closes nothing, by the same rules as the close after a read (every wrapper released at once).
-    /// The entry leaves the journal when nothing of its open is left; otherwise what is left is
-    /// recorded as the worker's own (a later hidden read tries it again first and never counts it as
-    /// the user's), and the entry stays.
+    /// Replays one <see cref="HiddenOpenEntry"/> an earlier worker left (SPEC/01 §6, DESIGN.md §7.5).
+    /// Only that open's own documents are closed: the document it opened and its file-level
+    /// dependencies (<see cref="IHiddenDocHost{TDoc}.Dependencies"/>, read now), each only while it is
+    /// invisible, not open before the open (by file name) and held by no visible document; closed with
+    /// <c>QuitDoc</c>, newest first until a pass closes nothing, every wrapper released at once. Any
+    /// other document that looks stray (invisible, not open before, held by nothing) is reported,
+    /// never closed. An entry older than <paramref name="maxAge"/> is reported and dropped, not swept:
+    /// what was open then says too little about what is open now. The entry leaves the journal when
+    /// nothing of its open is left; otherwise what is left is recorded as the worker's own (a later
+    /// hidden read tries it again first and never counts it as the user's), and the entry stays.
     /// </summary>
     /// <param name="entry">The journal entry.</param>
-    /// <returns>The documents of that open still open.</returns>
+    /// <param name="maxAge">How old an entry may be and still be swept.</param>
+    /// <returns>What is still open of that open, what looks stray, and whether the entry was too old.</returns>
     /// <exception cref="IOException">The journal could not be written (the documents may be closed; the entry stays).</exception>
-    public IReadOnlyList<string> Replay(HiddenOpenEntry entry)
+    public ReplayedOpen Replay(HiddenOpenEntry entry, TimeSpan maxAge)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var left = Sweep(FileNames(entry.OpenBefore), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        if (_time.GetUtcNow() - entry.At > maxAge)
+        {
+            _leftovers.Remove(entry.Id);
+            _journal.Remove([entry.Id]);
+            _log.Event("replay.tooOld", $"the open of '{entry.Path}' (entry {entry.Id}, {entry.At:O}) is older than {maxAge.TotalHours:0} h: not swept, its documents left as they are; the entry is dropped");
+            return new ReplayedOpen([], [], TooOld: true);
+        }
+
+        var scope = ScopeOf(entry);
+        var userNames = FileNames(entry.OpenBefore);
+        var none = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var left = Sweep(userNames, none, scope);
+        var strays = Classify(_host.OpenDocuments(), userNames, none).Where(p => !scope.Contains(p)).ToList();
+        if (strays.Count > 0)
+            _log.Event("replay.strays", $"after the open of '{entry.Path}' (entry {entry.Id}): {string.Join(", ", strays)} look stray (invisible, not open before, held by no visible document) but are not that open's documents: reported, not closed");
         if (left.Count > 0)
         {
             _leftovers.Add(entry.Id, left);
             _log.Event("replay.leftOpen", $"the open of '{entry.Path}' (entry {entry.Id}): {string.Join(", ", left)} would not close; the entry stays");
-            return left;
+            return new ReplayedOpen(left, strays, TooOld: false);
         }
         _leftovers.Remove(entry.Id);
         _journal.Remove([entry.Id]);
         _log.Event("replay.openClosed", $"the open of '{entry.Path}' (entry {entry.Id}) left nothing open");
-        return [];
+        return new ReplayedOpen([], strays, TooOld: false);
+    }
+
+    // The open's own documents: what it opened and that file's dependencies, recorded paths and the
+    // paths SolidWorks' search rules give (either may be what was loaded).
+    private HashSet<string> ScopeOf(HiddenOpenEntry entry)
+    {
+        var scope = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entry.Path };
+        try
+        {
+            scope.UnionWith(_host.Dependencies(entry.Path));
+        }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException)
+        {
+            _log.Event("replay.dependenciesUnread", $"'{entry.Path}': {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}; only the document itself is closed");
+        }
+        return scope;
     }
 
     private bool ReadVisible(int type)
@@ -354,7 +394,7 @@ internal sealed class HiddenDoc<TDoc>
     /// If a pass closes nothing, wrappers not yet released are let go once and the sweep goes on.
     /// </summary>
     /// <returns>The call's own documents that would not close.</returns>
-    private List<string> Sweep(HashSet<string> userNames, IReadOnlySet<string> earlier)
+    private List<string> Sweep(HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string>? scope = null)
     {
         var collected = false;
         for (var pass = 0; pass < MaxSweepPasses; pass++)
@@ -363,7 +403,7 @@ internal sealed class HiddenDoc<TDoc>
             // components) and again only when the visible documents change.
             var listing = _host.OpenDocuments();
             var holders = new HolderSnapshot(this, listing);
-            var closable = Classify(listing, userNames, earlier, holders);
+            var closable = Classify(listing, userNames, earlier, holders, scope);
             if (closable.Count == 0)
                 return [];
 
@@ -385,7 +425,7 @@ internal sealed class HiddenDoc<TDoc>
         // What is left now, read afresh: the pass's own classification is stale once it has tried to
         // close (a document may have closed with another, or turned visible, meanwhile).
         var last = _host.OpenDocuments();
-        return Classify(last, userNames, earlier, new HolderSnapshot(this, last));
+        return Classify(last, userNames, earlier, new HolderSnapshot(this, last), scope);
     }
 
     /// <summary>
@@ -393,10 +433,10 @@ internal sealed class HiddenDoc<TDoc>
     /// an earlier leftover, invisible, and held by no visible document. A visible one is the user's; one
     /// a visible document holds belongs to that document's lifecycle, the user's: both are left alone.
     /// </summary>
-    private List<string> Classify(IReadOnlyList<OpenDocument> listing, HashSet<string> userNames, IReadOnlySet<string> earlier, HolderSnapshot? snapshot = null)
+    private List<string> Classify(IReadOnlyList<OpenDocument> listing, HashSet<string> userNames, IReadOnlySet<string> earlier, HolderSnapshot? snapshot = null, IReadOnlySet<string>? scope = null)
     {
         var appeared = listing
-            .Where(d => d.Path.Length > 0 && !userNames.Contains(Path.GetFileName(d.Path)) && !earlier.Contains(d.Path))
+            .Where(d => d.Path.Length > 0 && !userNames.Contains(Path.GetFileName(d.Path)) && !earlier.Contains(d.Path) && (scope is null || scope.Contains(d.Path)))
             .ToList();
         foreach (var visible in appeared.Where(d => d.Visible))
             Note(visible.Path, "hidden.skipVisible", "appeared during the call but is visible: the user's, left open");

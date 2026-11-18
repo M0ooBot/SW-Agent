@@ -31,6 +31,12 @@ internal interface IHiddenDocHost<TDoc>
     /// </summary>
     IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments();
 
+    /// <summary>
+    /// A file's dependencies at every level, as written in it and as SolidWorks' search rules resolve
+    /// them (<c>GetDocumentDependencies2</c>), without opening it: full paths.
+    /// </summary>
+    IReadOnlyList<string> Dependencies(string path);
+
     /// <summary><c>OpenDoc6</c> silent and read-only; null when it fails, with its error and warning codes.</summary>
     TDoc? Open(string path, int type, out int errors, out int warnings);
 

@@ -24,6 +24,7 @@ public sealed class IpcMessageTests
         { "status", Json(new StatusMessage(0, When)) },
         { "recovery", Json(new RecoveryMessage(RecoveryStage.LeftOpen, When)) },
         { "recovery", Json(new RecoveryMessage(RecoveryStage.Waiting, When, "SOLIDWORKS")) },
+        { "recovery", Json(new RecoveryMessage(RecoveryStage.Done, When, Report: "left open, not provably SW-Agent's: C:\\a.SLDPRT")) },
         { "run", Json(new RunMessage(Job, JobKind.Query, Element("""{"code":"OpenDocuments()","timeoutSeconds":30}"""), CallerInfo.Wsl("Ubuntu"), new JobDeadlines(30_000, 600_000))) },
         { "run", Json(new RunMessage(Job, JobKind.Tool, Element("""{"file":"/mnt/c/a.sldprt"}"""), CallerInfo.Windows, new JobDeadlines(30_000, 600_000), "sw_feature_tree")) },
         { "cancel", Json(new CancelMessage(Job)) },
@@ -143,6 +144,7 @@ public sealed class IpcMessageTests
         { "integer phase", WithJob("""{"type":"phase","jobId":"JOBID","phase":2}""") },
         { "empty kit version", """{"type":"ready","kitVersion":"","state":"Attached"}""" },
         { "a dialog outside the waiting stage", """{"type":"recovery","stage":"replaying","since":"2026-11-18T08:00:00Z","dialog":"SOLIDWORKS"}""" },
+        { "a report before recovery ends", """{"type":"recovery","stage":"waiting","since":"2026-11-18T08:00:00Z","report":"x"}""" },
     };
 
     [Theory]

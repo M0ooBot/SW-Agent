@@ -22,7 +22,8 @@ internal enum ReplayOutcome
 /// <summary>What one replay pass did.</summary>
 /// <param name="Outcome">How it ended.</param>
 /// <param name="Summary">What is left, or what was done, for the log.</param>
-internal sealed record ReplayPass(ReplayOutcome Outcome, string Summary);
+/// <param name="Report">What the pass found and left alone on purpose, for the user: documents that look stray but are not the replayed opens' own, and entries too old to sweep.</param>
+internal sealed record ReplayPass(ReplayOutcome Outcome, string Summary, IReadOnlyList<string>? Report = null);
 
 /// <summary>Replays the attached instance's journal entries (SPEC/01 §6, DESIGN.md §7.4 step 4, §7.5). STA thread only.</summary>
 internal interface IJournalReplayer
@@ -41,26 +42,34 @@ internal interface IJournalReplayer
 /// <summary>
 /// The journal's replay for one attached SolidWorks (SPEC/01 §6): first every <c>DocumentVisible</c>
 /// default left off is set back to its old value (every type is tried; a failure for one never
-/// stops the others), then each <c>hiddenOpen</c> entry, newest first, is closed by
-/// <see cref="HiddenDoc{TDoc}.Replay"/>: every document not open before that open (by file name),
-/// invisible and not held in memory by a visible document, with <c>QuitDoc</c>, newest first until a
-/// pass closes nothing. An entry is removed once what it describes is undone; what is still open
-/// is recorded as the worker's own leftovers. A pass changes nothing it cannot prove is the
-/// worker's, so it may be repeated (DESIGN.md §7.4 step 4: a close that fails is retried within
-/// replay's deadline, which the caller keeps). STA thread only.
+/// stops the others), then each <c>hiddenOpen</c> entry, newest first, is replayed by
+/// <see cref="HiddenDoc{TDoc}.Replay"/>: only that open's own documents (the file it opened and its
+/// file-level dependencies) are closed, and only while invisible, not open before it (by file name)
+/// and held by no visible document; anything else that looks stray is reported, never closed, and
+/// an entry older than 24 hours is reported and dropped, not swept. An entry is removed once what it
+/// describes is undone; what is still open is recorded as the worker's own leftovers. A pass changes
+/// nothing it cannot prove is the worker's, so it may be repeated (DESIGN.md §7.4 step 4: a close that
+/// fails is retried within replay's deadline, which the caller keeps). STA thread only.
 /// </summary>
 /// <typeparam name="TDoc">The document type (<c>ModelDoc2</c> for the real one).</typeparam>
 /// <param name="states">The attached instance's journal, leftovers and visibility record.</param>
 /// <param name="hostFor">The SolidWorks calls for an instance.</param>
 /// <param name="log">The worker log.</param>
 /// <param name="time">The clock.</param>
+/// <param name="maxEntryAge">How old a hidden open's entry may be and still be swept; 24 hours when null.</param>
 internal sealed class JournalReplayer<TDoc>(
     InstanceStateProvider states,
     Func<AttachedInstance, IHiddenDocHost<TDoc>> hostFor,
     IWorkerLog log,
-    TimeProvider time) : IJournalReplayer
+    TimeProvider time,
+    TimeSpan? maxEntryAge = null) : IJournalReplayer
     where TDoc : class
 {
+    /// <summary>How old a hidden open's entry may be and still be swept (SPEC/01 §6).</summary>
+    public static readonly TimeSpan DefaultMaxEntryAge = TimeSpan.FromHours(24);
+
+    private readonly TimeSpan _maxEntryAge = maxEntryAge ?? DefaultMaxEntryAge;
+
     /// <inheritdoc/>
     public bool HasEntries(AttachedInstance instance) => states.For(instance).Journal.Entries.Count > 0;
 
@@ -76,11 +85,17 @@ internal sealed class JournalReplayer<TDoc>(
 
         var hidden = new HiddenDoc<TDoc>(host, state.Journal, state.Leftovers, state.Unrestored, log, time);
         var stillOpen = new List<string>();
+        var report = new List<string>();
         foreach (var entry in state.Journal.Entries.OfType<HiddenOpenEntry>().Reverse().ToList())
         {
             try
             {
-                stillOpen.AddRange(hidden.Replay(entry));
+                var replayed = hidden.Replay(entry, _maxEntryAge);
+                stillOpen.AddRange(replayed.StillOpen);
+                if (replayed.TooOld)
+                    report.Add($"a hidden open of '{entry.Path}' recorded {entry.At:u} is older than {_maxEntryAge.TotalHours:0} h: not replayed, what it opened is left as it is");
+                if (replayed.Strays.Count > 0)
+                    report.Add($"left open, not provably SW-Agent's: {string.Join(", ", replayed.Strays)} (invisible, held by no visible document)");
             }
             catch (Exception ex) when (ComErrors.IsDisconnect(ex))
             {
@@ -96,13 +111,13 @@ internal sealed class JournalReplayer<TDoc>(
 
         var visibilityOff = state.Unrestored.Entries.Select(e => e.Type).ToList();
         if (stillOpen.Count == 0 && visibilityOff.Count == 0)
-            return new ReplayPass(ReplayOutcome.Done, "every journal entry for this SolidWorks is undone");
+            return new ReplayPass(ReplayOutcome.Done, "every journal entry for this SolidWorks is undone", report);
         var left = new List<string>(2);
         if (stillOpen.Count > 0)
             left.Add("still open hidden: " + string.Join(", ", stillOpen));
         if (visibilityOff.Count > 0)
             left.Add("DocumentVisible still off for types " + string.Join(", ", visibilityOff));
-        return new ReplayPass(ReplayOutcome.Incomplete, string.Join("; ", left));
+        return new ReplayPass(ReplayOutcome.Incomplete, string.Join("; ", left), report);
     }
 
     // Visibility an earlier worker left off (or a read could not set back) is given back first: it

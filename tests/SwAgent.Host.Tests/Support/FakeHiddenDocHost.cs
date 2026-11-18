@@ -60,6 +60,20 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     /// <summary>What opening a path drags in, in order (shown or hidden as the defaults are then).</summary>
     public Dictionary<string, List<FakeDoc>> Drags { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>What each file depends on, as GetDocumentDependencies2 would list it.</summary>
+    public Dictionary<string, List<string>> Deps { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What reading dependencies throws, if anything.</summary>
+    public Exception? DependenciesThrow { get; set; }
+
+    public IReadOnlyList<string> Dependencies(string path)
+    {
+        events.Add($"dependencies {System.IO.Path.GetFileName(path)}");
+        if (DependenciesThrow is { } ex)
+            throw ex;
+        return Deps.GetValueOrDefault(path) ?? [];
+    }
+
     /// <summary>Paths whose open fails, with the load error.</summary>
     public Dictionary<string, int> OpenErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
 
