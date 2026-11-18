@@ -528,7 +528,12 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             }
             await Task.Delay(250, ct);
         }
-        log.Event("dialog.notSeen", new { seconds = limit.TotalSeconds, windows = Win32Windows.TopLevelOf(Sw.Pid, visibleOnly: true) });
+        log.Event("dialog.notSeen", new
+        {
+            seconds = limit.TotalSeconds,
+            windows = Win32Windows.TopLevelOf(Sw.Pid, visibleOnly: true),
+            frameHung = Sw.FrameHwnd != 0 ? Win32Windows.IsHung(Sw.FrameHwnd) : (bool?)null,
+        });
         return [];
     }
 

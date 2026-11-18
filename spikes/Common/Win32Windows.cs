@@ -79,6 +79,9 @@ public static class Win32Windows
 
     public static bool Exists(long hwnd) => IsWindow(new IntPtr(hwnd));
 
+    /// <summary>Whether Windows counts the window's thread as not answering (no message taken for 5 s).</summary>
+    public static bool IsHung(long hwnd) => IsHungAppWindow(new IntPtr(hwnd));
+
     /// <summary>A top-level window's caption. For another process's window this reads the caption Windows keeps,
     /// without sending it a message.</summary>
     public static string TitleOf(IntPtr hwnd)

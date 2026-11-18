@@ -228,6 +228,10 @@ internal static class NativeMethods
     public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsHungAppWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     public static extern int GetDlgCtrlID(IntPtr hWnd);
 
     [DllImport("user32.dll", SetLastError = true)]

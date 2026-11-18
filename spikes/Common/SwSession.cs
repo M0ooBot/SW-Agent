@@ -190,6 +190,11 @@ public sealed class SwSession
 
         public void SawMoniker() => _registered = true;
 
+        /// <summary>Whether SolidWorks ever answered with <c>StartupProcessCompleted</c> False.</summary>
+        public bool StartupPendingSeen { get; private set; }
+
+        public void SawStartupPending() => StartupPendingSeen = true;
+
         public void Look(int pid)
         {
             if (!_showedWindow && Win32Windows.TopLevelOf(pid, visibleOnly: true).Count > 0) _showedWindow = true;
@@ -310,6 +315,7 @@ public sealed class SwSession
                         frame,
                         foregroundAfter = Win32Windows.Foreground(),
                         tookForeground = Win32Windows.Foreground().Pid == pid,
+                        startupPendingSeen = seen.StartupPendingSeen,
                     });
                     return new SwSession(sta, log, pid, version, ok.App, ok.Revision, process, ok.FrameHwnd);
                 }
@@ -366,6 +372,15 @@ public sealed class SwSession
                 if (f is IFrame fr) frame = fr.GetHWndx64();
             }
             finally { Snap.Release(f); }
+            // Not usable before its start-up has completed: a SendMsgToUser2 box raised 7-13 s after a start that
+            // had answered RevisionNumber came up hidden, ownerless, and SolidWorks stopped answering for good (first
+            // real runs, 2026-11-18). Whether waiting for this is what prevents that is for the next run to show.
+            if (!app.StartupProcessCompleted)
+            {
+                seen.SawStartupPending();
+                Snap.Release(app);
+                return (null, "SolidWorks says its start-up has not completed (StartupProcessCompleted False)");
+            }
             return (new Connected(app, revision, major, frame), "");
         }
         catch
