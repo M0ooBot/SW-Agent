@@ -5,10 +5,14 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 
 | Folder | What |
 |---|---|
-| `Common/` | The harness every spike uses: `SwSession` (start / attach / stop, own instance only), `Sta` (STA with a Win32 message pump and a logging `IMessageFilter`), `ChildProcess` / `ChildProtocol` (worker child over stdin/stdout JSON lines), `Fixtures`, `Dialogs`, `Snap`, `JsonLog` |
+| `Common/` | The harness every spike uses: `SwSession` (start / attach / stop, own instance only), `Sta` (STA with a Win32 message pump and a logging `IMessageFilter`), `ChildProcess` / `ChildProtocol` (worker child over stdin/stdout JSON lines), `Fixtures`, `Dialogs`, `Snap`, `JsonLog`, `HiddenOpen` (HiddenDoc's open), `Restore` / `PendingRestore` (giving back what a spike changed in its SolidWorks), `ModelReads` / `ModelEdits` (spikes 2 and 3) |
 | `Spike01.KillMidCall/` | Spike 1, the parent: starts SolidWorks, builds fixtures, runs steps 1–5, kills the worker |
 | `Spike01.Worker/` | Spike 1's worker child: attaches to the parent's SolidWorks and makes the calls that get killed |
+| `Spike02.Undo/` | Spike 2: named undo recordings, the undo list's API routes, what moves the update stamp |
+| `Spike03.SaveAsCopy/` | Spike 3: SaveAs copies of dirty documents, replacing an open document's file, `ReloadOrReplace` |
+| `Spike04.UserBusy/` | Spike 4: every user-busy detection route polled while you sit in a sketch, a PropertyManager, Measure, a dialog |
 | `Spike05.HiddenDocs/` | Spike 5: hidden, read-only opens in the spike's SolidWorks, with terminal prompts for the steps you do in it |
+| `Spike06.HoldOff/`, `Spike06.Worker/` | Spike 6: the parent (prompts, kills, CommandInProgress) and the worker that holds input off (blocking window or low-level hooks) |
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
@@ -52,6 +56,12 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
   never showed a window (nothing can be open in it). Otherwise it treats it like any other instance it stops: it
   closes it only if it can read that nothing of yours is open, and asks you otherwise. A start that times out
   while SolidWorks shows a window (a licence or recovery dialog) is left for you, and the message says so.
+- **Whatever a spike changes in its SolidWorks, it gives back, and checks.** Document visibility (a hidden open),
+  CommandInProgress, a view's graphics updates, the feature tree, an input hold-off: each is given back in the same
+  step, read back, retried for up to 10 minutes while SolidWorks is busy, and if it still cannot be, the spike prints a
+  **WARNING** naming the PID and what that SolidWorks will now do wrong, and **the run stops there** (then the stop
+  announcement, if you were involved): no further step, least of all one of yours, runs in a SolidWorks left wrong. A
+  second Ctrl+C gives it a last bounded try first, and warns the same way if that is not enough.
 - Worker children are in a kill-on-close job, so they die with the spike. **If the spike itself is killed** (the
   terminal closed, a second Ctrl+C), the SolidWorks it started is left running: its PID is in the log
   (`start.ready`) and in `C:\SwAgentSpikes\state\owned\`. Please look at it, save anything of yours, and close
@@ -182,8 +192,155 @@ asks you to save and close yours first.
 | Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
 | A | spike, then **you** | The spike opens `part.SLDPRT` hidden and read-only (nothing appears). You: File > Open that part and note the title bar; then make one small change (rename a feature), Ctrl+S, note what SolidWorks says; then File > Open `assembly.SLDASM`. The spike announces QuitDoc on the part; Enter; it QuitDocs; you say what changed. It announces closing its test files; Enter. | 5–10 min |
 | B | spike, then **you** | The spike opens the assembly hidden (nothing appears). You: File > Open `part-b.SLDPRT`, make one small change (rename a feature), Ctrl+S, note what SolidWorks says. The spike announces QuitDoc on the assembly; Enter; you say what changed. Then the close, announced. | 5–10 min |
-| C (a) | **you** | After your Enter the spike hides every new document in its SolidWorks for **30 s**, counting down in the terminal; within them, File > Open `part-b.SLDPRT`. Visibility is given back when the countdown ends, and on Ctrl+C. A second Ctrl+C gives it back too, but waits at most 30 s for SolidWorks; if that is not enough (SolidWorks busy behind a box), the spike prints a **WARNING** that files opened in that SolidWorks may open invisibly, with its PID: save your work in it and close it. | 2–3 min |
+| C (a) | **you** | After your Enter the spike hides every new document in its SolidWorks for **30 s**, counting down in the terminal; within them, File > Open `part-b.SLDPRT`. Visibility is given back when the countdown ends, and on Ctrl+C. A second Ctrl+C gives it back too, but waits at most 30 s for SolidWorks; if that is not enough (SolidWorks busy behind a box), the spike prints a **WARNING** that files opened in that SolidWorks may open invisibly, with its PID: save your work in it and close it. A restore that fails after the countdown, or after one of the spike's hidden opens, ends the run there: the **WARNING** first, then the stop announcement. | 2–3 min |
 | C (b) | **you** | Open a File Explorer window at the fixtures folder yourself; Enter; within the next **30 s** double-click `heavy-20x20.SLDPRT`. The spike records which SolidWorks received it. If it went to another version or a new SolidWorks, the attempt is discarded: close that SolidWorks yourself (the spike never touches it), set `.SLDPRT` to open with SolidWorks 2026 (Open with > Choose another app > SOLIDWORKS 2026, Always), and answer y to repeat (up to 3 attempts). | 2–10 min |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
+
+## Running spike 2 (undo)
+
+With the default `--edits both` **it needs you** for about 15 minutes of its run (plan **30–45 minutes** in all);
+with `--edits api` it runs alone (**15–25 minutes**) and nothing of yours is asked. Start it from a **Windows
+terminal** (with you involved it refuses redirected input, as spike 5 does):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike02              # with you
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike02 --edits api  # alone
+```
+
+Options: `--parts R,U,T,S` (default all, run in that order), `--edits api|user|both` (default both),
+`--call-timeout-minutes M` (default 5). Log: `C:\SwAgentSpikes\runs\<run>\spike02.jsonl` (also on the console
+with `--edits api`); summary `spike02-summary.json`.
+
+What it does, all on the ten-feature test part `part.SLDPRT` (and `part-b.SLDPRT` in T), reopened from disk
+before every scenario so each starts with an empty undo list:
+
+- First, every API member that could read the undo list: by reflection over the interop it is built against, and from
+  the running SolidWorks' own type information for `ISldWorks`, the part and its `ModelDocExtension` (`undoApi`).
+- **R**: `StartRecordingUndoObject` / `FinishRecordingUndoObject2("SW-Agent: spike 2 <edit> <mode>")` around 5 edits
+  (rename a feature, change the first extrude's depth by 5 mm, a sketch and boss, a custom property, all four at
+  once) in 5 modes (plain; `EnableGraphicsUpdate` and `EnableFeatureTree` off; `CommandInProgress`; both; and
+  unrecorded, the control): 25 scenarios. Each ends with one `EditRebuild3` inside the recording, then
+  `EditUndo2(1)` until the part reads as before (tree, the depth, the property), at most 5 times (`R.scenario`:
+  `undosToGetBack`). With you, one recorded change first, and you read SolidWorks' own undo list.
+- **U**: update stamp, feature count and save flag before and after each edit: 12 made by the API (nothing, rename,
+  custom property, suppress, unsuppress, depth without rebuild, `EditRebuild3`, `ForceRebuild3`, a sketch, select a
+  plane, clear the selection, rotate the view), then 10 made by you (`U.edit`, each with `by`: `api` or `user`).
+- **T**: recordings open on the part and part-b at once, each renamed; each undone, first without activating it, then
+  (if that did not revert it) after `ActivateDoc3`.
+- **S**: a recorded rename, then `EditRebuild3`, `ForceRebuild3`, a switch to a new configuration and back, or a save
+  (the last; it writes the test part), then undo (`S.result`).
+
+| When | Who | On screen | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts. | 4–10 min |
+| Introduction | **you** (not with `--edits api`) | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
+| Before the spike works alone after you | **you** | It says what it will do (it closes its test documents without saving and reopens them) and waits for Enter; keep your hands off SolidWorks until it asks for you again. | a moment, 3 times with the defaults |
+| R (with you) | spike, then **you** | One recorded change; you open the small arrow next to Undo, type its entries, press Esc. | 2 min |
+| R | spike | The part opens, changes and closes 25 times in the SolidWorks window (visible if you brought it up). | 3–6 min |
+| U (API) | spike | 12 edits on the part. | under 1 min |
+| U (you) | **you** | 10 small edits, one per prompt (look, rotate the view, select a face, rename a feature, add a custom property, suppress and unsuppress a cut, change the first extrude's depth to 30, add a sketch, Ctrl+Q); **do not save**. Then the undo list again. | 10–15 min |
+| T, S | spike | Two parts open; then the part four more times, the last one saved. | 2–4 min |
+| End | spike | It announces closing its SolidWorks (Enter, if you were involved); SolidWorks closes. | under 1 min |
+
+## Running spike 3 (SaveAs copy and replace)
+
+No step needs you; plan **10–20 minutes**. From a Windows terminal or WSL:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike03
+```
+
+Options: `--steps A,B,C,D` (default all), `--call-timeout-minutes M` (default 5). Log on the console and in
+`C:\SwAgentSpikes\runs\<run>\spike03.jsonl`; summary `spike03-summary.json`. Every file it writes or deletes is
+under `C:\SwAgentSpikes\fixtures\<run>\` (checked before each): its `earlier\` (whole-file copies of the test files,
+made while nothing is open), `backup\` (the SaveAs copies) and `replace\` (a changed part, for D) subfolders.
+
+- **A**: dirties the part (a custom property and the first extrude's depth), the assembly (a custom property, and one on
+  `part-b` through it), the drawing, and a new untitled part, then `SaveAs3(..., Copy | Silent)` each into `backup\`;
+  path, title, `GetSaveFlag`, references and every test file on disk are read before and after (`A.result`); then
+  each copy is opened hidden to see that it holds the unsaved state.
+- **B**: with the part open four ways (visible, read-only, hidden as HiddenDoc opens, and only as a component of the
+  open assembly), copies its earlier copy over its file and deletes it; each error is recorded, and a deleted file is
+  put back (`B.result`).
+- **C**: saves a change to the part, opens the part, the assembly and the drawing, closes all three, replaces the
+  part's file with its earlier copy, reopens all three, rebuilds (`EditRebuild3`) and reads their errors (`C.result`).
+- **D**: with only the assembly open, `ReloadOrReplace` read-only on the part, its file replaced, reloaded writable;
+  then the same with `SetReadOnlyState(true)` as the toggle (`D.route`).
+
+| When | On screen | How long |
+|---|---|---|
+| Start, fixtures, restart | SolidWorks 2026 starts minimised, builds the test files, restarts. Nothing should come forward. | 4–10 min |
+| A–D | Documents open, change, copy and close inside the minimised window, about 20 opens in all. If SolidWorks shows a box (a file it sees changed under it, say), the spike never answers it: after `--call-timeout-minutes` it stops and, at the end, asks you to look at that SolidWorks. | 3–8 min |
+| End | SolidWorks closes. | under 1 min |
+
+## Running spike 4 (user-busy detection)
+
+**It needs you all the way through**, at the terminal and at the spike's SolidWorks; plan **25–40 minutes**. Start it
+from a **Windows terminal** (it refuses redirected input):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike04
+```
+
+Options: `--states a,b,...` (default `idle,selection,sketch,sketchTool,extrude,measure,options`), `--disturb a,b,...`
+(default `sketchTool,extrude,measure`; `none`), `--polls N` (default 10), `--poll-interval-ms MS` (default 500),
+`--no-events`, `--call-timeout-minutes M` (default 5). Log `C:\SwAgentSpikes\runs\<run>\spike04.jsonl` (file only);
+summary `spike04-summary.json`.
+
+The spike opens its test part `part.SLDPRT` visibly; you work only in it, and do not save. For each state you put
+SolidWorks in it, come back to the terminal **without clicking in SolidWorks again** (Alt+Tab or the taskbar), press
+Enter, and keep your hands off while it polls every detection route 10 times (about 6 s: `poll` events, each call
+timed, and `poll.summary`). A poll SolidWorks does not answer within 20 s is a result (`poll.blocked`): the
+terminal then asks you to leave that state. Then the hidden-open test: you start a command, come back, press Enter,
+and within a few seconds the spike opens `part-b.SLDPRT` hidden and read-only, reads it and QuitDocs it (that
+document only; announced in the step), polling before and after; you say what changed and carry on.
+
+| When | Who | On screen | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
+| 7 states | **you**, then spike | Idle; a face selected; in a sketch with a circle; the Line tool mid-line; the Extrude PropertyManager with its preview; Measure with a result; Tools > Options open (modal). Each: get there, Enter, hands off for about 6 s, then leave it as the terminal says. | 15–20 min |
+| 3 hidden opens | **you**, then spike | The Line tool mid-line, the Extrude PropertyManager, Measure: get there, Enter, watch for a few seconds; say what changed; carry on with the command; leave it. | 6–10 min |
+| End | spike | It announces closing its SolidWorks (discarding your changes to the test part); Enter; SolidWorks closes. | under 1 min |
+
+## Running spike 6 (input hold-off)
+
+**It needs you all the way through**, at the terminal, at the spike's SolidWorks, and at **another app of yours**
+(Notepad is fine); plan **25–35 minutes**. Start it from a **Windows terminal** (it refuses redirected input):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike06
+```
+
+Options: `--parts A,B,C` (default all), `--mechanisms` (default `window,hook`; also `window-unowned`,
+`hook-process`), `--seconds S` (default 30, 10–60), `--box-after-seconds S` (default 10), `--kill-after-seconds S`
+(default 5), `--call-timeout-minutes M` (default 5). Log `C:\SwAgentSpikes\runs\<run>\spike06.jsonl` (file only,
+with the worker's lines); summary `spike06-summary.json`.
+
+The hold-off lives in a worker process (`Spike06.Worker.exe`), never in SolidWorks, and only ever over the spike's
+own SolidWorks:
+
+- **window**: an invisible window (alpha 1 of 255) over the SolidWorks main window's visible bounds, owned by it, kept
+  directly above it and below every other window (SolidWorks' own dialogs included); it never takes the focus (a
+  click on it is swallowed and nothing is activated); the cursor over it shows "not allowed". It does not see keys.
+  `window-unowned`: the same, not owned by SolidWorks.
+- **hook**: low-level mouse and keyboard hooks, on the worker's own thread, that swallow clicks and the wheel over the
+  SolidWorks main window and keys while it has the focus; pointer moves, key releases, modifiers and Alt+Tab, Alt+Esc,
+  Ctrl+Esc and the Windows key always pass. `hook-process`: every window of that SolidWorks, its dialogs included.
+
+**The way out, always:** **Ctrl+Alt+Break** (or Ctrl+Alt+Pause) ends a hold-off at once. It also ends by itself after
+its time (the worker never holds longer than 60 s, whatever it is asked), when the spike tells it, when the spike
+ends or is killed (the worker is in its kill-on-close job, and Windows removes a dead process's hooks and windows),
+and on Ctrl+C. If the worker reports it could not remove its hook or window, the spike kills it, and if even that does
+not clear it, prints a **WARNING** with the PID and stops.
+
+| When | Who | On screen | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up; open your other app beside it; Enter. | 1–2 min |
+| A, per mechanism (2 by default) | **you** | Enter: the hold-off goes on for **30 s**, counted down here. Click and type in SolidWorks; click and type in your other app; at **10 s** the spike's box **"SW-Agent spike: do not answer (except now: ...)"** appears in SolidWorks: try to click OK on it; at **25 s** (the terminal says) press **Ctrl+Alt+Break**. If the box is still up afterwards, click OK on it (or the spike closes it). Then four one-line questions. | 3–4 min each |
+| B, per mechanism | **you** | Enter: the hold-off goes on, and **5 s** later the worker is killed. Try SolidWorks: does it take input at once? One question. | 1–2 min each |
+| C | **you** | CommandInProgress = true and nothing else while you click, rename a feature, sketch a line, Ctrl+B and **Ctrl+S** (saving the test part is fine); Enter; it is set back. Then a worker sets it and is killed; the terminal says what it reads; you try again; it is set back. | 5–8 min |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
 
 ## Running spike 7 (bridge start and shim life from WSL)
@@ -246,6 +403,26 @@ Each starts its own SolidWorks (minimised), builds, and closes it: 6–14 minute
 `fixtures-2024`. The 2024 session is its own announced run (SPEC/00).
 
 ## Things the first run will settle (logged, not assumed)
+
+Spikes 2, 3, 4 and 6:
+
+- spike 2: SPEC/00's "needs verification" on reading the undo list is settled offline: the 2024 interop has no member
+  that returns undo history (`IModelDoc2.EditUndo2` / `EditUndo` / `ClearUndoList` / `SketchUndo` /
+  `ViewOrientationUndo`, `IModelDocExtension.StartRecordingUndoObject` / `FinishRecordingUndoObject(2)` /
+  `SetApiUndoObject`, and the `UndoPreNotify` / `UndoPostNotify` document events only); the run checks the running
+  SolidWorks' own type information too (`undoApi.runtime`), and you read the undo list SolidWorks shows;
+- spike 2: whether one `EditUndo2(1)` reverts a whole recording, in every mode (`undosToGetBack`), whether it acts on a
+  document that is not active (part T), and `FinishRecordingUndoObject2`'s return;
+- spike 3: what `SaveAs3` with `swSaveAsOptions_Copy` does to an **untitled** document (does it stay untitled?), and
+  whether a copy of the assembly writes its dirty component anywhere (`modelFilesChangedBySaveAs`, `backupFolder`);
+  the `swComponentReloadError_e` codes `ReloadOrReplace` returns, and whether `SetReadOnlyState` releases the file;
+- spike 4: which routes answer while each state is on, and at what cost; what `GetActivePropertyManagerPage` returns;
+  whether the PropertyManager tab index tells an open PropertyManager; whether SolidWorks delivers its command events
+  out of process (`events.subscribed`, `event.*`); whether calls are refused while a modal dialog is up;
+- spike 6: whether a window owned by SolidWorks' frame from another process behaves (Windows then shares the two
+  threads' input state; `window-unowned` is the alternative), whether `RegisterHotKey` gets Ctrl+Alt+Break
+  (`holdOff.hotKeyRefused`), the `LowLevelHooksTimeout` in force (`holdOff.hooks`), and whether CommandInProgress
+  stays set after the client that set it is killed (`C_workerKilled.afterKill`).
 
 Spikes 5, 7 and 8:
 
