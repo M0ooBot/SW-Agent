@@ -114,7 +114,9 @@ switch ($Action) {
         $xml = $xml.Replace('{{BRIDGE_EXE}}', (& $esc $bridgeExe))
         $xml = $xml.Replace('{{BRIDGE_DIR}}', (& $esc $bridgeDir))
         $xml = $xml.Replace('{{BRIDGE_MINUTES}}', "$BridgeMinutes")
-        if ($xml -match '{{') { throw 'A placeholder in SwAgentSpike07.xml was not filled in.' }
+        # Only real placeholder names count: the file's own comments may mention braces.
+        $left = @([regex]::Matches($xml, '\{\{[A-Z_]+\}\}') | ForEach-Object Value | Select-Object -Unique)
+        if ($left.Count -gt 0) { throw "SwAgentSpike07.xml has placeholders spike07.ps1 does not fill in: $($left -join ', ')." }
         Register-ScheduledTask -TaskPath '\' -TaskName $TaskName -Xml $xml | Out-Null
         Write-Host "Registered \$TaskName for $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) ($sid): starts $bridgeExe on demand."
         Write-Host "Remove it with: spike07.ps1 -Action Unregister"

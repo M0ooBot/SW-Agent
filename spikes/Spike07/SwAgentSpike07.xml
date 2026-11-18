@@ -4,8 +4,8 @@
   and keeps running on battery, no execution time limit, normal priority (Task Scheduler priority 5 is the
   normal process priority class; its default, 7, is below normal), MultipleInstances = IgnoreNew, the interactive
   user's token (InteractiveToken: runs only while that user is logged on, in their session, no password stored), not
-  elevated (LeastPrivilege). spike07.ps1 -Action Register fills in the {{...}} placeholders and registers it as
-  \SwAgentSpike07; spike07.ps1 -Action Unregister removes it.
+  elevated (LeastPrivilege). spike07.ps1 -Action Register fills in the placeholders (upper-case names in double
+  braces) and registers it as \SwAgentSpike07; spike07.ps1 -Action Unregister removes it.
 -->
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
