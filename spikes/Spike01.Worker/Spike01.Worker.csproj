@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 1's worker child: attaches to the parent's SolidWorks and runs commands the parent can kill it in. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike01.Worker</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>

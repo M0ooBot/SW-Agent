@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 1, "Kill mid-call" (SPEC/00-phase0-spikes.md): the parent. It starts SolidWorks, makes the fixtures,
+       runs the worker child (Spike01.Worker.exe, copied beside this program) and kills it at chosen moments. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike01</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+    <!-- Built first and copied into this output folder, so the parent finds Spike01.Worker.exe beside itself. -->
+    <ProjectReference Include="..\Spike01.Worker\Spike01.Worker.csproj" />
+  </ItemGroup>
+
+</Project>

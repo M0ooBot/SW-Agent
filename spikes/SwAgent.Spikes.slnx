@@ -4,4 +4,6 @@
   </Configurations>
   <Project Path="Common/SwAgent.Spikes.Common.csproj" />
   <Project Path="FixtureTool/FixtureTool.csproj" />
+  <Project Path="Spike01.Worker/Spike01.Worker.csproj" />
+  <Project Path="Spike01.KillMidCall/Spike01.KillMidCall.csproj" />
 </Solution>
