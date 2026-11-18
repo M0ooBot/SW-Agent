@@ -26,12 +26,19 @@ internal sealed class FakeDoc(string path, string? title = null)
     /// <summary>Stays open until unreferenced wrappers are collected.</summary>
     public bool LeakedWrapper { get; set; }
 
+    /// <summary>Answers to its title only, not to its path or file name, as a document pulled in as a reference may.</summary>
+    public bool TitleOnly { get; set; }
+
+    /// <summary>Throws when asked to close (SolidWorks failing mid-sweep).</summary>
+    public bool CloseThrows { get; set; }
+
     /// <summary>
     /// Whether a close or lookup by <paramref name="name"/> reaches this document. As SolidWorks: by
     /// path, by title, and by file name, with or without extension, whatever folder a path names.
     /// </summary>
-    public bool AnswersTo(string name) =>
-        name.Equals(Path, StringComparison.OrdinalIgnoreCase)
+    public bool AnswersTo(string name) => TitleOnly
+        ? name.Equals(Title, StringComparison.OrdinalIgnoreCase)
+        : name.Equals(Path, StringComparison.OrdinalIgnoreCase)
         || name.Equals(Title, StringComparison.OrdinalIgnoreCase)
         || System.IO.Path.GetFileName(name).Equals(System.IO.Path.GetFileName(Path), StringComparison.OrdinalIgnoreCase)
         || name.Equals(System.IO.Path.GetFileNameWithoutExtension(Path), StringComparison.OrdinalIgnoreCase);
@@ -56,8 +63,8 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     /// <summary>Paths whose open fails, with the load error.</summary>
     public Dictionary<string, int> OpenErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>What each document references (for the visible-reference rule).</summary>
-    public Dictionary<string, List<string>> References { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>What each document holds in memory (its loaded components or views' models), for the visible-holder rule.</summary>
+    public Dictionary<string, List<string>> Holds { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The documents open now, in order.</summary>
     public IReadOnlyList<FakeDoc> Documents => _open;
@@ -79,7 +86,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     public IReadOnlyList<OpenDocument> OpenDocuments() => [.. _open.Select(d => new OpenDocument(d.Path, d.Title, d.Visible))];
 
     public IReadOnlyCollection<string> ReferencedByVisibleDocuments() =>
-        [.. _open.Where(d => d.Visible).SelectMany(d => References.GetValueOrDefault(d.Path) ?? [])];
+        [.. _open.Where(d => d.Visible).SelectMany(d => Holds.GetValueOrDefault(d.Path) ?? []).Where(IsOpen)];
 
     public FakeDoc? Open(string path, int type, out int errors, out int warnings)
     {
@@ -90,7 +97,8 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         var sameName = _open.FirstOrDefault(d => System.IO.Path.GetFileName(d.Path).Equals(System.IO.Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
         if (sameName is not null)
         {
-            if (!sameName.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+            // The same file under another spelling is the same document to SolidWorks.
+            if (!System.IO.Path.GetFullPath(sameName.Path).Equals(System.IO.Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
             {
                 errors = 65536; // swFileWithSameTitleAlreadyOpen
                 return null;
@@ -109,7 +117,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         return doc;
     }
 
-    public string TitleOf(FakeDoc document) => document.Title;
+    public string PathOf(FakeDoc document) => document.Path;
 
     public void Release(FakeDoc document)
     {
@@ -121,6 +129,8 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     {
         events.Add($"quit {name}");
         var doc = _open.FirstOrDefault(d => d.AnswersTo(name));
+        if (doc is { CloseThrows: true })
+            throw System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x80004005))!; // E_FAIL
         if (doc is null || doc.HeldByWrapper || doc.Stuck || (doc.LeakedWrapper && !_collected))
             return;
         if (doc.HeldBy is { } holder && _open.Exists(d => d.Path.Equals(holder, StringComparison.OrdinalIgnoreCase)))
@@ -130,9 +140,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
             events.Add($"LOST UNSAVED WORK in {doc.Path}");
     }
 
-    public bool IsOpen(string path) => _open.Exists(d => d.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-
-    public string LiveTitle(string path) => _open.FirstOrDefault(d => d.Path.Equals(path, StringComparison.OrdinalIgnoreCase))?.Title ?? string.Empty;
+    private bool IsOpen(string path) => _open.Exists(d => d.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
 
     public void CollectReleasedWrappers()
     {

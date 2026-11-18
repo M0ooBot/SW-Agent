@@ -415,8 +415,9 @@ Reading a closed file means opening it hidden, through `HiddenDoc` (read-only an
 the SW File Manager mutex, §8.6). The worker **opens, uses and closes it inside the call**, and
 closes every reference the open dragged in. Nothing hidden is left between calls. It closes only
 what is provably its own: documents that appeared during the call, are invisible and are not
-referenced by a visible document (the journal's replay rule, §7.5); anything else is treated as
-the user's. A document with the same file name already open is read in place when it is the same
+held in memory by a visible document (the journal's replay rule, §7.5); anything else is treated
+as the user's, and one a visible document holds counts as left open. `DocumentVisible` is off only
+for the open itself, so a document the user opens meanwhile comes up hidden only in that window. A document with the same file name already open is read in place when it is the same
 file, and the read is refused otherwise (SolidWorks holds one document per file name). A document
 of its own that will not close is recorded as its own and the read fails saying so.
 

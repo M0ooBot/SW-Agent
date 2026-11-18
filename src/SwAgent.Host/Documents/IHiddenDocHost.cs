@@ -24,26 +24,24 @@ internal interface IHiddenDocHost<TDoc>
     /// <summary>Every open document, in SolidWorks' order (<c>GetDocuments</c>), every wrapper released.</summary>
     IReadOnlyList<OpenDocument> OpenDocuments();
 
-    /// <summary>The full paths of the documents the visible open documents reference, at every level.</summary>
+    /// <summary>
+    /// The full paths of the documents the visible open documents hold in memory: an assembly's
+    /// resolved, unsuppressed components (every level) and a drawing's views' models. File-level
+    /// references that are not loaded do not count.
+    /// </summary>
     IReadOnlyCollection<string> ReferencedByVisibleDocuments();
 
     /// <summary><c>OpenDoc6</c> silent and read-only; null when it fails, with its error and warning codes.</summary>
     TDoc? Open(string path, int type, out int errors, out int warnings);
 
-    /// <summary><c>IModelDoc2.GetTitle</c>.</summary>
-    string TitleOf(TDoc document);
+    /// <summary><c>IModelDoc2.GetPathName</c>: where the document SolidWorks handed back really is.</summary>
+    string PathOf(TDoc document);
 
     /// <summary>Releases the worker's own pointer to a document it opened, every reference at once.</summary>
     void Release(TDoc document);
 
     /// <summary><c>ISldWorks.QuitDoc</c>: closes without saving.</summary>
     void QuitDoc(string name);
-
-    /// <summary>Whether a document is open under that path (<c>GetOpenDocumentByName</c>, wrapper released at once).</summary>
-    bool IsOpen(string path);
-
-    /// <summary>The title SolidWorks shows for an open document, or empty if it will not say.</summary>
-    string LiveTitle(string path);
 
     /// <summary>Lets go of wrappers the worker no longer references but has not released yet.</summary>
     void CollectReleasedWrappers();

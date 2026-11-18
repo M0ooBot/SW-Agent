@@ -22,22 +22,25 @@ internal sealed record HiddenDocOptions(Action<bool>? OnOpening = null, TimeSpan
 /// </summary>
 /// <remarks>
 /// <para><b>A document is closed only if it is provably the worker's own</b> (SPEC/01 §4, §6): it
-/// appeared during this call, it is invisible, and no visible document references it, the same rule
-/// as the journal's replay. Anything else is treated as the user's and left alone: a document open
-/// before the call (matched by file name, since SolidWorks holds one document per file name), one
-/// that became visible (the user may open it during a long read), one a visible document needs. A
-/// close asks SolidWorks by the document's exact path, then by the title the document itself
-/// reports, and never by a name a document open before the call could answer to (its path, title,
-/// file name or name without extension).</para>
+/// appeared during this call, it is invisible, and no visible document holds it, the same rule as
+/// the journal's replay. A document open before the call (matched by file name, since SolidWorks
+/// holds one document per file name) or that became visible is the user's and is left alone. One
+/// that appeared during the call but a visible document holds (its component or a view's model) is
+/// not closed either, and counts as left open. Every close is checked against the open documents
+/// as listed at that moment: it asks SolidWorks by the document's exact path, then by its title as
+/// listed, never by a name another open document could answer to (its path, title, file name or
+/// name without extension), and it counts as done only when the listing no longer has the document.</para>
 /// <para>Order: retry closing the worker's own earlier leftovers; refuse when a document with the
 /// same file name is open; journal a <see cref="DocumentVisibleEntry"/> for each type still visible
-/// (one write); hide those types; journal a <see cref="HiddenOpenEntry"/>; open; run the work; release
-/// the document; sweep, newest first until a pass closes nothing; remove the open's entry; restore
-/// visibility; remove the visibility entries.</para>
-/// <para>Documents of the worker's own that will not close are kept in <see cref="LeftoverDocuments"/>
-/// with their open's journal entry (so they are never mistaken for the user's, and a replay can close
-/// them), and the read fails with <see cref="HiddenDocumentsLeftOpenException"/>: results have no
-/// warning field (DESIGN.md §10.1), and a read that leaves SolidWorks changed must not pass as clean.</para>
+/// (one write); hide those types; journal a <see cref="HiddenOpenEntry"/>; open; restore visibility at
+/// once and remove its entries (the window in which the user's own opens would come up hidden lasts
+/// only as long as the open); run the work; release the document; sweep, newest first until a pass
+/// closes nothing; remove the open's entry.</para>
+/// <para>Documents of the worker's own left open are kept in <see cref="LeftoverDocuments"/> with their
+/// open's journal entry (so they are never mistaken for the user's, and a replay can close them),
+/// also when the read failed for another reason, and a read that otherwise succeeded fails with
+/// <see cref="HiddenDocumentsLeftOpenException"/>: results have no warning field (DESIGN.md §10.1),
+/// and a read that leaves SolidWorks changed must not pass as clean.</para>
 /// <para>Other changes from SW File Manager: failures throw (the work's own exception passes through
 /// unchanged) instead of returning a result, so a job can tell a lost SolidWorks from a refused call;
 /// a type already hidden is left alone.</para>
@@ -54,6 +57,7 @@ internal sealed class HiddenDoc<TDoc>
     private readonly IWorkerLog _log;
     private readonly TimeProvider _time;
     private readonly HiddenDocOptions _options;
+    private readonly HashSet<string> _noted = new(StringComparer.OrdinalIgnoreCase);
 
     public HiddenDoc(IHiddenDocHost<TDoc> host, IWorkerJournal journal, LeftoverDocuments leftovers, IWorkerLog log, TimeProvider time, HiddenDocOptions? options = null)
     {
@@ -79,7 +83,7 @@ internal sealed class HiddenDoc<TDoc>
     /// <exception cref="KitArgumentException">Not a SolidWorks document.</exception>
     /// <exception cref="DocumentNameConflictException">A document with the same file name is open.</exception>
     /// <exception cref="DocumentOpenException">SolidWorks could not open it.</exception>
-    /// <exception cref="HiddenDocumentsLeftOpenException">The work succeeded but documents the call opened would not close.</exception>
+    /// <exception cref="HiddenDocumentsLeftOpenException">The work succeeded but documents the call opened are still open.</exception>
     /// <exception cref="IOException">The journal could not be written.</exception>
     public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel)
     {
@@ -94,10 +98,11 @@ internal sealed class HiddenDoc<TDoc>
             RetryLeftovers();
 
         var before = _host.OpenDocuments();
-        var mine = _leftovers.Paths;
+        var earlier = _leftovers.Paths;
         if (before.Where(d => SameFileName(d, path)).Select(d => (OpenDocument?)d).FirstOrDefault() is { } conflict)
-            throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, mine.Contains(conflict.Path));
-        var users = before.Where(d => !mine.Contains(d.Path)).ToList();
+            throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, earlier.Contains(conflict.Path));
+        var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
+        var userNames = FileNames(users);
 
         // Hide every document type, not just this one's: an in-context part drags its context
         // assembly in, and a drawing its models; each would otherwise open in a window.
@@ -109,19 +114,56 @@ internal sealed class HiddenDoc<TDoc>
         }
         _journal.Append(hide); // write-ahead: nothing has changed if this throws
 
-        T result;
+        var openEntry = new HiddenOpenEntry(JournalEntry.NewId(), _time.GetUtcNow(), path, [.. users.Where(d => d.Path.Length > 0).Select(d => d.Path)]);
+        TDoc? document = null;
+        Exception? failure = null;
+        T result = default!;
+#pragma warning disable CA1031 // Every failure is kept and rethrown below, after the cleanup it needs.
         try
         {
             foreach (var entry in hide)
                 _host.SetDocumentVisible(false, entry.Type);
-            result = OpenUseClose(path, type, users, mine, work, cancel);
+            _journal.Append([openEntry]);
+            cancel.ThrowIfCancellationRequested();
+            document = Open(path, type, cancel, out var alreadyOpen);
+            if (alreadyOpen)
+            {
+                // Checked against above, so a race with the user: the document is theirs. Its file
+                // name joins the user's, so no sweep ever takes it for the call's own.
+                userNames.Add(Path.GetFileName(path));
+                if (Path.GetFileName(_host.PathOf(document)) is { Length: > 0 } reported)
+                    userNames.Add(reported);
+                _log.Event("hidden.alreadyOpen", $"'{path}' was already open; it is read but never closed");
+            }
         }
-        catch (Exception primary)
+        catch (Exception ex)
         {
-            RestoreVisibility(hide, primary);
-            throw;
+            failure = ex;
         }
-        RestoreVisibility(hide, primary: null);
+
+        // The window ends as soon as the open returns, whatever it returned.
+        var restoreFailure = RestoreVisibility(hide);
+        failure ??= restoreFailure;
+
+        if (failure is null)
+        {
+            try
+            {
+                cancel.ThrowIfCancellationRequested();
+                result = work(document!);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }
+#pragma warning restore CA1031
+
+        var left = Cleanup(document, path, userNames, earlier, openEntry, failure);
+        if (failure is not null)
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        if (left.Count > 0)
+            throw new HiddenDocumentsLeftOpenException(path, left);
         return result;
     }
 
@@ -138,42 +180,6 @@ internal sealed class HiddenDoc<TDoc>
             _log.Event("hidden.visibleUnreadable", $"type={type} {ComErrors.Hex(ex.HResult)}");
             return true;
         }
-    }
-
-    private T OpenUseClose<T>(string path, int type, List<OpenDocument> users, IReadOnlySet<string> earlierLeftovers, Func<TDoc, T> work, CancellationToken cancel)
-    {
-        var openEntry = new HiddenOpenEntry(JournalEntry.NewId(), _time.GetUtcNow(), path, [.. users.Where(d => d.Path.Length > 0).Select(d => d.Path)]);
-        _journal.Append([openEntry]);
-
-        TDoc? document = null;
-
-        // Not this call's to close: earlier leftovers (retried on their own, never the user's) and a
-        // document the open hands back already open.
-        var notMine = new HashSet<string>(earlierLeftovers, StringComparer.OrdinalIgnoreCase);
-        T result;
-        try
-        {
-            cancel.ThrowIfCancellationRequested();
-            document = Open(path, type, cancel, out var alreadyOpen);
-            if (alreadyOpen)
-            {
-                // Checked against above, so a race with the user: the document is theirs, never closed.
-                notMine.Add(path);
-                _log.Event("hidden.alreadyOpen", $"'{path}' was already open; it is read but never closed");
-            }
-            cancel.ThrowIfCancellationRequested();
-            result = work(document);
-        }
-        catch (Exception primary)
-        {
-            Cleanup(document, path, users, notMine, openEntry, primary);
-            throw;
-        }
-
-        var left = Cleanup(document, path, users, notMine, openEntry, primary: null);
-        if (left.Count > 0)
-            throw new HiddenDocumentsLeftOpenException(path, left);
-        return result;
     }
 
     private TDoc Open(string path, int type, CancellationToken cancel, out bool alreadyOpen)
@@ -198,30 +204,89 @@ internal sealed class HiddenDoc<TDoc>
         }
     }
 
-    // Releases the document and sweeps what the call opened; removes the open's journal entry when
-    // nothing of the worker's own is left, else records the leftovers. With a primary failure in
-    // flight a cleanup failure is logged, never thrown over it.
-    private List<string> Cleanup(TDoc? document, string path, List<OpenDocument> users, HashSet<string> notMine, HiddenOpenEntry openEntry, Exception? primary)
+    /// <summary>
+    /// Sets the visibility defaults back and, when all are back, removes their journal entries.
+    /// Never throws: a failure is returned (and its entry kept, for replay).
+    /// </summary>
+    private Exception? RestoreVisibility(List<DocumentVisibleEntry> hidden)
     {
+        if (hidden.Count == 0)
+            return null;
+        Exception? failure = null;
+        foreach (var entry in hidden)
+        {
+            try
+            {
+                _host.SetDocumentVisible(entry.Old, entry.Type);
+            }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException)
+            {
+                failure ??= ex;
+                _log.Event("hidden.restoreFailed", $"type={entry.Type}: {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}; the journal keeps it");
+            }
+        }
+        if (failure is not null)
+            return failure;
+        try
+        {
+            _journal.Remove(hidden.Select(e => e.Id).ToList());
+        }
+        catch (IOException ex)
+        {
+            // Visibility is back; a stale entry only sets it to what it already is on replay.
+            _log.Event("hidden.journalRemoveFailed", $"{ex.GetType().Name}: {ex.Message}");
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Releases the document and sweeps what the call opened; removes the open's journal entry when
+    /// nothing of the call's own is left, else records what is left as the worker's own. That record
+    /// is made whether or not the read failed, and even when the sweep itself fails; with a failure
+    /// already in flight a sweep failure is logged, never thrown over it.
+    /// </summary>
+    private List<string> Cleanup(TDoc? document, string path, HashSet<string> userNames, IReadOnlySet<string> earlier, HiddenOpenEntry openEntry, Exception? primary)
+    {
+        List<string> left;
         try
         {
             // Drop our own pointer first: SolidWorks will not close a document a client still holds.
             if (document is not null)
                 _host.Release(document);
-            var left = Sweep(users, notMine);
-            if (left.Count == 0)
-            {
-                _journal.Remove([openEntry.Id]);
-                return [];
-            }
-            _leftovers.Add(openEntry.Id, left);
-            _log.Event("hidden.leftOpen", $"after '{path}': {string.Join(", ", left)} would not close; they stay open hidden, recorded as the worker's own, and the journal keeps the open");
-            return left;
+            left = Sweep(userNames, earlier);
         }
-        catch (Exception cleanup) when (primary is not null)
+#pragma warning disable CA1031 // Rethrown when nothing else failed; otherwise the failure in flight wins.
+        catch (Exception sweepFailure)
+#pragma warning restore CA1031
         {
-            _log.Event("hidden.closeFailed", $"'{path}': {cleanup.GetType().Name}: {cleanup.Message} (after {primary.GetType().Name}); the journal keeps the open");
+            _log.Event("hidden.closeFailed", $"'{path}': {sweepFailure.GetType().Name}: {sweepFailure.Message}{(primary is null ? "" : $" (after {primary.GetType().Name})")}; the journal keeps the open");
+            RecordWhatIsLeft(openEntry, userNames, earlier);
+            if (primary is null)
+                throw;
             return [];
+        }
+
+        if (left.Count == 0)
+        {
+            _journal.Remove([openEntry.Id]);
+            return [];
+        }
+        _leftovers.Add(openEntry.Id, left);
+        _log.Event("hidden.leftOpen", $"after '{path}': {string.Join(", ", left)} still open; they stay open hidden, recorded as the worker's own, and the journal keeps the open");
+        return left;
+    }
+
+    // After a failed sweep: what is still provably the call's own is recorded, if SolidWorks says.
+    private void RecordWhatIsLeft(HiddenOpenEntry openEntry, HashSet<string> userNames, IReadOnlySet<string> earlier)
+    {
+        try
+        {
+            var (closable, held) = Classify(_host.OpenDocuments(), userNames, earlier);
+            _leftovers.Add(openEntry.Id, closable.Concat(held));
+        }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException)
+        {
+            _log.Event("hidden.leftoversUnknown", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: what the open left is not known; the journal keeps the open");
         }
     }
 
@@ -231,60 +296,67 @@ internal sealed class HiddenDoc<TDoc>
     /// assembly, which holds the part's siblings), so sweep newest first until a pass closes nothing.
     /// If a pass closes nothing, wrappers not yet released are let go once and the sweep goes on.
     /// </summary>
-    /// <returns>The worker's own documents still open.</returns>
-    private List<string> Sweep(List<OpenDocument> users, HashSet<string> notMine)
+    /// <returns>The call's own documents still open: those that would not close and those a visible document holds.</returns>
+    private List<string> Sweep(HashSet<string> userNames, IReadOnlySet<string> earlier)
     {
-        var userNames = FileNames(users);
-        var protectedNames = ProtectedNames(users);
         var collected = false;
         for (var pass = 0; pass < MaxSweepPasses; pass++)
         {
-            var mine = ProvablyMine(userNames, notMine);
-            if (mine.Count == 0)
-                return [];
+            var (closable, held) = Classify(_host.OpenDocuments(), userNames, earlier);
+            if (closable.Count == 0)
+                return held;
 
-            var closed = mine.Count(p => CloseOne(p, protectedNames));
+            var mine = new HashSet<string>(closable, StringComparer.OrdinalIgnoreCase);
+            var closed = closable.Count(p => CloseOne(p, mine));
             if (closed > 0)
                 continue;
             if (!collected)
             {
                 // Needs verification: whether a wrapper the work leaked is what holds them.
-                _log.Event("hidden.collect", $"none of {string.Join(", ", mine.Select(Path.GetFileName))} closed; releasing unreferenced wrappers and sweeping again");
+                _log.Event("hidden.collect", $"none of {string.Join(", ", closable.Select(Path.GetFileName))} closed; releasing unreferenced wrappers and sweeping again");
                 _host.CollectReleasedWrappers();
                 collected = true;
                 continue;
             }
-            return mine;
+            return [.. closable, .. held];
         }
-        return ProvablyMine(userNames, notMine);
+        var (stillClosable, stillHeld) = Classify(_host.OpenDocuments(), userNames, earlier);
+        return [.. stillClosable, .. stillHeld];
     }
 
     /// <summary>
-    /// The documents that are provably the call's own, newest first: saved, not open before the call
-    /// (by file name), invisible, and not referenced by a visible document.
+    /// The call's own documents in a listing: saved, not the user's (by file name), not an earlier
+    /// leftover, invisible. Those no visible document holds can be closed (newest first); those a
+    /// visible document holds cannot, and count as left open. A visible one is the user's.
     /// </summary>
-    private List<string> ProvablyMine(HashSet<string> userNames, HashSet<string> notMine)
+    private (List<string> Closable, List<string> Held) Classify(IReadOnlyList<OpenDocument> listing, HashSet<string> userNames, IReadOnlySet<string> earlier)
     {
-        var appeared = _host.OpenDocuments()
-            .Where(d => d.Path.Length > 0 && !userNames.Contains(Path.GetFileName(d.Path)) && !notMine.Contains(d.Path))
+        var appeared = listing
+            .Where(d => d.Path.Length > 0 && !userNames.Contains(Path.GetFileName(d.Path)) && !earlier.Contains(d.Path))
             .ToList();
         foreach (var visible in appeared.Where(d => d.Visible))
-            _log.Event("hidden.skipVisible", $"'{visible.Path}' appeared during the call but is visible: the user's, left open");
+            Note(visible.Path, "hidden.skipVisible", "appeared during the call but is visible: the user's, left open");
         var invisible = appeared.Where(d => !d.Visible).ToList();
         if (invisible.Count == 0)
-            return [];
+            return ([], []);
 
-        var referenced = FileNames(_host.ReferencedByVisibleDocuments());
-        var mine = new List<string>(invisible.Count);
+        var heldNames = FileNames(_host.ReferencedByVisibleDocuments());
+        var closable = new List<string>(invisible.Count);
+        var held = new List<string>();
         foreach (var doc in invisible)
         {
-            if (referenced.Contains(Path.GetFileName(doc.Path)))
-                _log.Event("hidden.skipReferenced", $"'{doc.Path}' is referenced by a visible document: left open");
+            if (heldNames.Contains(Path.GetFileName(doc.Path)))
+            {
+                Note(doc.Path, "hidden.heldByVisible", "appeared during the call and a visible document holds it: left open, counted as the call's leftover");
+                held.Add(doc.Path);
+            }
             else
-                mine.Add(doc.Path);
+            {
+                closable.Add(doc.Path);
+            }
         }
-        mine.Reverse();
-        return mine;
+        closable.Reverse();
+        return (closable, held);
     }
 
     /// <summary>
@@ -292,50 +364,60 @@ internal sealed class HiddenDoc<TDoc>
     /// a dirty document, and rebuilding a dependent dirties what it pulled in; every document reached
     /// here was opened by this worker, read-only). SolidWorks answers to the full path for a document
     /// opened by path, but to a title of its own choosing for one pulled in as a reference, so ask by
-    /// path, then by the title the document reports. A name a document of the user's could answer to
-    /// is never used.
+    /// path, then by its title. Each try reads the open documents afresh: the title comes from that
+    /// listing, a name any other listed document could answer to is never used (the user may have
+    /// opened or renamed documents meanwhile), and the close counts only when the listing no longer
+    /// has the document.
     /// </summary>
-    private bool CloseOne(string path, HashSet<string> protectedNames)
+    /// <param name="path">The document to close.</param>
+    /// <param name="mine">The documents being closed in this pass; every other listed document's names are protected.</param>
+    private bool CloseOne(string path, IReadOnlySet<string> mine)
     {
-        foreach (var name in new[] { path, _host.LiveTitle(path) })
+        var listing = _host.OpenDocuments();
+        if (Find(listing, path) is not { } doc)
+            return true;
+        foreach (var name in new[] { path, doc.Title })
         {
+            var protectedNames = ProtectedNames(listing.Where(d => !mine.Contains(d.Path)));
             if (name.Length == 0 || AnswerKeys(name).Any(protectedNames.Contains))
                 continue;
             _host.QuitDoc(name);
-            if (!_host.IsOpen(path))
+            listing = _host.OpenDocuments();
+            if (Find(listing, path) is null)
                 return true;
         }
         return false;
     }
 
     /// <summary>
-    /// Tries again to close the worker's own leftovers from earlier calls. One that is gone, became
-    /// visible or is now referenced by a visible document is no longer the worker's to close; an open
-    /// whose leftovers are all settled loses its journal entry.
+    /// Tries again to close the worker's own leftovers from earlier calls. One that is gone or became
+    /// visible is settled (a visible one is the user's now); one a visible document holds stays a
+    /// leftover, not closed; an open whose leftovers are all settled loses its journal entry.
     /// </summary>
     private void RetryLeftovers()
     {
-        var docs = _host.OpenDocuments();
         var mine = _leftovers.Paths;
-        var protectedNames = ProtectedNames(docs.Where(d => !mine.Contains(d.Path)));
-        HashSet<string>? referenced = null;
+        HashSet<string>? heldNames = null;
         foreach (var (entryId, paths) in _leftovers.Entries)
         {
             var settled = new List<string>();
             foreach (var path in paths)
             {
-                var doc = docs.Where(d => d.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).Select(d => (OpenDocument?)d).FirstOrDefault();
-                referenced ??= doc is { Visible: false } ? FileNames(_host.ReferencedByVisibleDocuments()) : null;
+                var doc = Find(_host.OpenDocuments(), path);
                 if (doc is null)
                 {
                     settled.Add(path);
                 }
-                else if (doc.Value.Visible || (referenced?.Contains(Path.GetFileName(path)) ?? false))
+                else if (doc.Value.Visible)
                 {
-                    _log.Event("hidden.leftoverTaken", $"'{path}' is visible or needed by a visible document now; no longer the worker's to close");
+                    _log.Event("hidden.leftoverTaken", $"'{path}' is visible now: the user's, no longer the worker's to close");
                     settled.Add(path);
                 }
-                else if (CloseOne(path, protectedNames))
+                else if ((heldNames ??= FileNames(_host.ReferencedByVisibleDocuments())).Contains(Path.GetFileName(path)))
+                {
+                    _log.Event("hidden.leftoverHeld", $"'{path}' is held by a visible document; it stays a leftover");
+                }
+                else if (CloseOne(path, mine))
                 {
                     _log.Event("hidden.leftoverClosed", $"'{path}'");
                     settled.Add(path);
@@ -345,6 +427,15 @@ internal sealed class HiddenDoc<TDoc>
                 _journal.Remove([entryId]);
         }
     }
+
+    private void Note(string path, string name, string what)
+    {
+        if (_noted.Add(name + "|" + path))
+            _log.Event(name, $"'{path}' {what}");
+    }
+
+    private static OpenDocument? Find(IReadOnlyList<OpenDocument> listing, string path) =>
+        listing.Where(d => d.Path.Equals(path, StringComparison.OrdinalIgnoreCase)).Select(d => (OpenDocument?)d).FirstOrDefault();
 
     private static bool SameFileName(OpenDocument doc, string path)
     {
@@ -375,36 +466,4 @@ internal sealed class HiddenDoc<TDoc>
     private static string[] AnswerKeys(string name) => Path.IsPathFullyQualified(name)
         ? [name, Path.GetFileName(name)]
         : [name, Path.GetFileName(name), Path.GetFileNameWithoutExtension(name)];
-
-    private void RestoreVisibility(List<DocumentVisibleEntry> hidden, Exception? primary)
-    {
-        if (hidden.Count == 0)
-            return;
-        Exception? failure = null;
-        foreach (var entry in hidden)
-        {
-            try
-            {
-                _host.SetDocumentVisible(entry.Old, entry.Type);
-            }
-            catch (Exception ex) when (ex is COMException or InvalidComObjectException)
-            {
-                failure ??= ex;
-                _log.Event("hidden.restoreFailed", $"type={entry.Type}: {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}; the journal keeps it");
-            }
-        }
-
-        try
-        {
-            if (failure is null)
-                _journal.Remove(hidden.Select(e => e.Id).ToList());
-        }
-        catch (Exception ex) when (primary is not null)
-        {
-            _log.Event("hidden.journalRemoveFailed", $"{ex.GetType().Name}: {ex.Message}");
-        }
-
-        if (failure is not null && primary is null)
-            ExceptionDispatchInfo.Capture(failure).Throw();
-    }
 }

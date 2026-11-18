@@ -54,17 +54,17 @@ public sealed class HiddenDocTests
             "phase opening",
             "open a.SLDASM",
             "phase running",
-            "work a.SLDASM",
-            "release a.SLDASM",
-            @"quit C:\Work\p.SLDPRT",
-            @"quit C:\Work\a.SLDASM",
-            "journal.remove open a.SLDASM before=[user.SLDPRT]",
-            "setVisible 1 True",
+            "setVisible 1 True", // the window closes as soon as the open returns
             "setVisible 2 True",
             "setVisible 3 True",
             "journal.remove visible 1 old=True",
             "journal.remove visible 2 old=True",
             "journal.remove visible 3 old=True",
+            "work a.SLDASM",
+            "release a.SLDASM",
+            @"quit C:\Work\p.SLDPRT",
+            @"quit C:\Work\a.SLDASM",
+            "journal.remove open a.SLDASM before=[user.SLDPRT]",
         ], _events);
         AssertSessionAsFound();
     }
@@ -161,24 +161,102 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
-    public void A_document_a_visible_document_references_is_left_open()
+    public void A_document_a_visible_document_holds_is_left_open_and_counted_as_left_over()
     {
+        // It appeared during the call, but the user's visible document has it loaded: closing it is
+        // not the worker's to do, and the read must not pass as having left SolidWorks as it was.
         _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\shared.SLDPRT")];
-        _host.References[User] = [@"C:\Work\shared.SLDPRT"];
+        _host.Holds[User] = [@"C:\Work\shared.SLDPRT"];
+
+        var ex = Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Equal([@"C:\Work\shared.SLDPRT"], ex.LeftOpen);
+        Assert.DoesNotContain(@"quit C:\Work\shared.SLDPRT", _events);
+        Assert.Contains(_host.Documents, d => d.Path == @"C:\Work\shared.SLDPRT");
+        Assert.True(_log.Has("hidden.heldByVisible"));
+        Assert.IsType<HiddenOpenEntry>(Assert.Single(_journal.Entries)); // kept for replay
+        Assert.Equal([@"C:\Work\shared.SLDPRT"], _leftovers.Paths);
+    }
+
+    [Fact]
+    public void A_reference_written_in_a_file_but_not_loaded_holds_nothing_open()
+    {
+        // The user's document names stray.SLDPRT, but has nothing of it loaded (suppressed, or a
+        // file-level reference): the stray is the call's own and is closed.
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\stray.SLDPRT")];
+        _host.Holds[User] = [@"C:\Elsewhere\other.SLDPRT"];
 
         HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
 
-        Assert.DoesNotContain(@"quit C:\Work\shared.SLDPRT", _events);
-        Assert.Contains(_host.Documents, d => d.Path == @"C:\Work\shared.SLDPRT");
-        Assert.True(_log.Has("hidden.skipReferenced"));
-        Assert.Empty(_journal.Entries); // not provably the call's own, so not a leftover either
+        AssertSessionAsFound();
+    }
+
+    [Fact]
+    public void A_document_the_user_opens_during_the_read_is_protected_from_every_close()
+    {
+        // The read dragged in C:\Lib\gear.SLDPRT, which answers only to its title "gear"; meanwhile
+        // the user opened C:\Proj\gear.SLDASM, which answers to "gear" too. The names protected
+        // are read again for every close, so "gear" is never asked for.
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Lib\gear.SLDPRT", "gear") { TitleOnly = true }];
+
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ =>
+        {
+            _host.AddUserDocument(new FakeDoc(@"C:\Proj\gear.SLDASM") { Dirty = true });
+            return 0;
+        }, CancellationToken.None));
+
+        Assert.DoesNotContain("quit gear", _events);
+        Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
+        Assert.Contains(_host.Documents, d => d.Path == @"C:\Proj\gear.SLDASM");
+    }
+
+    [Fact]
+    public void Visibility_is_back_while_the_work_runs()
+    {
+        HiddenDoc().With(Assembly, _ =>
+        {
+            Assert.All(_host.Visible.Values, Assert.True);
+            Assert.DoesNotContain(_journal.Entries, e => e is DocumentVisibleEntry);
+            return 0;
+        }, CancellationToken.None);
+        AssertSessionAsFound();
+    }
+
+    [Fact]
+    public void Leftovers_are_recorded_also_when_the_work_failed()
+    {
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\stuck.SLDPRT") { Stuck = true }];
+
+        Assert.Throws<FormatException>(() => HiddenDoc().With<int>(Assembly, _ => throw new FormatException("query"), CancellationToken.None));
+
+        Assert.Equal([@"C:\Work\stuck.SLDPRT"], _leftovers.Paths);
+        Assert.IsType<HiddenOpenEntry>(Assert.Single(_journal.Entries));
+    }
+
+    [Fact]
+    public void A_sweep_that_fails_still_records_what_is_left()
+    {
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\broken.SLDPRT") { CloseThrows = true }];
+
+        Assert.Throws<System.Runtime.InteropServices.COMException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Contains(@"C:\Work\broken.SLDPRT", _leftovers.Paths);
+        Assert.IsType<HiddenOpenEntry>(Assert.Single(_journal.Entries));
+        Assert.All(_host.Visible.Values, Assert.True);
     }
 
     [Fact]
     public void A_document_the_open_hands_back_already_open_is_never_closed()
     {
-        // A race: the user opens the very file between the check and the open.
-        _onOpening = () => _host.AddUserDocument(new FakeDoc(Assembly) { Dirty = true });
+        // A race: the user opens the very file between the check and the open, spelled otherwise, so
+        // SolidWorks hands back their document under a path that is not the one asked for. Opened
+        // while the visibility defaults are off, it is invisible like a document of the call's own.
+        _onOpening = () =>
+        {
+            var users = new FakeDoc(@"C:\Work\..\Work\A.sldasm") { Dirty = true };
+            _host.AddUserDocument(users);
+            users.Visible = false;
+        };
 
         HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
 
