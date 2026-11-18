@@ -66,7 +66,8 @@ internal static class Program
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
             log.Event("bridge.failed", ex.ToString());
-            MessageBox.Show($"SW-Agent could not start: {ex.Message}", "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (!options.TestHeadless) // a headless test bridge never waits on a dialog: the log and the exit code say it
+                MessageBox.Show($"SW-Agent could not start: {ex.Message}", "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
 
@@ -78,7 +79,10 @@ internal static class Program
             _ = pipe.ContinueWith(
                 t => app.Dispatcher.BeginInvoke(() =>
                 {
-                    MessageBox.Show($"SW-Agent cannot open its agent pipe: {t.Exception?.GetBaseException().Message}. Is another SW-Agent running?", "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
+                    var why = $"SW-Agent cannot open its agent pipe: {t.Exception?.GetBaseException().Message}. Is another SW-Agent running?";
+                    log.Event("bridge.pipeFailed", why);
+                    if (!options.TestHeadless)
+                        MessageBox.Show(why, "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
                     app.Shutdown(1);
                 }),
                 CancellationToken.None,

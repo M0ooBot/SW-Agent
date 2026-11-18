@@ -58,8 +58,8 @@ Tests drive a real SolidWorks on the user's machine, so:
 - **Test switches** exist only in Debug builds and are rejected by Release builds. The bridge takes
   `--instance <name>`, `--sw-pid <pid>` and the `--test-*` switches (`--test-crash-at-start`,
   `--test-delay-open <s>`, `--test-sleep-job`) and forwards the worker's ones; its own
-  `--test-headless` shows no tray icon and quits, shutting the worker down, when its standard input
-  closes (the end-to-end tests). `--instance` suffixes
+  `--test-headless` shows no tray icon and no message box (a failure is logged and it exits 1) and
+  quits, shutting the worker down, when its standard input closes (the end-to-end tests). `--instance` suffixes
   the bridge mutex, the agent pipe name and the data root (`SwAgentData-<name>`), so Smoke runs its
   own bridge beside a dev-installed one and never talks to it (names are lower-case letters,
   digits and `-`: the pipe and folder names ignore case but the mutex name does not); the shim's Debug-only

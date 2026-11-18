@@ -66,19 +66,39 @@ internal sealed class RealBridge : IAsyncDisposable
         return running.Length > 0;
     }
 
-    /// <summary>Starts the bridge, connects a session and waits until the worker is ready.</summary>
-    public static async Task<RealBridge> StartAsync()
+    /// <summary>A fresh test instance name.</summary>
+    public static string NewInstance() => "e2e-" + Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>Starts the bridge process (headless, pinned, in the test's job) and returns at once.</summary>
+    /// <param name="instance">The instance name.</param>
+    /// <returns>The process; its standard input is the bridge's Quit.</returns>
+    public static Process Launch(string instance)
     {
-        var instance = "e2e-" + Guid.NewGuid().ToString("N")[..10];
         var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
         var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
         foreach (var arg in new[] { "--instance", instance, "--sw-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--test-headless" })
             info.ArgumentList.Add(arg);
         var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {exe}.");
-        var bridge = new RealBridge(instance, process);
         try
         {
             TestJob.Assign(process);
+        }
+        catch
+        {
+            process.Kill(entireProcessTree: true);
+            process.Dispose();
+            throw;
+        }
+        return process;
+    }
+
+    /// <summary>Starts the bridge, connects a session and waits until the worker is ready.</summary>
+    public static async Task<RealBridge> StartAsync()
+    {
+        var instance = NewInstance();
+        var bridge = new RealBridge(instance, Launch(instance));
+        try
+        {
             await bridge.ConnectAsync().ConfigureAwait(false);
             await bridge.WaitUntilReadyAsync().ConfigureAwait(false);
             return bridge;

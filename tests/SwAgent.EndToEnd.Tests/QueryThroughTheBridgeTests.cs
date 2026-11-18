@@ -151,6 +151,37 @@ public sealed class QueryThroughTheBridgeTests(RealBridgeFixture fixture) : ICla
 public sealed class BridgeLifetimeTests
 {
     [Fact]
+    public async Task A_headless_bridge_that_cannot_open_its_pipe_logs_it_and_exits_1_without_a_dialog()
+    {
+        RealBridge.SkipUnlessSafe();
+        var instance = RealBridge.NewInstance();
+        // Hold the bridge's agent pipe name first: it takes the first instance only, so it cannot open it.
+        using var taken = new System.IO.Pipes.NamedPipeServerStream(
+            SwAgent.Core.Ipc.Endpoints.AgentPipeName(SwAgent.Core.Ipc.CurrentUser.Sid(), instance),
+            System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte,
+            System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        using var process = RealBridge.Launch(instance);
+        var root = SwAgent.Core.DataRoot.ForCurrentUser(instance).Root;
+        try
+        {
+            // A message box would hold it open until someone clicked; headless, it ends by itself.
+            await process.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            Assert.Equal(1, process.ExitCode);
+            var log = string.Concat(Directory.GetFiles(Path.Combine(root, "logs"), "bridge-*.log").Select(File.ReadAllText));
+            Assert.Contains("bridge.pipeFailed", log, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+            foreach (var pid in ProcessTree.Descendants(process.Id))
+                ProcessTree.EndIfRunning(pid, TimeSpan.FromSeconds(10));
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task A_headless_bridge_stops_cleanly_with_its_worker_when_its_input_closes()
     {
         RealBridge.SkipUnlessSafe();

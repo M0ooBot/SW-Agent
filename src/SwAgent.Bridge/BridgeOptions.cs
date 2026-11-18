@@ -7,7 +7,7 @@ namespace SwAgent.Bridge;
 /// The bridge's command line (SPEC/01 §2, §11). Release builds take only <c>--dump-tools &lt;file&gt;</c>
 /// (write the tools/list result and exit, before the mutex, the tray or the worker). Debug builds
 /// also take the test switches, which Release builds refuse: <c>--instance &lt;name&gt;</c> (suffixes the
-/// mutex, the agent pipe and the data root), <c>--test-headless</c> (no tray icon; the bridge quits,
+/// mutex, the agent pipe and the data root), <c>--test-headless</c> (no tray icon and no message box; the bridge quits,
 /// shutting its worker down, when its standard input closes), and, forwarded to the worker,
 /// <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>, <c>--test-delay-open &lt;s&gt;</c> and
 /// <c>--test-sleep-job</c>.
@@ -18,7 +18,7 @@ namespace SwAgent.Bridge;
 /// <param name="TestCrashAtStart">The worker exits at once (restart cap test).</param>
 /// <param name="TestDelayOpen">The worker holds each hidden open this long.</param>
 /// <param name="TestSleepJob">The worker offers <c>test_sleep</c>, and the bridge lists it.</param>
-/// <param name="TestHeadless">No tray icon; the bridge quits (shutting its worker down) when its standard input closes. For tests that start the real bridge, so a run leaves no stale icon.</param>
+/// <param name="TestHeadless">No tray icon and no message box (a failure is logged and the exit code is 1); the bridge quits (shutting its worker down) when its standard input closes. For tests that start the real bridge, so a run leaves no stale icon and never waits on a dialog.</param>
 internal sealed record BridgeOptions(
     string? DumpToolsPath = null,
     string? Instance = null,
