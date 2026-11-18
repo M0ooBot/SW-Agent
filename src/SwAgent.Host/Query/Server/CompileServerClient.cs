@@ -70,9 +70,7 @@ internal sealed class CompileServerClient : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _server ??= StartServer(limits);
-            if (_disposed && _server is { } started)
-                Kill(started); // disposed while it started
+            _ = EnsureServer(limits);
         }
         finally
         {
@@ -100,13 +98,7 @@ internal sealed class CompileServerClient : IDisposable
             RunningServer server;
             try
             {
-                server = _server ??= StartServer(limits);
-                if (_disposed)
-                {
-                    // Disposed while it started: it must not outlive the client.
-                    Kill(server);
-                    return new CompileResponse.Exhausted(ShutDown, Costly: false);
-                }
+                server = EnsureServer(limits);
                 server.Job.SetMemoryLimit(limits.ServerMemoryLimitBytes);
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException or ObjectDisposedException)
@@ -183,6 +175,27 @@ internal sealed class CompileServerClient : IDisposable
         Interlocked.Exchange(ref _server, null)?.Dispose();
     }
 
+    /// <summary>
+    /// The running server, or a new one, published before <see cref="_disposed"/> is looked at
+    /// again: <see cref="Dispose"/> sets that flag before it takes the server, and both sides
+    /// exchange the field with a full fence, so either Dispose sees the new server and kills it,
+    /// or this sees the flag and does.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The client was disposed while the server started.</exception>
+    private RunningServer EnsureServer(QueryLimits limits)
+    {
+        if (Volatile.Read(ref _server) is { } running)
+            return running;
+        var started = StartServer(limits);
+        Interlocked.Exchange(ref _server, started);
+        if (_disposed)
+        {
+            Kill(started); // it must not outlive the client
+            throw new ObjectDisposedException(nameof(CompileServerClient));
+        }
+        return started;
+    }
+
     private RunningServer StartServer(QueryLimits limits)
     {
         // The protocol's own pipes. Not inheritable: ServerProcess hands the child exactly their
@@ -213,6 +226,8 @@ internal sealed class CompileServerClient : IDisposable
             job?.Terminate();
             process?.Dispose();
             job?.Dispose();
+            toServer.DisposeLocalCopyOfClientHandle();
+            fromServer.DisposeLocalCopyOfClientHandle();
             toServer.Dispose();
             fromServer.Dispose();
             throw;

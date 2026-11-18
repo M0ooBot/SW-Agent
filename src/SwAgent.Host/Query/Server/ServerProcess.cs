@@ -76,47 +76,54 @@ internal sealed partial class ServerProcess : IDisposable
         ArgumentNullException.ThrowIfNull(job);
 
         var stderr = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
-        using var nul = File.OpenHandle("NUL", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
-        SafeHandle[] handles = [.. inherited, nul, stderr.ClientSafePipeHandle];
-        var commandLine = CommandLine(executable, arguments);
-        var block = EnvironmentBlock(environment);
-
-        ProcessInformation info;
-        lock (InheritGate)
-        {
-            foreach (var handle in handles)
-                SetInheritable(handle, true);
-            try
-            {
-                info = CreateWithHandleList(executable, commandLine, block, handles, nul, stderr.ClientSafePipeHandle);
-            }
-            finally
-            {
-                foreach (var handle in handles)
-                {
-                    if (!handle.IsClosed)
-                        SetInheritable(handle, false);
-                }
-            }
-        }
-        stderr.DisposeLocalCopyOfClientHandle();
-
-        var process = new SafeProcessHandle(info.Process, ownsHandle: true);
-        using var thread = new SafeWaitHandle(info.Thread, ownsHandle: true);
+        SafeProcessHandle? process = null;
         try
         {
+            using var nul = File.OpenHandle("NUL", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            SafeHandle[] handles = [.. inherited, nul, stderr.ClientSafePipeHandle];
+            var commandLine = CommandLine(executable, arguments);
+            var block = EnvironmentBlock(environment);
+
+            ProcessInformation info;
+            lock (InheritGate)
+            {
+                try
+                {
+                    foreach (var handle in handles)
+                        SetInheritable(handle, true);
+                    info = CreateWithHandleList(executable, commandLine, block, handles, nul, stderr.ClientSafePipeHandle);
+                }
+                finally
+                {
+                    // Best effort, and never throwing over the first failure: the child's ends are
+                    // closed right after anyway.
+                    foreach (var handle in handles)
+                    {
+                        if (!handle.IsClosed)
+                            _ = SetHandleInformation(handle, HandleFlagInherit, 0);
+                    }
+                }
+            }
+            stderr.DisposeLocalCopyOfClientHandle();
+
+            process = new SafeProcessHandle(info.Process, ownsHandle: true);
+            using var thread = new SafeWaitHandle(info.Thread, ownsHandle: true);
             job.Assign(process);
             if (ResumeThread(thread) == uint.MaxValue)
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "ResumeThread failed.");
+            return new ServerProcess(process, info.ProcessId, stderr);
         }
         catch
         {
-            _ = TerminateProcess(process, 1);
-            process.Dispose();
+            if (process is not null)
+            {
+                _ = TerminateProcess(process, 1);
+                process.Dispose();
+            }
+            stderr.DisposeLocalCopyOfClientHandle();
             stderr.Dispose();
             throw;
         }
-        return new ServerProcess(process, info.ProcessId, stderr);
     }
 
     /// <summary>Whether the process has ended.</summary>

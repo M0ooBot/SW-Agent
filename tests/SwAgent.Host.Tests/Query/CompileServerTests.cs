@@ -161,6 +161,34 @@ public sealed class CompileServerTests
     }
 
     [Fact]
+    public void Failed_starts_leak_no_handles()
+    {
+        // Each failed start makes pipes, a job and a standard-error pipe before CreateProcess fails.
+        using var compiler = new QueryCompiler(serverExecutable: Path.Combine(AppContext.BaseDirectory, "no-such-compile-server.exe"));
+        using (compiler.Compile("1", Token))
+        {
+            // the first failure loads what failing loads once
+        }
+        var before = HandleCount();
+        for (var i = 0; i < 20; i++)
+        {
+            using var result = compiler.Compile("1", Token);
+            Assert.False(result.Succeeded);
+        }
+        var after = HandleCount();
+        Assert.True(after - before < 10, $"{after - before} handles more after 20 failed starts ({before} -> {after})");
+
+        static int HandleCount()
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            using var self = Process.GetCurrentProcess();
+            return self.HandleCount;
+        }
+    }
+
+    [Fact]
     public void A_program_that_is_not_the_compile_server_is_a_compile_error()
     {
         // The reviewer's reproduction: cmd.exe as the "server" (it ignores the pipes and exits).
