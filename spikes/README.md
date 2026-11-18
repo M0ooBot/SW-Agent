@@ -8,6 +8,9 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Common/` | The harness every spike uses: `SwSession` (start / attach / stop, own instance only), `Sta` (STA with a Win32 message pump and a logging `IMessageFilter`), `ChildProcess` / `ChildProtocol` (worker child over stdin/stdout JSON lines), `Fixtures`, `Dialogs`, `Snap`, `JsonLog` |
 | `Spike01.KillMidCall/` | Spike 1, the parent: starts SolidWorks, builds fixtures, runs steps 1–5, kills the worker |
 | `Spike01.Worker/` | Spike 1's worker child: attaches to the parent's SolidWorks and makes the calls that get killed |
+| `Spike05.HiddenDocs/` | Spike 5: hidden, read-only opens in the spike's SolidWorks, with terminal prompts for the steps you do in it |
+| `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
+| `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
 | `run.ps1` | Copies this folder to `C:\SwAgentSpikes\src`, builds there, runs one program |
 
@@ -119,6 +122,109 @@ box has focus can answer it.
 If the spike cannot close its own box (the log says why), it prints a request in the terminal to click **OK** on
 that box, and only that one, and waits for it (up to 15 minutes during a step; at the end, until it is done).
 
+## Running spike 8 (WSL filesystem paths)
+
+No step needs you; it only needs a folder on the WSL filesystem that the spike may write into. Make it from WSL and
+pass its Windows path:
+
+```bash
+mkdir -p ~/SwAgentSpikes
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w spikes/run.ps1)" -Spike spike08 --wsl-root "$(wslpath -w ~)\SwAgentSpikes"
+```
+
+(or from a Windows terminal: `run.ps1 -Spike spike08 --wsl-root \\wsl.localhost\Ubuntu\home\<you>\SwAgentSpikes`). The
+spike makes a new folder `<wsl-root>\<run>\` and writes only there; it is claimed as the spike's own, also through its
+`\\wsl$\...` spelling. The C:\ twin is `C:\SwAgentSpikes\fixtures\<run>\`. Options: `--repeats N` (default 3),
+`--call-timeout-minutes M` (default 5). The WSL distro must be running for the whole run (it is, while a WSL terminal
+is open).
+
+What it does: builds the fixtures (light ones: the heavy part is a single 20 x 20 pattern) on C:\ and on WSL (if
+SolidWorks cannot save them on WSL, that is logged and the C:\ files are copied there whole); restarts SolidWorks; then
+for C:\, WSL, and WSL through `\\wsl$\`, for the part, the assembly (whose components live in the same folder) and the
+drawing: open, list the assembly's components (which files it loaded), rebuild, save after a custom-property change,
+SaveAs to a new name, close, reopen the SaveAs copy, then two more open / rebuild / close cycles for timings. An 8 MB
+scratch file written and read on each location gives a plain-I/O baseline. Every result is an `op` event in
+`C:\SwAgentSpikes\runs\<run>\spike08.jsonl`; `spike08-summary.json` has the medians per location and as multiples
+of C:\'s. The fixtures stay on both locations afterwards (delete the WSL folder yourself once the finding is written).
+
+| When | On screen | How long |
+|---|---|---|
+| Start | **SolidWorks 2026** starts **minimised** (as in spike 1). | 0.5–2 min |
+| Fixtures | Built inside the minimised SolidWorks, on C:\ and then on WSL. Nothing should come forward. | 3–8 min |
+| Restart | SolidWorks closes and starts again, minimised. | about 1 min |
+| Measurements | Documents open, rebuild, save and close inside the minimised window, about 60 cycles. If SolidWorks shows a box for a WSL path (an error it does not report silently), the spike never answers it: after `--call-timeout-minutes` it stops measuring and, at the end, asks you to look at that SolidWorks. | 3–12 min |
+| End | SolidWorks closes. | under 1 min |
+
+## Running spike 5 (hidden documents and the user)
+
+**This spike needs you all the way through**, at the terminal and at the spike's SolidWorks; plan **20–40 minutes**.
+Start it from a **Windows terminal** (you will type answers into it):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike05
+```
+
+Options: `--parts A,B,C` (default all), `--race-seconds S` (default 30). The terminal shows only instructions and
+questions; the JSON log goes to `C:\SwAgentSpikes\runs\<run>\spike05.jsonl`, the summary to `spike05-summary.json`.
+
+Every step of yours is printed as **"your step"**: do it in the spike's SolidWorks (its PID is given; it is the
+SolidWorks 2026 the spike started, minimised, so bring it up yourself from the taskbar), press Enter, then type one
+line on what you saw (messages, the title bar, windows that opened or closed) and Enter. Open only the files the spike
+names (its own test files under `C:\SwAgentSpikes\fixtures\<run>\`) and none of yours. **Before the spike closes or
+QuitDocs anything, it says so and waits for Enter**, so nothing closes under your hands; please keep your hands off
+SolidWorks from then until it asks for you again. If a file of yours is open in its SolidWorks, it closes nothing and
+asks you to save and close yours first.
+
+| When | Who | On screen | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts. Nothing to do yet. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
+| A | spike, then **you** | The spike opens `part.SLDPRT` hidden and read-only (nothing appears). You: File > Open that part; then File > Open `assembly.SLDASM`. The spike announces QuitDoc on the part; Enter; it QuitDocs; you say what changed. It announces closing its test files; Enter. | 5–10 min |
+| B | spike, then **you** | The spike opens the assembly hidden (nothing appears). You: File > Open `part-b.SLDPRT`, make one small change (rename a feature), Ctrl+S, note what SolidWorks says. The spike announces QuitDoc on the assembly; Enter; you say what changed. Then the close, announced. | 5–10 min |
+| C (a) | **you** | After your Enter the spike hides every new document in its SolidWorks for **30 s**, counting down in the terminal; within them, File > Open `part-b.SLDPRT`. Visibility is given back when the countdown ends (also on Ctrl+C, and on a second Ctrl+C before the spike exits). | 2–3 min |
+| C (b) | **you** | Open a File Explorer window at the fixtures folder yourself; Enter; within the next **30 s** double-click `heavy-20x20.SLDPRT`. The spike records which SolidWorks received it. If it went to another version or a new SolidWorks, the attempt is discarded: close that SolidWorks yourself (the spike never touches it), set `.SLDPRT` to open with SolidWorks 2026 (Open with > Choose another app > SOLIDWORKS 2026, Always), and answer y to repeat (up to 3 attempts). | 2–10 min |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
+
+## Running spike 7 (bridge start and shim life from WSL)
+
+No SolidWorks, and nothing appears on screen: the stand-in bridge has no window, and the stand-in shim runs inside
+the WSL terminal. But **registering the scheduled task is a change on your machine**, so it is its own step, with its
+own removal. From WSL, in the repository:
+
+```bash
+ps="powershell.exe -NoProfile -ExecutionPolicy Bypass -File $(wslpath -w spikes/Spike07/spike07.ps1)"
+$ps -Action Build        # build; copy the bridge and shims to C:\SwAgentSpikes\state\spike07\; try the Native AOT publish
+$ps -Action Register     # registers the on-demand task \SwAgentSpike07 (your user, not elevated, no trigger)
+python3 spikes/Spike07/spike07_wsl.py          # the measurements, from WSL (about 3-5 minutes)
+$ps -Action Unregister   # stops any stand-in bridge and removes \SwAgentSpike07
+```
+
+`-Action Status` shows the task as registered (its XML) and any running stand-in bridge. The task's settings are in
+`Spike07/SwAgentSpike07.xml` (DESIGN.md §6.4): started on demand only, runs on battery, no time limit, normal
+priority, `IgnoreNew`, your interactive token, not elevated; it starts
+`C:\SwAgentSpikes\state\spike07\bridge\Spike07.Bridge.exe --minutes 10`, which logs how it was started and exits on
+`Spike07.Shim stop-bridge` or after 10 minutes.
+
+**Native AOT needs the MSVC linker.** The spike is about the shim *under Native AOT*, and publishing it needs Visual
+Studio's "Desktop development with C++" workload (or the C++ build tools); without it `-Action Build` warns
+("Platform linker not found") and goes on with the JIT build of the same shim, which `spike07_wsl.py` then uses and
+labels "does NOT answer the Native AOT question". The shim's code is AOT-correct either way: the project has
+`PublishAot=true`, so the trimming and AOT analyzers run at every build with warnings as errors, all P/Invoke and COM
+is source-generated (`LibraryImport`, `[GeneratedComInterface]`, runtime marshalling disabled), and the JIT build
+refuses the built-in COM interop as Native AOT does.
+
+What `spike07_wsl.py` measures (`--part start|life`, `--scenarios`, `--help`): **start**: for each trigger (COM API;
+`schtasks /run` through `CreateProcess`, no inherited handles, detached) and each stdio wiring (`/dev/null`; pipes read
+to EOF, as an MCP client reads), started from the WSL home so the shim's working directory is a `\\wsl.localhost\`
+path: how soon the WSL command returns and its pipes reach EOF, the bridge's parent, token, session, working directory
+and stdio, whether a second trigger starts a second bridge (`IgnoreNew`), then stops the bridge. **life**: a WSL bash
+holds the shim's stdin and stdout as Claude Code would; then the shell closes stdin (control), is killed, gets SIGHUP
+(a terminal closing), has its whole process group killed, or only the shim's interop process is killed; a Windows-side
+watcher (`Spike07.Shim wait-exit`) logs when the Windows shim exits and with which code, and the shim's own log says
+why (stdin EOF, broken stdout, parent exit). A shim still alive after 60 s is recorded as orphaned and then ended with
+`taskkill` (the spike's own process only). Logs: `C:\SwAgentSpikes\runs\spike07\` (`wsl-<time>.jsonl` and
+`-summary.json`, `shim-<tag>.jsonl`, `bridge-<pid>.jsonl`).
+
 ## FixtureTool
 
 ```powershell
@@ -131,6 +237,21 @@ Each starts its own SolidWorks (minimised), builds, and closes it: 6–14 minute
 `fixtures-2024`. The 2024 session is its own announced run (SPEC/00).
 
 ## Things the first run will settle (logged, not assumed)
+
+Spikes 5, 7 and 8:
+
+- spike 5: SPEC/00 names `GetReadOnlyState`, which the 2024 interop does not have; the spike reads
+  `IModelDoc2.IsOpenedReadOnly` and `IsOpenedViewOnly` (and, from you, the title bar and whether Ctrl+S saves);
+- spike 5: whether a document opened during the `DocumentVisible(false)` window stays invisible after it
+  (`state` events: `visible`, `hasModelView`), and how long the restore took while SolidWorks was busy
+  (`visibility.restoreRetry`);
+- spike 7: whether `CREATE_BREAKAWAY_FROM_JOB` is allowed in the job WSL interop puts the shim in
+  (`schtasks.createProcess`; a refusal is retried without it and logged), and whether the COM `IRunningTask`'s
+  `EnginePID` is the bridge's PID;
+- spike 8: whether SolidWorks treats `\\wsl$\...` and `\\wsl.localhost\...` paths as the same files
+  (`open` events: `pathName`), and which files the assembly loads its components from (`components`).
+
+Spike 1:
 
 - whether SolidWorks honours `SW_SHOWMINNOACTIVE` (`start.ready`: `frame`, `tookForeground`);
 - whether the ROT moniker reads `SolidWorks_PID_<pid>` with or without a leading `!` (both are accepted);
