@@ -60,6 +60,28 @@ check "CRLF config"                  "[automount]\r\nroot=/crlf/\r\n"           
 check "last root wins"               "[automount]\nroot=/a\nroot=/b\n"                 /b
 check "root is /"                    "[automount]\nroot = /\n"                         /
 
+# The distro when the client gives no WSL_DISTRO_NAME: from wslpath -w /, stubbed here.
+stubs="$scratch/stubs"
+mkdir -p "$stubs"
+check_distro() { # name, WSL_DISTRO_NAME, what the stub wslpath -w / prints, expected distro
+  printf '#!/bin/sh\n[ "$1 $2" = "-w /" ] || exit 1\nprintf "%%s\\n" '"'%s'"'\n' "$3" > "$stubs/wslpath"
+  chmod +x "$stubs/wslpath"
+  launcher="$scratch/sw-agent-shim"
+  sed -e "s|/etc/wsl.conf|$scratch/none.conf|" -e "s|@DATA_ROOT_WSL@|$sed_escaped|" "$template" > "$launcher"
+  got=$(PATH="$stubs:$PATH" WSL_DISTRO_NAME="$2" sh "$launcher" | sed -n '4p')
+  if [ "$got" = "$4" ]; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: got distro [$got], want [$4]" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+check_distro "distro from WSL_DISTRO_NAME"   "Ubuntu"  '\\wsl.localhost\Other\'    Ubuntu
+check_distro "distro from wsl.localhost"     ""        '\\wsl.localhost\Ubuntu-24.04\' Ubuntu-24.04
+check_distro "distro from wsl\$"             ""        '\\wsl$\Debian\'             Debian
+check_distro "no distro to be found"         ""        'C:\'                         ""
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2
   exit 1

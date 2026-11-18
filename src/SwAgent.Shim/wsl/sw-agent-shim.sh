@@ -13,4 +13,10 @@ root=$(awk -F= '
   sec ~ /\[automount\]/ && $1 ~ /^[[:space:]]*root[[:space:]]*$/ {
     v = $2; sub(/[[:space:]]*#.*/, "", v); gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); print v }' /etc/wsl.conf 2>/dev/null | tail -n1)
 root=${root:-/mnt}; root=${root%/}; root=${root:-/}
-exec '@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe' --caller wsl --distro "$WSL_DISTRO_NAME" --automount "$root"
+# The distro: $WSL_DISTRO_NAME, or when a client starts this without it, the distro in this
+# distro's Windows path of / (\\wsl.localhost\<distro>\ or \\wsl$\<distro>\).
+distro=${WSL_DISTRO_NAME:-}
+if [ -z "$distro" ]; then
+  distro=$(wslpath -w / 2>/dev/null | sed -n -e 's|^\\\\wsl\.localhost\\\([^\\]*\).*|\1|p' -e 's|^\\\\wsl\$\\\([^\\]*\).*|\1|p' | head -n1)
+fi
+exec '@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root"
