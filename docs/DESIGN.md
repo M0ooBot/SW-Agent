@@ -369,13 +369,21 @@ order:
    entry's PID and process start time (the PID from the moniker's name, the start time from the
    process, both read without binding), reports `recovery {stage: waiting}` **before** it binds the
    moniker, so the bind's wait counts as waiting; a kill for a failed start does not count. It then
-   attaches and probes with a trivial call, and **replay holds while any dialog owned by that
-   SolidWorks' main frame is up** (a cheap Win32 check, done in Phase A already: the dialog may be
-   the dead call's, or a "save?" box replay must not race). The state is `Unresponsive`, or
-   `ModalDialog` while such a dialog is up, until the probe returns and no such dialog is up.
-   Probing continues (a killed worker's call can legitimately run for minutes); the user is told
-   after 2 minutes, and the outcome is `left_open` if, after 30 minutes, SolidWorks has not answered
-   or such a dialog is still up. If SolidWorks exited, skip to step 5. (Any other start, one that
+   attaches and probes with a trivial call; while the bind or the probe fails and the SolidWorks it
+   waits for (the predecessor's, by PID and start time, which the bridge passes when it knows it)
+   still runs, it tries again every 250 ms, still waiting, and it reports `done` only once attached
+   and replayed or once that SolidWorks has gone. **Replay holds while a dialog of that SolidWorks
+   is up** (a cheap, read-only Win32 check, done in Phase A already: the dialog may be the dead
+   call's, or a "save?" box replay must not race): a shown SolidWorks top-level window that is
+   disabled and owns a window, visible or not, directly or as the root of the owner chain, of any
+   process (a modal box disables its direct owner, which may be a modeless pane, and may come from
+   an add-in or another COM client), or a minimized frame with itself or a window it owns disabled.
+   The state is `Unresponsive`, or `ModalDialog` while such a dialog is up, until the probe returns
+   and no such dialog is up. Probing continues (a killed worker's call can legitimately run for
+   minutes); the user is told after 2 minutes, and the outcome is `left_open` if, after 30 minutes,
+   SolidWorks has not answered or such a dialog is still up. If the attach finally answers after
+   that, the replay then (at that later attach, same rules) reports `done` and clears `left_open`.
+   If SolidWorks exited, skip to step 5. (Any other start, one that
    meets neither condition and finds SolidWorks not answering, is not recovery: it uses the normal
    start timeout and says "SolidWorks is not answering".)
 4. **Replay the journal** (§7.5) under its own deadline (default 60 s); a close that fails is
@@ -384,7 +392,11 @@ order:
    once (on the first try, 0.2 s after the kill, whether it held pointers to them or not), so a
    minute is ample. If replay cannot finish (a hang), the outcome is `left_open`: the tray and the
    report say "SolidWorks was left with documents open or settings changed; restart SolidWorks",
-   and no further kill is attempted.
+   and no further kill is attempted. What replay finds and leaves alone on purpose (§7.5: strays,
+   entries too old) is reported with `done` or `left_open`, never acted on. A kill at **Quit**
+   (the worker did not stop when asked) cannot be followed by a replay; when the journal then holds
+   entries for a SolidWorks that still runs, the bridge writes a quit report that the tray shows at
+   the next bridge start, and the next worker replays them if that SolidWorks still runs.
 5. **Restore** per §12.10, only if the interruption happened inside `acting`. The record is set to
    `restore_pending` before the first copy and that state is persisted; an unfinished restore
    resumes at the next attach or bridge start. **Exception:** an interrupted document-profile
@@ -407,7 +419,7 @@ and the next worker read it. Entries:
 | `CommandInProgress` set | reset |
 | user preference changed (old value recorded) | set old value |
 | `DocumentVisible` toggled (old value per type) | set old values |
-| hidden document opened by the worker | close without saving, unless it has become visible (§8.3) |
+| hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed |
 | user input held off during act (§8.4) | release (if the mechanism does not already end with the worker) |
 | SW File Manager mutex held (§8.6) | nothing to do: the system marks it abandoned |
 
@@ -416,7 +428,8 @@ killed at any point leaves the document loaded invisible and `DocumentVisible` o
 and nothing else the open did needs undoing. The other entries were not part of the spike.
 
 An entry is removed when the worker restores that state normally. Entries keyed to an instance that
-no longer exists are dropped. A new worker replays before it accepts jobs. Only the attached worker
+no longer exists are dropped. A hidden-open entry older than 24 hours is reported and dropped, not
+replayed: what was open then says too little about what is open now (decided 2026-11-18). A new worker replays before it accepts jobs. Only the attached worker
 writes the journal (§4.1), always by writing a temporary file and replacing.
 
 ## 8. Shared state

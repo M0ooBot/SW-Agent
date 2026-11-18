@@ -38,12 +38,16 @@ which in this order:
 
 **The gate-enabling change landed (2026-11-18), in that order, and `KillGate.Spike1Settled` is
 `true`:** the limits under §14 no longer apply. As built: the refusal checks the path as written
-and its canonical identity (a mapped or `subst` drive or a link leading there is refused too);
-the dialog replay holds for is a visible window of the SolidWorks process whose root owner, a
-top-level window of the process, is disabled (a modal dialog, message box or task dialog disables
-its owner, a modeless window does not), checked on SolidWorks 2026 with `SendMsgToUser2`'s box;
-and the bridge passes `--recovering` on the worker's command line (§5.4). Smoke checks §14 items 3
-(through the real bridge), 5 and 15 against SolidWorks 2026, and the hold with a real box.
+and its canonical identity (a mapped or `subst` drive or a link leading there is refused too;
+when the lookup identity is incomplete the gate's fresh probe is tried, and a path still
+unverified is refused: "could not verify the path is not on the WSL file system"); the dialog rule
+is §5.4's, checked on SolidWorks 2026 with `SendMsgToUser2`'s box (a `#32770` owned by the
+disabled frame); and the bridge passes `--recovering` (with `--recovering-instance` when it knows the
+SolidWorks) on the worker's command line (§5.4). Smoke checks §14 items 3 (through the real bridge),
+5 and 15 against SolidWorks 2026, and the hold with a real box. The first review of the change
+(2026-11-18) added: a recovering attach that fails keeps probing while that SolidWorks runs, the
+broader dialog rule, replay limited to the open's own documents with strays reported (§6), the
+quit report, and a later attach's replay reported like the start's.
 
 ## Out of scope (later phases)
 
@@ -181,7 +185,10 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
   **Open data folder**, **Quit**. Starts the worker at launch.
 - **Worker:** started by the bridge inside a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
   with the private pipe name (and, in tests, `--sw-pid`) on its command line, and `--recovering`
-  for a recovering start (§5.4; every build takes it). Never shows a window.
+  for a recovering start, with `--recovering-instance <pid>@<start ticks>` naming the SolidWorks
+  its predecessor was attached to when the bridge knows it (§5.4; every build takes both). Never
+  shows a window. It reads the private pipe from the start, so a `shutdown` or a closed pipe during
+  recovery (a hold can last 30 minutes) ends it before `ready`.
 - **Private pipe:** `\\.\pipe\SwAgent-worker-<guid>`, `PipeOptions.CurrentUserOnly`. Frames are a
   4-byte little-endian length (at most 64 MiB; larger is a protocol error that kills the worker) then
   UTF-8 JSON. Messages are C# records in `SwAgent.Core` with System.Text.Json source generation and a
@@ -192,7 +199,7 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
 | `ready` | `kitVersion`, `state` |
 | `state` | `state` (`NoSolidWorks` / `Attached` / `Lost`), `swPid`, `swStart`, `revision` |
 | `status` | `activeDocument {path, type, configuration}?`, `openDocuments`, `asOf`; sent after every job and at most every 5 s while idle and attached |
-| `recovery` | `stage` (`waiting`, `replaying`, `left_open`, `done`), `since`, `dialog?` (with `waiting` only: the title of the dialog replay holds for); sent before `ready`, only by a recovering worker (§5.4: its predecessor was killed or crashed while running a job or a replay, or it finds journal entries for its SolidWorks instance) |
+| `recovery` | `stage` (`waiting`, `replaying`, `left_open`, `done`), `since`, `dialog?` (with `waiting` only: the title of the dialog replay holds for), `report?` (with `done` or `left_open` only: what replay found and left alone on purpose, §6); sent before `ready` by a recovering worker (§5.4: its predecessor was killed or crashed while running a job or a replay, or it finds journal entries for its SolidWorks instance) or by one whose instance has journal entries, and after `ready` when a SolidWorks attached later has entries (the same replay; the bridge sends no job meanwhile) |
 | `run` | `jobId`, `kind` (`tool`, `query`), `tool`, `payload` (JSON), `caller {kind, distro, automount}`, `deadlines {computeMs, openMs}` |
 | `cancel` | `jobId` |
 | `phase` | `jobId`, `phase` (`compiling`, `opening-document`, `running`, `serialising`) |
@@ -237,9 +244,13 @@ As D§10.2, for reads:
 
 Phase A has no watchdog: a deadline kill happens **even when a SolidWorks dialog is holding the
 call** (D§7.3's rule arrives in Phase B). The dialog stays up after the kill, and SolidWorks still
-answers the new worker's probe meanwhile (spike 1 step 5), so replay checks for it itself: it holds
-while any dialog owned by the target SolidWorks' main frame is up (Win32 window enumeration, no COM;
-D§7.4 step 3).
+answers the new worker's probe meanwhile (spike 1 step 5), so replay checks for it itself (Win32
+window enumeration, read-only, no COM; D§7.4 step 3). It holds while a shown top-level window of
+the target SolidWorks is disabled and owns a window, visible or not, directly or as the root of the
+owner chain, of **any** process (a modal box disables its direct owner: the frame, or a modeless
+pane when the box is the pane's; an add-in or another COM client may show it), or while a SolidWorks
+frame is minimized with itself or a window it owns disabled. Windows' input-method helper windows
+(`IME`, `MSCTFIME UI`) are never dialogs.
 
 - Past a deadline the bridge kills the worker (`Process.Kill(entireProcessTree: true)`), returns
   `timeout` for that job and starts a new worker.
@@ -251,6 +262,10 @@ D§7.4 step 3).
   or crashed while doing so (the bridge says so on its command line), or one that finds journal
   entries matching a ROT entry's PID and process start time (the PID from the moniker's name, the
   start time from the process, both read without binding). A kill for a failed start does not count.
+  While its bind or probe fails and the SolidWorks it waits for (the one `--recovering-instance`
+  names, else those the journal or the ROT shows, by PID and start time) still runs, it tries again
+  every 250 ms, still `waiting`, within the 30 minutes; it sends `done` only once attached and
+  replayed, or once that SolidWorks has gone.
   Any other start sends nothing new: if it has not sent `ready` 20 s after it started, the bridge
   reports `starting` (below) and the normal 60 s start timeout still applies. The worker replays by
   itself before `ready`; the bridge does not drive replay.
@@ -264,8 +279,8 @@ D§7.4 step 3).
 |---|---|---|---|
 | `recovering` | a kill or crash | `sw_busy {what: "recovering after a stopped call"}` | the new worker's `ready` |
 | `starting` | a start that is not recovering (above) and has not sent `ready` 20 s after it started; the worker reports nothing new | `sw_busy {what: "SolidWorks is not answering"}` | the worker's `ready`, or the 60 s start timeout (a failed start) |
-| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind by a recovering worker (above), and held while the bind or the probe gets no answer (D§7.4 step 3: `RevisionNumber` every 250 ms) or a dialog owned by SolidWorks' frame is up | `sw_busy {what: "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No"}`, or, while the Win32 check sees such a dialog, `sw_busy {what: "a SolidWorks dialog is waiting: <title>"}`; the tray says the same after 2 minutes | an answer with no such dialog up (then replay), or 30 minutes without that (then `left_open`) |
-| `left_open` | `recovery {stage: left_open}`: replay could not finish, or after 30 minutes SolidWorks still had not answered or such a dialog was still up | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, or tray **Retry** |
+| `waiting_for_solidworks` | `recovery {stage: waiting}`: sent before the ROT bind by a recovering worker (above), and held while the bind or the probe gets no answer (D§7.4 step 3: again every 250 ms while that SolidWorks runs) or a dialog (the rule above) is up; also by a replay at a later attach | for its first 5 s, with no dialog seen, a call waits (its usual 5 s: most waits end in milliseconds); then `sw_busy {what: "waiting for SolidWorks to respond"}`, or, while the Win32 check sees such a dialog, at once `sw_busy {what: "a SolidWorks dialog is waiting: <title>"}`; after 2 minutes the tray says SolidWorks has not answered and a SolidWorks dialog may be waiting: answer No (or names the dialog) | an answer with no such dialog up (then replay), or 30 minutes without that (then `left_open`) |
+| `left_open` | `recovery {stage: left_open}`: replay could not finish, or after 30 minutes SolidWorks still had not answered or such a dialog was still up | `sw_busy {what: "SolidWorks was left with documents open or settings changed; restart SolidWorks"}` | a SolidWorks with a different PID or start time attaches, a later replay's `done` (the attach that did not answer in time finally does, and its replay finishes), or tray **Retry** |
 | `start_failed` | the restart cap | `sw_busy {what: "worker failed to start"}` | tray **Retry** |
 
 Knowledge tools answer in every state.
@@ -279,7 +294,7 @@ two instances' entries coexist; entries of an instance that no longer runs are d
 | Entry | Written before | Replay |
 |---|---|---|
 | `documentVisible {type, old}` | each `DocumentVisible` toggle | set the old value |
-| `hiddenOpen {path, openBefore[]}` | each hidden open | close, with `QuitDoc`, every document not in `openBefore` that is invisible and not held in memory by a visible document; sweep newest first until a pass closes nothing; release every pointer at once (as `HiddenDoc.IsOpen`) |
+| `hiddenOpen {path, at, openBefore[]}` | each hidden open | close, with `QuitDoc`, the open's own documents only (the file at `path` and its file-level dependencies, read at replay with `GetDocumentDependencies2`, as written and as the search rules resolve them), each only while it is not in `openBefore` (by file name), invisible and not held in memory by a visible document; sweep newest first until a pass closes nothing; release every pointer at once (as `HiddenDoc.IsOpen`). Any other document that looks stray is reported, never closed. An entry older than 24 h is reported and dropped, not swept |
 
 An entry is removed when `HiddenDoc` finishes normally: `documentVisible` entries as soon as the
 open returns, the `hiddenOpen` entry when the sweep is done. `HiddenDoc`'s own close sweep uses the
@@ -303,7 +318,20 @@ SolidWorks answers and before it reports `ready`. It holds while any dialog owne
 SolidWorks' frame is up (the hold counts as `waiting`, not against replay's deadline, and is bounded
 by the 30 minutes of D§7.4 step 3); a close that fails is retried within replay's 60 s deadline
 (D§7.4 step 4: spike 1 found a killed client's documents close at once), and what is still open then
-ends `left_open`.
+ends `left_open`. A SolidWorks attached after `ready` whose entries are still there is replayed by
+the same rules, hold included, with the stages reported (the bridge sends no job meanwhile, and its
+`done` clears `left_open`).
+
+**Reported, not touched (decided 2026-11-18, first review of the gate change):** replay closes only
+what it can tie to the replayed open. Documents that look stray (invisible, not open before, held by
+nothing) but are not the open's own, and entries older than 24 hours (what was open then says too
+little now), are logged (`replay.strays`, `replay.tooOld`) and carried in the `recovery` message's
+`report`; `sw_status` shows it as `recoveryReport` and the tray says it once. **Quit report:** when
+Quit has to kill a worker that did not shut down within its 30 s, the bridge reads the journal and,
+when it holds entries for a SolidWorks that still runs (`DocumentVisible` left off, documents opened
+hidden), writes `<data root>\quit-report.txt`; the next bridge start shows it once (tray balloon,
+log) and removes it. The bridge never touches SolidWorks: the next worker replays those entries if
+that SolidWorks still runs.
 
 ## 7. Tools
 
