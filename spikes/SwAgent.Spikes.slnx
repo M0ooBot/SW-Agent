@@ -3,4 +3,5 @@
     <Platform Name="x64" />
   </Configurations>
   <Project Path="Common/SwAgent.Spikes.Common.csproj" />
+  <Project Path="FixtureTool/FixtureTool.csproj" />
 </Solution>
