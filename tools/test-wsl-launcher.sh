@@ -11,24 +11,34 @@ template="$here/../src/SwAgent.Shim/wsl/sw-agent-shim.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT INT TERM
 
-if grep -q "$(printf '\r')" "$template"; then
-  echo "FAIL: the template has CR line endings" >&2
-  exit 1
-fi
-if [ "$(head -c 3 "$template" | od -An -tx1 | tr -d ' ')" = "efbbbf" ]; then
-  echo "FAIL: the template starts with a BOM" >&2
-  exit 1
-fi
+for t in "$template" "$here/../src/SwAgent.Shim/wsl/sw-agent-deny-check.sh"; do
+  if grep -q "$(printf '\r')" "$t"; then
+    echo "FAIL: $t has CR line endings" >&2
+    exit 1
+  fi
+  if [ "$(head -c 3 "$t" | od -An -tx1 | tr -d ' ')" = "efbbbf" ]; then
+    echo "FAIL: $t starts with a BOM" >&2
+    exit 1
+  fi
+done
 
 # A data root with a space and a single quote, escaped as the installer must escape it.
 data_root="$scratch/Data Root's"
 mkdir -p "$data_root/bin"
+# The stand-in shim: prints its arguments, or (STUB_MODE) plays the --deny-check answers.
 cat > "$data_root/bin/SwAgent.Shim.exe" <<'EOF'
 #!/bin/sh
-for a in "$@"; do printf '%s\n' "$a"; done
+case "${STUB_MODE:-args}" in
+  args) for a in "$@"; do printf '%s\n' "$a"; done ;;
+  deny) printf '%s' "$*" > "$STUB_ARGS"; cat > "$STUB_SEEN"; printf 'DENY-FROM-SHIM\n' ;;
+  allow) cat > /dev/null ;;
+  block) cat > /dev/null; echo "blocked by the shim" >&2; exit 2 ;;
+  crash) exit 134 ;;
+esac
 EOF
 chmod +x "$data_root/bin/SwAgent.Shim.exe"
 escaped=$(printf '%s' "$data_root" | sed "s/'/'\\\\''/g")
+hook_template="$here/../src/SwAgent.Shim/wsl/sw-agent-deny-check.sh"
 # The same, made literal for a sed replacement (\, & and the | delimiter escaped).
 sed_escaped=$(printf '%s' "$escaped" | sed 's/[\\&|]/\\&/g')
 
@@ -81,6 +91,47 @@ check_distro "distro from WSL_DISTRO_NAME"   "Ubuntu"  '\\wsl.localhost\Other\' 
 check_distro "distro from wsl.localhost"     ""        '\\wsl.localhost\Ubuntu-24.04\' Ubuntu-24.04
 check_distro "distro from wsl\$"             ""        '\\wsl$\Debian\'             Debian
 check_distro "no distro to be found"         ""        'C:\'                         ""
+
+# The WSL deny check (sw-agent-deny-check.sh): the shim's answer passes through; when the shim
+# cannot run, the extension check still denies SolidWorks paths by name.
+deny_json='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}'
+check_hook() { # name, stub mode ("missing": no shim at all), hook input, expected stdout, expected exit, expected stderr part
+  root_for_hook=$sed_escaped
+  [ "$2" = "missing" ] && root_for_hook="$scratch/no such data root"
+  hook="$scratch/deny-check.sh"
+  sed -e "s|@DATA_ROOT_WSL@|$root_for_hook|" "$hook_template" > "$hook"
+  rm -f "$scratch/seen" "$scratch/args"
+  out=$(printf '%s' "$3" | STUB_MODE="$2" STUB_SEEN="$scratch/seen" STUB_ARGS="$scratch/args" sh "$hook" 2> "$scratch/err") && code=0 || code=$?
+  ok=1
+  [ "$out" = "$4" ] || ok=0
+  [ "$code" = "$5" ] || ok=0
+  [ -z "$6" ] || grep -qF -- "$6" "$scratch/err" || ok=0
+  if [ "$2" = "deny" ]; then
+    [ "$(cat "$scratch/seen")" = "$3" ] || ok=0
+    [ "$(cat "$scratch/args")" = "--deny-check" ] || ok=0
+  fi
+  if [ "$ok" = 1 ]; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: got exit $code, stdout [$out], stderr [$(cat "$scratch/err")]" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+sw_read='{"tool_name":"Read","tool_input":{"file_path":"C:\\w\\PART.SLDPRT"}}'
+md_read='{"tool_name":"Read","tool_input":{"file_path":"/home/u/notes.md"}}'
+check_hook "hook: the shim's denial passes through"  deny    "$sw_read" "DENY-FROM-SHIM" 0 ""
+check_hook "hook: the shim's allowance passes through" allow "$sw_read" "" 0 ""
+check_hook "hook: the shim's block passes through"   block   "$md_read" "" 2 "blocked by the shim"
+check_hook "hook: shim crashed, extension denied"    crash   "$sw_read" "$deny_json" 0 "extensions only"
+check_hook "hook: no shim, extension denied"         missing "$sw_read" "$deny_json" 0 "extensions only"
+check_hook "hook: no shim, other file allowed"       missing "$md_read" "" 0 "extensions only"
+check_hook "hook: no shim, Grep path"                missing '{"tool_name":"Grep","tool_input":{"pattern":"x","path": "/mnt/c/a.sldasm."}}' "$deny_json" 0 ""
+check_hook "hook: no shim, notebook stream"          missing '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"x.slddrw::$DATA"}}' "$deny_json" 0 ""
+check_hook "hook: no shim, trailing separator"       missing '{"tool_name":"Write","tool_input":{"file_path":"C:\\w\\a.sldprt\\"}}' "$deny_json" 0 ""
+check_hook "hook: no shim, content mentions only"    missing '{"tool_name":"Write","tool_input":{"file_path":"notes.md","content":"see x.sldprt"}}' "" 0 ""
+check_hook "hook: no shim, other extension"          missing '{"tool_name":"Read","tool_input":{"file_path":"a.sldprt.bak"}}' "" 0 ""
+check_hook "hook: no shim, Grep without a path"      missing '{"tool_name":"Grep","tool_input":{"pattern":"sldprt"}}' "" 0 ""
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed" >&2

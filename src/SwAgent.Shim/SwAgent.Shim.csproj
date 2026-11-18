@@ -36,7 +36,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The WSL launcher template (SPEC/01 §11), published beside the shim for the install script to fill in. -->
+    <!-- The WSL launcher and deny-check hook templates (SPEC/01 §10, §11), published beside the shim for the install script to fill in. -->
     <None Update="wsl\sw-agent-shim.sh" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="wsl\sw-agent-deny-check.sh" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

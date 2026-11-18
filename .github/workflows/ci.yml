@@ -65,5 +65,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: WSL launcher template
+      - name: WSL launcher and deny-check templates
         run: sh tools/test-wsl-launcher.sh
