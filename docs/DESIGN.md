@@ -127,7 +127,7 @@ Mitigations, none of them a hard block on a determined agent:
 
 - **Compile server.** The worker starts one child of its own, `SwAgent.Host.exe --compile-server`
   (no SolidWorks, no COM), in a job object with kill-on-close and a 1 GiB process memory limit, and
-  compiles queries, snippets and scripts there over the child's standard input and output: Roslyn's
+  compiles queries, snippets and scripts there over two dedicated pipes it inherits: Roslyn's
   cost, whatever the code, is spent outside the worker. A compilation past 20 s or out of memory
   gets the child killed and a `compile_error`; the next compilation starts a fresh child; the
   worker itself is never restarted for a compile (§11.1, SPEC/01 §8.2).
