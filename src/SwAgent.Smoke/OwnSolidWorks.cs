@@ -292,8 +292,8 @@ internal sealed class OwnSolidWorks : IDisposable
     /// SolidWorks started that way held it for most of each run (Smoke runs, 2026-11-18); started by
     /// WMI's host it has no such right. It runs as the same user in the same session, so its moniker
     /// is in the Running Object Table Smoke and the worker read. The process id WMI returns is
-    /// opened at once and checked to be a SLDWORKS process started after the request, so a reused id
-    /// is never taken for it.
+    /// opened at once and checked to be a SLDWORKS process started after the request whose parent is
+    /// WMI's host (<see cref="WmiParentProblem"/>), so a reused id is never taken for it.
     /// </summary>
     private static Process Launch()
     {
@@ -330,6 +330,8 @@ internal sealed class OwnSolidWorks : IDisposable
             _ = process.Handle; // held from here on, so the id cannot be reused while Smoke runs
             if (!string.Equals(process.ProcessName, "SLDWORKS", StringComparison.OrdinalIgnoreCase) || process.StartTime < asked.AddSeconds(-1))
                 throw new InvalidOperationException($"PID {pid} is {process.ProcessName}, started {process.StartTime:O}: not the SolidWorks Smoke asked WMI to start at {asked:O}.");
+            if (WmiParentProblem(pid, process.StartTime) is { } problem)
+                throw new InvalidOperationException($"PID {pid} is not the SolidWorks Smoke asked WMI to start: {problem}. It is left alone.");
             return process;
         }
         catch
@@ -337,6 +339,52 @@ internal sealed class OwnSolidWorks : IDisposable
             process.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Why <paramref name="pid"/> is not a process WMI's host started, or null when it is: its
+    /// parent must be a <c>WmiPrvSE</c> process that started before it (a parent id reused since
+    /// would have started later). A parent whose start time cannot be read (WMI's host runs as a
+    /// service account) is judged by its name.
+    /// </summary>
+    private static string? WmiParentProblem(int pid, DateTime started)
+    {
+        uint? parentId = null;
+        using (var searcher = new ManagementObjectSearcher(string.Create(CultureInfo.InvariantCulture, $"SELECT ParentProcessId FROM Win32_Process WHERE ProcessId = {pid}")))
+        using (var found = searcher.Get())
+        {
+            foreach (var item in found)
+            {
+                using (item)
+                    parentId ??= Convert.ToUInt32(item["ParentProcessId"], CultureInfo.InvariantCulture);
+            }
+        }
+        if (parentId is not { } parent)
+            return "WMI does not know its parent process";
+        Process parentProcess;
+        try
+        {
+            parentProcess = Process.GetProcessById((int)parent);
+        }
+        catch (ArgumentException)
+        {
+            return $"its parent, PID {parent}, has exited";
+        }
+        using (parentProcess)
+        {
+            if (!string.Equals(parentProcess.ProcessName, "WmiPrvSE", StringComparison.OrdinalIgnoreCase))
+                return $"its parent is {parentProcess.ProcessName} (PID {parent}), not WMI's host WmiPrvSE";
+            try
+            {
+                if (parentProcess.StartTime > started)
+                    return $"its parent PID {parent} started after it, so that id was reused";
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                // a service account's process: its name is what can be checked
+            }
+        }
+        return null;
     }
 
     private const ushort SwShowMinNoActive = 7;
