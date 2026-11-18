@@ -128,6 +128,26 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public void A_worker_that_cannot_be_put_in_the_job_object_is_ended_and_never_runs()
+    {
+        var job = new FailingJob();
+        var ex = Assert.Throws<WorkerStartException>(() => WorkerProcess.Start(FakeWorkers.Options(false, "--fake-no-connect").Launch, job));
+        Assert.NotNull(job.Pid);
+        Assert.Contains($"pid {job.Pid}", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("job object", ex.Message, StringComparison.Ordinal);
+        Assert.True(ProcessGone(job.Pid!.Value));
+    }
+
+    [Fact]
+    public async Task A_supervisor_whose_job_object_refuses_workers_reaches_start_failed_and_says_why()
+    {
+        _supervisor = new WorkerSupervisor(FakeWorkers.Options(false, "--fake-no-connect"), new FailingJob(), _log, TimeProvider.System);
+        _supervisor.Start();
+        await FakeWorkers.Until(() => _supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
+        Assert.Contains("job object", _supervisor.Snapshot().Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_process_that_is_not_the_worker_cannot_take_its_pipe()
     {
         await using var worker = WorkerProcess.Start(FakeWorkers.Options(false, "--fake-no-connect").Launch, _job);
@@ -156,6 +176,8 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     {
         var supervisor = Start(false);
         await Ready();
+        var notices = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        supervisor.Changed += () => notices.Enqueue(supervisor.Snapshot().Notice);
         var pid = supervisor.Snapshot().WorkerPid;
         var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"sleep:20000"}""", new JobDeadlines(300, 600_000)));
         Assert.Equal(ErrorCode.Timeout, job.Result!.Error);
@@ -163,6 +185,11 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.True(_log.Has("deadline.killGated"));
         Assert.Equal(pid, supervisor.Snapshot().WorkerPid); // the same worker: nothing was killed
         Assert.Equal(1, Starts);
+
+        // The tray hears both: the notice when the deadline passed, and its end with the result.
+        Assert.Contains(notices, n => n is not null);
+        await FakeWorkers.Until(() => notices.LastOrDefault() is null, Wait, "a Changed event after the notice cleared");
+        Assert.Null(supervisor.Snapshot().Notice);
     }
 
     [Fact]
@@ -267,6 +294,18 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var pid = supervisor.Snapshot().WorkerPid!.Value;
         _job.Dispose();
         await FakeWorkers.Until(() => ProcessGone(pid), Wait, "the job object to end the worker");
+    }
+
+    /// <summary>A job object that refuses every process (access denied), as a broken one would.</summary>
+    private sealed class FailingJob : IProcessJob
+    {
+        public int? Pid { get; private set; }
+
+        public void Assign(Process process)
+        {
+            Pid = process.Id;
+            throw new System.ComponentModel.Win32Exception(5);
+        }
     }
 
     private static bool ProcessGone(int pid)

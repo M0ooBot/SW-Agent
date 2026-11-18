@@ -7,13 +7,14 @@ using SwAgent.Core.Jobs;
 namespace SwAgent.Bridge.Worker;
 
 /// <summary>
-/// GATE (SPEC/01, top): code that kills workers merges disabled behind this switch and is enabled
-/// only once DESIGN.md states spike 1's outcome. Until then the bridge never kills a live worker that
-/// has connected (a process that never reached its pipe, or could not be put in the job object, is
-/// ended at start; it has done nothing yet): a job past its deadline is asked to cancel (cooperatively) instead, and a worker that will
-/// not stop is left to end by itself or with the bridge (the kill-on-close job object). The kill path
-/// is built and tested (tests turn it on); turning it on in the product is this one switch, once
-/// spike 1's outcome is in DESIGN.md §7.3–§7.5.
+/// GATE (SPEC/01, top): the code that kills workers merges disabled behind this switch and is
+/// enabled only once DESIGN.md §7.3–§7.5 state spike 1's outcome. While it is off, the bridge never
+/// kills a worker that has connected to its pipe: a job past its deadline is sent <c>cancel</c>
+/// (cooperative), and a worker that does not stop when asked (a ready timeout, a protocol error,
+/// Retry in left_open, Quit) is left to end by itself or with the bridge, through the kill-on-close
+/// job object. The one kill outside the gate is at start, in <see cref="WorkerProcess.Start"/>: a
+/// process that cannot be put in the job object is ended before it can connect or do anything. The
+/// kill path is built and tested (tests turn it on through <see cref="SupervisorOptions.KillEnabled"/>).
 /// </summary>
 internal static class KillGate
 {
@@ -75,7 +76,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 {
     private readonly Lock _gate = new();
     private readonly SupervisorOptions _options;
-    private readonly KillOnCloseJob? _job;
+    private readonly IProcessJob? _job;
     private readonly IBridgeLog _log;
     private readonly TimeProvider _time;
     private readonly Channel<Command> _commands = Channel.CreateUnbounded<Command>();
@@ -107,7 +108,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <param name="job">The kill-on-close job workers go into (null only in tests).</param>
     /// <param name="log">The bridge log.</param>
     /// <param name="time">The clock.</param>
-    public WorkerSupervisor(SupervisorOptions options, KillOnCloseJob? job, IBridgeLog log, TimeProvider time)
+    public WorkerSupervisor(SupervisorOptions options, IProcessJob? job, IBridgeLog log, TimeProvider time)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _job = job;
@@ -407,11 +408,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             }
 
             if (first == readyWait)
-            {
-                lock (_gate)
-                    _problem = null;
-                continue;
-            }
+                continue; // OnMessage has recorded ready; the next pass stops waiting for it
 
             if (first == readyTimeout && readyTimeout.IsCompletedSuccessfully)
             {
@@ -572,6 +569,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 {
                     _ready = true;
                     _readyAt ??= _time.GetUtcNow();
+                    _problem = null;
                     _kitVersion = ready.KitVersion;
                     _readyConnectionState = ready.State;
                     _notice = null;
@@ -614,12 +612,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 break;
 
             case ResultMessage result:
+                bool noticeCleared;
                 lock (_gate)
                 {
                     if (_jobInFlight == result.JobId)
                         _jobInFlight = null;
+                    noticeCleared = _notice is not null;
                     _notice = null;
                 }
+                if (noticeCleared)
+                    RaiseChanged(); // the tray drops the "past its deadline" notice
                 ResultReceived?.Invoke(result);
                 _commands.Writer.TryWrite(Command.Wake); // a pending recycle can go ahead now
                 break;

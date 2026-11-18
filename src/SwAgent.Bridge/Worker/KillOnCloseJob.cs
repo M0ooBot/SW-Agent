@@ -5,12 +5,21 @@ using Microsoft.Win32.SafeHandles;
 
 namespace SwAgent.Bridge.Worker;
 
+/// <summary>Where a started worker goes so it ends with the bridge (<see cref="KillOnCloseJob"/>; a failing fake in tests).</summary>
+internal interface IProcessJob
+{
+    /// <summary>Puts a process in the job.</summary>
+    /// <param name="process">A started process.</param>
+    /// <exception cref="Win32Exception">The process could not be assigned.</exception>
+    void Assign(Process process);
+}
+
 /// <summary>
 /// A Win32 job object with <c>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</c> (SPEC/01 §5.1, DESIGN.md §4.1):
 /// every worker is assigned to it, so the workers end with the bridge however the bridge ends. The
 /// handle is held for the bridge's lifetime; closing it ends every process still in the job.
 /// </summary>
-internal sealed partial class KillOnCloseJob : IDisposable
+internal sealed partial class KillOnCloseJob : IProcessJob, IDisposable
 {
     private const int JobObjectExtendedLimitInformation = 9;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;

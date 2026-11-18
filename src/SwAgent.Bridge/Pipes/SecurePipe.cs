@@ -121,20 +121,24 @@ internal static partial class SecurePipe
     public static SecurityIdentifier? ClientUser(NamedPipeServerStream pipe)
     {
         ArgumentNullException.ThrowIfNull(pipe);
-        SecurityIdentifier? user = null;
+        // Impersonation is a property of this thread: it is ended in the same synchronous block, and a
+        // thread that cannot go back to the bridge's own identity must not run anything else.
+        if (!ImpersonateNamedPipeClient(pipe.SafePipeHandle))
+            return null;
         try
         {
-            pipe.RunAsClient(() =>
-            {
-                using var client = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
-                user = client.User;
-            });
+            using var client = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+            return client.User;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
         {
-            return null;
+            return null; // an anonymous or identification-less client
         }
-        return user;
+        finally
+        {
+            if (!RevertToSelf())
+                Environment.FailFast($"SwAgent.Bridge could not stop impersonating a pipe client (RevertToSelf failed with error {Marshal.GetLastPInvokeError()}).");
+        }
     }
 
     /// <summary>Whether the connected client runs as the current user.</summary>
@@ -162,4 +166,12 @@ internal static partial class SecurePipe
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ImpersonateNamedPipeClient(SafePipeHandle pipe);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool RevertToSelf();
 }

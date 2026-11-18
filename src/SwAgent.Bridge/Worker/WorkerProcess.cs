@@ -49,7 +49,7 @@ internal sealed class WorkerProcess : IAsyncDisposable
     /// <param name="job">The kill-on-close job the process goes into; null only in tests that check the job object separately.</param>
     /// <returns>The started worker; it has not connected yet.</returns>
     /// <exception cref="WorkerStartException">The process could not be started.</exception>
-    public static WorkerProcess Start(WorkerLaunch launch, KillOnCloseJob? job)
+    public static WorkerProcess Start(WorkerLaunch launch, IProcessJob? job)
     {
         ArgumentNullException.ThrowIfNull(launch);
         var name = Endpoints.NewWorkerPipeName();
@@ -101,9 +101,10 @@ internal sealed class WorkerProcess : IAsyncDisposable
         catch (Win32Exception ex)
         {
             // A worker outside the job object would outlive the bridge: never run one.
+            var pid = process.Id; // read before KillStarted disposes the process object
             KillStarted(process);
             pipe.Dispose();
-            throw new WorkerStartException($"Could not put the worker (pid {process.Id}) in the bridge's job object: {ex.Message}", ex);
+            throw new WorkerStartException($"Could not put the worker (pid {pid}) in the bridge's job object: {ex.Message}", ex);
         }
         return new WorkerProcess(process, pipe, name);
     }

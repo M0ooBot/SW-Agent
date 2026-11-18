@@ -25,7 +25,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     public static readonly TimeSpan ResultRetention = TimeSpan.FromDays(7);
 
     private readonly IBridgeLog _log;
-    private readonly KillOnCloseJob? _job;
+    private readonly KillOnCloseJob? _job; // disposed last: it ends any worker still running
     private readonly JobScheduler _scheduler;
     private readonly KnowledgeService _knowledge;
     private readonly AgentPipeServer _pipeServer;
