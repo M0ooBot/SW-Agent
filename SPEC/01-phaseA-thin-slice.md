@@ -421,17 +421,18 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 .claude-plugin/marketplace.json   {"name":"sw-agent-local","owner":{"name":"SW-Agent"},"plugins":[{"name":"sw-agent","source":"./sw-agent"}]}
 sw-agent/.claude-plugin/plugin.json   {"name":"sw-agent","version":"<bridge version>"}
 sw-agent/.mcp.json                server key "swagent": the shim with --caller windows, or sh -c 'exec "$HOME/.local/bin/sw-agent-shim"'
-sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|MultiEdit|Write|NotebookEdit" → the deny check:
+sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|MultiEdit|Write|NotebookEdit|Grep" → the deny check:
                                   Windows build: "<data root>\\bin\\SwAgent.Shim.exe --deny-check";
                                   WSL build: "sh ${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh"
-sw-agent/hooks/deny-check.sh      WSL build only
+sw-agent/hooks/deny-check.sh      WSL build only: src/SwAgent.Shim/wsl/sw-agent-deny-check.sh, filled in
 sw-agent/skills/sw-agent/SKILL.md stub: start with sw_status; sw_query for reads; db_* first; calls self-contained; on pending poll sw_change
 ```
 
 (Exact schemas follow the Claude Code plugin documentation at build time.)
 
 **Deny check:** reads the hook's JSON on stdin, takes `tool_input.file_path` (Read, Write, Edit,
-MultiEdit), `notebook_path` (NotebookEdit) and `path`, and
+MultiEdit), `notebook_path` (NotebookEdit) and `path` (Grep; a Grep without one searches the
+working folder and is allowed), and
 denies when one names a `.sldprt`, `.sldasm` or `.slddrw` file **ignoring case**: it prints
 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}`
 and exits 0. Windows build: the shim's `--deny-check` mode (the one mode that needs no `--caller`).
@@ -439,9 +440,22 @@ It reads the input as a stream with no size limit, keeping only those fields; ju
 Windows opens it (`Path.GetFullPath` unless `\\?\`, a stream suffix such as `::$DATA` dropped,
 `/mnt/<d>/…` and `/<d>/…` also as `<D>:\…`, and for a file that exists its long name, so an 8.3
 alias, and a link's final target); and **fails closed**: when it cannot decide for a file tool (or a
-tool it cannot name) it exits 2 with the reason on stderr, which blocks the call.
-WSL build: a POSIX `sh` script that extracts the path with `sed` (no `jq` dependency) and matches the
-extension with a case-insensitive pattern.
+tool it cannot name) it exits 2 with the reason on stderr, which blocks the call. A catch-all makes
+any unexpected failure (a lone surrogate escape in the input, a stdout that cannot be written) a
+block too, never a crash: a crashed hook is a non-blocking error to Claude Code.
+WSL build: `src/SwAgent.Shim/wsl/sw-agent-deny-check.sh`, a template filled in like the launcher
+(§11; the shim's path from `wslpath -u`, so the automount root is honoured). It hands stdin to the
+Windows shim's `--deny-check` through interop and passes its answer on (exit 0 or 2). When the
+shim cannot run (missing, interop off, any other exit) it falls back to a case-insensitive
+extension match on the path fields with `grep -E` (no `jq` dependency), so SolidWorks paths are
+still denied by name, and says so on stderr. `tools/test-wsl-launcher.sh` checks it with a
+stand-in shim.
+
+**No `onFailure: "block"` on the hook** (decided 2026-11-18). A hook command that cannot start
+(a missing or half-updated exe, interop off) would then block every Read, Edit, Write and Grep in
+every project, not only SolidWorks files. The deny check guards a cooperative agent against
+mistakes (D§2), not a hostile one, and the check itself fails closed whenever it runs: the shim
+blocks when it cannot decide, and the WSL script falls back to the extension check.
 
 **`tools/dev-install.ps1`** (run on Windows; safe to re-run):
 1. Stop a running bridge (its Quit path) and wait for it to exit.
