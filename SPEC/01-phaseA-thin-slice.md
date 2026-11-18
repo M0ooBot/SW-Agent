@@ -340,29 +340,73 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   `Run()` and declare its own types. Then it is placed in the wrapper: `static object Run()` in a
   generated class with `using System; using System.Linq; using System.Collections.Generic; using
   SwAgent; using static SwAgent.Kit; using static SwAgent.Kit.Read;` (the first static using brings
-  in the nested type name `Read`, so `Read.X()` works; the second, bare `X()`). Nullable warnings are
-  not errors in query compilations. A single expression becomes `return (…);`.
+  in the nested type name `Read`, so `Read.X()` works; the second, bare `X()`). Nullable analysis
+  is off in query compilations (its warnings could never fail a query, and its rewriter recurses
+  deeply). A single expression becomes `return (…);`, and so does a lone expression statement
+  (`X();`).
+- **Compile-cost limits, checked before Roslyn binds** (`QueryLimits`; each is `compile_error`):
+  at most 64 Ki characters; brackets nested at most 64 deep and at most 3 interpolated strings
+  inside one interpolated string, both counted on tokens before parsing; a syntax tree at most
+  1,000 levels deep. Measured 2026-11-18 (Roslyn 5.12): about 17,000 levels of nested lambdas
+  overflowed even a 256 MiB stack in the binder; interpolated strings nested in one another bind
+  in time exponential in their depth (20 deep: 12 s); nested collection expressions parse in time
+  growing with the cube of their depth. Each compilation runs on its own thread with a 256 MiB
+  stack reserve, inside a 10 s budget (its cancellation token). A compilation still running at
+  15 s has ignored the token: the caller gets `compile_error`, the compiler counts a runaway
+  compilation, and the job runner asks the bridge to replace the worker when it is idle (a thread
+  cannot be stopped; the abandoned one releases its result when it ends).
 - **Rejected before analysis:** `extern`, any attribute (so no `[DllImport]` local functions),
   `unsafe`, `fixed`, `stackalloc`, function pointers, `__arglist`, `__makeref`, `__reftype`,
   `__refvalue`, `dynamic`, `typeof`, `nameof` on non-local symbols, `System.Linq.Expressions`.
+  Also, by name, because D§11.1 excludes tasks and threads: `async`, `await` and `lock`; and
+  `new T()` on a type parameter, which calls `Activator.CreateInstance` (seen in the walk). And
+  naming `DefaultInterpolatedStringHandler` at all (`var` standing for it included): only the
+  compiler may use it, for `$"…"` (see the allowlist below).
 - **Allowlist walk over the IOperation tree** (not the syntax tree), so implicitly bound members
-  are seen: LINQ query clauses, `foreach` `GetEnumerator`/`MoveNext`/`Current`, collection-
-  initializer `Add`, interpolated-string handlers, implicit conversions, deconstruction. Every method,
-  property, field, event, constructor and operator reached is checked by its **original
-  definition's containing type** (so `"x".GetType()` is `object.GetType`, which is not allowed even
-  though `string` is). Lambdas and local functions declared in the query are walked, not exempted.
+  are seen: LINQ query clauses, `foreach` `GetEnumerator`/`MoveNext`/`Current`/`Dispose` and its
+  element conversions, collection-initializer `Add`, interpolated-string handlers, implicit
+  conversions, deconstruction, patterns, indices and ranges, tuple `==`/`!=` element by element
+  (every user-defined candidate operator of each element pair), collection-expression spreads (the
+  operand's enumerator and the element conversion), and the `Dispose` a `using` calls (a ref
+  struct's pattern-based one included). Every method, property, field, event, constructor and
+  operator reached is checked by its **original definition's containing type** (so
+  `"x".GetType()` is `object.GetType`, which is not allowed even though `string` is). Lambdas and
+  local functions declared in the query are walked, not exempted. **The walk fails closed:** it
+  accepts only an explicit set of operation kinds; any other kind (a new language feature) is
+  rejected by name.
 - **Allowlist file** `src/SwAgent.Host/Query/allowlist.txt`: one documentation-comment id per line
-  (`T:` all members **declared by** that type, `M:`/`P:`/`F:` single members). Starting set:
+  (`T:` all members **declared by** that type, `M:`/`P:`/`F:` single members; a leading `-` denies
+  one, and a denial wins over any allowance). Starting set:
   `SwAgent.Kit.Read`, its record and enum types, `SwAgent.SwPath`; `System.Linq.Enumerable`;
   `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, arrays, `IEnumerable<T>`, `IEnumerator<T>`,
   `KeyValuePair`, `ValueTuple`, anonymous types; primitives, `string`, `Math`, `StringComparison`,
-  `DefaultInterpolatedStringHandler`, `Regex` and `Match`/`Group` (match members only). Because
+  `Regex` and `Match`/`Group` (match members only: no overload taking a timeout, no `CacheSize`). Because
   members are judged by their declaring type, the set also lists: `IEnumerator.MoveNext`,
   `IDisposable.Dispose`, `IReadOnlyCollection<T>.Count`, the `IReadOnlyList<T>` indexer,
   `IGrouping<K,T>.Key`, the nested enumerator and key/value collection types of `List<T>` and
   `Dictionary<K,V>`, and `Enum.ToString`. A `T:` line covers the members the type declares and the
   members of its nested types.
   Anything else: `rejected_symbol` naming it.
+  - **Not listed: `DefaultInterpolatedStringHandler`** (it was in the first starting set). It is a
+    copyable ref struct over an `ArrayPool` buffer: a query that copies it returns the same buffer
+    to the pool twice, which corrupts every later formatted string in the whole worker (security
+    review 2026-11-18). The walk lets only the compiler's own, implicit use of it through (its
+    creation and `Append…` calls for a `$"…"`), and a query may not name the type, so it can
+    neither hold nor copy one. **Rule for every future addition:** never list a type a query could
+    use to corrupt state shared with the rest of the worker: pooled buffers, process-wide tables,
+    or a copyable ref struct owning a resource.
+  - **Denied inside allowed types:** `string.Intern` and `string.IsInterned` (the intern pool is
+    process-wide and never shrinks); `MemoryExtensions.TryWriteInterpolatedStringHandler` (a
+    copyable ref struct handler a query has no use for).
+  - **Added to the starting set, with reasons:** `object`'s and `ValueType`'s `ToString`,
+    `Equals` and `GetHashCode` (values typed as `object`; never `GetType`); `Nullable<T>` (`int?`);
+    `StringComparer` (case-insensitive `Distinct`, `ToDictionary`, `GroupBy`); `Index` and `Range`
+    (`^1`, `1..3`); `CharEnumerator` (`foreach` over a string); `ILookup<K,T>` (what `ToLookup`
+    returns); `CollectionExtensions.GetValueOrDefault`; `IEnumerable.GetEnumerator` and
+    `IEnumerator.Current` (`foreach` over an array is bound to them, and over a non-generic
+    collection such as `MatchCollection`); `MemoryExtensions`, `Span<T>` and `ReadOnlySpan<T>`
+    (C# 14 binds `array.Contains(x)` and the like to `MemoryExtensions` over spans; spans are views
+    of the query's own memory); `Exception.Message` (a query that catches an exception can say why).
 - **Compile:** `CSharpCompilation`, references = .NET 10 reference assemblies + `SwAgent.Kit`, no
   metadata or source resolvers. Emit to memory, load into a collectible `AssemblyLoadContext`; LRU of
   50 keyed by SHA-256 of code + `Kit` version; an evicted context is unloaded. Roslyn is warmed at
@@ -370,8 +414,17 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 - **Run:** on the STA thread. The value is converted to a `JsonNode` by a custom walker (records,
   anonymous types, enumerables to arrays, recursively; `string` is not treated as a sequence;
   `SwPath` rendered for the caller; the 20,000-character cut applied by rows), inside the deadline.
-  No reflection-based serializer options are shared across jobs, so nothing keeps a collectible
-  context alive. `AppContext` `REGEX_DEFAULT_MATCH_TIMEOUT` is 2 s.
+  **The walker is iterative (or depth-capped) and detects cycles**, so a deep or self-referencing
+  value cannot overflow the STA thread's stack. No reflection-based serializer options are shared
+  across jobs, so nothing keeps a collectible context alive. `AppContext`
+  `REGEX_DEFAULT_MATCH_TIMEOUT` is 2 s. A job cancelled while its query ran ends `cancelled` even
+  if the query caught the cancellation (the runner checks the token after materialising).
+- **Stack (decided 2026-11-18):** the worker's STA thread is created with a 256 MiB stack reserve
+  (`ThreadStacks.StaThreadBytes`, shared with the compiler thread's `ThreadStacks.QueryCompilerBytes`;
+  reserved address space, committed only as used), so deep but finite recursion in a query works.
+  Unbounded recursion is treated like D§11.1's tight loop: the stack overflow ends the worker, the
+  bridge restarts it, and the agent gets an error that says the query probably overflowed the stack
+  (the bridge words it, from a worker exit with `STATUS_STACK_OVERFLOW`, 0xC00000FD, during a query).
 
 ## 9. Knowledge (read-only, schema-1 package)
 

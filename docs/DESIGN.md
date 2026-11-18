@@ -676,13 +676,23 @@ Read.OpenDocuments()
   - excluded by name: `ParallelEnumerable` / `AsParallel`, `Queryable`, `System.Linq.Expressions`,
     `GetType`, `typeof`, all reflection, `dynamic`, tasks and threads, `System.IO`, processes,
     interop, `unsafe`, P/Invoke.
-  The refusal is `rejected_symbol`, names the symbol and points to `sw_run_snippet`.
+  The refusal is `rejected_symbol`, names the symbol and points to `sw_run_snippet`. The walk
+  fails closed (operation kinds it does not know are refused), and the list never holds a type a
+  query could use to corrupt state shared with the rest of the worker (pooled buffers such as
+  `DefaultInterpolatedStringHandler`'s, process-wide tables such as the string intern pool);
+  SPEC/01 §8.2 has the details.
 - **Everything runs on the STA thread inside the deadline:** the query, the materialisation of
   lazy sequences and the serialisation. `Regex` runs with a default match timeout set
   process-wide in the worker.
 - **Limits.** Cooperative cancellation is checked inside every `Read` call; a query that ignores it
   (a tight loop) is ended by the hard deadline, which costs a worker restart and nothing else.
-  Result cap and truncation as §10.1.
+  **Unbounded recursion is treated the same way:** the STA thread has a 256 MiB stack reserve, so
+  deep but finite recursion works; a stack overflow cannot be caught and ends the worker, the
+  bridge restarts it, and the agent gets an error naming a probable stack overflow. The result
+  walker that turns the value into JSON is iterative (or depth-capped) and detects cycles.
+  Compiling is bounded too (code length, nesting, a time budget, a thread with a large stack; a
+  compilation that ignores its budget gets the worker replaced when idle). Result cap and
+  truncation as §10.1.
 - **Description.** The tool description is generated from the `Kit.Read` assembly documentation,
   trimmed to the 2,048-character limit; the full reference is `kit_help` and the skill.
 
@@ -695,7 +705,9 @@ targets (§12.1, §15).
 - **Form.** The code becomes the body of `static void Run(ScriptContext ctx)`; `System`,
   `System.IO`, `System.Linq`, `System.Collections.Generic`, `Kit` and the two SolidWorks interop
   namespaces are imported. `ScriptContext` lives in `SwAgent.Kit`. Same compilation, load context, cache key and null
-  resolvers as queries. No allowlist: full trust (§2). Synchronous code only.
+  resolvers as queries. No allowlist: full trust (§2). Synchronous code only. Scripts run on the
+  same STA thread, so the stack rule of §11.1 holds for them too: deep recursion works within the
+  256 MiB reserve, and a stack overflow ends the worker and is reported as one.
 - **`ctx`** keeps its existing members. `Kit` is in scope next to it and uses the job's context
   (cancellation, journal, reporting) implicitly:
 
