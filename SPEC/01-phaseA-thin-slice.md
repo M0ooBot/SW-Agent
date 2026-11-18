@@ -353,14 +353,19 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   COM), which the worker starts as a child in a job object of its own (kill-on-close, so it dies
   with the worker; a process memory limit of 1 GiB, with its GC heap held to three quarters of
   that through `DOTNET_GCHeapHardLimit`; no error dialog on a crash). The worker sends the code and
-  the limits over the server's standard input; the server answers on its standard output with the
-  diagnostics or the emitted assembly and PDB (length-prefixed binary frames,
-  `Query/Server/CompileProtocol.cs`); the worker loads the bytes into the collectible context and
+  the limits over an anonymous pipe of their own (never the server's standard output, which the
+  server silences, so nothing the runtime or a library prints can corrupt the protocol); the
+  server answers on a second one with the diagnostics or the emitted assembly and PDB
+  (length-prefixed binary frames, `Query/Server/CompileProtocol.cs`). The worker writes the
+  request and reads the answer in one task and waits on it with the wall-clock limit and the job's
+  token (waiting behind another compilation observes the token too); the worker loads the bytes into the collectible context and
   runs them on the STA as before. **This is the safety bound:** every new exponential shape the
   reviews found (lambda overloads, nested queries, doubled types and constants, …) costs only the
-  server. A compilation that runs out of memory, runs past the **wall-clock limit (20 s)**, or
-  fails in any way gets the server killed and answers `compile_error` "the query is too costly to
-  compile: <reason>" (or the compiler's own failure); the next query starts a fresh server.
+  server. A compilation that runs out of memory or runs past the **wall-clock limit (20 s)** gets the
+  server killed and answers `compile_error` "the query is too costly to compile: <reason>"; a
+  server that cannot be started, dies, or answers something that cannot be read is killed too,
+  and the query gets `compile_error` "the query could not be compiled: the compiler failed: …"
+  (exit code first, then the memory peak, decide which); the next query starts a fresh server.
   **The SolidWorks worker is never recycled for a compile.** Compiling never runs on the STA
   thread (its wait would pump messages and let COM re-enter): the job runner compiles before it
   queues the job to the STA, and `QueryCompiler.Compile` refuses an STA caller. Cancelling a job
