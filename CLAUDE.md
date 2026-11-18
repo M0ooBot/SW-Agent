@@ -1,15 +1,16 @@
 # SW-Agent
 
 Local SolidWorks bridge for AI agents: owns the SolidWorks COM connection and serves MCP tools to
-Claude Code / Codex. See README.md. Design is in progress; there is no spec yet.
+Claude Code / Codex. See README.md. The design is `docs/DESIGN.md`.
 
 ## Hard rules
 
 - Developed from WSL, but **builds and runs on the Windows side** (SolidWorks COM).
 - Never open/modify `.sldprt/.sldasm/.slddrw` files with generic tools — they are opaque binaries.
   All SolidWorks access goes through the COM layer.
-- All SolidWorks COM calls run on the dedicated STA thread. Never call the interop objects from the
-  UI thread or a thread-pool thread.
+- All SolidWorks COM calls run in the worker process (`SwAgent.Host`), on its dedicated STA thread.
+  The bridge never touches SolidWorks COM. Never call the interop objects from the UI thread or a thread-pool
+  thread.
 - Destructive operations always follow preflight → backup → act → verify → report.
 
 General Instructions

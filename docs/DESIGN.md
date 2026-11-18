@@ -1,185 +1,606 @@
 # SW-Agent design
 
-Status: **draft for review**, 2026-11-17. Once agreed, this becomes `SPEC/00-overview.md` plus one
-spec per phase, in the same style as SW File Manager's `SPEC/`.
+Status: **draft for build**, 2026-11-17. This becomes `SPEC/00-overview.md` plus one spec per
+phase, in the same style as SW File Manager's `SPEC/`.
 
 ## 1. What SW-Agent is
 
-A Windows tray app, the **bridge**, that is the only process talking to a running SolidWorks. AI
-coding agents (Claude Code, Codex) reach it as an MCP server through a tiny **shim** executable.
-It gives agents three things they lack today:
+A Windows tray app, the **bridge**, through which AI coding agents (Claude Code, Codex) work with a
+running SolidWorks. Agents reach it as an MCP server through a small **shim** executable. The
+bridge supervises a disposable **worker** process that holds the SolidWorks COM connection and runs
+all agent-written code. It gives agents three things they lack today:
 
 1. **Fewer, bigger steps.** A read-only query tool and a helper library, so a task is one or two
    tool calls instead of fifteen. This is the main fix for both token use and wall-clock time.
 2. **Cheap knowledge lookups.** Search tools over the SW-Macro-Database package, so an agent reads
    a few rows instead of ~60k tokens of manifest, gotchas and entries.
 3. **Safe writes.** One change gate (preflight → confirm if risky → backup → act → verify →
-   report) that the agent's own permission mode cannot skip.
+   report) for closed files and for open documents, with a record and a way back for every change.
+   Its confirmation dialog belongs to the bridge, so an agent's permission mode cannot answer it.
+   The gate protects against an agent's mistakes, not against an agent set on avoiding it (§2).
 
 ### Goals
 
 - Token-efficient: results are terse by default; agents pull detail only when they ask.
-- Fast: the bridge stays attached; no process start, attach or import per call; fast SolidWorks
-  patterns are the default, not something each script rediscovers (§9).
+- Fast: the worker stays attached; no process start, attach or import per call; fast SolidWorks
+  patterns are the default, not something each script rediscovers (§13).
 - Engine-neutral: everything is plain MCP, so Claude Code and Codex get the same tools.
-- Safe on real files: the gate, backups and verification apply to every write.
+- Safe on real files and on the user's open documents: gate, backups, verification, undo.
+- Robust: a stuck call, a SolidWorks dialog or a crashed worker never takes the bridge or the
+  other sessions down, and never leaves SolidWorks in a changed state without a record.
 
 ### Non-goals
 
-- A terminal emulator or chat UI. The front end is WezTerm with a Lua profile (§11).
+- A terminal emulator or chat UI. The front end is WezTerm with a Lua profile (§14).
 - The Claude Agent SDK. Its terms forbid offering claude.ai sign-in in third-party products; agents
   are the user's own installed CLIs.
-- A file index, where-used graph or criticality data. Those stay in SW File Manager, which plugs in
-  as a client (§12).
+- A file index, where-used graph or criticality data. Those stay in SW File Manager (§16).
+- A security boundary against a hostile agent (§2).
 
-## 2. Decisions
+## 2. Threat model
+
+The gate guards a **cooperative agent against mistakes**. It is not a sandbox:
+
+- An agent with a shell can drive SolidWorks COM directly (pywin32, cscript) without the bridge.
+- Snippets and packaged scripts run in the worker with full trust: raw `ISldWorks`, `System.IO`.
+- Verification compares a defined watch set (§8.2). A `System.IO` write outside it is not caught.
+- Only `sw_query` is enforced read-only (§11.1).
+
+Mitigations, none of them a hard block on a determined agent:
+
+- The `sw-agent` skill says never to drive COM outside the bridge.
+- A plugin `PreToolUse` hook on the shell tool recognises commands that look like direct COM
+  (`win32com`, `GetActiveObject`, `SldWorks.Application`, `cscript` on a SolidWorks script). It
+  warns: one line added to the agent's context and a monitor flag. It does not block, because
+  SW-Macro-Database development legitimately uses pywin32.
+- A plugin `PreToolUse` hook denies `Read`/`Edit`/`Write` on `.sldprt/.sldasm/.slddrw`.
+- A call that declared no disk writes fails verification, by name, on any save it can be tied to
+  and on any change to a target's file or its closure (§12.6).
+- The confirmation dialog cannot be confirmed by accident (§12.4).
+- The pipe accepts the current Windows user only.
+
+## 3. Decisions
 
 | Topic | Decision |
 |---|---|
 | Audience | The author plus a small team. Needs an installer and auto-update; teammates may not have WSL. |
 | Agents | Claude Code from WSL first; Windows-native Claude Code and Codex also supported. |
-| Lifecycle | One always-on tray bridge per Windows user; agents launch the shim, which relays to the bridge over a named pipe and starts the bridge if needed. |
-| SolidWorks | 2024 and newer. Build against the 2024 interop; check for newer members at run time. |
-| Platform | C# on **.NET 10** (LTS). .NET 8 left support on 2026-11-10. Self-contained publish. |
-| Script language | C# compiled with Roslyn, for queries, snippets and packaged scripts. |
+| Lifecycle | One always-on tray bridge per Windows user, started at logon. Agents launch the shim, which relays to the bridge over a named pipe. |
+| Process model | Bridge = supervisor, never touches COM or runs agent code. Worker (`SwAgent.Host`) = STA thread, COM, Roslyn, `Kit`; killable and restartable. |
+| SolidWorks | 2024 and newer. Build against the 2024 interop. A member newer than 2024 is called late-bound through `IDispatch`, gated by the running revision number. |
+| Platform | C# on **.NET 10** (LTS). Bridge and worker self-contained; shim Native AOT. |
+| Script language | C#, compiled with Roslyn as ordinary compilations, for queries, snippets and packaged scripts. |
+| Helper library | `Kit` is one project in this repo, built and tested in CI, shipped signed with the bridge. |
+| Backups, records | Under a per-user data root outside the installer's folder (§5), never next to model files. |
+| Installer | Velopack, per-user, auto-update from GitHub releases (§18). |
 | Front end | WezTerm + a Lua "CAD profile", no fork. Revisit only when a real limit shows up. |
 
-## 3. Components
+## 4. Components
 
 ```
- WSL or Windows                               Windows (next to SolidWorks)
-┌─────────────────────┐   stdio    ┌────────────┐   named pipe   ┌──────────────────────────────┐
-│ Claude Code / Codex │ ─────────► │ SwAgent    │ ─────────────► │ SwAgent bridge (tray)        │
-│ (+ WezTerm profile) │   MCP      │ .Shim.exe  │   per-user ACL │  MCP server per connection   │
-└─────────────────────┘            └────────────┘                │  STA thread ─► SolidWorks COM │
-                                                                 │  gate dialogs · package mgr  │
- SW File Manager ──────────── named pipe (client) ─────────────► │  timing log                  │
-                                                                 └──────────────────────────────┘
+ WSL or Windows                              Windows (same user session as SolidWorks)
+┌─────────────────────┐  stdio   ┌────────────┐  named pipe  ┌──────────────────────────────────┐
+│ Claude Code / Codex │ ───────► │ SwAgent    │ ───────────► │ SwAgent.Bridge (tray supervisor) │
+│  + sw-agent plugin  │   MCP    │ .Shim.exe  │ current user │  MCP sessions · job queue        │
+└─────────────────────┘          └────────────┘              │  write slot · gate · dialogs     │
+ SwAgent.Monitor (TUI) ──────────── same pipe ─────────────► │  watchdog · db tools · packages  │
+ SW File Manager (Phase G) ──────── same pipe ─────────────► │  status.json · timing log        │
+                                                             └───────────────┬──────────────────┘
+                                                               private pipe  │  job object
+                                                             ┌───────────────▼──────────────────┐
+                                                             │ SwAgent.Host (worker)            │
+                                                             │  STA thread ─► SolidWorks COM    │
+                                                             │  Roslyn · Kit · journal          │
+                                                             └──────────────────────────────────┘
 ```
-
-Projects in one solution:
 
 | Project | Role |
 |---|---|
-| `SwAgent.Core` | STA runner, SolidWorks connection, tools, query compiler and analyzer, change gate, package manager, path translation, timing log. No UI. |
-| `SwAgent.Kit` | The helper library (§8). `Kit.Read` is the query surface; the write helpers are available to snippets and scripts. |
-| `SwAgent.Bridge` | WPF tray app: single instance, tray menu, confirmation and review dialogs, status window. Hosts Core. |
-| `SwAgent.Shim` | Console exe of a few dozen lines: connect to the pipe (start the bridge and wait if it isn't running), then copy bytes stdin ↔ pipe ↔ stdout. `--status` prints the bridge's status as one JSON line for the WezTerm status bar; `--watch` runs the live monitor (§9); `--hook` forwards a Claude Code hook event to the bridge. |
-| `SwAgent.Smoke` | Self-tests and measurements that run without an agent (§14). |
+| `SwAgent.Bridge` | WPF tray app, single instance per user. Owns the agent pipe and MCP sessions, the job queue, the write slot, gate orchestration (dialog, backup file copies, change records, reports), the Win32 watchdog, worker lifecycle, knowledge tools and package manager, `status.json`, the event stream and the timing log. No COM, no agent code. |
+| `SwAgent.Host` | The worker. Windowless process with one STA thread: SolidWorks connection and message filter, Roslyn compilation and collectible load contexts, `Kit`, snapshots, journal writes. Runs every job that touches SolidWorks. |
+| `SwAgent.Core` | Shared by bridge and worker: IPC messages, path translation and `SwPath`, error codes, change-record and journal schemas. No UI, no COM. |
+| `SwAgent.Kit` | The helper library (§11.3). `Kit.Read` is the query surface. |
+| `SwAgent.Shim` | Native AOT console exe: reconnecting relay stdin ↔ pipe ↔ stdout, and `--hook` (§6). |
+| `SwAgent.Monitor` | Console TUI for a WezTerm side pane; subscribes to the bridge's event stream (§13.2). |
+| `SwAgent.Smoke` | Self-tests, measurements and on-SolidWorks recipe verification, run without an agent. |
+| `plugin/` | Source of the Claude Code plugin: MCP entry, hooks, the `sw-agent` skill (§14.3). |
+| `wezterm/sw-agent.lua` | The WezTerm CAD profile (§14.5). |
 
-Reused code: `StaComRunner`, `SwConnector` and `ComActivation` from SW File Manager and
-SW-Macro-Database `code/csharp/`, moved to .NET 10.
+### 4.1 Bridge ↔ worker contract
 
-## 4. Transport
+- **Start.** The bridge starts the worker inside a job object with kill-on-close, so the worker
+  dies with the bridge. They talk over a private named pipe (random name on the worker's command
+  line, current user only) carrying length-prefixed JSON messages:
 
-- **Agent ↔ shim**: MCP over stdio. Claude Code in WSL launches the Windows shim through WSL
-  interop (`/mnt/c/.../SwAgent.Shim.exe`); stdio crosses the boundary with no networking setup.
-- **Shim ↔ bridge**: named pipe `\\.\pipe\SwAgent-<user SID>`, ACL'd to the current user only.
-  The bridge runs one MCP server session per pipe connection, using the MCP C# SDK's stream
-  transport. The pipe ACL replaces SPEC/10's bearer token: there is no network listener.
-- **On connect** the shim sends a small hello before relaying: caller kind (`wsl` when
-  `WSL_DISTRO_NAME` is set, else `windows`), distro name, shim version. The bridge uses it for path
-  translation (§6) and to refuse a shim that is too old.
-- **Optional HTTP** (`127.0.0.1`, bearer token) is off by default, for clients that can't spawn a
-  process. From WSL it needs `networkingMode=mirrored`.
+  | Direction | Message | Meaning |
+  |---|---|---|
+  | worker → bridge | `ready {kitVersion, state}` | started, Roslyn warm, connection state |
+  | worker → bridge | `state {state, swPid, swStart, revision}` | connection state changed (§7.1) |
+  | bridge → worker | `run {jobId, kind, payload, caller, deadlines}` | run one job: `tool`, `query`, `snippet`, `script`, `gate-step`, `replay` |
+  | bridge → worker | `cancel {jobId}` | set the job's cancellation token |
+  | worker → bridge | `progress {jobId, line}` | a `ctx.Log` line or a heartbeat |
+  | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message to the STA thread every second, so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proves the signal |
+  | worker → bridge | `phase {jobId, phase}` | `compiling`, `opening-document`, `running`, `serialising`, and for changes `preflight`, `backup`, `acting`, `verifying` (deadline accounting, §10.2) |
+  | worker → bridge | `result {jobId, ok, value \| error, timing, stamp}` | job finished |
+  | bridge → worker | `shutdown` | close what it opened, restore journaled state, exit |
 
-## 5. SolidWorks ownership
+- **Queue.** The FIFO queue lives in the bridge. One job is dispatched to the worker at a time;
+  jobs are never interleaved. Tools that do not touch SolidWorks (`db_*`, `api_status`,
+  `gotchas_for`, `scripts_list`, `kit_help`, `sw_change`, `sw_changes_list`, `sw_cancel`) and
+  `sw_status` (served from the bridge's cache, §8.4) never enter it. A change's preflight (its
+  re-preflight, after a dialog), backup, act and verify run as **one queue item**, so nothing (no
+  other job, and no user edit the precheck would miss) lands between them. A change that needs the
+  dialog runs a first preflight as its own item before it. A write whose slot is free but whose
+  preflight waits behind a long read returns `pending` with stage `queued`.
+- **Deadlines.** Every job has a hard deadline held by the bridge. Past it the bridge kills the
+  worker and runs recovery (§7.4). Cancellation inside the worker is cooperative only.
+- **Gate steps** run where their resources are:
 
-- One SolidWorks connection, one dedicated STA thread, one FIFO call queue. Every call that
-  touches SolidWorks (tools, queries, snippets, scripts) runs there, serialised, never
-  interleaved. Tools that don't touch SolidWorks (`db_*`, `api_status`, `gotchas_for`,
-  `scripts_list`) run off the queue, so lookups never wait behind a long script.
-- **Choosing an instance**: attach to a running SolidWorks (2024 or newer) through the Running
-  Object Table, using the version-choice rules of SW-Macro-Database connect/05. Never launch
-  SolidWorks unless the user asks (tray menu or an explicit tool argument).
-- **Never** close a document the bridge did not open; never leave a hidden document behind;
-  restore every user preference it changes, in `finally`.
-- **Coexisting with SW File Manager** until it becomes a client: both may be attached at once (COM
-  serialises calls into SolidWorks), but the bridge refuses writes to a file SW File Manager has
-  open hidden, and each app opens hidden documents only through its own code.
+  | Bridge | Worker |
+  |---|---|
+  | write slot, risk decision, dialog, change record at every stage, restore file copies (the worker may be dead), report | preflight and baseline, all backup copies (disk files and SaveAs copies), act, verify, snapshots, journal |
 
-### Several agents at once
+- **Recycle.** The bridge replaces the worker when it is idle and has run 200 compiled scripts or
+  holds more than 1.5 GB (defaults, to confirm), in this order: the old worker gets `shutdown` and
+  confirms it (or is killed after 30 s); only then is the new worker started, and it attaches,
+  replays the journal and accepts jobs. Exactly one worker is attached at any time. A new `Kit`
+  arrives with a bridge release and is picked up at the next recycle. The bridge also sends
+  `shutdown` before it exits or updates, and registers with `RegisterApplicationRestart`, so a
+  bridge that crashed after running at least 60 s is restarted by Windows (not after a forced
+  kill; then the next shim's scheduled-task trigger, or the next logon, brings it back).
+- **Interop.** `Kit`, the worker and compiled scripts all reference the SolidWorks interop with
+  `EmbedInteropTypes = false`, so `ISldWorks` is one type everywhere (as in SW File Manager).
+- **Worker build.** Self-contained, not single-file and not trimmed, carrying reference assemblies
+  for Roslyn (for example `Basic.Reference.Assemblies`), so compilations can be given metadata
+  references.
 
-Sub-agents inside one Claude Code session share that session's shim, so the bridge sees them as one
-MCP session. Agent-team teammates in their own panes, a second terminal or a Codex session are
-separate sessions. Either way, several agents can drive one SolidWorks at the same time, and
-SolidWorks is one shared, single-threaded state: one active document, one selection set, one active
-configuration, global preferences, one undo stack. The queue keeps calls from colliding inside COM,
-but not from breaking each other's work between calls. Rules:
+### 4.2 Reused code
 
-1. **Every call is self-contained.** No tool depends on state left by an earlier call: tools take
-   explicit file paths, never "the active document" implicitly; anything that needs a selection or
-   an active document does it inside one query, snippet or script, which runs to completion on the
-   queue without another call in between. `Kit.Docs` activates its document explicitly at the
-   start of every script.
-2. **File leases for writes.** A write tool takes a lease on its targets (and output folder) for the
-   whole gate sequence. A second writer on the same file gets `ok:false, busy: <holder>` at once
-   rather than waiting behind a confirmation dialog. Reads are not leased, but a read of a leased
-   file says so in its result.
-3. **Confirmation never holds the queue.** Preflight runs on the queue, the confirmation dialog
-   runs off it, then preflight runs again under the lease before acting, so nothing changed while
-   the user was deciding. Several pending dialogs are shown one at a time, each naming the session
-   and agent that asked.
-4. **Attribution.** Every event and dialog names the session and, where Claude Code's hook payload
-   identifies it, the sub-agent; the live monitor (§9) can group by agent.
-5. **The user is an agent too.** Someone working in the SolidWorks window changes the same shared
-   state; preflight already refuses files open in SolidWorks for writes, and rule 1 keeps reads
-   from depending on what is active.
+`StaComRunner` and `ComActivation` (Running Object Table enumeration) from SW File Manager and
+SW-Macro-Database `code/csharp/`, and SW File Manager's `src/SwFm.Core/Sw/HiddenDoc.cs` (global
+`DocumentVisible` handling, sweeping dragged-in references, releasing RCWs before close), all moved
+to .NET 10. `SwConnector` is **rewritten**: the existing one falls back to the generic ProgID, then
+the first ROT match, then a hidden launch, and §7.2 forbids all three.
 
-**How to use sub-agents.** SolidWorks work is serial, so parallel sub-agents driving it gain little
-speed and add risk. Parallelise the thinking (database lookups, reading entries, planning, checking
-results) and let one agent, or a few on clearly separate files, make the SolidWorks calls. The
-`sw-agent` skill (§11) says so.
+## 5. Data root
 
-**Later, for big batch jobs** (converting or re-saving hundreds of files): a pool of extra hidden
-SolidWorks instances, one per worker, gives real parallelism at the cost of memory per instance.
-Check SolidWorks licensing for several instances on one machine first.
+Everything the bridge writes, and the shim itself, lives in `%LOCALAPPDATA%\SwAgentData\`. It is
+deliberately **not** Velopack's install folder (`%LOCALAPPDATA%\SwAgent\`), which an install or
+uninstall replaces or removes whole.
 
-## 6. Paths
+| Path | Contents | Lifetime |
+|---|---|---|
+| `bin\SwAgent.Shim.exe`, `bin\SwAgent.Monitor.exe` | the shim and the monitor, fixed file names (§6.3) | replaced by rename-swap |
+| `backups\<changeId>\` | file copies + `manifest.json` of original paths | never auto-deleted; tray cleanup lists by age |
+| `changes\<changeId>.json` | change record and report (§12.7) | never auto-deleted; same cleanup |
+| `journal.json` | write-ahead journal of SolidWorks-side state (§7.5) | entries cleared when restored |
+| `results\` | full results of truncated calls (§10.1) | pruned after 7 days |
+| `logs\timing-<date>.jsonl` | timing log and flags (§13) | kept |
+| `contrib\` | contribution captures (§17) | kept until dismissed |
+| `skills\<version>\`, `current.json` | installed knowledge packages + search index (§14.1) | current and previous kept |
+| `plugin\windows\`, `plugin\wsl\` | local Claude Code marketplaces the bridge generates (§14.3) | rebuilt on bridge or package update |
+| `tools.json` | the bridge's current `initialize` result and `tools/list` response, for the shim when the bridge is down | rewritten at bridge start |
+| `status.json` | live status for status bars (§13.2) | rewritten on events |
+| `monitor.json`, `settings.json` | flag thresholds; pinned instance and deadline settings | user-edited / tray |
 
-- Every tool accepts Windows paths, `/mnt/<drive>/…` and `\\wsl.localhost\<distro>\…` /
-  `/home/…` (WSL-side, translated with the distro from the hello). Results come back in the
-  caller's style.
-- A model file on the WSL ext4 filesystem works but is slow for SolidWorks to read; read tools add
-  a one-line note suggesting `/mnt/c/…` (SW-Macro-Database connect/10).
+## 6. Transport and sessions
 
-## 7. Tools
+### 6.1 Agent ↔ shim
 
-Every result is JSON: `ok`, `summary` (one line), tool fields, and `timing` (§9). Results are
-**terse by default**; tools that can return a lot take `detail: "summary" | "full"` and a cap.
+MCP over stdio. The registered command states who is calling; nothing is inferred from the
+environment or the working directory (`WSL_DISTRO_NAME` does not reach a Windows process, and the
+working directory of a WSL-launched exe is unreliable).
 
-**Read-only (never gated)**
+- **Windows clients** register `<data root>\bin\SwAgent.Shim.exe --caller windows`.
+- **WSL clients** register the launcher `~/.local/bin/sw-agent-shim`, an `sh` script written by
+  agent setup. It runs the Windows shim through WSL interop with `--caller wsl --distro
+  "$WSL_DISTRO_NAME" --automount <root>`, where the root is `[automount] root` from
+  `/etc/wsl.conf` (default `/mnt`). Stdio crosses the boundary with no networking setup.
+- `--caller` is required. Without it the shim prints usage and exits non-zero.
+
+### 6.2 Shim ↔ bridge
+
+- Named pipe `\\.\pipe\SwAgent-<user SID>`, created with `PipeOptions.CurrentUserOnly`. No network
+  listener, no token.
+- One MCP server session per pipe connection, on the MCP C# SDK's stream transport.
+- Each connection opens with a **hello** before any MCP traffic: `role` (`agent`, `hook`,
+  `monitor`, `app`), `protocol` (integer), client version, `caller`, `distro`, `automount` and
+  `sessionId`. The bridge accepts the current and the previous protocol version;
+  anything else is refused with a reason, which the shim reports as `bridge_unavailable`
+  ("this session's shim is older than the bridge; restart the agent session").
+- MCP `initialize` never waits on SolidWorks.
+- Server `instructions` and each upfront tool description stay under 2,048 characters (Claude Code
+  cuts them by default; reports differ between 2,048 and 4,096, so design to the lower). Longer reference text lives in the skill and behind lookup tools.
+- Tools carry MCP annotations: `readOnlyHint` on every read tool, `destructiveHint` on write tools.
+
+### 6.3 The shim
+
+- **Stable path.** `<data root>\bin\SwAgent.Shim.exe`, outside the folder the updater swaps, so
+  an update never kills a live session. An update renames the running exe aside and writes the new
+  one under the fixed name; old copies are deleted once unlocked.
+- **Session id.** The shim generates the `sessionId` (a GUID) when it starts and sends it in every
+  hello, so a restarted bridge recognises a session it never saw, and change ownership survives a
+  bridge restart.
+- **Reconnecting relay.** The shim caches the client's `initialize` exchange. When the pipe
+  drops it reconnects with backoff, replays `initialize` with its `sessionId`, and then sends
+  `notifications/tools/list_changed` itself; the bridge's own `list_changed` notifications pass
+  through. Requests in flight at the drop are answered with a JSON-RPC error carrying
+  `bridge_restarted`. The client keeps the `initialize` result it got first; changed server
+  instructions or capabilities take effect at the next session.
+- **Session grace.** The bridge keeps a session for 60 s after its pipe drops, so a reattach keeps
+  its identity, its jobs and its ownership of changes. When the grace period ends the session is
+  closed and a confirmation dialog waiting for it is cancelled; running jobs continue (§10.2).
+- **No duplicate writes.** A bridge crash kills the worker, so a change in flight is interrupted
+  and recovered (§12.10), not finished twice. A request that was in flight gets `bridge_restarted`,
+  and the skill tells the agent to check `sw_changes_list` before retrying a write.
+- **Never exits because the bridge is missing.** Claude Code skips a failed plugin stdio server
+  for 15 minutes and Codex allows 10 s for start-up. With no bridge the shim answers `initialize`
+  itself from `tools.json` (the bridge's last `initialize` result and `tools/list` response),
+  negotiating `protocolVersion` against the client's request rather than replaying the stored
+  one. The installer writes a first `tools.json`, so the tool list is never empty; and when the
+  pipe is absent at start the shim waits up to 8 s for the bridge before answering `initialize`
+  itself, because Codex may ignore `list_changed` (needs verification). It answers every tool call
+  with `bridge_unavailable`,
+  keeps trying to connect (triggering the scheduled task, §6.4), and sends `list_changed` once
+  connected.
+- **Lifetime.** The shim exits when its stdin closes. Whether that happens reliably when a WSL
+  client dies, or leaves an orphaned shim holding its session, is a Phase 0 question (§19).
+- `--hook` forwards one hook event (§13.2) and exits. It never starts the bridge and exits at once
+  when the pipe is absent.
+
+### 6.4 Starting and updating the bridge
+
+- **At logon:** an `HKCU\…\Run` entry.
+- **On demand:** when the pipe is absent the shim triggers a Task Scheduler task registered at
+  install. The bridge is never launched as a child of the shim: a child of a WSL-launched process
+  can hold the interop call open and inherit stdio and a UNC working directory. The task is
+  registered from explicit XML: runs on battery and keeps running on battery, no execution time
+  limit, normal priority, `MultipleInstances = IgnoreNew`, interactive token, not elevated.
+  Trigger: preferred, the Task Scheduler COM API from the shim, if that works under Native AOT;
+  fallback, `schtasks /run` started fully detached (no inherited handles, never waited on). Phase 0
+  settles which (§19).
+- **Elevation.** When SolidWorks and the bridge run at different elevation the bridge cannot
+  attach. `sw_status` detects a SolidWorks process it cannot reach for that reason and says so.
+- **Updates.** A bridge update waits until the write slot is not held (a pending dialog,
+  `needs_recovery` and `left_open` all count as held). Sessions survive it through
+  the reconnecting shim.
+
+## 7. SolidWorks connection and recovery
+
+### 7.1 Connection states
+
+The worker holds one state machine; the bridge mirrors it and runs happily with no SolidWorks.
+
+| State | Meaning | SolidWorks tools return |
+|---|---|---|
+| `NoSolidWorks` | no usable instance running | `sw_not_running` |
+| `Attached` | connected and answering | results |
+| `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
+| `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` |
+| `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog | `sw_modal_dialog` with the dialog's title and text |
+
+- From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
+- A message filter (`IMessageFilter`) retries `RPC_E_CALL_REJECTED` and `SERVERCALL_RETRYLATER`
+  with backoff for up to 10 s, then the call fails with `sw_rejected`.
+
+### 7.2 Choosing an instance
+
+- Attach only through the Running Object Table, to SolidWorks 2024 or newer. No generic ProgID, no
+  "first ROT match".
+- A tray **Pin instance** choice wins. Otherwise candidates are ranked by the one ordering
+  SW-Macro-Database connect/05 states once its two conflicting orderings are reconciled (§15).
+- The bridge never launches SolidWorks on an agent's request. **Start SolidWorks** exists only in
+  the tray menu and launches it visible, through the shell, so it does not inherit the job object
+  of a bridge that Task Scheduler started (ending the task must not end SolidWorks).
+- Write preflight checks "not open" against **every** running SolidWorks in the ROT, not just the
+  attached one, and also probes each closed target by opening the file with no sharing for an
+  instant: an elevated SolidWorks is not in the ROT, but its lock still shows.
+
+### 7.3 Watchdog
+
+A bridge thread inspects the SolidWorks process through Win32 only (window enumeration, hung-window
+test), never COM, so it works while COM is blocked. It detects a modal dialog owned by the
+SolidWorks main frame and reads its title and text (static controls, or UI Automation for
+task-dialog-style dialogs); it detects a main window that has
+stopped responding. Findings drive `ModalDialog` and `Unresponsive`, go to the tray as a
+notification and to the agent as the error above or as the `stage` detail of a pending job.
+
+The bridge **never answers a SolidWorks dialog** (on a file saved by an older version, "Yes"
+rewrites it: GOTCHAS §22, §100), and does not kill a worker whose call a dialog is holding; the
+user is told which dialog is waiting and the call continues when they answer it.
+
+- **Rule (fallback, and the rule until spike 1 proves the signal):** while `ModalDialog` holds,
+  every deadline is suspended. A looping job is then killed late, which is harmless.
+- **Refinement, if spike 1 proves the heartbeat signal (§4.1):** the deadline is suspended only
+  while the worker has been in the same outgoing COM call for at least 2 s. `inComCallSince` is
+  stale (the call has returned) once 2 s pass without `MessagePending`. Only one posted message is
+  outstanding at a time, so the STA queue never fills during long non-COM work.
+- When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
+- The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
+
+### 7.4 Deadline kill and recovery
+
+When a job passes its hard deadline, the worker crashes, the bridge restarts after a crash,
+SolidWorks exits during a job, or the user picks **Stop now** in the tray, recovery runs in this
+order:
+
+1. **Mark.** If a change was in flight its record goes to `needs_recovery` and the write slot stays
+   held in that state (§12.10).
+2. **Kill** the worker if it is alive. If a SolidWorks dialog is holding its COM call (§7.3), wait
+   for the dialog to close first, telling the user; then kill.
+3. **Wait for SolidWorks to answer.** A call in SolidWorks is expected to run to completion after
+   its client dies (needs verification, Phase 0). A new worker attaches and probes with a trivial
+   call; the state is `Unresponsive` until it returns. Probing continues (a killed worker's call
+   can legitimately run for minutes); the user is told after 2 minutes, and the outcome is
+   `left_open` only if SolidWorks has not answered after 30 minutes. If SolidWorks exited, skip to
+   step 5.
+4. **Replay the journal** (§7.5) under its own deadline (default 60 s). If replay cannot finish (a
+   dialog, a hang), the outcome is `left_open`: the tray and the report say "SolidWorks was left
+   with documents open or settings changed; restart SolidWorks", and no further kill is attempted.
+5. **Restore** per §12.10, only if the interruption happened inside `acting`. The record is set to
+   `restore_pending` before the first copy and that state is persisted; an unfinished restore
+   resumes at the next attach or bridge start.
+6. **Verify** the restored files against the backup manifest, then release the slot.
+
+Worker restarts are capped: three attempts with backoff (2 s, 10 s, 30 s). After that the bridge
+stops restarting workers, shows a tray error with **Retry**, and tools return `sw_busy` naming the
+failed recovery.
+
+### 7.5 Journal
+
+`journal.json` records every SolidWorks-side state the worker changes, **before** it changes it
+(write-ahead), keyed by the SolidWorks process id and start time. The worker writes it; the bridge
+and the next worker read it. Entries:
+
+| Entry | Replay |
+|---|---|
+| graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
+| `CommandInProgress` set | reset |
+| user preference changed (old value recorded) | set old value |
+| `DocumentVisible` toggled (old value per type) | set old values |
+| hidden document opened by the worker | close without saving, unless it has become visible (§8.3) |
+| undo recording open on a document | finish it if SolidWorks allows; either way the change is marked "undo unavailable" |
+| user input held off during act (§8.4) | release (if the mechanism does not already end with the worker) |
+| SW File Manager mutex held (§8.6) | nothing to do: the system marks it abandoned |
+
+An entry is removed when the worker restores that state normally. Entries keyed to an instance that
+no longer exists are dropped. A new worker replays before it accepts jobs. Only the attached worker
+writes the journal (§4.1), always by writing a temporary file and replacing.
+
+## 8. Shared state
+
+SolidWorks is one single-threaded application shared by the user and every agent. **Global:** the
+active document and system preferences. **Per document:** selection, active configuration, undo
+stack. The queue keeps calls from colliding inside COM; the rules below keep them from breaking
+each other's work, and the user's, between calls.
+
+### 8.1 Every call is self-contained
+
+No tool depends on state left by an earlier call. Tools take explicit file paths, never "the active
+document" implicitly; anything that needs a selection or an active document sets it up inside one
+query, snippet or script, which runs to completion on the queue.
+
+### 8.2 Stamp and snapshot
+
+The worker brackets every job so that "leave nothing behind" is enforced rather than promised.
+
+- **Reads: a cheap stamp** before and after: open-document count, active document, and the
+  documents `Kit.Docs` itself opened. After the call the worker closes what the call opened (unless
+  a later cache keeps it, §8.3), restores visibility and the user's active document, and checks the
+  preferences `Kit` touched. Cost is a handful of COM calls whatever is open.
+- **Writes: a full snapshot** before and after:
+  - every open document: path or title, visible, dirty, opener (user / bridge / other);
+  - active document and its configuration; preferences toggled;
+  - modified times of the **watch set**: files of open documents, the targets and their reference
+    closure, everything under the output folder.
+- **The snapshot diff is the ground truth for verification** in both gate profiles (§12.6).
+  SolidWorks save events are recorded as supporting evidence only; they are not reliable enough to
+  be the mechanism.
+- **Attribution.** A watched file that changed with evidence that the job changed it (a save event
+  from the attached instance, a watched document's save flag clearing, or the script reporting it)
+  counts as changed **by** the job; without evidence it is reported as **changed during the job**.
+  For calls that declared no disk write, a change to a target's file or its closure fails whatever
+  the evidence (§12.6).
+- **Document identity** in snapshots, slot and gate is the canonical path (§9). An untitled
+  document is identified by its title plus the SolidWorks process id and start time.
+- Not covered: a `System.IO` write outside the watch set (§2).
+
+### 8.3 Hidden documents (no cache at first)
+
+Reading a closed file means opening it hidden, through `HiddenDoc` (read-only and silent, inside
+the SW File Manager mutex, §8.6). The worker **opens, uses and closes it inside the call**, and
+closes every reference the open dragged in. Nothing hidden is left between calls.
+
+**Later, only if the timing log shows reopening costs time:** a small cache of hidden documents
+between calls (2 minutes idle, at most 5 top-level documents; dragged-in references released with
+their holder; modified time and size checked on every hit; released on recycle and before any
+write that needs the file closed). It would need: takeover when the user opens or shows a cached
+document or a visible document comes to reference it, re-checked before every close; the held
+files in `sw_status`, `status.json` (`heldFiles`) and the tray with **Release**; SW File Manager
+reading `heldFiles` and holding the named event `Local\SwFileManager.SwAgentAware.v1` (the bridge
+disables the cache when an SW File Manager runs without it); and spike 5's answers on opening a
+file that is already open hidden.
+
+### 8.4 The interactive user
+
+- **User-busy precheck.** Before anything that activates, selects or edits, the worker checks for
+  an active sketch, a command in progress and an open PropertyManager page (detection needs
+  verification, Phase 0). If any holds the call returns `user_busy` and touches nothing.
+- **Never clear the selection while the user is picking** (GOTCHAS §51: it crashed SolidWorks).
+- **Activate only when an API requires it**, and restore the user's active document afterwards.
+- **Status never costs the user anything.** `sw_status`, `status.json` and SW File Manager's status
+  reads come from a bridge cache fed by job results and state messages, refreshed by one cheap call
+  at most every 5 s, only while a session is connected, and never by walking a feature tree
+  (GOTCHAS §54).
+- **During the act stage of a document-profile change** the user must not edit the same document.
+  Preferred: hold off user input with a mechanism owned by the worker process, so it ends by itself
+  if the worker dies (a transparent input-blocking window over the SolidWorks frame, or a low-level
+  input hook in the worker), never `EnableWindow(false)` on the frame, which would leave SolidWorks
+  dead to input after a bridge crash. A hook filters to SolidWorks windows only, runs on its own
+  thread with a message loop (Windows removes a hook that stops answering), and the tray shows the
+  hold-off with a **Release** item as the user's way out. Chosen by Phase 0. Fallback: leave input alone, compare the
+  document stamp after act, and report user changes as "changed during the job".
+  `CommandInProgress` is a performance hint, not an input lock (needs verification).
+
+### 8.5 Several agents
+
+- Sub-agents inside one Claude Code session share its shim and are one MCP session. Agent-team
+  panes, a second terminal and a Codex session are separate sessions.
+- **One write at a time** (§12.2); reads queue behind it (§10.2).
+- **Attribution.** Events, dialogs and `busy` replies name the session (§13.2).
+- **Guidance in the skill.** SolidWorks work is serial, so parallel sub-agents driving it gain
+  little and add risk. Parallelise the thinking (lookups, reading entries, planning, checking
+  results) and let one agent make the SolidWorks calls.
+- Not scheduled: a pool of extra hidden SolidWorks instances for large batch jobs. It would give
+  real parallelism at a memory cost per instance; check licensing first.
+
+### 8.6 Coexisting with SW File Manager
+
+Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and both toggle the global
+`DocumentVisible` flag around hidden opens.
+
+- **Shared mutex** `Local\SwAgent.HiddenOpen.v1`, taken by either app around each hidden-open
+  sequence and each `DocumentVisible` toggle, and released as soon as the flag is restored. It is
+  acquired and released on the STA thread. Wait at most 10 s, then `sw_busy` naming SW File
+  Manager. An abandoned mutex counts as acquired: the new owner first sets `DocumentVisible` back
+  to true for every document type, and logs it.
+- **Other people's hidden documents.** A loaded document that is invisible, not referenced by any
+  visible document, and not opened or dragged in by the bridge belongs to someone else. The bridge
+  never writes to it and never closes it (§12.1).
+
+## 9. Paths
+
+- **Inputs.** Every tool and every `Kit` function taking a path accepts, by rule:
+
+  | Form | Translated to |
+  |---|---|
+  | `C:\…`, `\\server\share\…`, `\\wsl.localhost\<distro>\…` | as is |
+  | `<automount>/<drive>/…` from a WSL caller (`/mnt/c/…`) | `<DRIVE>:\…` |
+  | any other absolute POSIX path from a WSL caller (`/home/…`) | `\\wsl.localhost\<distro>\…` |
+  | `/<drive>/…` from a Windows caller (Git Bash `/c/Users/…`) | `<DRIVE>:\…` |
+
+  Relative paths are refused. The distro and automount root come from the hello.
+- **Canonical identity** for every comparison (snapshot, slot, gate): full path,
+  case-insensitive, with `subst` drives, junctions and mapped drives ↔ UNC resolved.
+- **Outputs.** `Kit.Read` data objects and tool results carry paths as the type `SwPath`. The
+  serialiser renders an `SwPath` in the caller's style; free strings are never rewritten.
+- **Snippet and script code.** Path literals inside code are not translated. `Kit` functions accept
+  any form above; raw `ISldWorks` calls need Windows paths. The skill says so.
+- **Files on the WSL filesystem.** SolidWorks opening or saving under `\\wsl.localhost\` is
+  **untested** (Phase 0). Until tested, read tools add a one-line note when a model path is there.
+- `sw_status` shows the caller kind and distro the session was registered with.
+
+## 10. Tools
+
+### 10.1 Results
+
+- Every result is JSON: `ok`, `summary` (one line), then tool fields. A failure is `ok:false` with
+  `error: {code, message, …}` using the codes in §10.5.
+- **Terse by default.** Tools that can return a lot take `detail: "summary" | "full"` and a cap.
+- **Lists are `{columns: […], rows: [[…], …]}`**, not one object per row.
+- **Truncation keeps valid JSON.** Past the cap (20,000 characters by default) rows are cut,
+  `truncated: true` is set, and the full result is written to `<data root>\results\<jobId>.json`,
+  whose path is returned.
+- **No timing in results.** Timing goes to the log and the monitor (§13). When an efficiency flag
+  fires, one `hint` line is added to that result (§13.3).
+- Paths are `SwPath` values in the caller's style (§9). Status-like results carry `asOf`.
+
+### 10.2 Jobs
+
+Every call that reaches the worker is a job with an id. A change (§12) is a job that went through
+the gate; its id is the `changeId`.
+
+- **Queue wait.** A read waits at most 5 s for the worker, then returns `sw_busy {what, since,
+  changeId?}`. A write that finds the write slot taken is refused at once (§12.2).
+- **Inline window.** A call returns within 20 s: either the result, or `{pending: true, id,
+  stage}`. This holds for reads as well as writes, so a slow open never trips a client timeout
+  (Codex defaults to 60 s per tool call).
+- **`sw_change(id, waitSeconds = 45)`** long-polls any job: it returns when the job finishes or
+  changes stage, or after `waitSeconds` with the current stage and the last log lines.
+- **Progress.** When a request carries a `progressToken` the bridge sends MCP progress
+  notifications: `ctx.Log` lines and a heartbeat while waiting. Claude Code allows a tool call
+  about 28 hours of wall clock but drops a stdio call after 30 minutes without a response or
+  progress; the inline window and the heartbeat keep every call inside both.
+- **Deadlines** are hard (§7.4) and counted per phase:
+
+  | Job | Deadline |
+  |---|---|
+  | read tool, `sw_query` compute | 30 s by default (`timeoutSeconds` on `sw_query`, at most 300) |
+  | opening a document | separate, per open: 10 min by default; never counted against the 30 s |
+  | gate preflight, SaveAs copies, verify | 10 min each |
+  | packaged script, act stage | its `timeoutMinutes` from `script.json` (30 min if absent) |
+  | snippet, act stage | 10 min by default (`timeoutMinutes` argument, at most 120) |
+  | confirmation dialog | 10 min, then `not_confirmed`; not counted toward any other deadline |
+  | journal replay | 60 s |
+
+- **Jobs survive disconnects.** A running job continues when its session drops. A change's report
+  is in `changes\<id>.json` and reachable through `sw_changes_list` and `sw_change` from any later
+  session; a finished read job's result is kept in memory for 1 hour. A dialog still waiting for a
+  session that has gone is cancelled (§12.4).
+- **`sw_cancel(id)`** is accepted from the owning session and from the tray only (§12.9).
+
+### 10.3 Read-only tools (never gated)
 
 | Tool | Returns |
 |---|---|
-| `sw_status` | connected, version/revision, active document, open document count, bridge and package versions |
-| `sw_open_documents` | path, type, active configuration, modified flag, hidden-by-whom |
-| `sw_active_document` | path, type, configuration, selection count, sketch being edited |
-| `sw_feature_tree(file, filter?, detail)` | features as name/type/suppressed/error, capped |
-| `sw_references(file)` | live `GetDocumentDependencies2` result for one file |
-| `sw_query(code)` | the read-only query tool (§8) |
-| `db_search(query, k = 5)` | best-matching manifest rows: id, title, status, verified_on, answers |
-| `db_entry(id, section = "recipe" \| "full")` | one entry; the recipe block by default |
-| `api_status(member)` | ledger rows for one API member |
-| `gotchas_for(members[] \| topic)` | only the gotchas tagged with those members or topic, plus the short "always" list once per session |
-| `scripts_list()` | packaged scripts: id, title, params, effects, irreversible, status, verified_on |
+| `sw_status(detail = "summary" \| "full")` | From the bridge cache (§8.4), instantly, with `asOf`: connection state, SolidWorks version and revision, pinned instance, elevation diagnosis; active document (path, type, configuration, selection count, sketch being edited); open-document count; current write (`changeId`, stage, session, agent, since); caller kind and distro; bridge, protocol, `Kit` and package versions. `full` adds the open documents: path or title, type, active configuration, dirty, visible, opener. |
+| `sw_feature_tree(file, filter?, detail)` | Features as name / type / suppressed / error, capped. A thin wrapper over `Kit.Read`. |
+| `sw_references(file, traverse = "direct" \| "all", search = false)` | Live `GetDocumentDependencies2` result for one file; `search` applies SolidWorks' search rules. A thin wrapper over `Kit.Read`. |
+| `sw_query(code, timeoutSeconds?)` | The read-only query tool (§11.1). |
+| `sw_change(id, waitSeconds = 45)` | State or final report of a job or change (§10.2). |
+| `sw_changes_list(limit = 10)` | Recent changes from the persisted records: id, tool, summary, stage, outcome, session, started, undo availability. Works after a restart or a context compaction. |
+| `db_search(query, k = 5)` | Best-matching entries by BM25: id, title, C# status, Python status, `verified_majors`, answers. |
+| `db_entry(id, section = "recipe" \| "full")` | One entry. `recipe` returns the C# recipe if the entry has one; otherwise the Python recipe marked "Python-only, translation needed". |
+| `api_status(member)` | Ledger rows for one API member. |
+| `gotchas_for(members[] \| topic, language = "csharp")` | Gotchas tagged with those members or that topic, filtered by language tag (`csharp` and `all` by default; `pywin32` and `late-bound` on request). `topic: "always"` returns the short always-list. |
+| `scripts_list()` | Packaged scripts: id, title, params, effects, irreversible, status, `verified_majors`. |
+| `kit_help(name?)` | The `Kit` reference generated from the assembly's documentation: an index with no argument, one class or member with one. |
 
-**Write (through the gate, §10)**
+
+### 10.4 Write tools (through the gate, §12)
 
 | Tool | Does |
 |---|---|
-| `sw_run_script(id, params, dryRun = false)` | runs a packaged script |
-| `sw_run_snippet(code, purpose, effects, targets = [], outputFolder = null)` | runs one-off C# with full `Kit` and raw `ISldWorks` |
+| `sw_run_script(id, params, dryRun = false)` | Runs a packaged script. |
+| `sw_run_snippet(code, purpose, effects, targets = [], outputFolder = null, newDocument = null, activeConfiguration = "restore", timeoutMinutes = 10)` | Runs one-off C# with `ctx`, full `Kit` and raw `ISldWorks`. `effects` is `edits-open-document`, `modifies-models` or `writes-new-files`. |
+| `sw_undo_change(changeId, route?)` | Takes a change back by `undo` or `backup` (§12.8); the default is `undo` where offered. Itself a gated write. |
+| `sw_cancel(id)` | Cancels a job or change the caller owns (§12.9). Not gated. |
 
-Further dedicated write tools (replace a reference, save as, export) are added only when a
-snippet pattern keeps recurring (§8, promotion).
+There is no separate save tool: a script or snippet declares `modifies-models` and saves through
+`Kit.Docs.Save` (§12.3). Further dedicated write tools (replace a reference, save as, export) are
+added only when a snippet pattern keeps recurring (§17).
 
-## 8. Query tool and helper library
+### 10.5 Error codes
 
-### `sw_query(code)`
+| Code | Meaning | Agent should |
+|---|---|---|
+| `bridge_unavailable` | the shim cannot reach a compatible bridge | tell the user; retry later |
+| `bridge_restarted` | the bridge went away while this request was in flight | call `sw_changes_list` before retrying a write |
+| `sw_not_running` | no usable SolidWorks | ask the user to start it |
+| `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
+| `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
+| `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
+| `sw_modal_dialog` | SolidWorks is showing a dialog; carries title and text | tell the user; do not retry until it is answered |
+| `user_busy` | the user is in a sketch, a command or a PropertyManager page | wait for the user |
+| `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
+| `preflight_failed` | a preflight check failed; lists the checks | fix the cause |
+| `not_confirmed` | the user cancelled or did not answer within 10 min | do not retry unasked |
+| `cancelled` | cancelled by its owner or from the tray | — |
+| `timeout` | hard deadline passed; the worker was restarted | read the report: it says what was restored |
+| `verify_failed` | verification found a problem; names it | say so plainly; decide on `sw_undo_change` |
+| `verify_incomplete` | the act finished but verification was interrupted; nothing was restored | check the result yourself; decide on `sw_undo_change` |
+| `stale_change` | the document or files changed since the change; undo refused | consider `route: "backup"` |
+| `compile_error` | the code did not compile; diagnostics with lines | fix the code |
+| `rejected_symbol` | `sw_query` used something outside the allowlist; names it | use allowed members, or `sw_run_snippet` |
+| `not_owner` | cancel or undo of another session's running change | — |
+| `not_found` | unknown id, entry, script or member | — |
 
-The agent writes one C# script; the bridge compiles it, checks it, runs it on the STA thread and
-returns only its final value as JSON. One call replaces a chain of read tools.
+## 11. Query tool, script host and `Kit`
+
+### 11.1 `sw_query(code)`
+
+The agent writes one C# query; the worker compiles it, checks it, runs it on the STA thread and
+returns only its value. One call replaces a chain of read tools.
 
 ```csharp
 // "Which open assemblies reference a part that no longer exists?"
@@ -189,192 +610,773 @@ Read.OpenDocuments()
     .Where(x => x.Missing.Any())
 ```
 
-Read-only is **enforced, not promised** (Roslyn scripting is not a sandbox):
+- **Form.** The code becomes the body of `static object Run()` in a generated class with fixed
+  `using`s. A single expression is wrapped as `return (…);`; otherwise it is statements ending in
+  `return`.
+- **Compilation.** A regular `CSharpCompilation` (not Roslyn scripting), loaded into a collectible
+  `AssemblyLoadContext` and kept in an LRU cache keyed by code hash **and `Kit` version**. The
+  code is parsed as a regular file, where `#r` and `#load` are errors, and the metadata and source
+  resolvers are null as well. Roslyn is warmed at worker start.
+- **Read-only is enforced by a member-level allowlist.** A walk over the semantic model rejects any
+  symbol not listed by exact type and member. The list is a checked-in file, not namespace
+  prefixes:
+  - allowed: `Kit.Read` and its data types (plain data, never COM objects), `System.Linq.Enumerable`,
+    the common collections, tuples and anonymous types, primitives, `string`, `Math`, `Regex`;
+  - excluded by name: `ParallelEnumerable` / `AsParallel`, `Queryable`, `System.Linq.Expressions`,
+    `GetType`, `typeof`, all reflection, `dynamic`, tasks and threads, `System.IO`, processes,
+    interop, `unsafe`, P/Invoke.
+  The refusal is `rejected_symbol`, names the symbol and points to `sw_run_snippet`.
+- **Everything runs on the STA thread inside the deadline:** the query, the materialisation of
+  lazy sequences and the serialisation. `Regex` runs with a default match timeout set
+  process-wide in the worker.
+- **Limits.** Cooperative cancellation is checked inside every `Read` call; a query that ignores it
+  (a tight loop) is ended by the hard deadline, which costs a worker restart and nothing else.
+  Result cap and truncation as §10.1.
+- **Description.** The tool description is generated from the `Kit.Read` assembly documentation,
+  trimmed to the 4,096-character limit; the full reference is `kit_help` and the skill.
 
-- The script sees only `Kit.Read`, which returns plain data objects, never COM objects.
-- Before running, a semantic-model walk rejects any symbol outside an allowlist: `Kit.Read` and its
-  data types, `System.Linq`, collections, primitives, `string`, `Math`, `Regex`. Rejected: `dynamic`,
-  reflection, `System.IO`, processes, threads and tasks, interop, `unsafe`, P/Invoke. The refusal
-  names the symbol and says to use `sw_run_snippet`.
-- Limits: 30 s default timeout (cancellation checked inside every `Read` call), result capped at
-  20,000 characters with a truncation note. Compiled scripts are cached by hash; Roslyn is warmed up
-  at bridge start so the first query doesn't pay the compiler's start-up cost.
+### 11.2 Script host
 
-### `Kit`, the helper library
+Packaged scripts and snippets share one host contract. The three scripts in SW-Macro-Database
+`scripts/` compile and run under it unchanged, in the file profile only until they are ported to
+`Kit.Docs` (§12.1, §15).
+
+- **Form.** The code becomes the body of `static void Run(ScriptContext ctx)`; `System`,
+  `System.IO`, `System.Linq`, `System.Collections.Generic`, `Kit` and the two SolidWorks interop
+  namespaces are imported. `ScriptContext` lives in `SwAgent.Kit`. Same compilation, load context, cache key and null
+  resolvers as queries. No allowlist: full trust (§2). Synchronous code only.
+- **`ctx`** keeps its existing members. `Kit` is in scope next to it and uses the job's context
+  (cancellation, journal, reporting) implicitly:
+
+  | Member | Meaning |
+  |---|---|
+  | `ctx.Sw` | the worker's `ISldWorks`; scripts never attach or launch |
+  | `ctx.Params` | `GetString/GetBool/GetInt/GetNumber/GetFile/GetFiles/GetFolder`; paths arrive as Windows paths |
+  | `ctx.DryRun` | write nothing, log what would happen |
+| `ctx.Document` | with `newDocument`: the document the worker created for the call |
+  | `ctx.Cancel` | a `CancellationToken`; set by `sw_cancel`. `Kit` functions are checkpoints: they throw `OperationCanceledException` once it is set. `ctx.Log` never throws (the packaged scripts log, then stop on their own check of `ctx.Cancel`). Cleanup (`finally`, `Kit` scope disposal) never checks |
+  | `ctx.Log(line)` | progress line: to the report, to MCP progress and to `sw_change` |
+  | `ctx.Wrote(path)`, `ctx.Modified(path)`, `ctx.Skipped(path, why)`, `ctx.Failed(path, error)` | per-item results; verification compares them with the snapshot diff |
+
+- **Snippets** are compiled the same way with a header synthesised from the tool arguments
+  (`effects`, `targets` → role `targets`, `outputFolder` → role `output`, status unverified). A
+  successful snippet's result carries `contributable: true`.
+- **Rules for script authors** stay as in SW-Macro-Database `CONTRIBUTING.md`: only `ctx.Sw`, never
+  close what the script did not open, restore preferences in `finally`, report every file, honour
+  `DryRun` and `Cancel`.
+
+### 11.3 `Kit`
 
 Fresh code should only be the part that is new. `Kit` holds the scaffold every macro repeats and
-the proven sequences from the database, each function carrying the status and `verified_on` of the
-entry it came from:
+the proven sequences from the database.
 
-- `Kit.Docs`: find, open, activate, keep open between steps; never close what it didn't open.
-- `Kit.Units`: mm↔m, deg↔rad (the API is in metres, always).
-- `Kit.Features`: find by name with cached handles, rename, folders, report type on failure.
-- `Kit.Batch(doc)`: a `using` scope that turns off graphics redraw and FeatureManager updates and
-  restores them in `finally`; one `EditRebuild3` at the end.
-- `Kit.Prefs.With(...)`: change a preference and restore it.
-- `Kit.Select`, `Kit.Report`: selection helpers; `Wrote`/`Modified`/`Skipped`/`Failed` reporting
-  that the gate's verification reads.
+| Part | Does |
+|---|---|
+| `Kit.Read` | The query surface: open documents, references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). |
+| `Kit.Docs` | Find, open hidden (mutex, read-only unless the gate granted the file), activate only when required and restore, save and save-as with reporting. Never closes what it did not open. |
+| `Kit.Units` | mm↔m, deg↔rad (the API is in metres, always). |
+| `Kit.Features` | Find by name, rename, folders; reports the type on failure. Handle caches live for one call and are dropped after any configuration add or switch (GOTCHAS §108, §113). |
+| `Kit.Batch(doc)` | A `using` scope: graphics and FeatureManager updates off, `CommandInProgress` set, all journaled and restored in `finally`; one `EditRebuild3` at the end. **Success is the diff of rebuild errors against the baseline**, not `EditRebuild3`'s return value, which is False whenever anything was already in error (GOTCHAS §58). |
+| `Kit.Prefs.With(…)` | Change a preference and restore it; journaled. |
+| `Kit.Select` | Selection helpers; refuses while the user is picking (§8.4). |
 
-Snippets and scripts get `Kit` plus raw `ISldWorks`; queries get `Kit.Read` only.
+- **Ownership.** One C# project in this repo, built and tested in CI, shipped signed with the
+  bridge and worker. A `Kit` change is a bridge release. `Kit` is also published as a versioned
+  reference assembly, attached to each release on the anonymous release feed (§18), so
+  SW-Macro-Database CI can compile recipes against it (§15).
+- **Status.** Every public function that implements a database entry carries `[Entry(id)]`;
+  scaffolding with no entry (`Units`, `Read`) carries none.
+  Status is never copied into code: `kit_help` and the `Kit` reference read it from the installed
+  manifest, and show "status unknown" for an id the installed package lacks (after a rollback). CI
+  fails only when an `[Entry]` id is missing from the pinned manifest.
+- **First ports.** The entries behind `Docs`, `Batch`, `Features`, `Select` and `Prefs` are ported
+  to C# and verified on SolidWorks up front (Phases C and D). The rest follow demand: monitor flags
+  and the contribution loop (§17).
+- **Promotion** touches both repos: code and tests here, the C# recipe and its evidence in
+  SW-Macro-Database.
 
-**Promotion loop**: successful snippets come back `contributable: true`. When the same pattern
-recurs, it is promoted into a `Kit` function, a packaged script or a dedicated tool, and written
-back to SW-Macro-Database with its evidence.
+## 12. Change gate
 
-## 9. Speed
+Every write: **preflight → confirm if risky → backup → act → verify → report.** The bridge never
+rolls back on its own judgement after a completed act: a failed verification is reported and the
+agent decides, with `sw_undo_change` at hand. The one automatic restore is after a change
+interrupted inside its act (§12.10).
+
+### 12.1 Three profiles, chosen from declared effects and live state
+
+**Export profile:** every change whose `effects` is `writes-new-files`, whatever its targets'
+state. Otherwise the profile is decided **from each target's live state at preflight**, not from
+what the caller declared, and all targets of one change must land in the same profile; a mix is
+refused with `preflight_failed` naming which target is which, and the agent splits the change.
+
+| Target's state | Profile (if not an export) |
+|---|---|
+| closed in every running SolidWorks, not referenced by any open assembly, and not open visibly anywhere in its own reference closure | **file** |
+| closed, but a member of its reference closure is open visibly in the user's session | refused: the save could write the user's live edits ("close Y first") |
+| closed, but referenced by an open assembly as a suppressed or lightweight component (detection needs verification) | refused: work through the assembly, or close it |
+| open hidden by the bridge (only between calls if the later cache exists) | **file**; released first |
+| open and visible in the attached SolidWorks | **document** |
+| loaded invisible but referenced by a visible document (a component of the user's open assembly) | **document**: it is the user's |
+| untitled (never saved), named `doc:<title>` | **document** |
+| loaded invisible, unreferenced by any visible document, not opened or dragged in by the bridge | refused: someone else's (SW File Manager) |
+| open in a SolidWorks other than the attached one | refused |
+
+| `effects` | Profile | Meaning |
+|---|---|---|
+| `edits-open-document` | document (a closed target fails preflight) | in-memory edit, nothing saved |
+| `modifies-models` | document: edit and **save** (the explicit save path); file: the worker opens, edits, saves and closes | |
+| `writes-new-files` | export | read the targets, write only under the output folder |
+
+**Packaged scripts** take the file profile only. An open target fails preflight with "close X
+first", unless its `script.json` declares `openTargets: true` (meaning the script uses `Kit.Docs`
+and never closes what it did not open). The three current scripts open and close documents
+themselves (`upgrade-file-version` always calls `CloseDoc`), so they stay file-profile until
+they are ported to `Kit.Docs` (§15).
+
+**Targets** are paths, or `doc:<title>` for an untitled document of the attached instance.
+`targets = []` is refused except for new-document creation: `writes-new-files` with an output
+folder (an export of nothing but new files), or `newDocument: "part" | "assembly" | "drawing"`.
+With `newDocument` the worker creates the document visible, from the user's default template for
+that type, and hands it to the code as `ctx.Document`; only `edits-open-document` is allowed. Its
+baseline is empty, it stays open and visible after the change (the one exception to "leave
+nothing behind", noted in the report), and its undo is closing it without saving. It is saved
+later by an export with `doc:<title>` as its target: the **first save** of an untitled document
+is the one export that may give a target a path, and the record remaps its identity.
+
+Several document-profile targets: one undo recording, one `Kit.Batch` and one baseline per
+document. A snippet's own `Kit.Batch` on a document the gate already batches is a no-op. Undo is
+all or nothing: if any target is stale, the undo route is refused for all of them.
+
+### 12.2 Write slot
+
+- **One write slot** (only one SolidWorks is ever attached), held from preflight to report, including the wait
+  for confirmation. There is no write queue and never more than one dialog.
+- A second write is refused at once with `write_busy` and `busy: {session, agent, changeId, stage,
+  since}`. The refused agent may wait with `sw_change(<that changeId>)`; any session may poll a
+  change, only its owner may cancel it. After the wait it re-reads and re-plans.
+- `sw_status` and `status.json` show the current write. A read of a file that is a target of the
+  current change says so in its result.
+- After an interrupted change the slot is held as `needs_recovery` until recovery ends (§12.10),
+  and during `left_open` until SolidWorks has been restarted. Reads keep working while SolidWorks
+  answers. Changing the pinned instance is refused while the slot is held.
+- A `dryRun` holds the slot for its preflight only.
+
+### 12.3 Stages
+
+All backups are made by the worker inside the change's queue item (§4.1).
+
+| Stage | File profile | Document profile | Export profile |
+|---|---|---|---|
+| **Preflight** (worker) | Targets exist, are writable, are file-profile (§12.1), are not someone else's. **No document in a target's reference closure is open and dirty in the user's session.** Output folder creatable; files already under it listed. Script params valid. Free disk space ≥ 2 × estimated backup size. | User not busy (§8.4), else `user_busy`. No target open read-only when the change saves. Lists every **dirty document in each target's loaded reference closure**; for `modifies-models`, one that is not itself a target refuses preflight ("saving X would also save Y, which has unsaved changes"). Baseline per target: dirty flag, feature list, rebuild errors and warnings (one `GetWhatsWrong` call), active configuration, update stamp; and for every open document referencing a target, directly or not: feature count and update stamp. Disk-space check. | Open targets: user not busy (dirty documents allowed). Closed targets: as the file profile, but opened hidden and read-only. Output folder creatable; files already under it listed. Disk-space check. |
+| **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. |
+| **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** of the in-memory state of every one of them that is dirty, made without changing the document's path or dirty flag (Phase 0). | Files already under the output folder and the targets' disk files; no SaveAs copies. |
+| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | Full snapshot, user input held off (§8.4), then the code inside **one undo recording and one `Kit.Batch` per target**, the recording named `SW-Agent: <purpose>` so the user can see it in SolidWorks' undo list. **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
+| **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; every open target still has its path (except a first save) and its dirty flag; a target's disk file changed → failure. |
+| **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
+
+The **explicit save path**: a change that declares `modifies-models` on an open document edits
+and saves it in the document profile. It always shows the dialog, which says when the save will
+also write the user's own unsaved edits to that document, and it always has the disk-file backup.
+
+`dryRun` is preflighted but not gated: no dialog. The file backup is still taken (a `DryRun` bug in
+an unverified script must not cost files). It runs with `ctx.DryRun` as an ordinary job after
+releasing the slot, under a full snapshot whose diff must be empty.
+
+### 12.4 Risk and the dialog
+
+The bridge's dialog is shown when **any** of these holds:
+
+1. The change **saves an open document**: a document-profile target with `modifies-models`.
+2. A file-profile or export change (§12.1) made by a snippet, or by a packaged script that is not
+   `verified` or whose `verified_majors` does not include the running SolidWorks major.
+3. A packaged script is `irreversible`.
+4. More than 20 targets.
+5. A target is Sensitive or Critical by SW File Manager's criticality data. This rule is inactive
+   until Phase G, so until then a verified script on 20 or fewer critical files runs unconfirmed.
+6. `sw_undo_change` by the backup route (§12.8).
+
+**Not shown:** a document-profile `edits-open-document` change that trips none of 3–5, **from a
+snippet or a packaged script alike**; a verified script's file-profile change that trips none of
+3–5. The safety net of an unconfirmed in-memory edit is the backup taken anyway, the named undo
+step, and verification, which fails by name on any save it can tie to the call and on any change
+to a target's file or its closure (§12.6).
+
+The dialog is a WPF window from the tray app:
+
+- Content: the session and agent asking; the change (script id and params, or the snippet code and
+  its stated purpose); the preflight checklist; the steps that follow (backup folder, action,
+  verification); `Cancel` and a verb.
+- **Topmost but never takes focus** (`ShowActivated = false`). **No default button**; Enter and
+  Space do not confirm; the verb button arms about 1.5 s after the window appears.
+- Waits up to 10 minutes, then `not_confirmed`. Cancelled when its session ends (after the grace
+  period, §6.3) or by `sw_cancel`. Agent permission modes and "don't ask again" have no effect.
+- The agent's call does not block on it: it returns `{pending, changeId, stage: "confirming"}`
+  after the inline window (§10.2).
+
+### 12.5 Backup
+
+- `<data root>\backups\<changeId>\` with `manifest.json` mapping each copy to its original
+  canonical path and recording size, modified time and hash. SaveAs copies are marked as in-memory
+  states. Never auto-deleted.
+- The skill tells agents to prefer a new, empty output folder; then the output backup is empty.
+- The change record lists every output file the change **newly created**, so a restore can delete
+  them.
+
+### 12.6 Verify
+
+- **Snapshot diff** (§8.2), every profile, with attribution:
+  - a watched file the call was allowed to write (a `modifies-models` target or its closure, or a
+    file under the output folder) is expected;
+  - any other watched file changed **by** the job → `verify_failed`, file named
+    (`undeclaredWrites`). For a call that declared no disk write (`edits-open-document`, `dryRun`)
+    that means any save it can be tied to;
+  - a target's or closure file changed in a call not allowed to write it (`edits-open-document`,
+    `dryRun`, an export) → `verify_failed` whatever the evidence;
+  - other changes without evidence → `changedDuringJob`, not a failure by itself.
+  Also checked: documents the call left open; **a user document the call closed** (a failure);
+  visibility, active document and preferences not restored; `ctx.Wrote` / `ctx.Modified` claims
+  that the diff does not bear out.
+- **File profile:** references of every modified file are re-read; a reference that resolved
+  before and does not now is a failure.
+- **Document profile:** compare with the baseline. Failures: a feature in error or warning that was
+  not before (a True return from the edit is not success); the active configuration changed and
+  was not restored (unless the call passed `activeConfiguration: "leave"`); **another document
+  became dirty** that is neither a target nor a document referencing one, directly or not. Open
+  documents that reference a target are expected to turn dirty (editing a part marks the
+  assemblies using it modified: SW-Macro-Database
+  `entries/assemblies/12-rebuild-scope-and-the-save-flag.md`) and are listed under
+  `dirtiedReferencing`, not failed, as long as their feature count and update stamp match the
+  baseline; a feature added to or removed from one of them (a mate added in the user's assembly) is
+  a failure.
+- A failure is reported in full. Nothing is rolled back automatically.
+
+### 12.7 Report and change record
+
+`changes\<changeId>.json` is written at **every stage transition**, not only at the end, so a crash
+of the bridge leaves a record of how far the change got. It holds: id, session and agent, tool, script id or
+snippet code and purpose, effects, each target with its profile, stage history with times, baseline, `backupDir`, created outputs, per-item results, `verification`,
+post-change stamps, undo availability, outcome, and `evidence` (SolidWorks revision and what was
+observed) for the contribution loop.
+
+Stages: `queued`, `preflight`, `confirming`, `backup`, `acting`, `verifying`, `done`, plus
+`needs_recovery` and `restore_pending`. Outcomes: `ok`, `preflight_failed`, `not_confirmed`, `cancelled`,
+`verify_failed`, `verify_incomplete`, `timeout`, `restored`, `partial` (an open document holds a
+partial edit), `sw_lost`, `left_open`.
+
+The tool result is the record's summary: `changeId`, per-item results, `backupDir`,
+`verification`, `undo: "undo" | "backup" | "none"`, and `contributable`.
+
+### 12.8 Undo
+
+`sw_undo_change(changeId, route)` is itself a gated write: preflight, a backup of the current
+state (including the disk files a restore would replace, so the undo can itself be undone), the
+dialog when rule 6 applies, verify, report, and its own change record.
+
+The route defaults to `undo` where it is offered, else `backup`.
+
+- **`route: "undo"`** (document profile, and only for a change that **saved nothing**: undo
+  reverts memory, not the disk). Offered only when the change is **provably fresh**:
+  - the post-change stamp (update stamp, feature count, save flag, modified times of the
+    document's files) still matches; and
+  - the top of the document's undo list is still the change's named step.
+  The stamp alone cannot prove freshness: some edits move none of those numbers (SW-Macro-Database
+  `entries/reading/11-cheap-change-detection.md`). If the undo list cannot be read out of process
+  (Phase 0), the undo route is not offered and the report tells the user that the named step can
+  be undone in SolidWorks by hand. When freshness cannot be proven the call returns `stale_change`,
+  naming the backup route. A fresh undo reverts the step(s), verifies against the baseline, no
+  dialog.
+- **`route: "backup"`** (file and export profiles always; document profile when undo is not
+  offered or on request). Always confirmed.
+  The dialog lists the files modified since the change, which the restore would overwrite.
+  - File profile: preflight as §12.3 (the bridge's own hidden copies are closed first; a target the
+    user has opened since refuses with `preflight_failed`, "close it first"), copy the change's
+    backups back, delete the outputs the change newly created, verify against the manifest.
+  - Export profile: copy back the files under the output folder that the export overwrote, and
+    delete the ones it created. Targets were never written, so nothing else is touched.
+  - Document profile: an explicit, confirmed **close → replace → reopen**.
+    - **What is replaced:** only files of the target and its closure that now differ from the
+      change's backup; each by its SaveAs copy where the document was dirty before the change,
+      otherwise by its disk-file copy.
+    - **What closes:** every top-level document that has one of those files loaded (a component
+      cannot be closed on its own, so the user's assembly may be among them). The dialog names
+      each.
+    - **Parents:** a top-level document that is dirty or untitled, other than the target, refuses
+      the restore (its unsaved state is not in the backup); the user saves or closes it first.
+    - **Order:** the worker releases every reference it holds to those documents (and collects
+      them) so SolidWorks can close them; all close without saving; the files are replaced; every
+      closed top-level document is reopened.
+    - The dialog says that the user's earlier unsaved edits are written to disk this way. Never
+      part of automatic recovery. Spike 3 confirms the mechanics,
+    whether referencing assemblies and drawings accept the replaced files, and whether
+    `ReloadOrReplace` (release the lock read-only, replace, reload) can do it without closing the
+    user's assembly, which would be preferred.
+- **Undo unavailable.** If the worker was killed mid-act the undo recording never finished, and
+  only the backup route is offered.
+
+### 12.9 Cancel and deadlines
+
+`sw_cancel(id)` is honoured only from the owning session or the tray. What it does depends on the
+stage:
+
+| Stage | Effect |
+|---|---|
+| `confirming` | the dialog closes; outcome `cancelled`; nothing was touched |
+| `preflight`, `backup` | stops at the stage boundary; nothing was touched |
+| `acting` | cooperative: `ctx.Cancel` is set and the code stops at its next checkpoint (§11.2). Verify and report then run on what was done; outcome `cancelled`; no automatic restore |
+| `verifying` | ignored: verification always completes |
+| `acting`, tray **Stop now** | an interrupted change (§12.10) |
+
+A script's `timeoutMinutes` and a snippet's deadline are hard deadlines on the act stage; time
+waiting for the dialog does not count. Every other gate step has its own deadline (§10.2).
+
+### 12.10 Interrupted changes
+
+A change is interrupted by a deadline kill, a worker crash, a bridge crash, SolidWorks exiting, or
+**Stop now**. The bridge finds it from the change record (also at start-up: any record not in a
+final stage) and runs §7.4 with the slot held as `needs_recovery`.
+
+- **Interrupted before `acting`:** nothing was touched; outcome `timeout` for a deadline kill,
+  `sw_lost` if SolidWorks exited, otherwise `cancelled`.
+- **Interrupted inside `acting`:**
+  - **File-profile targets** are restored once SolidWorks no longer holds them: backups copied
+    back, newly created outputs deleted, result verified against the manifest. Outcome `restored`.
+  - **Document-profile targets** are never restored on disk while open. Outcome `partial`: the
+    report says the open document holds a partial edit and offers the confirmed close → replace →
+    reopen (§12.8). If SolidWorks exited, the report points to the SaveAs and disk copies that
+    hold the pre-change state; outcome `sw_lost`.
+- **Interrupted after `acting`** (during `verifying` or later): the act completed, so nothing is
+  restored; outcome `verify_incomplete`.
+- If journal replay could not finish, the outcome is `left_open`. A record with a file restore
+  still to do stays `restore_pending`, and the restore resumes after SolidWorks has been restarted.
+
+## 13. Speed and live monitor
+
+### 13.1 Speed
 
 Where time goes today, biggest first: model turns (10–30 s each), expensive SolidWorks calls
 (`ForceRebuild3` 25 s vs `EditRebuild3` 0.8 s on the same part; tree listings 3.7 s on a
-560-feature part), then process start, attach and late-bound cross-process COM (~0.2 s measured for
-Windows Python + pywin32 start from WSL, plus attach and per-call overhead).
+560-feature part), then process start, attach and late-bound cross-process COM.
 
-- **Fewer turns**: `sw_query`, `Kit` and scripts (§8).
-- **Fast defaults**: `Kit.Batch`, a single cheap rebuild, cached feature handles, documents kept
-  open.
-- **No per-call overhead**: the bridge stays attached and uses early-bound C# interop.
-- **Timing log from day one**: every call records queue wait, SolidWorks time, serialisation time
-  and result size, returned in `timing` and appended to
-  `%LOCALAPPDATA%\SwAgent\logs\timing-<date>.jsonl`. `SwAgent.Smoke --timing-report` summarises
-  it.
-- **Targets** (to confirm once measured): read tools add < 50 ms over the SolidWorks work itself;
-  a cached query adds < 20 ms; first query after start < 1 s.
-- **Later, only if the log shows it**: a small in-process SolidWorks add-in for very chatty walks
-  (every face, every feature), typically 10–100× faster than cross-process calls.
+- **Fewer turns:** `sw_query`, `Kit` and scripts (§11).
+- **Fast defaults:** `Kit.Batch` (updates off, `CommandInProgress`, one cheap rebuild), per-call
+  feature-handle caches, activation only when required.
+- **No per-call overhead:** the worker stays attached and uses early-bound interop; reads pay a
+  cheap stamp, not a snapshot (§8.2).
+- **Timing log from day one:** every call records queue wait, SolidWorks time, serialisation time
+  and result size to `logs\timing-<date>.jsonl`. `SwAgent.Smoke --timing-report` summarises it.
+- **Targets** (to confirm once measured): a read tool adds < 50 ms over the SolidWorks work
+  itself; a cached query adds < 20 ms; first query after start < 1 s.
+- **Later, only if the log shows it** (Phase H): running chatty walks in-process. SolidWorks loads
+  add-ins under .NET Framework, so this needs a separate .NET Framework build of the in-process
+  part, not the .NET 10 `Kit` as is; the job dispatch between bridge and worker is the seam that
+  stays. Whether an add-in can be registered per user (HKCU) or an in-process macro through
+  `RunMacro2` avoids admin rights needs verification.
 
-### Live monitor
+### 13.2 Live monitor
 
-A constantly updating view of every tool call, so an inefficiency is visible the moment it
-happens and work can stop to fix or tune it. It is for the user only: it never enters the model's
-context and costs no tokens.
+A constantly updating view of every tool call, for the user. It costs no tokens.
 
 **Event sources**, merged by the bridge into one stream:
 
-- **Bridge events**: one per call, the timing-log record (queue wait, SolidWorks time,
-  serialisation time, result size and estimated tokens) plus session, tool, outcome and flags.
-  Calls made through `Kit` also record which SolidWorks members took the time; raw `ISldWorks`
-  calls inside a snippet count only as the snippet's total.
-- **Claude Code hooks**: `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop` pipe their
-  JSON to `SwAgent.Shim --hook`, which forwards it to the bridge and exits. This covers every tool,
-  not only the bridge's, and the gaps between events give the model's thinking time per step. Hooks
-  are fire-and-forget with a short timeout and `"onFailure": "continue"`, so a missing bridge
-  never slows or blocks Claude Code. A bridge call is matched to its `mcp__swagent__*` hook pair by
-  tool name and time.
-- **Codex** has no equivalent hooks, so its sessions show bridge events only (no model time).
+- **Bridge events:** one per call: the timing record (queue wait, SolidWorks time, serialisation
+  time, result size and estimated tokens), session, tool, outcome, flags. Calls through `Kit` also
+  record which SolidWorks members took the time; raw `ISldWorks` calls in a snippet count only in
+  its total.
+- **No monitor hooks for now.** Claude Code hooks could add model time per turn and name agents,
+  but only by matching hook events to MCP requests by arguments and time, and every prompt in
+  every session would start a process. They are deferred until Claude Code passes a session or
+  agent id to MCP servers (needs verification). Until then: events name the session; a **turn** is
+  a run of one session's bridge calls with no gap over 2 minutes; the gaps between those calls give
+  the model's time per step. The direct-COM warning hook (§2) is separate and stays. If hooks are
+  added later, `--hook` strips payloads to metadata (no prompts, no tool input or output) and the
+  hooks are `async` and matched to the bridge's tool prefix.
+- **Codex** sessions are treated the same way.
+- Token counts are estimates (about 4 characters per token): good for spotting outliers, not for
+  billing. OpenTelemetry export from the engines is a possible later source of real counts.
 
 **Views**
 
-- **Watch pane**: `SwAgent.Shim --watch`, a text UI in a WezTerm side pane. Header with session,
-  SolidWorks version and active document; a rolling table of recent calls (time, tool, total,
-  queue, SolidWorks time, result tokens, flag); per-turn bars for model time vs tool time and tokens
-  in; sparklines of SolidWorks time and result size over the last 20 calls. Keys: `p` pause,
-  `f` flagged calls only, `Enter` details of the selected call.
-- **Status-line segment**: the bridge rewrites `%LOCALAPPDATA%\SwAgent\status.json` on every event;
-  the Claude Code status line (`~/.claude/statusline.py`) reads it directly, with no process
-  start, and shows a short segment such as `SW 0.4s · ▲1`.
+- **`SwAgent.Monitor`**: a text UI in a WezTerm side pane, connected to the pipe with role
+  `monitor` and subscribed to the event stream: connection state, current write, a rolling table
+  of recent calls with their timings and flags, and per-turn model vs tool time. Layout and keys
+  are in the Phase E spec.
+- **`status.json`**: rewritten by the bridge on every event by atomic replace (retried when a
+  reader has it open). Holds `asOf`, connection state, SolidWorks version, active document,
+  pending confirmation, current write, last-call time and flag count. The WezTerm
+  profile and the Claude Code status line (`~/.claude/statusline.py`) read the file directly; no
+  process is started per refresh.
 
-**Flags.** The flags are the point; a wall of numbers stops being read. Defaults, all thresholds
-configurable in `%LOCALAPPDATA%\SwAgent\monitor.json`:
+### 13.3 Flags and hints
 
-| Flag | Fires when | Suggests |
+Defaults; thresholds are configurable in `monitor.json` and will need tuning.
+
+| Flag | Fires when | Hint to the agent |
 |---|---|---|
-| slow SolidWorks call | one call's SolidWorks time > 2 s; names known slow members (`ForceRebuild3`, tree walks) when `Kit` recorded them | a `Kit` fast default, or a different API call |
-| big result | estimated result > 5k tokens | `detail: "summary"`, a filter, or a query |
-| repeated reads | the same read tool 3+ times in a row in one turn | one `sw_query` |
-| many small steps | in one turn, model time > 3× tool time with 5+ tool calls | a query, a script or a `Kit` function |
-| queue wait | waiting for the STA thread > 1 s | contention between sessions or a long-running call |
-| retry loop | the same tool fails and is retried 2+ times | read the error; check the database |
-| waiting on you | a confirmation dialog open > 30 s | answer it |
+| slow SolidWorks call | one call's SolidWorks time > 2 s; names known slow members (`ForceRebuild3`, tree walks) when `Kit` recorded them | yes: a `Kit` fast default or a different API call |
+| big result | estimated result > 5k tokens | yes: `detail: "summary"`, a filter, or a query |
+| repeated reads | the same read tool 3+ times in a row in one turn | yes: one `sw_query` |
+| many small steps | in one turn, model time > 3× tool time with 5+ tool calls | yes: a query, a script or a `Kit` function |
+| retry loop | the same tool fails and is retried 2+ times | yes: read the error; check the database |
+| direct COM | the shell hook saw a command that looks like direct COM (§2) | yes, through the hook's own output |
+| queue wait | waiting for the worker > 1 s | no |
+| waiting on you | a confirmation dialog open > 30 s | no |
 
-Thresholds will need tuning: too low and everything turns yellow and gets ignored. Token counts
-are estimates (about 4 characters per token): good for spotting outliers, not for billing. Flags
-are saved with the timing log, so `--timing-report` also lists the most frequent ones; that list
-drives which `Kit` functions, scripts and tool changes come next.
+- A hint is one line appended to the tool result that raised the flag, at most once per flag per
+  turn per session.
+- Flags are saved with the timing log, so `--timing-report` lists the most frequent ones; that
+  list drives which `Kit` functions, scripts and tool changes come next.
 
-## 10. Change gate
+## 14. Knowledge package and agent setup
 
-Every write: **preflight → confirm if risky → backup → act → verify → report**.
+### 14.1 Package
 
-- **Preflight**: targets exist, are writable, not open in SolidWorks (or open only by the bridge),
-  not hidden-open by SW File Manager; output folders creatable; script params valid.
-- **Risky** (shows the bridge's dialog): any snippet; a script that is not `verified`, is
-  `irreversible`, or was verified on a different SolidWorks major; more than 20 targets; and, once
-  SW File Manager is connected, any Sensitive or Critical target by its criticality data.
-- **Dialog**: a topmost WPF window from the tray app with the change, the preflight checklist, the
-  steps, and `Cancel` / a verb. The tool call waits up to 10 minutes, then returns
-  `not confirmed`. Agent permission modes and "don't ask again" do not skip it.
-- **Backup**: `%LOCALAPPDATA%\SwAgent\backups\<timestamp>\` with a manifest of original paths.
-  Never auto-deleted (a tray-menu cleanup lists them by age).
-- **Verify**: re-read references of modified files; any file touched outside the declared
-  targets/output folder fails verification and names the file.
-- **Report**: per-item results, `backupDir`, `verification`, and `evidence` (SolidWorks revision
-  + what was observed) for the contribute skill.
+The bridge installs and updates the SW-Macro-Database release package under `<data root>\skills\`.
 
-## 11. Knowledge package and agent setup
+- **First run:** the installer carries the package at the database tag this repo's CI pins; it is
+  installed through the same checks as a download.
+- **Check:** shortly after start, every 24 h, and from the tray. `GET …/releases/latest`
+  anonymously with the stored ETag. Network failure is silent and logged.
+- **Verify:** the asset's `digest` must be `sha256:…` and match the bytes. Extract to a temp
+  folder; reject any entry with `..`, a rooted path or a drive. `package.json` must list every file
+  with a matching hash and nothing unlisted may exist. The package's **minimum `Kit` version** must
+  not exceed the running `Kit`; otherwise the package is refused until the bridge updates.
+- **Install policy:** if the set of scripts (ids and hashes) is unchanged, install at once with a
+  tray note. If any script was added, changed or removed, the update waits for a **review
+  dialog**: release notes, one row per script with effects, `irreversible` and status, a source
+  viewer, `Later` / `Install`.
+- **Install:** move to `skills\<version>\`, build the search index, update `current.json` (keeping
+  the previous version), regenerate the plugin folders (§14.3).
+- **Rollback** from the tray swaps current and previous; the rolled-back version is not offered
+  again until a newer one appears.
 
-- **Package**: installs and updates the SW-Macro-Database release package exactly as SW File
-  Manager SPEC/10 §Skill package describes (digest check, path checks, auto-install when no script
-  changed, review dialog when one did, rollback), stored under `%LOCALAPPDATA%\SwAgent\skills\`.
-- **`sw-agent` skill**, shipped with the bridge (the successor of SPEC/10's `sw-live-debug`):
-  start with `sw_status`; look things up with the `db_*` tools before any API work and respect
-  `status`; prefer a dedicated tool, then a verified script, then `sw_query` for reads and a snippet
-  for writes; keep every call self-contained (§5); with sub-agents, parallelise lookups and planning
-  but keep SolidWorks calls to one agent or separate files; explain a write before calling it; read
-  `verification` and say plainly if it failed; offer `sw-macro-contribute` after a write that proved
-  something new.
-- **Lookup tools** (§7) read the installed package; the package also carries a small stand-alone
-  lookup script for agents used without the bridge.
-- **Database-side changes** (separate plan, SW-Macro-Database repo): split GOTCHAS into a short
-  "always" list plus member-tagged items; a recipe block at the top of every entry; tags and recipe
-  offsets added to `manifest.json` by `tools/build_manifest.py`; `Kit` source and its status kept
-  next to the entries it comes from.
-- **Agent setup** from the tray menu:
-  - Claude Code: register the shim as a user-scope MCP server and install the skills as a plugin,
-    for WSL and Windows-native separately (each has its own Claude Code config).
-  - Codex: show the exact `config.toml` lines and a Copy button; the bridge does not edit
-    Codex's config itself.
-  - A plugin `settings.json` denies `Read`/`Edit`/`Write` on `.sldprt/.sldasm/.slddrw`.
-- **WezTerm CAD profile** (`wezterm/sw-agent.lua` in this repo): a launch entry that opens
-  Claude Code in the chosen folder, a status bar fed by `SwAgent.Shim --status` (SolidWorks
-  version, active document, pending confirmation), a side pane running the live monitor
-  (`SwAgent.Shim --watch`, §9), and key bindings for common asks.
-- **Hooks**: the Claude Code agent setup also installs the live monitor's hooks (§9), for WSL and
-  Windows-native separately.
+### 14.2 Lookup tools
 
-## 12. SW File Manager as a client
+- `db_search` queries a SQLite **FTS5** index (BM25 over title, answers, keywords, api). The index
+  is **built at install from the manifest**, so the package stays byte-identical. Its schema and
+  weights are defined once, in the package; the stand-alone lookup script that ships in the package
+  for agents working without the bridge builds the same index on first use.
+- `db_entry` returns the C# recipe when there is one, else the Python recipe marked "Python-only,
+  translation needed" (§10.3).
+- `gotchas_for` filters by member and language tag. The short **always-list** is in the skill body
+  and behind `gotchas_for(topic: "always")`, so sub-agents and compacted contexts can get it again.
+  It is not in the server instructions (size limit) and is not tracked per session.
 
-Later, in the SW File Manager repo: it stops driving COM for writes and opens a pipe connection to
-the bridge, registering its own tools (`app_find_files`, `sw_where_used`, `app_problems`,
-criticality) so the bridge serves them to agents alongside its own. Its Ask buttons send a prompt
-to WezTerm. Until then the coexistence rule in §5 applies.
+### 14.3 Claude Code plugin
 
-## 13. Distribution (small team)
+One plugin, `sw-agent`, is the install unit: the MCP server entry (server key `swagent`), the
+hooks, and the skills (`sw-agent` from this repo; `sw-macro-database` and `sw-macro-contribute`
+from the installed package). The bridge generates it into a **local marketplace** in the data root
+and regenerates it on every bridge or package update with a bumped plugin version. Claude Code
+copies a plugin into its cache at install and does not auto-update local marketplaces by default,
+so after each regeneration the bridge runs `claude plugin marketplace update` and
+`claude plugin update` on each side it set up (needs verification); sessions pick the update up at
+their next start.
 
-- Per-user installer with auto-update from this repo's GitHub releases; self-contained .NET 10, so
-  teammates need nothing else installed. Code signing before the first teammate install.
-- Teammates without WSL use Windows-native Claude Code or Codex; the tray menu's setup covers it.
+- **Two builds of the one plugin**, same name and content, differing only in command lines:
+  `plugin\windows\` (shim exe, `--caller windows`) and `plugin\wsl\` (`sh -c 'exec
+  "$HOME/.local/bin/sw-agent-shim"'`, so one build serves every distro and user name). Each side
+  registers its own.
+- **Tool names** are `mcp__plugin_sw-agent_swagent__<tool>`. Hook matchers and any allow rules use
+  that prefix.
+- **Hooks in the plugin:**
+  - `PreToolUse` on `Read|Edit|Write`: denies paths ending `.sldprt/.sldasm/.slddrw`. Decided
+    locally from the path; the bridge is not contacted. It runs on every such call, so the WSL
+    build implements it in `sh` (no Windows process start) and the Windows build in the AOT shim.
+    (Plugins cannot carry permission rules, so this is a hook.)
+  - `PreToolUse` on the shell tools (`Bash`, and `PowerShell` where Windows-native Claude Code has
+    it): the direct-COM warning (§2).
+- **Server instructions** are a few lines: what the server is, start with `sw_status`, use the
+  `sw-agent` skill, how pending results and `sw_change` work.
+
+### 14.4 The `sw-agent` skill
+
+Body, in this order: start with `sw_status`; never drive SolidWorks COM outside the bridge; the
+always-list of gotchas; look things up with the `db_*` tools before any API work and respect the
+C# status; prefer a dedicated tool, then a verified script, then `sw_query` for reads and a snippet
+for writes; a short `Kit.Read` reference and `kit_help` for the rest; keep every call
+self-contained; pass paths through `Kit`, Windows paths to raw API calls; with sub-agents,
+parallelise lookups and planning but keep SolidWorks calls to one agent; explain a write before
+calling it; declare effects truthfully and prefer a new, empty output folder; on `pending` poll
+with `sw_change`; on `write_busy` wait, then re-read and re-plan; read `verification`, say plainly
+if it failed, and decide about `sw_undo_change` with the user; after a restart or compaction call
+`sw_changes_list`; offer `sw-macro-contribute` after a write that proved something new.
+
+### 14.5 Agent setup (tray menu)
+
+- **Claude Code, Windows-native:** adds the `plugin\windows` marketplace and installs the plugin
+  through the `claude` CLI.
+- **Claude Code in WSL:** per chosen distro, runs the `claude` CLI **inside the distro** with
+  `wsl.exe -d <distro> -- bash -lc '…'`. It locates `claude` explicitly (login shell, then an
+  interactive shell, then common install paths such as nvm's, since Ubuntu's `.bashrc` stops early
+  in non-interactive shells) and reports a clear failure if it cannot. It adds the `plugin\wsl`
+  marketplace, installs the plugin, turns on its updates, and writes the
+  `~/.local/bin/sw-agent-shim` launcher. It never edits `~/.claude.json` itself.
+- **Codex:** shows the exact `config.toml` lines (server entry, and hooks once supported) with a
+  Copy button. The bridge does not edit Codex's config.
+- **WezTerm CAD profile** (`wezterm/sw-agent.lua`): a launch entry that opens Claude Code in the
+  chosen folder, a status bar that reads `status.json` in Lua (SolidWorks version, active document,
+  pending confirmation, current write), a side pane running `SwAgent.Monitor`, and key bindings for
+  common asks.
+
+## 15. What SW-Agent needs from SW-Macro-Database
+
+This work is planned and done in the SW-Macro-Database repo. SW-Agent depends on the following
+contract; rows marked **A** are needed for Phase A, the rest before Phase B. Phase A publishes a
+v0 `Kit` reference assembly (`ScriptContext` and an empty `Kit`), so rows 4–6 can be met before
+`Kit` has content: they are accepted when the pipeline passes with zero C# recipes, and real
+recipes land with Phases C and D.
+
+| # | Contract |
+|---|---|
+| 1 | **A.** connect/05 states one ranking of running instances. Today it gives two: `choose()` sorts by revision, then has-document, then PID (lines 84–86), and the later example sorts by has-document, then revision (line 133). |
+| 2 | Manifest entries carry structured `verified_majors` (for example `[2024, 2026]`) next to the free-text `verified_on`; scripts likewise. |
+| 3 | **Per-language recipes.** An entry may carry a C# recipe block written against `Kit` with its own status, `verified_on` and `verified_majors`; the Python recipe stays as evidence. The manifest exposes both statuses and the recipe offsets. Today 62 of 98 entries are Python-only. |
+| 4 | Database CI compiles every C# recipe and packaged script against the SolidWorks interop and a **pinned `Kit` reference-assembly version**. Run-time verification on SolidWorks is done with `SwAgent.Smoke` and recorded as evidence. |
+| 5 | `package.json` carries the **minimum `Kit` version** its recipes and scripts need. |
+| 6 | The manifest is the single source of truth for C# status; `Kit`'s `[Entry]` ids are checked against the database tag this repo pins. |
+| 7 | GOTCHAS split into a short always-list plus items tagged by API member and by language (`pywin32`, `late-bound`, `csharp`, `all`); tags emitted into the manifest by `tools/build_manifest.py`. |
+| 8 | The package defines the FTS5 search schema and ships the stand-alone lookup script; no prebuilt index in the zip (`tools/build_package.py` promises byte-identical output). |
+| 9 | `effects` gains `edits-open-document` (`tools/validate.py:34` allows three values today), with its parameter-role rules. |
+| 10 | The release asset is renamed from `swfm-skills-<version>.zip` (`tools/build_package.py:297`) to a name not tied to SW File Manager; proposed `sw-macro-database-<version>.zip`. |
+| 11 | `CONTRIBUTING.md` describes the host as SW-Agent and documents the `ctx` + `Kit` contract (§11.2). |
+| 12 | The `sw-macro-contribute` skill accepts a contribution bundle from the bridge (§17). |
+| 13 | The three packaged scripts are ported to `Kit.Docs` and declare `openTargets` where they support open documents (§12.1); `validate` flags a script that opens or closes documents directly. |
+| 14 | Database CI compiles scripts with the script-wrapper template published next to the `Kit` reference assembly, so both repos compile scripts the same way. |
+
+Pinning runs both ways: this repo's CI pins a database tag; the database's CI pins a `Kit` version.
+Neither repo's CI tracks the other's head.
+
+## 16. SW File Manager
+
+**Now** (a small change in the SW File Manager repo, shipped with Phase C):
+
+- Take the shared mutex around hidden-open sequences and `DocumentVisible` toggles (§8.6).
+- If the hidden-document cache is ever built (§8.3): read `heldFiles` and hold the named event.
+- Separately, and not blocking SW-Agent: move SW File Manager from .NET 8 to .NET 10.
+
+**Later** (Phase G, in the SW File Manager repo):
+
+- SW File Manager stops driving COM and uses the bridge for **all** SolidWorks access, as a plain
+  MCP client on the pipe (hello role `app`). Its live polling uses the bridge's cached status, so
+  it is never answered `sw_busy` during a batch.
+- It exposes its own tools (`app_find_files`, `sw_where_used`, `app_problems`, criticality) as
+  **its own MCP server**. Agents register two servers; the bridge does not proxy.
+- It publishes criticality as a read-only local data file (SQLite) that the bridge reads for risk
+  rule 5 (§12.4).
+- Its Ask buttons send a prompt to WezTerm.
+
+## 17. Contribution loop (later phase, lower priority)
+
+Not yet reviewed in detail; build after the team release. The aim is that what agents learn on
+real work flows back into SW-Macro-Database without anyone writing it up by hand.
+
+- **Capture, locally and silently.** For each snippet and script run the bridge stores under
+  `<data root>\contrib\`: the code, outcome, SolidWorks revision, API members used, COM errors with
+  the member that threw, and the verification result. No prompts. Paths and file names are
+  scrubbed to placeholders at capture.
+- **Detect candidates:**
+
+  | Candidate | Signal |
+  |---|---|
+  | new evidence | a verified recipe or script ran clean on a major not in its `verified_majors` |
+  | C# recipe | a successful C# snippet did what a Python-only entry describes (this drives the per-language migration) |
+  | new gotcha | the same COM error repeats, or a workaround followed a failure |
+  | API ledger row | a member was used that the ledger does not list |
+  | new entry / `Kit` candidate | a pattern recurs N times with no `db_search` match |
+
+- **Review.** A tray **Contributions** window lists candidates. **Draft PR** hands one to an agent
+  running `sw-macro-contribute`, which writes it in the database's format, runs `build_manifest`
+  and `validate`, and opens the pull request. One PR per suggestion, never auto-merged; the
+  database's CI validates it.
+- **Teammates** with repo access open PRs the same way; without it they export a bundle for
+  someone who has.
+- A candidate that becomes a `Kit` function follows the promotion rule in §11.3.
+
+## 18. Distribution
+
+- **Velopack**: per-user installer and auto-update from GitHub releases; bridge and worker
+  self-contained on .NET 10, so teammates need nothing else installed. The update feed must be
+  reachable anonymously: if this repo stays private, releases go to a public releases-only repo.
+- Velopack owns `%LOCALAPPDATA%\SwAgent\` and nothing else. Data, the shim and the monitor are in
+  the data root (§5); install registers the Run entry and the scheduled task (§6.4) and places the
+  shim and the monitor.
+- **Uninstall.** Velopack's install and uninstall hooks have a short time limit, so they only
+  register or remove the Run entry and the scheduled task. Removing the plugin on each side and the
+  WSL launcher is the tray's **Remove agent setup**, which the uninstaller points to. The data root
+  (backups and change records) is left in place; the tray's cleanup deletes it on request.
+- Code signing before the first teammate install; `Kit` ships inside the signed release.
+- Teammates without WSL use Windows-native Claude Code or Codex; agent setup covers both.
 - The bridge never sees or stores an engine's credentials.
 
-## 14. Phases
+## 19. Phases
 
-| Phase | Deliverable (each ends runnable) |
-|---|---|
-| A — Skeleton | Tray bridge (single instance), STA runner, attach to 2024+, shim + pipe + hello, `sw_status` / `sw_open_documents` / `sw_active_document`, timing log, the monitor's event stream and `status.json`. Claude Code from WSL **and** Windows lists and calls the tools. |
-| B — Knowledge | Package install/update/rollback, `db_search`, `db_entry`, `api_status`, `gotchas_for`, `scripts_list`. Needs the database-side manifest changes. |
-| C — Query | `Kit.Read`, `sw_query` with the allowlist analyzer, limits, caching, warm-up; `sw_feature_tree`, `sw_references`. |
-| D — Writes | Change gate and dialogs, `Kit` write helpers, `sw_run_script`, `sw_run_snippet`, verification, backups, file leases, confirmation off the queue with a second preflight (§5). |
-| E — Front end | WezTerm profile, `--status`, agent setup from the tray menu; live monitor: `--watch` pane, `--hook` and the Claude Code hooks, status-line segment, flag rules. Flag thresholds keep being tuned after this phase. |
-| F — Team release | Installer, auto-update, signing. |
-| G — SW File Manager client | In the SW File Manager repo (§12). |
-| H — In-process add-in | Only if the timing log shows cross-process COM is the bottleneck. |
+Each phase gets its own spec under `SPEC/` with the detail; this section fixes the order, the
+scope and the acceptance tests. Each phase ends runnable. Acceptance runs on copies of real files,
+on SolidWorks 2024 and the newest installed.
 
-## 15. Open questions
+### Phase 0 — spikes
 
-1. **Where `Kit` lives.** Proposal: `Kit.Read` in this repo (it is the query tool's security
-   boundary); the write helpers in SW-Macro-Database, shipped in the release package and compiled by
-   the bridge, so they carry entry status and update without a bridge release.
-2. **Backups** in `%LOCALAPPDATA%` (proposed) or next to each file. Next to the file is easier to
-   find on shared drives; `%LOCALAPPDATA%` never pollutes the library.
-3. **SW File Manager on .NET 8**, now out of support: move it to .NET 10 when it becomes a client.
-4. **Tool surface for SW File Manager's tools**: bridge proxies them (proposed, one MCP server for
-   agents) or agents connect to two servers.
-5. **Team SolidWorks versions**: confirm which versions teammates run, for the test matrix.
+Throwaway code, written the way the worker will run: **C#, early-bound, out of process**
+(pywin32 results do not transfer). Each spike ends in a finding in `docs/spikes/NN-<name>.md`,
+and §7, §8 and §12 are updated where a fallback is taken. The write gate is not finalised before
+spikes 1–7 are in.
+
+| # | Spike | Questions | Preferred | Fallback |
+|---|---|---|---|---|
+| 1 | Kill mid-call | What does SolidWorks do when its COM client is killed during a call; how soon does it answer a new client? Can a new client close a document the dead client still referenced, and how soon (`HiddenDoc.cs` notes SolidWorks will not close a document a client holds)? Does the heartbeat's posted message make `MessagePending` fire reliably while a call is blocked behind a SolidWorks dialog (§4.1)? | Recovery order of §7.4; the dialog refinement of §7.3 | `left_open`, restore after a SolidWorks restart; if the posted message does not make `MessagePending` fire, deadlines are suspended for as long as any dialog is up (§7.3) |
+| 2 | Undo | Do `StartRecordingUndoObject` / `FinishRecordingUndoObject` out of process give one named undo step that undo reverts? Does recording survive `Kit.Batch` and `CommandInProgress`? Can the undo list be read out of process? Which user edits move the update stamp, feature count and save flag? Do save, rebuild or a configuration switch clear the undo stack? Can recordings be open on several documents at once? | `route: "undo"` with the freshness rule of §12.8 | Backup route only; the user undoes the named step by hand |
+| 3 | SaveAs copy and replace | Does a silent SaveAs copy of a dirty part, assembly, drawing or untitled document leave its path, title, dirty flag and references untouched? Can an open document's file be overwritten or deleted? After close → replace → reopen, do referencing assemblies and drawings accept the replaced file? Can `ReloadOrReplace` with a read-only toggle replace a component's file without closing the user's assembly? | Dirty-document backup and restore (§12.3, §12.8) | Disk-file copy only; the report says the unsaved pre-change state has no backup |
+| 4 | User-busy detection | Can an active sketch, a running command (`GetRunningCommandInfo`) and an open PropertyManager page be detected cheaply? Does a hidden open during a user command disturb it? | Precheck of §8.4 | Detect what is possible (active sketch at least); rely on the input hold-off or the stamp diff |
+| 5 | Hidden documents and the user | With a file open hidden and read-only: what happens when the user opens it, or an assembly using it; is it read-only for them; does a later close take their window? Are references dragged in by a read-only hidden open read-only for the user? Does a document the user opens from Explorer during a `DocumentVisible(false)` window open invisible? | Settles the `DocumentVisible` race for open-use-close, and is the input for a later cache (§8.3) | Keep the visibility window as short as possible and document the race |
+| 6 | Input hold-off | Does a worker-owned input-blocking window, or a low-level hook filtered to SolidWorks windows on its own message-loop thread, keep the user out of SolidWorks during act, leave other apps untouched, let SolidWorks' own dialogs be answered, and vanish when the worker is killed? | Input held off during act (§8.4) | Detect user changes afterwards by stamp diff and report |
+| 7 | Bridge start and shim life from WSL | Does a WSL-launched shim start the bridge through the scheduled task, detached, with the right token, without holding the interop call or its stdio? Which trigger works under Native AOT? Does the Windows shim exit when its WSL client dies? | COM trigger from the shim (§6.4) | Detached `schtasks /run`; failing that, Run key only, and `bridge_unavailable` tells the user to start SW-Agent |
+| 8 | WSL filesystem paths | Does SolidWorks open and save model files under `\\wsl.localhost\` correctly? | Supported, with the note of §9 | Refused in preflight, with advice to work under a Windows drive |
+
+### Phase A — skeleton
+
+- Supervisor bridge and worker, private IPC with heartbeat, bridge-side queue, hard deadlines with
+  kill and capped restart, connection states including `Unresponsive` and `ModalDialog`, message
+  filter, watchdog, journal and replay, worker recycle handover.
+- **Jobs for every call:** inline window, `pending`, `sw_change`, `sw_cancel`, progress.
+- AOT reconnecting shim at its stable path, WSL launcher, hello with role, protocol and session id,
+  `tools.json`. Run key and scheduled task installed by a dev install script.
+- Path translation and `SwPath`. `sw_status`, error codes, timing log, `status.json`.
+- Minimal plugin: MCP entry, SolidWorks-file deny hook, skill stub; the dev install script
+  registers its marketplace (agent setup comes in Phase E).
+- The public releases-only repo (§18) is created, and the v0 `Kit` reference assembly and
+  script-wrapper template are published there (§15).
+
+Acceptance:
+- Claude Code from WSL **and** Windows-native lists and calls `sw_status`.
+- With SolidWorks closed: `sw_not_running`; starting it attaches without a restart; closing it
+  gives `Lost`, then a reattach.
+- A synthetic job that sleeps 3 minutes completes through `pending` and `sw_change` under a client
+  with a 60 s tool timeout.
+- A test job that hangs is killed at its deadline, the next call succeeds, a second session is
+  unaffected. A job blocked in a COM call behind a modal dialog (raised with
+  `ISldWorks.SendMsgToUser2`) is not killed, `sw_modal_dialog` is reported, and the job finishes
+  when the box is answered. If spike 1 proved the signal, a looping job is killed even while a
+  SolidWorks options dialog is open.
+- Killing the worker with a preference toggled and a hidden document open (a raw hidden open;
+  `HiddenDoc` arrives in Phase C) leaves both restored after replay. A recycle never has two
+  workers attached.
+- Killing the bridge mid-session: the shim's scheduled-task trigger brings it back, and the
+  session works again without a manual reconnect and keeps its session id. With no bridge running
+  a new session gets working tools through the scheduled task.
+- `Read` of a `.sldprt` is denied. Every path form of §9 round-trips in tests.
+
+### DB plan (in SW-Macro-Database)
+
+The contract of §15; row 1 is needed for Phase A, the rest before Phase B. Accepted when a tagged
+release package satisfies every row (rows 4–6 with zero C# recipes) and this repo's CI pins it.
+
+### Phase B — knowledge
+
+Package install, update, review, rollback; FTS5 index; `db_search`, `db_entry`, `api_status`,
+`gotchas_for`, `scripts_list`, `kit_help`.
+
+Acceptance: a release installs with its digest checked; a tampered zip, an unlisted file and a
+too-new minimum `Kit` are each refused; a changed script waits for review; rollback works. A fixed
+set of test questions each finds its entry in the top 5. Lookups answer while a long job runs.
+
+### Phase C — query
+
+Stamp and snapshot, hidden open-use-close, the SW File Manager mutex (shipped in both apps), `Kit.Read`, `sw_query` with allowlist, collectible compilation and limits,
+`sw_feature_tree`, `sw_references`, first C# ports behind `Kit.Docs` and `Kit.Features`.
+
+Acceptance: the §11.1 example runs. Every excluded construct is rejected by name in tests.
+`while(true){}` ends at the deadline and the next query runs. A read of a closed file leaves no
+hidden document once the cache is released; a cached file the user opens is never closed by the
+bridge; a cached file changed on disk is reopened. Bridge and SW File Manager doing hidden opens at
+once never show a window. A document that takes minutes to open returns `pending` and completes.
+Memory is flat over 1,000 distinct queries. Read overhead meets the §13.1 target with a large
+assembly open.
+
+### Phase D1 — gate core
+
+Change jobs and records, write slot, file profile, dialog, backups, verification, cancel,
+interrupted-change recovery, `Kit` write helpers with their C# ports, `sw_run_script`,
+`sw_run_snippet` (file profile), `sw_changes_list`, `sw_undo_change` by backup, the direct-COM hook.
+
+Acceptance: a file-profile script backs up, verifies, and undo by backup restores byte-identical
+files and deletes created outputs. A dirty document in a target's closure refuses preflight. A
+mixed-profile change is refused. A second writer gets `write_busy` at once. The dialog does not
+take focus and Enter does not confirm it. A write that waited minutes for confirmation completes
+under a 60 s client timeout. Killing the worker mid-act restores the files and frees the slot;
+killing it during verify restores nothing and reports `verify_incomplete`; killing the bridge
+mid-act is recovered at its next start; SolidWorks crashing mid-act ends `sw_lost` with files
+restored. Disk-space refusal works. Stop now restores. A `dryRun` takes a backup and changes
+nothing. `upgrade-file-version` on a file the user has open fails preflight with "close it first".
+An export of a closed part writes the STEP and backs up an existing file of the same name.
+
+### Phase D2 — document profile
+
+Document profile, user-busy precheck, input hold-off, SaveAs copies, the explicit save path,
+`newDocument`, exports from open documents, `sw_undo_change` by undo and by close → replace →
+reopen.
+
+Acceptance: an in-memory rename on an open part: no dialog, one named undo step, `sw_undo_change`
+reverts it; after a user edit (rename, custom property) the undo route is refused with
+`stale_change`; a change that saved offers only the backup route. A snippet declared
+`edits-open-document` that saves the target, saves an unrelated dirty document, or writes a
+target's file fails with `verify_failed` naming it. Saving an assembly whose dirty component is not a target is
+refused. Close → replace → reopen restores a dirty document's pre-change state, reopens the user's clean
+assembly that held it, refuses while that assembly is dirty, and can itself be undone. A call while the user is in a sketch returns
+`user_busy` and changes nothing. Editing a part inside the user's open assembly passes, with the
+assembly under `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. If
+spike 6 chose the input hold-off, the user cannot click into SolidWorks during act and can again
+after a worker kill. An export from a dirty open part writes the STEP, backs up an existing file
+of the same name, and leaves the part at its path, dirty and unsaved. An edit on two documents undoes all or nothing. `newDocument` creates
+a visible part that undo closes. Killing the worker mid-act on an open document ends `partial`
+with the document left open.
+
+### Phase E — front end
+
+`SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray agent setup
+for Claude Code (WSL and Windows) and Codex, plugin regeneration and update.
+
+Acceptance: two sessions appear in the monitor, each named. A scripted run raises each flag, and
+its hint reaches the agent once per turn. The WezTerm status bar updates with no process start.
+Agent setup on a machine prepared only with the dev install script gives working tools on both
+sides. A bridge update that changes the skill reaches a new session on both sides. Thresholds keep being tuned after this phase.
+
+### Phase F — team release
+
+Velopack installer and auto-update, signing, public release feed, bundled package, uninstall.
+
+Acceptance: install on a clean machine with nothing else installed works. An update with a session
+open does not drop it and waits while the write slot is held. Reinstall and uninstall leave the
+data root intact; uninstall removes the Run entry and the task, and points to **Remove agent
+setup**, which removes the plugin on each side.
+
+### Phase G — SW File Manager client (in that repo, §16)
+
+Acceptance: SW File Manager makes no COM call of its own; agents see both servers; a Critical
+target raises the dialog.
+
+### Phase H — in-process (only if the timing log shows cross-process COM is the bottleneck)
+
+Acceptance: a chatty walk runs in-process (a .NET Framework build, §13.1) and measurably faster,
+with the same results as out of process.
+
+### Later — contribution loop (§17)
+
+Acceptance: a captured snippet becomes a draft PR that passes the database's CI, with no path or
+file name from the user's machine in it.
+
+## 20. Open questions
+
+1. **Team SolidWorks versions.** Which versions teammates run, for the interop and test matrix.
+2. **CI access to the interop DLLs — settle before Phase A.** Both this repo's CI and the database's
+   need them. SW File Manager references them by `HintPath` into the SolidWorks install's
+   `api\redist` folder (`src/SwFm.Core/SwFm.Core.csproj`), which suggests they are redistributable
+   (needs verification); otherwise a self-hosted runner with SolidWorks.
+3. **Phase 0 outcomes** (§19): each decides between a preferred design and its fallback.
+4. **Worker recycle thresholds** (200 scripts, 1.5 GB): defaults proposed, not confirmed.
+5. **To verify while building:** whether Claude Code passes a session or agent id to MCP servers,
+   which would bring back monitor hooks (§13.2); Claude Code's description limit, 2,048 or 4,096
+   (§6.2); whether Codex honours `list_changed` (§6.3); updating a local-marketplace plugin through
+   the `claude` CLI (§14.3); whether `CommandInProgress` blocks nothing the user
+   does (§8.4); whether `RunMacro2` gives in-process execution without admin rights (§13.1);
+   detecting suppressed and lightweight references to a closed target (§12.1).
+6. **Contribution loop** (§17): design accepted in outline, detailed review still to come.
