@@ -9,7 +9,7 @@ namespace SwAgent.Host.Query;
 /// <summary>
 /// Maps what a running query threw to the tool error (DESIGN.md §10.5):
 /// <list type="bullet">
-/// <item><see cref="ErrorCode.Cancelled"/>: an <see cref="OperationCanceledException"/> once the job's token is set (<c>sw_cancel</c>);</item>
+/// <item><see cref="ErrorCode.Cancelled"/>: anything, once the job's token is set (<c>sw_cancel</c>): the query may have caught the cancellation Kit threw and failed otherwise;</item>
 /// <item><see cref="ErrorCode.InvalidArgument"/>: an <see cref="ArgumentException"/> thrown by Kit, for example a refused path (DESIGN.md §9); its message names the argument and says why;</item>
 /// <item><see cref="ErrorCode.QueryFailed"/>: anything else; the message is the exception type and message, then the query's own lines on the stack, and no other frames.</item>
 /// </list>
@@ -25,7 +25,7 @@ internal static class QueryFailures
     internal static QueryError FromException(Exception exception, CancellationToken cancellation)
     {
         ArgumentNullException.ThrowIfNull(exception);
-        if (exception is OperationCanceledException && cancellation.IsCancellationRequested)
+        if (cancellation.IsCancellationRequested)
             return new QueryError(ErrorCode.Cancelled, "The query was cancelled.", []);
 
         var (thrownByKit, queryLines) = ReadStack(exception);

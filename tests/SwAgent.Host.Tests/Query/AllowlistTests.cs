@@ -20,6 +20,7 @@ public sealed class AllowlistTests
             "allowlist",
             references: [.. Net100.References.All, MetadataReference.CreateFromFile(typeof(Kit).Assembly.Location)]);
         var unresolved = QueryAllowlist.Default.Entries
+            .Select(entry => entry.TrimStart('-'))
             .Where(id => DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) is not { } symbol
                 || id.StartsWith("T:", StringComparison.Ordinal) != symbol is INamedTypeSymbol)
             .ToList();
@@ -33,6 +34,115 @@ public sealed class AllowlistTests
         Assert.Throws<FormatException>(() => QueryAllowlist.Parse("System.String"));
         Assert.Throws<FormatException>(() => QueryAllowlist.Parse("X:System.String"));
         Assert.Equal(["T:System.String", "M:System.Math.Abs(System.Int32)"], QueryAllowlist.Parse("# comment\r\n\r\nT:System.String\r\n  M:System.Math.Abs(System.Int32)  \n").Entries);
+        Assert.Equal(["-M:System.String.Intern(System.String)"], QueryAllowlist.Parse("-M:System.String.Intern(System.String)").Entries);
+        Assert.Throws<FormatException>(() => QueryAllowlist.Parse("-System.String"));
+    }
+
+    // --- Review 2026-11-18, finding 1: DefaultInterpolatedStringHandler -----------------------
+
+    [Fact]
+    public void DefaultInterpolatedStringHandler_is_not_on_the_allowlist()
+    {
+        Assert.DoesNotContain(QueryAllowlist.Default.Entries, e => e.Contains("DefaultInterpolatedStringHandler", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    // The reviewer's corruption: a copy returns the same ArrayPool buffer twice.
+    [InlineData("var h = new System.Runtime.CompilerServices.DefaultInterpolatedStringHandler(0, 1);\nh.AppendFormatted(\"A\");\nvar c = h;\nreturn c.ToStringAndClear() + \"|\" + h.ToStringAndClear();")]
+    // The same through the compiler-built handler: copied in a local function, both returned via string.Create.
+    [InlineData("string Twice(ref System.Runtime.CompilerServices.DefaultInterpolatedStringHandler h)\n{\n    var c = h;\n    return string.Create(null, ref c) + string.Create(null, ref h);\n}\nreturn Twice($\"{1}\");")]
+    [InlineData("var h = default(System.Runtime.CompilerServices.DefaultInterpolatedStringHandler);\nreturn 0;")]
+    public void The_interpolation_handler_cannot_be_named_or_copied(string code)
+    {
+        Assert.Contains("System.Runtime.CompilerServices.DefaultInterpolatedStringHandler", RejectedNames(code));
+    }
+
+    [Theory]
+    [InlineData("var n = 3;\nreturn $\"{n}:{\"a\"}:{2.5m:F2}:{n,4}\";", "3:a:2.50:   3")]
+    [InlineData("var n = 3;\nreturn $\"a{n}\" + $\"b{n}\";", "a3b3")]
+    [InlineData("var n = 3;\nreturn string.Create(null, $\"x{n}\");", "x3")]
+    [InlineData("Enumerable.Range(0, 3).Select(i => $\"#{i}\")", "[#0, #1, #2]")]
+    public void Interpolated_strings_still_work(string code, string expected)
+    {
+        Assert.Equal(expected, Run(code));
+    }
+
+    // --- Review 2026-11-18, finding 6, and the audit of shared-state members ---------------------
+
+    [Theory]
+    [InlineData("string.Intern(\"x\" + 1)", "System.String.Intern(System.String)")]
+    [InlineData("string.IsInterned(\"x\")", "System.String.IsInterned(System.String)")]
+    [InlineData("Span<char> s = new char[8];\nvar n = 1;\nreturn s.TryWrite($\"{n}\", out var written);", "new System.MemoryExtensions.TryWriteInterpolatedStringHandler")]
+    public void Denied_members_are_rejected_inside_allowed_types(string code, string expectedName)
+    {
+        Assert.Contains(RejectedNames(code), n => n.StartsWith(expectedName, StringComparison.Ordinal));
+    }
+
+    // --- Review 2026-11-18, finding 2: implicitly bound members the walk missed ----------------
+
+    [Fact]
+    public void A_foreach_element_conversion_is_judged()
+    {
+        Assert.Contains(
+            RejectedNames("var n = 0;\nforeach (System.Numerics.BigInteger b in new[] { 1L, 2L }) n++;\nreturn n;"),
+            n => n.StartsWith("System.Numerics.BigInteger.implicit operator", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Tuple_equality_is_judged_element_by_element()
+    {
+        var names = RejectedNames("(default(System.Numerics.BigInteger), 1) == (default(System.Numerics.BigInteger), 1)");
+        Assert.Contains(names, n => n.StartsWith("System.Numerics.BigInteger.operator ==", StringComparison.Ordinal));
+        Assert.Contains(
+            RejectedNames("((1, default(System.Numerics.BigInteger)), 2) != ((1, default(System.Numerics.BigInteger)), 2)"),
+            n => n.StartsWith("System.Numerics.BigInteger.operator !=", StringComparison.Ordinal));
+        Assert.Equal("True", Run("(1, \"a\", DocType.Part) == (1, \"a\", DocType.Part)"));
+        Assert.Equal("False", Run("(2.5m, (SwPath)@\"C:\\a.sldprt\") != (2.5m, (SwPath)@\"C:\\A.SLDPRT\")"));
+    }
+
+    [Fact]
+    public void A_spread_is_judged_by_its_enumerator_and_element_conversion()
+    {
+        Assert.Contains("System.Collections.Generic.Stack<T>.GetEnumerator()", RejectedNames("int[] a = [.. default(System.Collections.Generic.Stack<int>)!];\nreturn a.Length;"));
+        Assert.Contains(
+            RejectedNames("List<System.Numerics.BigInteger> l = [.. new[] { 1L }];\nreturn l.Count;"),
+            n => n.StartsWith("System.Numerics.BigInteger.implicit operator", StringComparison.Ordinal));
+        Assert.Equal("5", Run("int[] a = [.. new List<int> { 1 }, .. new[] { 2 }, .. new HashSet<int> { 3 }, .. Enumerable.Range(4, 1), 5];\nreturn a.Length;"));
+        Assert.Equal("[a, b]", Run("List<char> c = [.. \"ab\"];\nreturn c;"));
+    }
+
+    [Theory]
+    [InlineData("using (default(System.Threading.Lock.Scope)) { }\nreturn 0;", "System.Threading.Lock.Scope.Dispose()")]
+    [InlineData("using var s = default(System.Threading.Lock.Scope);\nreturn 0;", "System.Threading.Lock.Scope.Dispose()")]
+    [InlineData("using (default(System.IO.MemoryStream)) { }\nreturn 0;", "System.IO.Stream.Dispose()")]
+    public void A_using_is_judged_by_the_Dispose_it_calls(string code, string expectedName)
+    {
+        Assert.Contains(expectedName, RejectedNames(code));
+    }
+
+    [Fact]
+    public void A_using_over_an_allowed_enumerator_is_allowed()
+    {
+        Assert.Equal("True", Run("using var e = new List<int> { 1 }.GetEnumerator();\nreturn e.MoveNext();"));
+        Assert.Equal("1", Run("using (var e = Enumerable.Range(1, 1).GetEnumerator()) { e.MoveNext(); return e.Current; }"));
+    }
+
+    [Fact]
+    public void The_walk_rejects_every_operation_kind_it_does_not_handle()
+    {
+        // Fail closed: walk an ordinary query with one kind taken out of the handled set.
+        Assert.True(QuerySource.TryCreate("1 + 2", QueryCompiler.ParseOptions, QueryLimits.Default, out var source, out _));
+        var tree = CSharpSyntaxTree.ParseText(source.Text, QueryCompiler.ParseOptions, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(source.IsIntact(tree, out var body));
+        var compilation = CSharpCompilation.Create(
+            "walk",
+            [tree],
+            [.. Net100.References.All, MetadataReference.CreateFromFile(typeof(Kit).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var problems = new ProblemList();
+        var handled = AllowlistWalker.HandledKinds.Where(k => k != OperationKind.Binary).ToHashSet();
+        AllowlistWalker.Walk(body, compilation.GetSemanticModel(tree), QueryAllowlist.Default, problems, handled, TestContext.Current.CancellationToken);
+        Assert.Equal(["operation Binary"], problems.InCodeOrder().Select(p => p.Name));
     }
 
     [Fact]

@@ -7,6 +7,15 @@
 # Excluded by name (and so never listed): ParallelEnumerable/AsParallel, Queryable,
 # System.Linq.Expressions, GetType, reflection, dynamic, tasks and threads, System.IO, processes,
 # interop, unsafe code, P/Invoke.
+# A line starting with "-" DENIES that type or member, and a denial wins over any allowance (so a T:
+# line can be granted with a few members carved out of it).
+# Never list a type a query could misuse to corrupt state shared with the rest of the worker: pooled
+# buffers (ArrayPool), process-wide tables (the string intern pool), or a copyable ref struct that owns
+# a resource. DefaultInterpolatedStringHandler is all three (a copy returns the same ArrayPool buffer
+# twice, corrupting every later formatted string in the worker): it is not listed, and the walker lets
+# the compiler alone use it, for $"..." strings (AllowlistWalker, ForbiddenConstructs).
+# Audited 2026-11-18 for that: of what is listed, only the members denied below qualified (Regex's
+# static methods share Regex's own bounded, thread-safe cache of parsed patterns: kept).
 # Every line must resolve against the .NET 10 reference assemblies and SwAgent.Kit (a unit test checks).
 
 # --- Kit: the read surface and its plain-data types ---------------------------------------------
@@ -55,6 +64,8 @@ T:System.Array
 T:System.MemoryExtensions
 T:System.ReadOnlySpan`1
 T:System.Span`1
+# A copyable ref struct handler (span.TryWrite($"...")); a query has no use for it.
+-T:System.MemoryExtensions.TryWriteInterpolatedStringHandler
 
 # --- Tuples --------------------------------------------------------------------------------------
 T:System.ValueTuple
@@ -82,9 +93,11 @@ T:System.Single
 T:System.Double
 T:System.Decimal
 T:System.String
+# The intern pool is process-wide and never shrinks.
+-M:System.String.Intern(System.String)
+-M:System.String.IsInterned(System.String)
 T:System.Math
 T:System.StringComparison
-T:System.Runtime.CompilerServices.DefaultInterpolatedStringHandler
 M:System.Enum.ToString
 M:System.Enum.ToString(System.String)
 # Additions: int? and the like; foreach over a string; StringComparer.OrdinalIgnoreCase for

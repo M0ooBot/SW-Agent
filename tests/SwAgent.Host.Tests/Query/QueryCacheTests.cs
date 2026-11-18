@@ -91,6 +91,26 @@ public sealed class QueryCacheTests
     }
 
     [Fact]
+    public void A_cache_disposed_while_compiling_releases_the_new_query()
+    {
+        // Review 2026-11-18, finding 7.
+        CompiledQuery? compiled = null;
+        QueryCache? cache = null;
+        cache = new QueryCache(Compiler)
+        {
+            AfterCompileForTesting = result =>
+            {
+                compiled = result.Query;
+                cache!.Dispose();
+            },
+        };
+        Assert.Throws<ObjectDisposedException>(() => cache.GetOrCompile("\"disposed meanwhile\"", Token));
+        Assert.NotNull(compiled);
+        Assert.True(compiled.IsUnloaded);
+        Assert.Equal(0, cache.Count);
+    }
+
+    [Fact]
     public void Concurrent_requests_for_the_same_code_share_one_entry()
     {
         using var cache = new QueryCache(Compiler);

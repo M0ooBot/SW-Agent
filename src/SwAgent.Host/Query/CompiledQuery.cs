@@ -47,7 +47,8 @@ internal sealed class CompiledQuery
     /// the query, the materialisation and the serialisation run on the STA thread, inside the
     /// deadline). Call it on the job's (STA) thread. Exceptions from the query or from
     /// <paramref name="materialize"/> propagate unchanged; map them with
-    /// <see cref="QueryFailures.FromException"/>.
+    /// <see cref="QueryFailures.FromException"/>. A job cancelled while it ran ends in
+    /// <see cref="OperationCanceledException"/> even if the query caught the one Kit threw.
     /// </summary>
     /// <typeparam name="T">What <paramref name="materialize"/> makes of the value; it must not refer to the query's own types (anonymous types, lambdas), or it keeps the context alive.</typeparam>
     /// <param name="runtime">The job's runtime.</param>
@@ -61,8 +62,11 @@ internal sealed class CompiledQuery
         Func<object?> run;
         lock (_gate)
             run = _run ?? throw new ObjectDisposedException(nameof(CompiledQuery), "The compiled query was unloaded.");
+        T value;
         using (KitRuntime.Install(runtime))
-            return materialize(run());
+            value = materialize(run());
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return value;
     }
 
     /// <summary>Runs the query with no Kit runtime installed (the worker's warm-up, which calls no Kit).</summary>

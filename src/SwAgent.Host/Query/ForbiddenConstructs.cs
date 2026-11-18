@@ -11,13 +11,23 @@ namespace SwAgent.Host.Query;
 /// <c>stackalloc</c>, function pointers, <c>__arglist</c>, <c>__makeref</c>, <c>__reftype</c>,
 /// <c>__refvalue</c>, <c>dynamic</c>, <c>typeof</c>, <c>nameof</c> on anything but the query's
 /// own locals, and <c>System.Linq.Expressions</c>. Also refused, as DESIGN.md §11.1 excludes tasks
-/// and threads: <c>async</c>, <c>await</c> and <c>lock</c>. Each is reported by that name.
+/// and threads: <c>async</c>, <c>await</c> and <c>lock</c>; and naming
+/// <see cref="CompilerOnlyType"/>, which only the compiler may use (for <c>$"…"</c>). Each is
+/// reported by that name.
 /// </summary>
 /// <remarks>Iterative walks only, so deeply nested code cannot overflow the worker's stack here.</remarks>
 internal static class ForbiddenConstructs
 {
     /// <summary>The namespace whose types make a lambda an expression tree.</summary>
     internal const string ExpressionsNamespace = "System.Linq.Expressions";
+
+    /// <summary>
+    /// The handler the compiler builds a <c>$"…"</c> string with. A copyable ref struct over an
+    /// <c>ArrayPool</c> buffer: a copy returns the same buffer to the pool twice and corrupts every
+    /// later formatted string in the worker. A query may never name it, so no variable, parameter
+    /// or copy of one can exist; the compiler's own use of it is let through by the walker.
+    /// </summary>
+    internal const string CompilerOnlyType = "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler";
 
     /// <summary>Finds the constructs the syntax alone shows.</summary>
     /// <param name="body">The body of the wrapper's <c>Run()</c>.</param>
@@ -69,8 +79,12 @@ internal static class ForbiddenConstructs
                 case IdentifierNameSyntax { Identifier.ValueText: "dynamic" } dynamicName when IsDynamic(dynamicName, model, cancellationToken):
                     problems.AddConstruct("dynamic", node.GetLocation());
                     break;
-                case SimpleNameSyntax name when InExpressionsNamespace(Bound(model.GetSymbolInfo(name, cancellationToken))):
+                case SimpleNameSyntax name when Bound(model.GetSymbolInfo(name, cancellationToken)) is { } symbol && InExpressionsNamespace(symbol):
                     problems.AddConstruct(ExpressionsNamespace, node.GetLocation());
+                    break;
+                case SimpleNameSyntax name when IsCompilerOnly(model.GetSymbolInfo(name, cancellationToken).Symbol):
+                    // Also catches "var" when it stands for the type.
+                    problems.AddConstruct(CompilerOnlyType, node.GetLocation(), CompilerOnlyType + " is used only by the compiler, for $\"…\" strings; a query may not name it");
                     break;
                 case AnonymousFunctionExpressionSyntax function
                     when InExpressionsNamespace(model.GetTypeInfo(function, cancellationToken).ConvertedType):
@@ -98,6 +112,12 @@ internal static class ForbiddenConstructs
         return symbol is INamedTypeSymbol { IsGenericType: true } generic && generic.TypeArguments.Any(InExpressionsNamespace)
             || symbol is IArrayTypeSymbol array && InExpressionsNamespace(array.ElementType);
     }
+
+    /// <summary>Whether a type is <see cref="CompilerOnlyType"/>.</summary>
+    /// <param name="symbol">A symbol; null is not.</param>
+    /// <returns>Whether it is.</returns>
+    internal static bool IsCompilerOnly(ISymbol? symbol) =>
+        symbol is ITypeSymbol type && type.OriginalDefinition.ToDisplayString() == CompilerOnlyType;
 
     private static bool IsDynamic(IdentifierNameSyntax name, SemanticModel model, CancellationToken cancellationToken) =>
         (model.GetSymbolInfo(name, cancellationToken).Symbol as ITypeSymbol ?? model.GetTypeInfo(name, cancellationToken).Type)

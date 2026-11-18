@@ -116,7 +116,7 @@ public sealed class QueryShapeTests
     [Fact]
     public void The_wrapper_has_the_specified_usings_and_shape()
     {
-        Assert.True(QuerySource.TryCreate("Read.OpenDocuments()", QueryCompiler.ParseOptions, out var source, out _));
+        Assert.True(QuerySource.TryCreate("Read.OpenDocuments()", QueryCompiler.ParseOptions, QueryLimits.Default, out var source, out _));
         Assert.True(source.IsExpression);
         Assert.Contains("using static SwAgent.Kit;\nusing static SwAgent.Kit.Read;\n", source.Text, StringComparison.Ordinal);
         Assert.Contains("public static object Run()", source.Text, StringComparison.Ordinal);

@@ -8,9 +8,10 @@ namespace SwAgent.Host.Query;
 /// The members a query may reach (SPEC/01 §8.2, DESIGN.md §11.1), read from <c>allowlist.txt</c>
 /// (embedded in the worker). One documentation-comment id per line: <c>T:</c> allows every member
 /// <b>declared by</b> that type and by its nested types; <c>M:</c>, <c>P:</c>, <c>F:</c> and
-/// <c>E:</c> allow one member. A member is judged by its original definition's containing type,
-/// so <c>"x".GetType()</c> is <c>System.Object.GetType()</c> and is refused although
-/// <c>System.String</c> is allowed.
+/// <c>E:</c> allow one member. A line starting with <c>-</c> denies instead, and a denial wins
+/// over any allowance (<c>-M:System.String.Intern(System.String)</c> inside <c>T:System.String</c>).
+/// A member is judged by its original definition's containing type, so <c>"x".GetType()</c> is
+/// <c>System.Object.GetType()</c> and is refused although <c>System.String</c> is allowed.
 /// </summary>
 internal sealed class QueryAllowlist
 {
@@ -28,21 +29,32 @@ internal sealed class QueryAllowlist
 
     private readonly FrozenSet<string> _types;
     private readonly FrozenSet<string> _members;
+    private readonly FrozenSet<string> _deniedTypes;
+    private readonly FrozenSet<string> _deniedMembers;
 
     private QueryAllowlist(ImmutableArray<string> entries)
     {
         Entries = entries;
-        _types = entries.Where(e => e.StartsWith("T:", StringComparison.Ordinal)).ToFrozenSet(StringComparer.Ordinal);
-        _members = entries.Where(e => !e.StartsWith("T:", StringComparison.Ordinal)).ToFrozenSet(StringComparer.Ordinal);
+        var allowed = entries.Where(e => e[0] != '-').ToList();
+        var denied = entries.Where(e => e[0] == '-').Select(e => e[1..]).ToList();
+        _types = allowed.Where(IsType).ToFrozenSet(StringComparer.Ordinal);
+        _members = allowed.Where(e => !IsType(e)).ToFrozenSet(StringComparer.Ordinal);
+        _deniedTypes = denied.Where(IsType).ToFrozenSet(StringComparer.Ordinal);
+        _deniedMembers = denied.Where(e => !IsType(e)).ToFrozenSet(StringComparer.Ordinal);
+
+        static bool IsType(string id) => id.StartsWith("T:", StringComparison.Ordinal);
     }
 
     /// <summary>The worker's allowlist, from the embedded <c>allowlist.txt</c>.</summary>
     internal static QueryAllowlist Default { get; } = Load();
 
-    /// <summary>Every id in the list, in file order.</summary>
+    /// <summary>Every id in the list, in file order; denials keep their leading <c>-</c>.</summary>
     internal ImmutableArray<string> Entries { get; }
 
-    /// <summary>Reads an allowlist: one id per line; blank lines and lines starting with <c>#</c> are ignored.</summary>
+    /// <summary>
+    /// Reads an allowlist: one id per line, <c>-</c> before a denied one; blank lines and lines
+    /// starting with <c>#</c> are ignored.
+    /// </summary>
     /// <param name="text">The file's text.</param>
     /// <returns>The allowlist.</returns>
     /// <exception cref="FormatException">A line is not a documentation-comment id of a type or member.</exception>
@@ -56,8 +68,9 @@ internal sealed class QueryAllowlist
             var line = raw.Trim();
             if (line.Length == 0 || line.StartsWith('#'))
                 continue;
-            if (line.Length < 3 || line[1] != ':' || "TMPFE".IndexOf(line[0], StringComparison.Ordinal) < 0 || line.Contains(' ', StringComparison.Ordinal))
-                throw new FormatException($"allowlist line {number}: '{line}' is not a T:, M:, P:, F: or E: documentation-comment id.");
+            var id = line.StartsWith('-') ? line[1..] : line;
+            if (id.Length < 3 || id[1] != ':' || "TMPFE".IndexOf(id[0], StringComparison.Ordinal) < 0 || id.Contains(' ', StringComparison.Ordinal))
+                throw new FormatException($"allowlist line {number}: '{line}' is not a T:, M:, P:, F: or E: documentation-comment id (with '-' before a denied one).");
             entries.Add(line);
         }
         return new QueryAllowlist(entries.ToImmutable());
@@ -65,8 +78,9 @@ internal sealed class QueryAllowlist
 
     /// <summary>
     /// Whether a query may reach <paramref name="symbol"/>: it is the query's own (a lambda or a
-    /// local function declared in it), a delegate's <c>Invoke</c>, a member of an anonymous type,
-    /// a listed member, or declared by a listed type or a type nested in one.
+    /// local function declared in it), or it is not denied and is a delegate's <c>Invoke</c>, a
+    /// member of an anonymous type, a listed member, or declared by a listed type or a type
+    /// nested in one.
     /// </summary>
     /// <param name="symbol">A method, property, field or event the query reaches.</param>
     /// <param name="queryAssembly">The query compilation's own assembly.</param>
@@ -76,6 +90,8 @@ internal sealed class QueryAllowlist
         var definition = Definition(symbol);
         if (SymbolEqualityComparer.Default.Equals(definition.ContainingAssembly, queryAssembly))
             return true;
+        if (IsDenied(definition))
+            return false;
         // Invoking a delegate runs code the query already got past this check (its own lambdas,
         // or method groups, which are checked where they are converted).
         if (definition is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
@@ -90,6 +106,19 @@ internal sealed class QueryAllowlist
             if (original.IsTupleType && original.TupleUnderlyingType is { } underlying)
                 original = underlying.OriginalDefinition;
             if (DeclarationId(original) is { } typeId && _types.Contains(typeId))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether a denial line covers the member or a type that contains it.</summary>
+    private bool IsDenied(ISymbol definition)
+    {
+        if (DeclarationId(definition) is { } id && _deniedMembers.Contains(id))
+            return true;
+        for (var type = definition.ContainingType; type is not null; type = type.ContainingType)
+        {
+            if (DeclarationId(type.OriginalDefinition) is { } typeId && _deniedTypes.Contains(typeId))
                 return true;
         }
         return false;

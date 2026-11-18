@@ -71,6 +71,18 @@ public sealed class QueryRunTests
     }
 
     [Fact]
+    public void A_cancelled_job_is_cancelled_even_if_the_query_catches_it()
+    {
+        // Review 2026-11-18, finding 3.
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        var runtime = new FakeKitRuntime(cancel: cancel.Token);
+        var code = "var n = 0;\ntry { n = Read.OpenDocuments().Count; } catch { n = -1; }\nreturn n;";
+        Assert.Equal(ErrorCode.Cancelled, RunFails(code, runtime).Code);
+        Assert.Equal(ErrorCode.Cancelled, RunFails("var a = Read.OpenDocuments();\nreturn a.Count;", runtime).Code);
+    }
+
+    [Fact]
     public void A_Kit_call_outside_Execute_finds_no_runtime()
     {
         using var result = Compile("Read.OpenDocuments()");

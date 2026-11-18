@@ -47,6 +47,12 @@ internal sealed record QueryError(ErrorCode Code, string Message, ImmutableArray
         return Create(ErrorCode.CompileError, "The query did not compile:", problems, hint);
     }
 
+    /// <summary>The query could not be compiled, for a reason that is not a diagnostic.</summary>
+    /// <param name="reason">Why.</param>
+    /// <returns>A <see cref="ErrorCode.CompileError"/>.</returns>
+    internal static QueryError Compile(string reason) =>
+        Create(ErrorCode.CompileError, "The query did not compile:", [new QueryProblem("compile", reason, null, null)], hint: null);
+
     /// <summary>The query uses constructs or members a read-only query may not use.</summary>
     /// <param name="problems">Each rejected construct or member, named.</param>
     /// <returns>A <see cref="ErrorCode.RejectedSymbol"/>.</returns>

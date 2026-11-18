@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using Basic.Reference.Assemblies;
@@ -21,7 +23,14 @@ namespace SwAgent.Host.Query;
 /// <item>the allowlist walk over the IOperation tree (<see cref="AllowlistWalker"/>);</item>
 /// <item>loading into a collectible <see cref="QueryLoadContext"/>.</item>
 /// </list>
-/// Immutable and thread-safe; <see cref="QueryCache"/> keeps what it compiles.
+/// What a compilation may cost is bounded by <see cref="QueryLimits"/>: length, bracket depth,
+/// nested interpolated strings and syntax depth are checked before Roslyn binds anything; each
+/// compilation runs on its own thread with a 256 MiB stack reserve
+/// (<see cref="ThreadStacks.QueryCompilerBytes"/>), since a stack overflow would end the worker;
+/// and inside a time budget. Exceeding any of them is a <c>compile_error</c>. A compilation that
+/// ignores the budget is abandoned (<see cref="RunawayCompilations"/>): the worker should then be
+/// replaced when idle. Immutable apart from those counters, and thread-safe;
+/// <see cref="QueryCache"/> keeps what it compiles.
 /// </summary>
 internal sealed class QueryCompiler
 {
@@ -41,6 +50,8 @@ internal sealed class QueryCompiler
     private readonly ImmutableArray<MetadataReference> _references;
     private readonly CSharpCompilationOptions _options;
     private readonly QueryAllowlist _allowlist;
+    private int _runawayCompilations;
+    private int _abandonedStillRunning;
 
     /// <summary>A compiler for the Kit the worker runs (SwAgent.Kit as loaded), with the worker's allowlist.</summary>
     /// <exception cref="InvalidOperationException">SwAgent.Kit was not loaded from a file (a single-file build, which the worker must not be).</exception>
@@ -53,11 +64,15 @@ internal sealed class QueryCompiler
     /// <param name="kitReference">SwAgent.Kit's assembly (or its reference assembly).</param>
     /// <param name="kitVersion">Its version, part of the cache key.</param>
     /// <param name="allowlist">The allowlist.</param>
-    internal QueryCompiler(MetadataReference kitReference, string kitVersion, QueryAllowlist allowlist)
+    /// <param name="limits">What a compilation may cost; <see cref="QueryLimits.Default"/> when null.</param>
+    internal QueryCompiler(MetadataReference kitReference, string kitVersion, QueryAllowlist allowlist, QueryLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(kitReference);
         ArgumentException.ThrowIfNullOrEmpty(kitVersion);
         ArgumentNullException.ThrowIfNull(allowlist);
+        Limits = limits ?? QueryLimits.Default;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Limits.CompileBudget, TimeSpan.Zero, nameof(limits));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(Limits.AbandonAfter, TimeSpan.Zero, nameof(limits));
         _references = [.. Net100.References.All, kitReference];
         KitVersion = kitVersion;
         _allowlist = allowlist;
@@ -67,8 +82,9 @@ internal sealed class QueryCompiler
             checkOverflow: false,
             allowUnsafe: false,
             platform: Platform.AnyCpu,
-            // Only errors fail a query; nullable and other warnings never do.
-            nullableContextOptions: NullableContextOptions.Enable,
+            // Only errors fail a query, and nullable analysis is off altogether: its warnings could
+            // never fail one, and its rewriter recurses deeply on nested code.
+            nullableContextOptions: NullableContextOptions.Disable,
             deterministic: true,
             xmlReferenceResolver: null,
             sourceReferenceResolver: null,
@@ -79,6 +95,20 @@ internal sealed class QueryCompiler
 
     /// <summary>The Kit version queries compile against; part of every cache key.</summary>
     internal string KitVersion { get; }
+
+    /// <summary>What a compilation may cost.</summary>
+    internal QueryLimits Limits { get; }
+
+    /// <summary>
+    /// How many compilations were abandoned because they ran past <see cref="QueryLimits.AbandonAfter"/>
+    /// without noticing their cancellation. Each may still be using a CPU core; when this is not
+    /// zero the worker should be replaced as soon as it is idle (the job runner reports it to the
+    /// bridge).
+    /// </summary>
+    internal int RunawayCompilations => Volatile.Read(ref _runawayCompilations);
+
+    /// <summary>How many abandoned compilations are still running (their results are released when they end).</summary>
+    internal int AbandonedStillRunning => Volatile.Read(ref _abandonedStillRunning);
 
     /// <summary>
     /// The version of a Kit assembly: its informational version (which carries the source
@@ -146,14 +176,136 @@ internal sealed class QueryCompiler
         return Stopwatch.GetElapsedTime(started);
     }
 
-    /// <summary>Compiles a query whose key the caller already computed.</summary>
+    /// <summary>
+    /// Compiles a query whose key the caller already computed: checks its length, then compiles
+    /// it on a thread of its own with a large stack, inside the time budget.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     internal QueryCompileResult Compile(string code, string key, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(code);
         var started = Stopwatch.GetTimestamp();
+        if (code.Length > Limits.MaxCodeLength)
+        {
+            return QueryCompileResult.Failed(
+                QueryError.Shape([new QueryProblem("length", string.Create(CultureInfo.InvariantCulture,
+                    $"the query is {code.Length:N0} characters long; the limit is {Limits.MaxCodeLength:N0}"), null, null)]),
+                Stopwatch.GetElapsedTime(started));
+        }
+
+        // The budget's source is disposed by the compiler thread, which may outlive this call.
+        var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(Limits.CompileBudget);
+        var outcome = new CompileOutcome();
+        var thread = new Thread(
+            () =>
+            {
+                QueryCompileResult? result = null;
+                ExceptionDispatchInfo? failure = null;
+                try
+                {
+                    result = CompileOnThisThread(code, key, started, budget.Token);
+                }
+                catch (Exception ex)
+                {
+                    failure = ExceptionDispatchInfo.Capture(ex);
+                }
+                finally
+                {
+                    budget.Dispose();
+                }
+                if (!outcome.TryDeliver(result, failure))
+                {
+                    // Abandoned: nobody will take the result, so release it here.
+                    result?.Dispose();
+                    Interlocked.Decrement(ref _abandonedStillRunning);
+                }
+            },
+            ThreadStacks.QueryCompilerBytes)
+        {
+            IsBackground = true,
+            Name = "SwAgent query compiler",
+        };
+        thread.Start();
+        if (!thread.Join(Limits.AbandonAfter) && outcome.TryAbandon())
+        {
+            Interlocked.Increment(ref _abandonedStillRunning);
+            Interlocked.Increment(ref _runawayCompilations);
+            return QueryCompileResult.Failed(
+                QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                    $"compiling the query took longer than {Limits.AbandonAfter.TotalSeconds:0.#} s and was abandoned; simplify it")),
+                Stopwatch.GetElapsedTime(started));
+        }
+        thread.Join();
+
+        switch (outcome.Failure?.SourceException)
+        {
+            case null:
+                return outcome.Result!;
+            case OperationCanceledException when !cancellationToken.IsCancellationRequested:
+                return QueryCompileResult.Failed(
+                    QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                        $"compiling the query took longer than {Limits.CompileBudget.TotalSeconds:0.#} s; simplify it")),
+                    Stopwatch.GetElapsedTime(started));
+            case InsufficientExecutionStackException:
+                return QueryCompileResult.Failed(
+                    QueryError.Compile("the query is nested too deeply to compile; simplify it"),
+                    Stopwatch.GetElapsedTime(started));
+            default:
+                outcome.Failure.Throw();
+                throw new UnreachableException();
+        }
+    }
+
+    /// <summary>
+    /// Hands a compilation's outcome from the compiler thread to the caller, unless the caller
+    /// abandoned it first; exactly one of the two wins.
+    /// </summary>
+    private sealed class CompileOutcome
+    {
+        private readonly Lock _gate = new();
+        private bool _delivered;
+        private bool _abandoned;
+
+        internal QueryCompileResult? Result { get; private set; }
+
+        internal ExceptionDispatchInfo? Failure { get; private set; }
+
+        /// <summary>Called by the compiler thread when it ends.</summary>
+        /// <returns>False when the caller abandoned the compilation; the result is then the thread's to release.</returns>
+        internal bool TryDeliver(QueryCompileResult? result, ExceptionDispatchInfo? failure)
+        {
+            lock (_gate)
+            {
+                if (_abandoned)
+                    return false;
+                Result = result;
+                Failure = failure;
+                _delivered = true;
+                return true;
+            }
+        }
+
+        /// <summary>Called by the caller when the backstop passes.</summary>
+        /// <returns>False when the thread delivered just in time; the caller then uses its outcome.</returns>
+        internal bool TryAbandon()
+        {
+            lock (_gate)
+            {
+                if (_delivered)
+                    return false;
+                _abandoned = true;
+                return true;
+            }
+        }
+    }
+
+    /// <summary>The compilation itself, on the compiler thread.</summary>
+    private QueryCompileResult CompileOnThisThread(string code, string key, long started, CancellationToken cancellationToken)
+    {
         QueryCompileResult Failed(QueryError error) => QueryCompileResult.Failed(error, Stopwatch.GetElapsedTime(started));
 
-        if (!QuerySource.TryCreate(code, ParseOptions, out var source, out var shapeError))
+        if (!QuerySource.TryCreate(code, ParseOptions, Limits, out var source, out var shapeError))
             return Failed(shapeError);
 
         var tree = CSharpSyntaxTree.ParseText(source.Text, ParseOptions, path: "", encoding: Encoding.UTF8, cancellationToken: cancellationToken);

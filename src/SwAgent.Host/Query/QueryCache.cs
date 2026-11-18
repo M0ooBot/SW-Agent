@@ -33,6 +33,9 @@ internal sealed class QueryCache : IDisposable
     /// <summary>How many compiled queries are kept.</summary>
     internal int Capacity { get; }
 
+    /// <summary>Called after a compilation, before the result is cached; lets tests act in that window.</summary>
+    internal Action<QueryCompileResult>? AfterCompileForTesting { get; init; }
+
     /// <summary>How many compiled queries are cached now.</summary>
     internal int Count
     {
@@ -62,12 +65,18 @@ internal sealed class QueryCache : IDisposable
         if (!result.Succeeded)
             return result;
 
+        AfterCompileForTesting?.Invoke(result);
         List<CompiledQuery> evicted = [];
         CompiledQuery? racedIn = null;
+        bool disposed;
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_entries.TryGetValue(key, out var existing))
+            disposed = _disposed;
+            if (disposed)
+            {
+                // Disposed while compiling: nothing is cached; the result is released below.
+            }
+            else if (_entries.TryGetValue(key, out var existing))
             {
                 // Another thread compiled the same code meanwhile: keep its copy, drop ours.
                 _recency.Remove(existing);
@@ -91,6 +100,11 @@ internal sealed class QueryCache : IDisposable
 
         foreach (var query in evicted)
             query.ReleaseHold();
+        if (disposed)
+        {
+            result.Dispose();
+            throw new ObjectDisposedException(GetType().FullName);
+        }
         if (racedIn is null)
             return result;
         result.Dispose();

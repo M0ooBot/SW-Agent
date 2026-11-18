@@ -61,26 +61,29 @@ internal sealed class QuerySource
     /// </summary>
     /// <param name="code">The agent's code.</param>
     /// <param name="options">The parse options of the query compilation.</param>
+    /// <param name="limits">The bracket, interpolation and nesting limits (<see cref="QueryLimits"/>).</param>
     /// <param name="source">The wrapper, when the shape is right.</param>
     /// <param name="error">Why the shape is wrong, otherwise.</param>
     /// <returns>Whether the shape is right.</returns>
     internal static bool TryCreate(
         string code,
         CSharpParseOptions options,
+        QueryLimits limits,
         [NotNullWhen(true)] out QuerySource? source,
         [NotNullWhen(false)] out QueryError? error)
     {
         source = null;
+        if (LexicalLimitExceeded(code, options, limits) is { } reason)
+        {
+            error = QueryError.Shape([new QueryProblem("limit", reason, null, null)]);
+            return false;
+        }
         var lineCount = code.Split('\n').Length;
 
         // One expression: parsed on its own, with the whole text consumed.
         var expression = SyntaxFactory.ParseExpression(code, options: options);
         if (!HasErrors(expression.GetDiagnostics()))
-        {
-            source = Build(code, isExpression: true);
-            error = null;
-            return true;
-        }
+            return Accept(code, expression, isExpression: true, limits, out source, out error);
 
         // Statements: parsed on their own as the body of a block. "{\n" adds one line, so line L of
         // the block (0-based) is line L of the code (1-based).
@@ -120,14 +123,104 @@ internal sealed class QuerySource
         if (block.Statements is [ExpressionStatementSyntax only])
         {
             var semicolon = only.SemicolonToken.SpanStart - 2; // minus the "{\n" prefix
-            source = Build(string.Concat(code.AsSpan(0, semicolon), " ", code.AsSpan(semicolon + 1)), isExpression: true);
-            error = null;
-            return true;
+            return Accept(string.Concat(code.AsSpan(0, semicolon), " ", code.AsSpan(semicolon + 1)), block, isExpression: true, limits, out source, out error);
         }
 
-        source = Build(code, isExpression: false);
+        return Accept(code, block, isExpression: false, limits, out source, out error);
+    }
+
+    /// <summary>Builds the wrapper for code whose shape is right, unless it is nested too deeply.</summary>
+    private static bool Accept(string code, SyntaxNode parsed, bool isExpression, QueryLimits limits, out QuerySource? source, out QueryError? error)
+    {
+        if (NestingDepth(parsed, limits.MaxNestingDepth) > limits.MaxNestingDepth)
+        {
+            source = null;
+            error = QueryError.Shape([new QueryProblem(
+                "nesting",
+                string.Create(CultureInfo.InvariantCulture, $"the query is nested more than {limits.MaxNestingDepth:N0} syntax levels deep; simplify it"),
+                null,
+                null)]);
+            return false;
+        }
+        source = Build(code, isExpression);
         error = null;
         return true;
+    }
+
+    /// <summary>
+    /// Checks the limits that must hold before the parser runs (its cost grows faster than the
+    /// code's length with some nestings), on tokens, which the lexer makes in linear time:
+    /// bracket depth, and interpolated strings nested in one another (an interpolated string is
+    /// one token here, so the brackets and interpolated strings inside it are counted from its
+    /// text, conservatively: every opening bracket as if nested).
+    /// </summary>
+    /// <returns>Why the code exceeds a limit, or null.</returns>
+    private static string? LexicalLimitExceeded(string code, CSharpParseOptions options, QueryLimits limits)
+    {
+        var depth = 0;
+        foreach (var token in SyntaxFactory.ParseTokens(code, options: options))
+        {
+            switch (token.Kind())
+            {
+                case SyntaxKind.OpenParenToken or SyntaxKind.OpenBracketToken or SyntaxKind.OpenBraceToken:
+                    if (++depth > limits.MaxBracketDepth)
+                        return TooDeep();
+                    break;
+                case SyntaxKind.CloseParenToken or SyntaxKind.CloseBracketToken or SyntaxKind.CloseBraceToken:
+                    depth = Math.Max(0, depth - 1);
+                    break;
+                default:
+                    if (!token.Kind().ToString().Contains("Interpolated", StringComparison.Ordinal))
+                        break;
+                    var text = token.Text;
+                    if (depth + text.Count(c => c is '(' or '[' or '{') > limits.MaxBracketDepth)
+                        return TooDeep();
+                    if (NestedInterpolations(text) > limits.MaxNestedInterpolations)
+                    {
+                        return string.Create(CultureInfo.InvariantCulture,
+                            $"an interpolated string holds more than {limits.MaxNestedInterpolations} interpolated strings; simplify it");
+                    }
+                    break;
+            }
+        }
+        return null;
+
+        string TooDeep() => string.Create(CultureInfo.InvariantCulture, $"the query nests brackets more than {limits.MaxBracketDepth} deep; simplify it");
+    }
+
+    /// <summary>
+    /// How many interpolated strings start inside an interpolated string's text: every <c>$"</c>
+    /// or <c>$@"</c> after its own start (conservatively, also any inside a nested literal).
+    /// </summary>
+    private static int NestedInterpolations(string text)
+    {
+        var nested = 0;
+        for (var i = text.IndexOf('$', StringComparison.Ordinal) + 1; i < text.Length - 1; i++)
+        {
+            if (text[i] != '$')
+                continue;
+            if (text[i + 1] == '"' || text[i + 1] == '@' && i + 2 < text.Length && text[i + 2] == '"')
+                nested++;
+        }
+        return nested;
+    }
+
+    /// <summary>The depth of a syntax tree, counted without recursion, up to just past <paramref name="limit"/>.</summary>
+    private static int NestingDepth(SyntaxNode root, int limit)
+    {
+        var deepest = 0;
+        var pending = new Stack<(SyntaxNode Node, int Depth)>();
+        pending.Push((root, 1));
+        while (pending.Count > 0)
+        {
+            var (node, depth) = pending.Pop();
+            deepest = Math.Max(deepest, depth);
+            if (deepest > limit)
+                break;
+            foreach (var child in node.ChildNodes())
+                pending.Push((child, depth + 1));
+        }
+        return deepest;
     }
 
     /// <summary>
