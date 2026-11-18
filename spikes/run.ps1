@@ -24,9 +24,10 @@
 #>
 # No [CmdletBinding()]: it would add common parameters (-OutVariable, ...) that swallow program options such as --out.
 param(
-    # Which program to run: spike01 (spike 1, kill mid-call), fixtures (FixtureTool create), fixtures-2024
-    # (FixtureTool older-part: starts SolidWorks 2024).
-    [ValidateSet('spike01', 'fixtures', 'fixtures-2024')]
+    # Which program to run: spike01 (spike 1, kill mid-call), spike05 (spike 5, hidden documents and the user: needs
+    # the user), spike08 (spike 8, WSL filesystem paths: needs --wsl-root), fixtures (FixtureTool create),
+    # fixtures-2024 (FixtureTool older-part: starts SolidWorks 2024). Spike 7 has its own script, Spike07\spike07.ps1.
+    [ValidateSet('spike01', 'spike05', 'spike08', 'fixtures', 'fixtures-2024')]
     [string] $Spike = 'spike01',
 
     # Copy and build only; start nothing.
@@ -84,6 +85,8 @@ if ($BuildOnly) { Write-Host 'Built; nothing started.'; exit 0 }
 $bin = 'bin\Release\net10.0-windows'
 switch ($Spike) {
     'spike01'       { $exe = Join-Path $destination "Spike01.KillMidCall\$bin\Spike01.KillMidCall.exe"; $fixed = @() }
+    'spike05'       { $exe = Join-Path $destination "Spike05.HiddenDocs\$bin\Spike05.HiddenDocs.exe"; $fixed = @() }
+    'spike08'       { $exe = Join-Path $destination "Spike08.WslPaths\$bin\Spike08.WslPaths.exe"; $fixed = @() }
     'fixtures'      { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('create') }
     'fixtures-2024' { $exe = Join-Path $destination "FixtureTool\$bin\FixtureTool.exe"; $fixed = @('older-part') }
 }

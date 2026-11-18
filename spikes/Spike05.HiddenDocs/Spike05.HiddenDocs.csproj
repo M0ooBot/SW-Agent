@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 5, "Hidden documents and the user" (SPEC/00-phase0-spikes.md): automated hidden, read-only opens in the
+       spike's own SolidWorks, with terminal prompts for the steps the user does in that SolidWorks. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike05</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>
