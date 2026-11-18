@@ -352,7 +352,12 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   **compile server**: the same `SwAgent.Host.exe` run with `--compile-server` (no SolidWorks, no
   COM), which the worker starts as a child in a job object of its own (kill-on-close, so it dies
   with the worker; a process memory limit of 1 GiB, with its GC heap held to three quarters of
-  that through `DOTNET_GCHeapHardLimit`; no error dialog on a crash). The worker sends the code and
+  that through `DOTNET_GCHeapHardLimit`; no error dialog on a crash). The worker starts it with
+  `CreateProcessW` and a `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` naming exactly the handles it
+  inherits (its two protocol pipe ends, the null device for its standard input and output, a pipe
+  for its standard error), each inheritable only for the moment of that call, so no other child
+  can inherit them; it is created suspended, put in its job, then resumed, so it never runs
+  outside the job. The worker sends the code and
   the limits over an anonymous pipe of their own (never the server's standard output, which the
   server silences, so nothing the runtime or a library prints can corrupt the protocol); the
   server answers on a second one with the diagnostics or the emitted assembly and PDB
@@ -364,7 +369,8 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   server. A compilation that runs out of memory or runs past the **wall-clock limit (20 s)** gets the
   server killed and answers `compile_error` "the query is too costly to compile: <reason>"; a
   server that cannot be started, dies, or answers something that cannot be read is killed too,
-  and the query gets `compile_error` "the query could not be compiled: the compiler failed: …"
+  and the query gets `compile_error` "the query could not be compiled: the compiler failed: <reason>"
+  (also when the worker's compiler is shut down while the compilation runs: "it was shut down")
   (exit code first, then the memory peak, decide which); the next query starts a fresh server.
   **The SolidWorks worker is never recycled for a compile.** Compiling never runs on the STA
   thread (its wait would pump messages and let COM re-enter): the job runner compiles before it
