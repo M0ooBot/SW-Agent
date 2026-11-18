@@ -128,14 +128,15 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public void A_worker_that_cannot_be_put_in_the_job_object_is_ended_and_never_runs()
+    public async Task A_worker_that_cannot_be_put_in_the_job_object_is_ended_and_never_runs()
     {
         var job = new FailingJob();
         var ex = Assert.Throws<WorkerStartException>(() => WorkerProcess.Start(FakeWorkers.Options(false, "--fake-no-connect").Launch, job));
         Assert.NotNull(job.Pid);
         Assert.Contains($"pid {job.Pid}", ex.Message, StringComparison.Ordinal);
         Assert.Contains("job object", ex.Message, StringComparison.Ordinal);
-        Assert.True(ProcessGone(job.Pid!.Value));
+        var pid = job.Pid!.Value;
+        await FakeWorkers.Until(() => ProcessGone(pid), Wait, "the started worker to end"); // TerminateProcess is asynchronous
     }
 
     [Fact]
