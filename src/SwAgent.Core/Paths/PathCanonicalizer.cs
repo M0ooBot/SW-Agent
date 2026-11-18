@@ -13,8 +13,9 @@ namespace SwAgent.Core.Paths;
 /// existing prefix of the path is replaced by its final path, which resolves links on the way
 /// and fixes case, and the rest is appended unchanged, so a file that does not exist yet still gets
 /// a stable identity; (3) <c>\\wsl$\</c> becomes <c>\\wsl.localhost\</c>.</para>
-/// <para>Step 2 opens handles on the path, so it can block while a disconnected network share
-/// times out. Paths on the WSL file system (<c>\\wsl.localhost\…</c>) compare case-insensitively
+/// <para>Step 2 opens handles on the path; over a share that does not answer that can block for
+/// tens of seconds, so production bounds it with <see cref="TimeBoundedPathSystem"/>, and a path
+/// whose probe times out keeps its lexical form. Paths on the WSL file system (<c>\\wsl.localhost\…</c>) compare case-insensitively
 /// too, although Linux file names are case-sensitive.</para>
 /// </remarks>
 /// <param name="system">The file-system questions; <see cref="WindowsPathSystem"/> in production.</param>
@@ -22,9 +23,12 @@ public sealed class PathCanonicalizer(IPathSystem system)
 {
     private const int MaxSubstDepth = 26;
 
-    /// <summary>The canonicalizer over the real Windows file system.</summary>
+    /// <summary>
+    /// The canonicalizer over the real Windows file system, with file-system probes bounded by
+    /// <see cref="TimeBoundedPathSystem"/> (1.5 s, an unresponsive share skipped for a minute).
+    /// </summary>
     [SupportedOSPlatform("windows")]
-    public static PathCanonicalizer Windows { get; } = new(new WindowsPathSystem());
+    public static PathCanonicalizer Windows { get; } = new(new TimeBoundedPathSystem(new WindowsPathSystem()));
 
     /// <summary>The canonical form of an absolute Windows path.</summary>
     /// <param name="windowsPath">An absolute Windows path (normalised or not).</param>

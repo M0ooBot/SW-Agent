@@ -68,13 +68,19 @@ public static class PathTranslator
     /// <summary>Renders a Windows path in the caller's style (DESIGN.md §9 outputs).</summary>
     /// <param name="windowsPath">An absolute Windows path.</param>
     /// <param name="caller">Who will read it.</param>
+    /// <param name="drives">
+    /// Answers whether a drive letter is a mapped network drive. WSL automounts fixed drives only,
+    /// so a mapped drive has no <c>/mnt/&lt;drive&gt;</c> path. Null treats every drive as fixed (for
+    /// tests); production passes <see cref="WindowsPathSystem"/>.
+    /// </param>
     /// <returns>
-    /// For a Windows caller, the normalised Windows path. For a WSL caller: a drive path under the
-    /// automount root (<c>/mnt/c/…</c>), a path in the caller's own distro as its POSIX path
-    /// (<c>/home/…</c>), anything else unchanged as a Windows path.
+    /// For a Windows caller, the normalised Windows path. For a WSL caller: a path on a fixed drive
+    /// under the automount root (<c>/mnt/c/…</c>), a path in the caller's own distro as its POSIX
+    /// path (<c>/home/…</c>), anything else (a mapped drive, a UNC share, another distro)
+    /// unchanged as a Windows path.
     /// </returns>
     /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
-    public static string ToCaller(string windowsPath, CallerInfo caller)
+    public static string ToCaller(string windowsPath, CallerInfo caller, IPathSystem? drives = null)
     {
         ArgumentNullException.ThrowIfNull(caller);
         caller.Validate();
@@ -84,6 +90,8 @@ public static class PathTranslator
 
         if (parsed.IsDrive)
         {
+            if (drives?.GetNetworkDriveTarget(parsed.Drive) is not null)
+                return parsed.ToString();
             var drive = char.ToLowerInvariant(parsed.Drive).ToString();
             return PosixPath.Join([.. caller.AutomountSegments(), drive, .. parsed.Segments]);
         }
@@ -128,10 +136,10 @@ public static class PathTranslator
             && IsDriveLetter(segments[root.Length]))
         {
             var drive = segments[root.Length];
-            return WindowsPath.Parse($"{drive}:\\").Append(segments[(root.Length + 1)..], path).ToString();
+            return WindowsPath.Parse($"{drive}:\\").Append(segments[(root.Length + 1)..], path, posixNames: true).ToString();
         }
 
-        return WindowsPath.Parse($"\\\\{WslHost}\\{caller.Distro}").Append(segments, path).ToString();
+        return WindowsPath.Parse($"\\\\{WslHost}\\{caller.Distro}").Append(segments, path, posixNames: true).ToString();
     }
 
     private static bool IsDriveLetter(string segment) => segment.Length == 1 && char.IsAsciiLetter(segment[0]);

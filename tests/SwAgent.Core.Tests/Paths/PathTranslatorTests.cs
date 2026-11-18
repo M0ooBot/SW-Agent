@@ -210,6 +210,63 @@ public sealed class PathTranslatorTests
     public void Rendering_refuses_a_non_windows_path() =>
         Assert.Throws<PathFormatException>(() => PathTranslator.ToCaller("/mnt/c/x", Ubuntu));
 
+    [Fact]
+    public void Wsl_callers_see_mapped_network_drives_as_windows_paths()
+    {
+        var drives = new DriveMap { Network = { ['Z'] = @"\\server\share" } };
+        Assert.Equal(@"Z:\lib\a.sldprt", PathTranslator.ToCaller(@"Z:\lib\a.sldprt", Ubuntu, drives));
+        Assert.Equal("/mnt/c/lib/a.sldprt", PathTranslator.ToCaller(@"C:\lib\a.sldprt", Ubuntu, drives));
+        Assert.Equal(@"Z:\lib\a.sldprt", PathTranslator.ToWindows(PathTranslator.ToCaller(@"Z:\lib\a.sldprt", Ubuntu, drives), Ubuntu));
+    }
+
+    // ---- UNC names and trailing dots and spaces ----------------------------------------------
+
+    [Theory]
+    [InlineData(@"\\server\sh:are\x")]
+    [InlineData(@"\\..\x\y")]
+    [InlineData(@"\\.\x\y\z")]
+    [InlineData(@"\\server\..\y")]
+    [InlineData(@"\\ser|ver\share")]
+    [InlineData(@"\\server \share")]
+    [InlineData(@"\\server\share.\x")]
+    [InlineData(@"\\server\share \x")]
+    public void Invalid_unc_server_or_share_names_are_refused(string input) =>
+        Assert.Throws<PathFormatException>(() => PathTranslator.ToWindows(input, Windows));
+
+    [Theory]
+    [InlineData(@"C:\Work.\a.sldprt.", @"C:\Work\a.sldprt")]
+    [InlineData(@"C:\Work \a.sldprt  ", @"C:\Work\a.sldprt")]
+    [InlineData(@"C:\Work\a.sldprt. . ", @"C:\Work\a.sldprt")]
+    [InlineData(@"\\server\share\dir.\a", @"\\server\share\dir\a")]
+    [InlineData("/c/Work./a.sldprt", @"C:\Work\a.sldprt")]
+    public void Windows_names_lose_trailing_dots_and_spaces(string input, string expected) =>
+        Assert.Equal(expected, PathTranslator.ToWindows(input, Windows));
+
+    [Theory]
+    [InlineData(@"C:\Work\...\a")]
+    [InlineData(@"C:\Work\ . \a")]
+    public void Names_made_only_of_dots_and_spaces_are_refused(string input) =>
+        Assert.Throws<PathFormatException>(() => PathTranslator.ToWindows(input, Windows));
+
+    [Theory]
+    [InlineData("/home/me/a.sldprt.")]
+    [InlineData("/home/me/dir /a")]
+    [InlineData("/mnt/c/Work./a.sldprt")]
+    [InlineData("/home/.../a")]
+    public void Wsl_names_with_trailing_dots_or_spaces_are_refused(string input) =>
+        Assert.Throws<PathFormatException>(() => PathTranslator.ToWindows(input, Ubuntu));
+
+    private sealed class DriveMap : IPathSystem
+    {
+        public Dictionary<char, string> Network { get; } = [];
+
+        public string? GetSubstTarget(char driveLetter) => null;
+
+        public string? GetNetworkDriveTarget(char driveLetter) => Network.GetValueOrDefault(driveLetter);
+
+        public string? TryGetFinalPath(string windowsPath) => null;
+    }
+
     // ---- Round trips (SPEC/01 §14 item 12) ---------------------------------------------------
 
     public static TheoryData<string, CallerInfo> CallerForms => new()

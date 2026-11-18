@@ -11,6 +11,12 @@ namespace SwAgent;
 /// <c>subst</c> drives, mapped drives, junctions and symbolic links, and ignores case. In results
 /// a path is shown in the caller's style.
 /// </summary>
+/// <remarks>
+/// A path's identity is worked out once, the first time it is compared or hashed; after that
+/// equality and hashing are plain string operations. Working it out may look at the file system
+/// for up to 1.5 s when a network share does not answer; then the path compares by its normalised
+/// form, and other paths on that share skip the wait for a minute.
+/// </remarks>
 /// <example>
 /// <code>
 /// SwPath p = "/mnt/c/Work/bracket.SLDPRT";   // from a WSL session
@@ -20,6 +26,8 @@ namespace SwAgent;
 /// </example>
 public sealed class SwPath : IEquatable<SwPath>
 {
+    private static readonly WindowsPathSystem Drives = new();
+
     private string? _canonical;
 
     private SwPath(string windowsPath) => WindowsPath = windowsPath;
@@ -104,12 +112,16 @@ public sealed class SwPath : IEquatable<SwPath>
     /// <returns><see cref="WindowsPath"/>.</returns>
     public override string ToString() => WindowsPath;
 
-    /// <summary>The path as <paramref name="caller"/> writes it: <c>/mnt/c/…</c> or <c>/home/…</c> for a WSL caller where WSL can reach it, otherwise the Windows path.</summary>
+    /// <summary>
+    /// The path as <paramref name="caller"/> writes it: for a WSL caller <c>/mnt/c/…</c> on a fixed
+    /// drive or <c>/home/…</c> in its own distro; otherwise (a Windows caller, a mapped network
+    /// drive, a UNC share, another distro) the Windows path.
+    /// </summary>
     /// <param name="caller">The reader.</param>
     /// <returns>The rendered path.</returns>
     public string ToString(CallerContext caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
-        return PathTranslator.ToCaller(WindowsPath, caller.ToCallerInfo());
+        return PathTranslator.ToCaller(WindowsPath, caller.ToCallerInfo(), Drives);
     }
 }

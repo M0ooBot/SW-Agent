@@ -66,15 +66,15 @@ internal sealed class WindowsPath
             var parts = SplitSegments(p[2..]);
             if (parts.Count < 2)
                 throw new PathFormatException($"'{path}' is not a complete UNC path (\\\\server\\share\\...).");
-            var server = parts[0];
-            var share = parts[1];
-            return new WindowsPath('\0', server, share, NormalizeSegments(parts.Skip(2), path));
+            var server = CheckRootName(parts[0], "server", path);
+            var share = CheckRootName(parts[1], "share", path);
+            return new WindowsPath('\0', server, share, NormalizeSegments(parts.Skip(2), path, posixNames: false));
         }
 
         if (IsDriveRooted(p))
         {
             var drive = char.ToUpperInvariant(p[0]);
-            return new WindowsPath(drive, null, null, NormalizeSegments(SplitSegments(p[3..]), path));
+            return new WindowsPath(drive, null, null, NormalizeSegments(SplitSegments(p[3..]), path, posixNames: false));
         }
 
         if (p.Length >= 2 && char.IsAsciiLetter(p[0]) && p[1] == ':')
@@ -87,8 +87,13 @@ internal sealed class WindowsPath
     /// <summary>This path with more segments appended (normalised the same way).</summary>
     /// <param name="more">The segments to append.</param>
     /// <param name="original">The path to name in an error message; this path by default.</param>
-    public WindowsPath Append(IEnumerable<string> more, string? original = null) =>
-        new(Drive, Server, Share, NormalizeSegments(Segments.Concat(more), original ?? ToString()));
+    /// <param name="posixNames">
+    /// The segments are POSIX names (from a WSL path): a name ending in a dot or a space is refused,
+    /// because Windows would trim it and name another file. Otherwise such names are trimmed, as
+    /// Windows does.
+    /// </param>
+    public WindowsPath Append(IEnumerable<string> more, string? original = null, bool posixNames = false) =>
+        new(Drive, Server, Share, NormalizeSegments(Segments.Concat(more), original ?? ToString(), posixNames));
 
     /// <summary>The ancestor made of the root and the first <paramref name="count"/> segments.</summary>
     public WindowsPath Take(int count) => new(Drive, Server, Share, Segments[..count]);
@@ -110,13 +115,32 @@ internal sealed class WindowsPath
     private static List<string> SplitSegments(string s) =>
         [.. s.Split('\\', StringSplitOptions.RemoveEmptyEntries)];
 
-    private static string[] NormalizeSegments(IEnumerable<string> parts, string original)
+    private static string CheckRootName(string name, string what, string original)
+    {
+        if (name is "." or ".." || name.EndsWith(' ') || name.AsSpan().IndexOfAny(InvalidSegmentChars) >= 0
+            || (what == "share" && name.EndsWith('.')))
+            throw new PathFormatException($"'{original}' has an invalid UNC {what} name '{name}'.");
+        return name;
+    }
+
+    private static string[] NormalizeSegments(IEnumerable<string> parts, string original, bool posixNames)
     {
         var segments = new List<string>();
-        foreach (var part in parts)
+        foreach (var raw in parts)
         {
+            var part = raw;
             if (part.Length == 0 || part == ".")
                 continue;
+            if (part != ".." && (part.EndsWith('.') || part.EndsWith(' ')))
+            {
+                // Windows drops trailing dots and spaces from a name; a POSIX name that has them
+                // cannot be reached from Windows under that name.
+                if (posixNames)
+                    throw new PathFormatException($"'{original}' has a name ending in a dot or a space ('{part}'), which Windows cannot open.");
+                part = part.TrimEnd('.', ' ');
+                if (part.Length == 0)
+                    throw new PathFormatException($"'{original}' has a name made only of dots and spaces ('{raw}').");
+            }
             if (part == "..")
             {
                 if (segments.Count > 0)
