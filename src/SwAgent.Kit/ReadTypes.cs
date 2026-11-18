@@ -1,0 +1,64 @@
+namespace SwAgent;
+
+/// <summary>A SolidWorks document type.</summary>
+public enum DocType
+{
+    /// <summary>A part (<c>.sldprt</c>).</summary>
+    Part,
+
+    /// <summary>An assembly (<c>.sldasm</c>).</summary>
+    Assembly,
+
+    /// <summary>A drawing (<c>.slddrw</c>).</summary>
+    Drawing,
+
+    /// <summary>Anything else.</summary>
+    Other,
+}
+
+/// <summary>How far <see cref="Kit.Read.References"/> follows references.</summary>
+public enum Traverse
+{
+    /// <summary>Only the document's own references.</summary>
+    Direct,
+
+    /// <summary>All references, recursively.</summary>
+    All,
+}
+
+/// <summary>An open document.</summary>
+/// <param name="Path">Its path; null for a document never saved.</param>
+/// <param name="Title">Its title as SolidWorks shows it.</param>
+/// <param name="Type">Its type.</param>
+/// <param name="Visible">Whether it has a window (false for documents open only as references, or hidden).</param>
+/// <param name="Dirty">Whether it has unsaved changes.</param>
+/// <param name="ActiveConfiguration">Its active configuration; null for a drawing.</param>
+/// <param name="IsActive">Whether it is the active document.</param>
+public sealed record DocInfo(SwPath? Path, string Title, DocType Type, bool Visible, bool Dirty, string? ActiveConfiguration, bool IsActive);
+
+/// <summary>A document a file references.</summary>
+/// <param name="Path">The referenced file, as recorded or resolved.</param>
+/// <param name="Type">Its type, from its extension.</param>
+/// <param name="Exists">Whether the file exists.</param>
+public sealed record RefInfo(SwPath Path, DocType Type, bool Exists);
+
+/// <summary>A feature in the FeatureManager tree.</summary>
+/// <param name="Name">The feature's name.</param>
+/// <param name="Type">Its type name (<c>GetTypeName2</c>), for example <c>Extrusion</c>.</param>
+/// <param name="Suppressed">Whether it is suppressed in the active configuration.</param>
+/// <param name="ErrorCode">Its rebuild error code (<c>GetErrorCode2</c>); 0 when it has none.</param>
+/// <param name="Depth">Its depth in the tree; top-level features are 0.</param>
+public sealed record FeatureInfo(string Name, string Type, bool Suppressed, int ErrorCode, int Depth);
+
+/// <summary>A custom property.</summary>
+/// <param name="Name">The property name.</param>
+/// <param name="Value">The value as written (an expression may reference other properties or dimensions).</param>
+/// <param name="Evaluated">The evaluated value.</param>
+/// <param name="Configuration">The configuration it belongs to; null for a file-level property.</param>
+public sealed record PropInfo(string Name, string Value, string Evaluated, string? Configuration);
+
+/// <summary>A configuration.</summary>
+/// <param name="Name">The configuration name.</param>
+/// <param name="IsActive">Whether it is the active configuration.</param>
+/// <param name="Parent">The parent configuration of a derived configuration; otherwise null.</param>
+public sealed record ConfigInfo(string Name, bool IsActive, string? Parent);

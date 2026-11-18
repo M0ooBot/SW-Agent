@@ -1,0 +1,115 @@
+using System.Diagnostics.CodeAnalysis;
+using SwAgent.Core.Paths;
+
+namespace SwAgent;
+
+/// <summary>
+/// A path to a SolidWorks file or folder. Converts from any path form the caller may write
+/// (<c>C:\…</c>, <c>\\server\share\…</c>, <c>\\wsl.localhost\&lt;distro&gt;\…</c>, <c>/mnt/c/…</c> and
+/// <c>/home/…</c> from WSL, <c>/c/…</c> from Git Bash) and converts to <see cref="string"/> as the
+/// Windows path. Two paths are equal when they name the same file: the comparison resolves
+/// <c>subst</c> drives, mapped drives, junctions and symbolic links, and ignores case. In results
+/// a path is shown in the caller's style.
+/// </summary>
+/// <example>
+/// <code>
+/// SwPath p = "/mnt/c/Work/bracket.SLDPRT";   // from a WSL session
+/// string windows = p;                       // C:\Work\bracket.SLDPRT
+/// Read.FeatureTree(p);
+/// </code>
+/// </example>
+public sealed class SwPath : IEquatable<SwPath>
+{
+    private string? _canonical;
+
+    private SwPath(string windowsPath) => WindowsPath = windowsPath;
+
+    /// <summary>The absolute Windows path (normalised: backslashes, upper-case drive letter, no <c>.</c> or <c>..</c>).</summary>
+    public string WindowsPath { get; }
+
+    /// <summary>The file or folder name, with its extension: <c>bracket.SLDPRT</c>.</summary>
+    public string Name => System.IO.Path.GetFileName(WindowsPath);
+
+    /// <summary>The extension with its dot, as written: <c>.SLDPRT</c>; empty when there is none.</summary>
+    public string Extension => System.IO.Path.GetExtension(WindowsPath);
+
+    /// <summary>The canonical identity used by <see cref="Equals(SwPath)"/>; computed once, on first use.</summary>
+    private string Canonical => _canonical ??= PathCanonicalizer.Windows.Canonicalize(WindowsPath);
+
+    /// <summary>Reads a path written by <paramref name="caller"/>.</summary>
+    /// <param name="path">The path in any accepted form. Relative paths are refused.</param>
+    /// <param name="caller">Who wrote it.</param>
+    /// <returns>The path.</returns>
+    /// <exception cref="ArgumentException">The path is relative or malformed, or a form this caller cannot use.</exception>
+    public static SwPath From(string path, CallerContext caller)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(caller);
+        try
+        {
+            return new SwPath(PathTranslator.ToWindows(path, caller.ToCallerInfo()));
+        }
+        catch (PathFormatException ex)
+        {
+            throw new ArgumentException(ex.Message, nameof(path), ex);
+        }
+    }
+
+    /// <summary>
+    /// Reads a path written by the current job's caller (a Windows caller outside a job).
+    /// Null converts to null.
+    /// </summary>
+    /// <param name="path">The path in any accepted form.</param>
+    /// <exception cref="ArgumentException">The path is relative or malformed, or a form the caller cannot use.</exception>
+    [return: NotNullIfNotNull(nameof(path))]
+    public static implicit operator SwPath?(string? path) =>
+        path is null ? null : From(path, KitRuntime.Current?.Caller ?? CallerContext.Windows);
+
+    /// <summary>The Windows path. Null converts to null.</summary>
+    /// <param name="path">The path.</param>
+    [return: NotNullIfNotNull(nameof(path))]
+    public static implicit operator string?(SwPath? path) => path?.WindowsPath;
+
+    /// <summary>Whether two paths name the same file.</summary>
+    /// <param name="left">One path.</param>
+    /// <param name="right">The other path.</param>
+    /// <returns>True when equal (both null counts as equal).</returns>
+    public static bool operator ==(SwPath? left, SwPath? right) => left is null ? right is null : left.Equals(right);
+
+    /// <summary>Whether two paths name different files.</summary>
+    /// <param name="left">One path.</param>
+    /// <param name="right">The other path.</param>
+    /// <returns>True when not equal.</returns>
+    public static bool operator !=(SwPath? left, SwPath? right) => !(left == right);
+
+    /// <summary>Reads a path written by the current job's caller; the named alternative to the implicit conversion.</summary>
+    /// <param name="path">The path in any accepted form.</param>
+    /// <returns>The path.</returns>
+    /// <exception cref="ArgumentException">The path is relative or malformed, or a form the caller cannot use.</exception>
+    public static SwPath FromString(string path) => From(path, KitRuntime.Current?.Caller ?? CallerContext.Windows);
+
+    /// <summary>Whether this path names the same file as <paramref name="other"/>.</summary>
+    /// <param name="other">The other path.</param>
+    /// <returns>True when their canonical forms are equal, ignoring case.</returns>
+    public bool Equals(SwPath? other) =>
+        other is not null && (ReferenceEquals(this, other) || PathIdentity.Comparer.Equals(Canonical, other.Canonical));
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => Equals(obj as SwPath);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => PathIdentity.Comparer.GetHashCode(Canonical);
+
+    /// <summary>The Windows path.</summary>
+    /// <returns><see cref="WindowsPath"/>.</returns>
+    public override string ToString() => WindowsPath;
+
+    /// <summary>The path as <paramref name="caller"/> writes it: <c>/mnt/c/…</c> or <c>/home/…</c> for a WSL caller where WSL can reach it, otherwise the Windows path.</summary>
+    /// <param name="caller">The reader.</param>
+    /// <returns>The rendered path.</returns>
+    public string ToString(CallerContext caller)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        return PathTranslator.ToCaller(WindowsPath, caller.ToCallerInfo());
+    }
+}

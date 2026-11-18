@@ -1,0 +1,31 @@
+using SolidWorks.Interop.sldworks;
+
+namespace SwAgent;
+
+/// <summary>
+/// The seam between <see cref="Kit"/> and the worker that runs it: <see cref="Kit"/> reaches
+/// SolidWorks only through this. The worker installs one for each job, on its SolidWorks (STA)
+/// thread, for the duration of the job; queries cannot reach it.
+/// </summary>
+public interface IKitRuntime
+{
+    /// <summary>The attached SolidWorks. Use it only on the thread the job runs on.</summary>
+    ISldWorks App { get; }
+
+    /// <summary>The job's cancellation token, set by <c>sw_cancel</c>. Every <see cref="Kit"/> call checks it.</summary>
+    CancellationToken Cancel { get; }
+
+    /// <summary>The job's caller: how path strings are read and paths are rendered.</summary>
+    CallerContext Caller { get; }
+
+    /// <summary>
+    /// Opens a closed document hidden and read-only, runs <paramref name="read"/> on it, and closes
+    /// it and everything it dragged in, restoring <c>DocumentVisible</c>; every step is journaled
+    /// so a killed worker's successor can undo it.
+    /// </summary>
+    /// <typeparam name="T">What <paramref name="read"/> returns; plain data, never a COM object.</typeparam>
+    /// <param name="path">The document.</param>
+    /// <param name="read">The work to do on the open document.</param>
+    /// <returns>What <paramref name="read"/> returned.</returns>
+    T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read);
+}
