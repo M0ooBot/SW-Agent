@@ -487,12 +487,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     /// <summary>The open document called <paramref name="name"/> (path or title), added to <paramref name="com"/>.</summary>
     private static ModelDoc2 Doc(ISldWorks app, string name, ComScope com) =>
-        com.Add(app.GetOpenDocumentByName(name)) as ModelDoc2 ?? throw new InvalidOperationException($"{name} is not open.");
+        com.Add(Docs.Find(app, name))
+        ?? throw new InvalidOperationException($"{name} is not open (open: {string.Join(", ", Snap.Of(app).Documents.Select(d => d.Title))}).");
 
     private DocFacts Facts(ISldWorks app, string name)
     {
         using var com = new ComScope();
-        if (com.Add(app.GetOpenDocumentByName(name)) is not ModelDoc2 doc) return DocFacts.Closed(name);
+        if (com.Add(Docs.Find(app, name)) is not { } doc) return DocFacts.Closed(name);
         string? activeTitle = Try(() => (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle());
         string title = doc.GetTitle();
         int type = doc.GetType();

@@ -727,7 +727,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         });
 
     private static ModelDoc2 Doc(ISldWorks app, string title, ComScope com) =>
-        com.Add(app.GetOpenDocumentByName(title)) as ModelDoc2 ?? throw new InvalidOperationException($"{title} is not open.");
+        com.Add(Docs.Find(app, title)) ?? throw new InvalidOperationException($"{title} is not open.");
 
     private DocRead Read(ModelDoc2 doc)
     {

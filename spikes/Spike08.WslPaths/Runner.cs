@@ -307,7 +307,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     private static RebuildResult Rebuild(ISldWorks app, string title)
     {
-        var doc = app.GetOpenDocumentByName(title) as ModelDoc2 ?? throw new InvalidOperationException($"{title} is not open.");
+        var doc = Docs.Find(app, title) ?? throw new InvalidOperationException($"{title} is not open.");
         ModelDocExtension? ext = null;
         try
         {
@@ -327,7 +327,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     /// <summary>Sets a custom property (so the document has a change to save), then Save3, silent.</summary>
     private static SaveResult Save(ISldWorks app, string title)
     {
-        var doc = app.GetOpenDocumentByName(title) as ModelDoc2 ?? throw new InvalidOperationException($"{title} is not open.");
+        var doc = Docs.Find(app, title) ?? throw new InvalidOperationException($"{title} is not open.");
         ModelDocExtension? ext = null;
         CustomPropertyManager? props = null;
         try
@@ -358,7 +358,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     {
         if (File.Exists(target))
             return new SaveAsResult(false, 0, 0, 0, target, true, "", "the target exists; SaveAs3 would overwrite it silently");
-        var doc = app.GetOpenDocumentByName(title) as ModelDoc2 ?? throw new InvalidOperationException($"{title} is not open.");
+        var doc = Docs.Find(app, title) ?? throw new InvalidOperationException($"{title} is not open.");
         ModelDocExtension? ext = null;
         try
         {
