@@ -296,6 +296,19 @@ public sealed class PathTranslatorTests
     }
 
     [Theory]
+    [InlineData(@"\\?\C:\Work\a.", @"\\?\C:\Work\a.")]
+    [InlineData(@"\\?\C:\Work \", @"\\?\C:\Work ")]
+    [InlineData(@"\\?\C:\Work \a", "/mnt/c/Work /a")]
+    [InlineData(@"\\?\C:\x.\y", @"\\?\C:\x.\y")]
+    [InlineData(@"\\?\UNC\wsl.localhost\Ubuntu\home\a. ", @"\\?\UNC\wsl.localhost\Ubuntu\home\a. ")]
+    public void Wsl_callers_get_the_verbatim_form_where_posix_could_not_be_passed_back(string windowsPath, string expected)
+    {
+        var rendered = PathTranslator.ToCaller(windowsPath, Ubuntu);
+        Assert.Equal(expected, rendered);
+        Assert.Equal(PathTranslator.NormalizeWindows(windowsPath), PathTranslator.ToWindows(rendered, Ubuntu));
+    }
+
+    [Theory]
     [InlineData("/home/me/a.sldprt.")]
     [InlineData("/home/me/a.sldprt ")]
     [InlineData("/mnt/c/Work./a.sldprt")]

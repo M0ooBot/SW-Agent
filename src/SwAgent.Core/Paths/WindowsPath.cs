@@ -157,7 +157,7 @@ internal sealed class WindowsPath
     }
 
     /// <summary>Whether Win32 normalisation of the plain form leaves every name as it is.</summary>
-    private bool IsWin32Stable()
+    public bool IsWin32Stable()
     {
         for (var i = 0; i < Segments.Length; i++)
         {

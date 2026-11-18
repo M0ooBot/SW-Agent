@@ -77,7 +77,8 @@ public static class PathTranslator
     /// For a Windows caller, the normalised Windows path. For a WSL caller: a path on a fixed drive
     /// under the automount root (<c>/mnt/c/…</c>), a path in the caller's own distro as its POSIX
     /// path (<c>/home/…</c>), anything else (a mapped drive, a UNC share, another distro)
-    /// unchanged as a Windows path.
+    /// unchanged as a Windows path, as is a path with a name Windows would change (kept in the
+    /// <c>\\?\</c> form so it can be passed back).
     /// </returns>
     /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
     public static string ToCaller(string windowsPath, CallerInfo caller, IPathSystem? drives = null)
@@ -85,7 +86,9 @@ public static class PathTranslator
         ArgumentNullException.ThrowIfNull(caller);
         caller.Validate();
         var parsed = WindowsPath.Parse(windowsPath);
-        if (caller.Kind == CallerPlatform.Windows)
+        // A name the plain Windows form would change (a file "a.") only round-trips in the \\?\
+        // form; its POSIX rendering could not be passed back, so WSL callers get that form too.
+        if (caller.Kind == CallerPlatform.Windows || !parsed.IsWin32Stable())
             return parsed.ToString();
 
         if (parsed.IsDrive)
