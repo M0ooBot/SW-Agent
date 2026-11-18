@@ -308,7 +308,9 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 
 - Attach only through the Running Object Table, to SolidWorks 2024 or newer. No generic ProgID, no
   "first ROT match".
-- A tray **Pin instance** choice wins. Otherwise, among usable instances (2024 or newer): one with
+- A tray **Pin instance** choice wins. Otherwise, among usable instances (2024 or newer, and done
+  starting: one whose `StartupProcessCompleted` is still false is skipped and attached at a later
+  poll, since a SolidWorks 2026 asked to work before then raised a box hidden and hung): one with
   an active document first (that is where the user is working), then the highest revision, then
   the longest-running process. SW-Macro-Database connect/05 discusses both orderings; this is the
   one SW-Agent uses.
@@ -801,7 +803,7 @@ the proven sequences from the database.
 
 | Part | Does |
 |---|---|
-| `Kit.Read` | The query surface: open documents, references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). |
+| `Kit.Read` | The query surface: open documents, references, feature tree, properties, configurations. Returns plain data with `SwPath` paths; opens closed files hidden for the call (§8.3). A feature's type is `GetTypeName2`'s, except the `ICE` SolidWorks 2026 gives cut-extrudes and later boss-extrudes, which reads `Cut` or `Extrusion`. |
 | `Kit.Docs` | Find, open hidden (mutex, read-only unless the gate granted the file), activate only when required and restore, save and save-as with reporting. Never closes what it did not open. |
 | `Kit.Units` | mm↔m, deg↔rad (the API is in metres, always). |
 | `Kit.Features` | Find by name, rename, folders; reports the type on failure. Handle caches live for one call and are dropped after any configuration add or switch (GOTCHAS §108, §113). |

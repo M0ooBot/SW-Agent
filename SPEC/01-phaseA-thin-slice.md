@@ -70,7 +70,9 @@ monitor, WezTerm profile, tray agent setup (F); installer, signing (G).
 Tests drive a real SolidWorks on the user's machine, so:
 
 - **No test ever closes, attaches to or touches a SolidWorks it did not start.** `SwAgent.Smoke`
-  launches its own 2026 instance (minimized, without activation) and passes its PID to the worker
+  launches its own 2026 instance without activation (through WMI's `Win32_Process.Create`, not as
+  its own child: started from the foreground process's chain, SolidWorks held the foreground for
+  most of each run; it still shows its windows, behind the user's) and passes its PID to the worker
   with the test-only `--sw-pid <pid>` switch, which overrides D§7.2's ordering. Without that switch
   the worker attaches by the ordering, which in a dev session may be the user's own 2026.
 - If a SolidWorks the test did not start is running, `SwAgent.Smoke` says so and asks before going
@@ -193,7 +195,9 @@ Phase B with their consumers.
 
 - States `NoSolidWorks`, `Attached`, `Lost` (D§7.1); the others arrive in Phase B.
 - **Attach:** enumerate the ROT for monikers `SolidWorks_PID_<pid>`, ask each `RevisionNumber`, keep
-  majors ≥ 32, rank by D§7.2 (an active document first, then highest revision, then longest-running
+  majors ≥ 32 whose start-up has completed (`StartupProcessCompleted`; one still starting is
+  skipped with the reason logged and taken at a later poll: a SolidWorks 2026 asked to work before
+  then raised a box hidden and hung, spike runs 2026-11-18), rank by D§7.2 (an active document first, then highest revision, then longest-running
   process), attach to the first; `--sw-pid` overrides the ranking. Poll every 2 s while
   `NoSolidWorks`.
 - **Lost:** watch the attached process (`Process.Exited`) and treat `RPC_E_DISCONNECTED` /
@@ -375,6 +379,9 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   both pass, refuses a SolidWorks document on the WSL filesystem (D§9; `invalid_argument`), and
   `WithHidden` checks again as a backstop (part of the gate-enabling change). `References` on a
   closed file uses `GetDocumentDependencies2` without opening it.
+- `FeatureInfo.Type` is `GetTypeName2`'s name, except where SolidWorks 2026 answers `ICE` (every
+  cut-extrude, and every boss-extrude after the first): there it is `GetTypeName`'s, `Cut`, with
+  its `Boss` read as `Extrusion`, so every boss-extrude reads the same (Smoke, 2026-11-18).
 - Every method checks `Cancel` before each SolidWorks call.
 - **Every method returns a fresh collection, or an immutable one, on each call** (never a cached
   `List<T>` or array): a query can downcast the `IReadOnlyList<T>` it gets (`(List<DocInfo>)x`
@@ -393,6 +400,11 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   is off in query compilations (its warnings could never fail a query, and its rewriter recurses
   deeply). A single expression becomes `return (…);`, and so does a lone expression statement
   (`X();`).
+- **Compiled without optimisation** (`OptimizationLevel.Debug`, decided 2026-11-18): the JIT then
+  keeps every frame of the query's, which `query_failed` reads its "(at query line N)" from.
+  Optimised, a call in tail position returning a reference (`return docs[docs.Count];`,
+  `return list.Single(…);`) left no frame of the query's on the stack, and the line was lost (first
+  Smoke run against SolidWorks 2026). A query's time is SolidWorks', not its own code's.
 - **Compile server (decided 2026-11-18, review 4).** Queries are compiled out of the worker, in a
   **compile server**: the same `SwAgent.Host.exe` run with `--compile-server` (no SolidWorks, no
   COM), which the worker starts as a child in a job object of its own (kill-on-close, so it dies
