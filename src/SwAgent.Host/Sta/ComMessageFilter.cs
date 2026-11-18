@@ -1,0 +1,83 @@
+using System.Runtime.InteropServices;
+using SwAgent.Host.Interop;
+
+namespace SwAgent.Host.Sta;
+
+/// <summary>
+/// The OLE message filter on the worker's STA thread (SPEC/01 §5.2, DESIGN.md §7.1). When SolidWorks
+/// rejects an outgoing call (<c>SERVERCALL_REJECTED</c>, or <c>SERVERCALL_RETRYLATER</c> while it is
+/// busy or showing a dialog), <c>RetryRejectedCall</c> retries it with a growing delay until
+/// <see cref="RetryWindow"/> has passed since the call started, then cancels it: the call then fails
+/// with <c>RPC_E_CALL_REJECTED</c>, which the job reports as <c>sw_rejected</c>. Incoming calls are
+/// accepted and pending messages get COM's default handling.
+/// </summary>
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+internal sealed class ComMessageFilter : IOleMessageFilter
+{
+    /// <summary>How long a rejected call is retried by default: 10 s (DESIGN.md §7.1).</summary>
+    public static readonly TimeSpan DefaultRetryWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>The shortest delay COM accepts as "wait, then retry" (lower values retry at once).</summary>
+    internal const int MinDelayMs = 100;
+
+    /// <summary>The longest delay between two retries.</summary>
+    internal const int MaxDelayMs = 1000;
+
+    /// <summary>Returned to cancel the call.</summary>
+    internal const int CancelCall = -1;
+
+    private const int ServerCallIsHandled = 0;
+    private const int PendingMsgWaitDefProcess = 2;
+
+    private long _retries;
+    private long _cancelled;
+
+    /// <summary>Creates the filter.</summary>
+    /// <param name="retryWindow">How long to retry a rejected call; <see cref="DefaultRetryWindow"/> when null.</param>
+    public ComMessageFilter(TimeSpan? retryWindow = null)
+    {
+        var window = retryWindow ?? DefaultRetryWindow;
+        ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.Zero, nameof(retryWindow));
+        RetryWindow = window;
+    }
+
+    /// <summary>How long a rejected call is retried before it is cancelled.</summary>
+    public TimeSpan RetryWindow { get; }
+
+    /// <summary>How many times a rejected call has been retried since the filter was made.</summary>
+    public long Retries => Interlocked.Read(ref _retries);
+
+    /// <summary>How many rejected calls have been cancelled after the retry window.</summary>
+    public long Cancelled => Interlocked.Read(ref _cancelled);
+
+    /// <summary>
+    /// The delay before the next retry of a call rejected <paramref name="elapsedMs"/> after it
+    /// started, or <see cref="CancelCall"/> once the window is over. The delay grows with the time
+    /// already spent (a quarter of it, from 100 ms up to 1 s) and never runs far past the window.
+    /// </summary>
+    /// <param name="elapsedMs">Milliseconds since the call started (COM's <c>dwTickCount</c>).</param>
+    /// <param name="windowMs">The retry window in milliseconds.</param>
+    /// <returns>The delay in milliseconds (at least 100), or -1 to cancel.</returns>
+    internal static int RetryDelay(int elapsedMs, int windowMs)
+    {
+        if (elapsedMs < 0 || elapsedMs >= windowMs)
+            return CancelCall;
+        var delay = Math.Clamp(elapsedMs / 4, MinDelayMs, MaxDelayMs);
+        return Math.Max(MinDelayMs, Math.Min(delay, windowMs - elapsedMs));
+    }
+
+    /// <inheritdoc/>
+    public int HandleInComingCall(int callType, nint taskCaller, int tickCount, nint interfaceInfo) => ServerCallIsHandled;
+
+    /// <inheritdoc/>
+    public int RetryRejectedCall(nint taskCallee, int tickCount, int rejectType)
+    {
+        var delay = RetryDelay(tickCount, (int)Math.Min(int.MaxValue, RetryWindow.TotalMilliseconds));
+        Interlocked.Increment(ref delay == CancelCall ? ref _cancelled : ref _retries);
+        return delay;
+    }
+
+    /// <inheritdoc/>
+    public int MessagePending(nint taskCallee, int tickCount, int pendingType) => PendingMsgWaitDefProcess;
+}

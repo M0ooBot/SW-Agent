@@ -3,7 +3,7 @@
     The worker (DESIGN.md §4.1): a windowless process with one STA thread that owns the
     SolidWorks COM connection, compiles and runs queries, and writes the journal.
     WinExe with no window. Published self-contained, not single-file, not trimmed (Roslyn and
-    the reference assemblies must stay loadable as files). Build step 3 fills it in.
+    the reference assemblies must stay loadable as files). Build step 4 adds the query compiler.
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -16,6 +16,8 @@
     <SelfContained Condition="'$(_IsPublishing)' != 'true'">false</SelfContained>
     <PublishSingleFile>false</PublishSingleFile>
     <PublishTrimmed>false</PublishTrimmed>
+    <!-- LibraryImport source generation and the message pump's wait emit unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
