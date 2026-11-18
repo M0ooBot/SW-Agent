@@ -44,7 +44,18 @@ internal sealed record QueryLimits
     /// The backstop: a compilation still running this long after it started (it did not notice
     /// the cancellation) is abandoned: the caller gets a <c>compile_error</c> and the compiler
     /// records a runaway compilation, after which the worker should be replaced (a thread cannot
-    /// be stopped; only ending the process stops it). Longer than <see cref="CompileBudget"/>.
+    /// be stopped; only ending the process stops it). Longer than <see cref="CompileBudget"/>:
+    /// some shapes notice the cancellation only several seconds late (measured up to 8 s), and
+    /// they are not runaways.
     /// </summary>
-    internal TimeSpan AbandonAfter { get; init; } = TimeSpan.FromSeconds(15);
+    internal TimeSpan AbandonAfter { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The largest type a query may use, counted in type nodes with nested types expanded (a tuple
+    /// of two tuples of two ints is 7). Checked after binding, before emitting: a type that doubles
+    /// at each step (<c>var a1 = (a0, a0); var a2 = (a1, a1); …</c>, or the same with anonymous
+    /// types) is short in the code but exponential in metadata (22 steps: a 62 MB assembly, measured
+    /// 2026-11-18). Ordinary query types are a few dozen nodes.
+    /// </summary>
+    internal int MaxTypeSize { get; init; } = 1000;
 }

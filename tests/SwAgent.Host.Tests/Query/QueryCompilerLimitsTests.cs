@@ -81,7 +81,7 @@ public sealed class QueryCompilerLimitsTests
     public void A_compilation_past_its_budget_is_a_compile_error()
     {
         var compiler = CompilerWith(new QueryLimits { CompileBudget = TimeSpan.FromTicks(1) });
-        Assert.Equal(TimeSpan.FromSeconds(15), compiler.Limits.AbandonAfter);
+        Assert.Equal(TimeSpan.FromSeconds(30), compiler.Limits.AbandonAfter);
         using var result = compiler.Compile("Enumerable.Range(0, 10).Select(i => new { i, s = i.ToString() }).ToList()", TestContext.Current.CancellationToken);
         Assert.False(result.Succeeded);
         Assert.Equal(ErrorCode.CompileError, result.Error.Code);
@@ -122,6 +122,31 @@ public sealed class QueryCompilerLimitsTests
             """);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"compiling took {started.Elapsed}");
         AssertCompiles(NestedSums(4)); // the limit itself
+    }
+
+    // --- Review 3 finding 1: wrappers around argument lambdas (the reviewer's probes) -----------
+
+    [Theory]
+    [InlineData("new[] { 1 }.Sum(true ? x5 => new[] { 1 }.Sum(true ? x4 => new[] { 1 }.Sum(true ? x3 => new[] { 1 }.Sum(true ? x2 => new[] { 1 }.Sum(true ? x1 => 1 : null) : null) : null) : null) : null)")]
+    [InlineData("new[] { 1 }.Sum(true ? x5 => new[] { 1 }.Sum(true ? x4 => new[] { 1 }.Sum(true ? x3 => new[] { 1 }.Sum(true ? x2 => new[] { 1 }.Sum(true ? x1 => 1 : y1 => 0) : y2 => 0) : y3 => 0) : y4 => 0) : y5 => 0)")]
+    [InlineData("new[] { 1 }.Sum(0 switch { _ => x5 => new[] { 1 }.Sum(0 switch { _ => x4 => new[] { 1 }.Sum(0 switch { _ => x3 => new[] { 1 }.Sum(0 switch { _ => x2 => new[] { 1 }.Sum(0 switch { _ => x1 => 1 }) }) }) }) })")]
+    [InlineData("new[] { 1 }.Sum(checked(x5 => new[] { 1 }.Sum(checked(x4 => new[] { 1 }.Sum(checked(x3 => new[] { 1 }.Sum(checked(x2 => new[] { 1 }.Sum(checked(x1 => 1))))))))))")]
+    [InlineData("new[] { 1 }.Sum((x5 => new[] { 1 }.Sum((x4 => new[] { 1 }.Sum((x3 => new[] { 1 }.Sum((x2 => new[] { 1 }.Sum((x1 => 1)!))!))!))!))!)")]
+    public void Wrapped_argument_lambdas_count_toward_the_limit(string code)
+    {
+        // Each took 4 to 5 s to bind past the old check (cond5, cond5both, sw5, chk5, bang5).
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var error = AssertFails(code, ErrorCode.CompileError);
+        Assert.Contains("lambdas passed as call arguments are nested more than 4 deep", error.Message, StringComparison.Ordinal);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"refusing took {started.Elapsed}");
+    }
+
+    [Fact]
+    public void A_lambda_in_a_variable_initializer_or_statement_body_does_not_count()
+    {
+        // The climb from a lambda stops at a variable initializer and at a statement.
+        Assert.Equal("1", Run(
+            "new[] { 1 }.Sum(a => { Func<int, int> f = b => new[] { 1 }.Sum(c => new[] { 1 }.Sum(d => new[] { 1 }.Sum(e => 1))); return f(a); })"));
     }
 
     [Fact]
@@ -170,6 +195,45 @@ public sealed class QueryCompilerLimitsTests
         Assert.Equal(0, compiler.AbandonedStillRunning);
         using var after = compiler.Compile("1 + 1", TestContext.Current.CancellationToken);
         Assert.True(after.Succeeded, after.Error?.Message);
+    }
+
+    // --- Review 3 finding 2: types that double at each step --------------------------------------
+
+    private static string Doubling(string pair, int steps) =>
+        "var a0 = 1;\n" + string.Concat(Enumerable.Range(1, steps).Select(i => $"var a{i} = {pair.Replace("@", "a" + (i - 1), StringComparison.Ordinal)};\n")) + $"return a{steps};";
+
+    [Theory]
+    [InlineData("(@, @)", 10)]
+    [InlineData("(@, @)", 22)]
+    [InlineData("new { x = @, y = @ }", 10)]
+    [InlineData("new { x = @, y = @ }", 20)]
+    [InlineData("new[] { (@, @) }", 10)]
+    public void A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(string pair, int steps)
+    {
+        // tuple22 emitted a 62 MB assembly; anon20 took 874 MB of memory (the reviewer's probes).
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var error = AssertFails(Doubling(pair, steps), ErrorCode.CompileError);
+        Assert.Contains("has more than 1,000 parts", error.Message, StringComparison.Ordinal);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), $"refusing took {started.Elapsed}");
+    }
+
+    [Theory]
+    [InlineData("(@, @)", 8)]
+    [InlineData("new { x = @, y = @ }", 8)]
+    public void A_type_under_the_limit_compiles(string pair, int steps)
+    {
+        AssertCompiles(Doubling(pair, steps)); // 2^9 - 1 = 511 parts
+    }
+
+    [Fact]
+    public void Every_kind_of_declared_type_is_measured()
+    {
+        var big = "(" + string.Join(", ", Enumerable.Repeat("(int, int, int, int, int, int, int, int, int, int)", 100)) + ")";
+        Assert.True(big.Length < QueryLimits.Default.MaxCodeLength);
+        // A local function's parameter, with no value of that type anywhere.
+        AssertFails($"int F({big} p) => 1;\nreturn 0;", ErrorCode.CompileError);
+        // A lambda's return type.
+        AssertFails($"Func<{big}> f = () => default;\nreturn 0;", ErrorCode.CompileError);
     }
 
     [Fact]

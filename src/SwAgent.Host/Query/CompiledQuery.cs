@@ -20,15 +20,19 @@ internal sealed class CompiledQuery
     private Func<object?>? _run;
     private int _holds = 1;
 
-    internal CompiledQuery(string key, QueryLoadContext context, Func<object?> run)
+    internal CompiledQuery(string key, QueryLoadContext context, Func<object?> run, long imageBytes)
     {
         Key = key;
+        ImageBytes = imageBytes;
         _context = context;
         _run = run;
     }
 
     /// <summary>The cache key: SHA-256 (hex) of the Kit version and the code.</summary>
     internal string Key { get; }
+
+    /// <summary>The size of the emitted assembly and its PDB, which the cache's byte limits count.</summary>
+    internal long ImageBytes { get; }
 
     /// <summary>Whether the last hold was released and the context unloaded.</summary>
     internal bool IsUnloaded

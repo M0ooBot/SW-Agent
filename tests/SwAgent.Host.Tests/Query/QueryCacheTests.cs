@@ -67,6 +67,45 @@ public sealed class QueryCacheTests
         Assert.True(held.Query.IsUnloaded);
     }
 
+    // --- Review 3 finding 2: the cache is bounded by bytes too ---------------------------------
+
+    [Fact]
+    public void The_cache_is_bounded_by_total_assembly_bytes()
+    {
+        long size;
+        using (var probe = Compile("\"size\""))
+            size = probe.Query!.ImageBytes;
+        // Room for two queries of that size, not three; each alone is small enough to keep.
+        using var cache = new QueryCache(Compiler, capacity: 50, maxTotalBytes: (size * 5 / 2) + 64, maxEntryBytes: size + 64);
+        var a = Cached(cache, "\"aaa1\"");
+        var b = Cached(cache, "\"aaa2\"");
+        Assert.Equal(2, cache.Count);
+        var c = Cached(cache, "\"aaa3\"");
+        Assert.Equal(2, cache.Count);
+        Assert.True(a.IsUnloaded);
+        Assert.False(b.IsUnloaded);
+        Assert.False(c.IsUnloaded);
+        Assert.True(cache.TotalBytes <= cache.MaxTotalBytes);
+        Assert.Equal(b.ImageBytes + c.ImageBytes, cache.TotalBytes);
+    }
+
+    [Fact]
+    public void An_assembly_larger_than_the_entry_limit_is_not_cached()
+    {
+        using var cache = new QueryCache(Compiler, capacity: 50, maxTotalBytes: 1024 * 1024, maxEntryBytes: 1024);
+        CompiledQuery query;
+        using (var result = cache.GetOrCompile("\"too large to keep\"", Token))
+        {
+            Assert.True(result.Succeeded, result.Error?.Message);
+            Assert.True(result.Query.ImageBytes > 1024);
+            Assert.Equal("too large to keep", result.Query.Execute(new FakeKitRuntime(), Render));
+            query = result.Query;
+        }
+        Assert.Equal(0, cache.Count);
+        Assert.Equal(0, cache.TotalBytes);
+        Assert.True(query.IsUnloaded);
+    }
+
     [Fact]
     public void Failed_compilations_are_not_cached()
     {

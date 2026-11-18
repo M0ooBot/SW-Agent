@@ -17,6 +17,7 @@ namespace SwAgent.Host.Query;
 /// <list type="number">
 /// <item>the shape check (<see cref="QuerySource"/>): statements or one expression, nothing else;</item>
 /// <item>the refused constructs, by name (<see cref="ForbiddenConstructs"/>), before compile errors;</item>
+/// <item>the size of the bound body's types (<see cref="TypeSizeCheck"/>), before anything is emitted;</item>
 /// <item>compilation: a regular <see cref="CSharpCompilation"/> against the .NET 10 reference
 /// assemblies and SwAgent.Kit only, with no metadata, source or XML resolvers (so <c>#r</c> and
 /// <c>#load</c> are errors), emitted to memory with a portable PDB;</item>
@@ -24,13 +25,14 @@ namespace SwAgent.Host.Query;
 /// <item>loading into a collectible <see cref="QueryLoadContext"/>.</item>
 /// </list>
 /// What a compilation may cost is bounded by <see cref="QueryLimits"/>: length, bracket depth,
-/// nested interpolated strings and syntax depth are checked before Roslyn binds anything; each
+/// nested interpolated strings, syntax depth and the nesting of lambdas passed as call arguments
+/// are checked before Roslyn binds anything, and type size before anything is emitted; each
 /// compilation runs on its own thread with a 256 MiB stack reserve
 /// (<see cref="ThreadStacks.QueryCompilerBytes"/>), since a stack overflow would end the worker;
 /// and inside a time budget. Exceeding any of them is a <c>compile_error</c>. A compilation that
-/// ignores the budget is abandoned (<see cref="RunawayCompilations"/>): the worker should then be
-/// replaced when idle. Immutable apart from those counters, and thread-safe;
-/// <see cref="QueryCache"/> keeps what it compiles.
+/// ignores the budget is abandoned (<see cref="RunawayCompilations"/>,
+/// <see cref="CompilationAbandoned"/>): the worker must then be replaced right away. Immutable
+/// apart from those counters, and thread-safe; <see cref="QueryCache"/> keeps what it compiles.
 /// </summary>
 internal sealed class QueryCompiler
 {
@@ -103,7 +105,7 @@ internal sealed class QueryCompiler
     /// <summary>
     /// How many compilations were abandoned because they ran past <see cref="QueryLimits.AbandonAfter"/>
     /// without noticing their cancellation. Each may still be using a CPU core; when this is not
-    /// zero the worker should be replaced as soon as it is idle (the job runner reports it to the
+    /// zero the worker must be replaced right away (the job runner reports it to the
     /// bridge).
     /// </summary>
     internal int RunawayCompilations => Volatile.Read(ref _runawayCompilations);
@@ -351,6 +353,14 @@ internal sealed class QueryCompiler
         if (problems.Count > 0)
             return Failed(QueryError.Rejected(problems.InCodeOrder()));
 
+        var bound = model.GetOperation(body, cancellationToken)
+            ?? throw new InvalidOperationException("The query's body has no operation tree.");
+        if (TypeSizeCheck.Largest(bound, Limits.MaxTypeSize, cancellationToken) > Limits.MaxTypeSize)
+        {
+            return Failed(QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
+                $"a type in the query has more than {Limits.MaxTypeSize:N0} parts once its tuples, anonymous types and type arguments are expanded; simplify it")));
+        }
+
         using var image = new MemoryStream();
         using var symbols = new MemoryStream();
         var emitted = compilation.Emit(image, symbols, options: EmitOptions, cancellationToken: cancellationToken);
@@ -370,7 +380,7 @@ internal sealed class QueryCompiler
             var run = assembly.GetType(QuerySource.ClassName, throwOnError: true)!
                 .GetMethod(QuerySource.MethodName, BindingFlags.Public | BindingFlags.Static)!
                 .CreateDelegate<Func<object?>>();
-            return QueryCompileResult.Compiled(new CompiledQuery(key, context, run), fromCache: false, Stopwatch.GetElapsedTime(started));
+            return QueryCompileResult.Compiled(new CompiledQuery(key, context, run, image.Length + symbols.Length), fromCache: false, Stopwatch.GetElapsedTime(started));
         }
         catch
         {

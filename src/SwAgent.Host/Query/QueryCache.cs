@@ -3,35 +3,66 @@ using System.Diagnostics;
 namespace SwAgent.Host.Query;
 
 /// <summary>
-/// The compiled-query cache (SPEC/01 §8.2): least recently used, 50 entries by default, keyed by
-/// SHA-256 of the Kit version and the code. An evicted query's context is unloaded once no
-/// <see cref="QueryCompileResult"/> holds it any more. Only successful compilations are kept.
-/// Thread-safe; compilation runs outside the lock.
+/// The compiled-query cache (SPEC/01 §8.2): least recently used, keyed by SHA-256 of the Kit
+/// version and the code, bounded both by count (50 by default) and by the total size of the
+/// cached assemblies (64 MiB by default); a single assembly larger than 4 MiB is never cached
+/// (its result still runs, and unloads when disposed). An evicted query's context is unloaded
+/// once no <see cref="QueryCompileResult"/> holds it any more. Only successful compilations are
+/// kept. Thread-safe; compilation runs outside the lock.
 /// </summary>
 internal sealed class QueryCache : IDisposable
 {
     /// <summary>The default number of compiled queries kept.</summary>
     internal const int DefaultCapacity = 50;
 
+    /// <summary>The default limit on the total size of the cached assemblies (and their PDBs).</summary>
+    internal const long DefaultMaxTotalBytes = 64L * 1024 * 1024;
+
+    /// <summary>The default limit on one cached assembly (and its PDB); larger ones are not cached.</summary>
+    internal const long DefaultMaxEntryBytes = 4L * 1024 * 1024;
+
     private readonly QueryCompiler _compiler;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, LinkedListNode<CompiledQuery>> _entries = new(StringComparer.Ordinal);
     private readonly LinkedList<CompiledQuery> _recency = new(); // first: most recently used
     private bool _disposed;
+    private long _totalBytes;
 
     /// <summary>A cache over <paramref name="compiler"/>.</summary>
     /// <param name="compiler">Compiles what is not cached.</param>
     /// <param name="capacity">How many compiled queries to keep.</param>
-    internal QueryCache(QueryCompiler compiler, int capacity = DefaultCapacity)
+    /// <param name="maxTotalBytes">The most bytes of assemblies to keep in all.</param>
+    /// <param name="maxEntryBytes">The largest assembly to keep; larger ones are not cached.</param>
+    internal QueryCache(QueryCompiler compiler, int capacity = DefaultCapacity, long maxTotalBytes = DefaultMaxTotalBytes, long maxEntryBytes = DefaultMaxEntryBytes)
     {
         ArgumentNullException.ThrowIfNull(compiler);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEntryBytes);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxTotalBytes, maxEntryBytes);
         _compiler = compiler;
         Capacity = capacity;
+        MaxTotalBytes = maxTotalBytes;
+        MaxEntryBytes = maxEntryBytes;
     }
 
     /// <summary>How many compiled queries are kept.</summary>
     internal int Capacity { get; }
+
+    /// <summary>The most bytes of assemblies kept in all.</summary>
+    internal long MaxTotalBytes { get; }
+
+    /// <summary>The largest assembly kept.</summary>
+    internal long MaxEntryBytes { get; }
+
+    /// <summary>The total size of the cached assemblies now.</summary>
+    internal long TotalBytes
+    {
+        get
+        {
+            lock (_gate)
+                return _totalBytes;
+        }
+    }
 
     /// <summary>Called after a compilation, before the result is cached; lets tests act in that window.</summary>
     internal Action<QueryCompileResult>? AfterCompileForTesting { get; init; }
@@ -76,6 +107,10 @@ internal sealed class QueryCache : IDisposable
             {
                 // Disposed while compiling: nothing is cached; the result is released below.
             }
+            else if (result.Query.ImageBytes > MaxEntryBytes)
+            {
+                // Too large to keep: the caller's result is the only hold, so it unloads when disposed.
+            }
             else if (_entries.TryGetValue(key, out var existing))
             {
                 // Another thread compiled the same code meanwhile: keep its copy, drop ours.
@@ -88,11 +123,13 @@ internal sealed class QueryCache : IDisposable
             {
                 result.Query.AddHold(); // the cache's own hold
                 _entries.Add(key, _recency.AddFirst(result.Query));
-                while (_entries.Count > Capacity)
+                _totalBytes += result.Query.ImageBytes;
+                while (_entries.Count > Capacity || _totalBytes > MaxTotalBytes)
                 {
                     var oldest = _recency.Last!;
                     _recency.RemoveLast();
                     _entries.Remove(oldest.Value.Key);
+                    _totalBytes -= oldest.Value.ImageBytes;
                     evicted.Add(oldest.Value);
                 }
             }
@@ -120,6 +157,7 @@ internal sealed class QueryCache : IDisposable
             released = [.. _recency];
             _entries.Clear();
             _recency.Clear();
+            _totalBytes = 0;
         }
         foreach (var query in released)
             query.ReleaseHold();

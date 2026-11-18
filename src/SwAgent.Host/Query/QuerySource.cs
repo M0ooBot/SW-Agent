@@ -208,9 +208,11 @@ internal sealed class QuerySource
     }
 
     /// <summary>
-    /// The deepest nesting of lambdas passed as call arguments (through parentheses and casts),
-    /// counted without recursion. Lambdas elsewhere (a local's initializer, a query clause) do
-    /// not count: they bind once.
+    /// The deepest nesting of lambdas passed as call arguments, counted without recursion. A
+    /// lambda counts when it reaches an argument through any expressions around it (parentheses,
+    /// casts, <c>?:</c>, switch arms, <c>checked</c>, <c>!</c>, …); the climb stops, and the lambda
+    /// does not count, at a statement, a variable initializer, or the body of an enclosing lambda or
+    /// local function: those bind once.
     /// </summary>
     private static int LambdaArgumentNesting(SyntaxNode root)
     {
@@ -229,10 +231,18 @@ internal sealed class QuerySource
 
         static bool IsCallArgument(SyntaxNode node)
         {
-            var parent = node.Parent;
-            while (parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-                parent = parent.Parent;
-            return parent is ArgumentSyntax;
+            for (var parent = node.Parent; parent is not null; parent = parent.Parent)
+            {
+                switch (parent)
+                {
+                    case ArgumentSyntax:
+                        return true;
+                    case StatementSyntax or EqualsValueClauseSyntax or AnonymousFunctionExpressionSyntax
+                        or ArrowExpressionClauseSyntax or MemberDeclarationSyntax:
+                        return false;
+                }
+            }
+            return false;
         }
     }
 
