@@ -219,7 +219,7 @@ public sealed class PathTranslatorTests
         Assert.Equal(@"Z:\lib\a.sldprt", PathTranslator.ToWindows(PathTranslator.ToCaller(@"Z:\lib\a.sldprt", Ubuntu, drives), Ubuntu));
     }
 
-    // ---- UNC names and trailing dots and spaces ----------------------------------------------
+    // ---- UNC names and Win32 name normalisation ------------------------------------------------
 
     [Theory]
     [InlineData(@"\\server\sh:are\x")]
@@ -227,34 +227,91 @@ public sealed class PathTranslatorTests
     [InlineData(@"\\.\x\y\z")]
     [InlineData(@"\\server\..\y")]
     [InlineData(@"\\ser|ver\share")]
-    [InlineData(@"\\server \share")]
-    [InlineData(@"\\server\share.\x")]
-    [InlineData(@"\\server\share \x")]
     public void Invalid_unc_server_or_share_names_are_refused(string input) =>
         Assert.Throws<PathFormatException>(() => PathTranslator.ToWindows(input, Windows));
 
     [Theory]
-    [InlineData(@"C:\Work.\a.sldprt.", @"C:\Work\a.sldprt")]
-    [InlineData(@"C:\Work \a.sldprt  ", @"C:\Work\a.sldprt")]
+    [InlineData(@"\\server \share\x")]
+    [InlineData(@"\\server.\share\x")]
+    [InlineData(@"\\server\share.\x")]
+    [InlineData(@"\\server\share \x")]
+    public void Unc_server_and_share_are_kept_as_windows_keeps_them(string input) =>
+        Assert.Equal(input, PathTranslator.ToWindows(input, Windows));
+
+    // Each expectation was checked against Path.GetFullPath on Windows; the test below compares
+    // a generated set against it directly.
+    [Theory]
+    [InlineData(@"C:\Work.\a.sldprt", @"C:\Work\a.sldprt")]          // a middle name loses one trailing period
+    [InlineData(@"C:\Work..\a.sldprt", @"C:\Work..\a.sldprt")]        // ... but not two
+    [InlineData(@"C:\Work \a.sldprt", @"C:\Work \a.sldprt")]          // ... and not a space
+    [InlineData(@"C:\Work .\a", @"C:\Work \a")]
+    [InlineData(@"C:\Work. \a", @"C:\Work. \a")]
+    [InlineData(@"C:\Work\...\a", @"C:\Work\...\a")]                  // three periods is a name
+    [InlineData(@"C:\Work\ \a", @"C:\Work\ \a")]
+    [InlineData(@"C:\Work\a.sldprt.", @"C:\Work\a.sldprt")]           // the last name loses all trailing periods and spaces
     [InlineData(@"C:\Work\a.sldprt. . ", @"C:\Work\a.sldprt")]
-    [InlineData(@"\\server\share\dir.\a", @"\\server\share\dir\a")]
-    [InlineData("/c/Work./a.sldprt", @"C:\Work\a.sldprt")]
-    public void Windows_names_lose_trailing_dots_and_spaces(string input, string expected) =>
+    [InlineData(@"C:\Work\...", @"C:\Work")]
+    [InlineData(@"C:\Work\ ", @"C:\Work")]
+    [InlineData(@"C:\Work.\", @"C:\Work")]                            // a trailing separator: treated as a middle name
+    [InlineData(@"\\server\share\dir.\a.", @"\\server\share\dir\a")]
+    [InlineData("/c/Work./a.sldprt", @"C:\Work\a.sldprt")]            // Git Bash names are Windows names
+    public void Names_are_normalised_as_win32_does(string input, string expected) =>
         Assert.Equal(expected, PathTranslator.ToWindows(input, Windows));
 
     [Theory]
-    [InlineData(@"C:\Work\...\a")]
-    [InlineData(@"C:\Work\ . \a")]
-    public void Names_made_only_of_dots_and_spaces_are_refused(string input) =>
-        Assert.Throws<PathFormatException>(() => PathTranslator.ToWindows(input, Windows));
+    [InlineData(@"C:\Work \", @"\\?\C:\Work ")]                       // a folder named "Work " keeps its name
+    [InlineData(@"\\?\C:\Work \a.", @"\\?\C:\Work \a.")]              // \\?\ is never trimmed
+    [InlineData(@"\\?\C:\x.\y", @"\\?\C:\x.\y")]
+    [InlineData(@"\\?\UNC\server\share\a. ", @"\\?\UNC\server\share\a. ")]
+    [InlineData(@"\\?\C:\Work\a.sldprt", @"C:\Work\a.sldprt")]        // the prefix is dropped when nothing needs it
+    public void Names_win32_would_change_keep_the_verbatim_form(string input, string expected)
+    {
+        Assert.Equal(expected, PathTranslator.ToWindows(input, Windows));
+        Assert.Equal(expected, PathTranslator.ToWindows(expected, Windows)); // stable
+    }
+
+    [Fact]
+    public void Normalisation_matches_GetFullPath()
+    {
+        string[] names = ["a", "a.", "a..", "a ", "a .", "a. ", "...", " ", ".", "..", "b.c", "x. ."];
+        var mismatches = new List<string>();
+        foreach (var first in names)
+        {
+            foreach (var second in names)
+            {
+                foreach (var tail in new[] { "", "\\" })
+                {
+                    var input = $@"C:\r\{first}\{second}{tail}";
+                    var expected = Path.GetFullPath(input).TrimEnd('\\');
+                    if (expected.Length == 2)
+                        expected += "\\";
+                    var actual = PathTranslator.NormalizeWindows(input);
+                    var plain = actual.StartsWith(@"\\?\", StringComparison.Ordinal) ? actual[4..] : actual;
+                    if (plain != expected)
+                        mismatches.Add($"[{input}] -> [{actual}], GetFullPath [{expected}]");
+                }
+            }
+        }
+        Assert.Empty(mismatches);
+    }
 
     [Theory]
     [InlineData("/home/me/a.sldprt.")]
-    [InlineData("/home/me/dir /a")]
+    [InlineData("/home/me/a.sldprt ")]
     [InlineData("/mnt/c/Work./a.sldprt")]
-    [InlineData("/home/.../a")]
-    public void Wsl_names_with_trailing_dots_or_spaces_are_refused(string input) =>
+    public void Wsl_names_windows_would_change_are_refused(string input) =>
         Assert.Throws<PathFormatException>(() => PathTranslator.ToWindows(input, Ubuntu));
+
+    [Theory]
+    [InlineData("/home/me/dir /a.sldprt", @"\\wsl.localhost\Ubuntu\home\me\dir \a.sldprt")]
+    [InlineData("/home/.../a", @"\\wsl.localhost\Ubuntu\home\...\a")]
+    [InlineData("/home/a../b", @"\\wsl.localhost\Ubuntu\home\a..\b")]
+    [InlineData("/mnt/c/Work /a.sldprt", @"C:\Work \a.sldprt")]
+    public void Wsl_names_windows_opens_as_they_are_are_kept(string input, string expected)
+    {
+        Assert.Equal(expected, PathTranslator.ToWindows(input, Ubuntu));
+        Assert.Equal(input, PathTranslator.ToCaller(expected, Ubuntu));
+    }
 
     private sealed class DriveMap : IPathSystem
     {
@@ -264,7 +321,7 @@ public sealed class PathTranslatorTests
 
         public string? GetNetworkDriveTarget(char driveLetter) => Network.GetValueOrDefault(driveLetter);
 
-        public string? TryGetFinalPath(string windowsPath) => null;
+        public FinalPathProbe ProbeFinalPath(string windowsPath) => FinalPathProbe.Missing;
     }
 
     // ---- Round trips (SPEC/01 §14 item 12) ---------------------------------------------------

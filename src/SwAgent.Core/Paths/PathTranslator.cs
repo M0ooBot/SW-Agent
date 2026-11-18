@@ -123,9 +123,13 @@ public static class PathTranslator
 
         if (caller.Kind == CallerPlatform.Windows)
         {
-            // Git Bash: /c/Users/… is C:\Users\…
+            // Git Bash: /c/Users/… is C:\Users\…, and its names are Windows names, normalised as
+            // Windows normalises them.
             if (segments.Length >= 1 && IsDriveLetter(segments[0]))
-                return WindowsPath.Parse($"{segments[0]}:\\").Append(segments[1..], path).ToString();
+            {
+                var windows = $"{segments[0]}:\\" + string.Join('\\', segments[1..]) + (path.EndsWith('/') ? "\\" : string.Empty);
+                return WindowsPath.Parse(windows).ToString();
+            }
             throw new PathFormatException(
                 $"'{path}' is a POSIX path; from Windows give a Windows path (C:\\...) or a Git Bash drive path (/c/...).");
         }

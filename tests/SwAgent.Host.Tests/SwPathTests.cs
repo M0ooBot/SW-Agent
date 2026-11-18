@@ -60,6 +60,17 @@ public sealed class SwPathTests
     }
 
     [Fact]
+    public void Names_windows_would_change_keep_their_verbatim_form_and_compare_without_throwing()
+    {
+        var odd = SwPath.From(@"\\?\C:\SwAgent-no-such-folder \a.", CallerContext.Windows);
+        var plain = SwPath.From(@"C:\SwAgent-no-such-folder\a", CallerContext.Windows);
+        Assert.Equal(@"\\?\C:\SwAgent-no-such-folder \a.", odd.WindowsPath);
+        Assert.NotEqual(odd, plain);
+        Assert.Equal(odd, SwPath.From(@"\\?\c:\SWAGENT-NO-SUCH-FOLDER \A.", CallerContext.Windows));
+        _ = odd.GetHashCode();
+    }
+
+    [Fact]
     public void Caller_context_validates_wsl_fields()
     {
         Assert.Throws<ArgumentException>(() => CallerContext.Wsl(""));

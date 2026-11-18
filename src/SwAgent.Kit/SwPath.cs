@@ -13,9 +13,11 @@ namespace SwAgent;
 /// </summary>
 /// <remarks>
 /// A path's identity is worked out once, the first time it is compared or hashed; after that
-/// equality and hashing are plain string operations. Working it out may look at the file system
-/// for up to 1.5 s when a network share does not answer; then the path compares by its normalised
-/// form, and other paths on that share skip the wait for a minute.
+/// equality and hashing are plain string operations, and they never throw. Working it out may
+/// look at the file system for up to 1.5 s when a network share does not answer; then the path
+/// compares by its drive-resolved, normalised form, and other paths on that share skip the wait
+/// for a minute. This identity is for lookups and de-duplication only; operations that change
+/// files resolve identity again themselves.
 /// </remarks>
 /// <example>
 /// <code>
@@ -41,8 +43,28 @@ public sealed class SwPath : IEquatable<SwPath>
     /// <summary>The extension with its dot, as written: <c>.SLDPRT</c>; empty when there is none.</summary>
     public string Extension => System.IO.Path.GetExtension(WindowsPath);
 
-    /// <summary>The canonical identity used by <see cref="Equals(SwPath)"/>; computed once, on first use.</summary>
-    private string Canonical => _canonical ??= PathCanonicalizer.Windows.Canonicalize(WindowsPath);
+    /// <summary>
+    /// The canonical identity used by <see cref="Equals(SwPath)"/>; computed once, on first use, and
+    /// never throws: if it cannot be worked out, the normalised Windows path stands in.
+    /// </summary>
+    private string Canonical
+    {
+        get
+        {
+            if (Volatile.Read(ref _canonical) is { } known)
+                return known;
+            string computed;
+            try
+            {
+                computed = PathCanonicalizer.Windows.Canonicalize(WindowsPath);
+            }
+            catch (Exception ex) when (ex is PathFormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                computed = WindowsPath;
+            }
+            return Interlocked.CompareExchange(ref _canonical, computed, null) ?? computed;
+        }
+    }
 
     /// <summary>Reads a path written by <paramref name="caller"/>.</summary>
     /// <param name="path">The path in any accepted form. Relative paths are refused.</param>
