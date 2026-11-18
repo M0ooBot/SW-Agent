@@ -1,0 +1,143 @@
+# The query allowlist (SPEC/01 §8.2, DESIGN.md §11.1): what an sw_query may reach.
+#
+# One documentation-comment id per line. "T:" allows every member DECLARED BY that type, and by the
+# types nested in it; "M:", "P:", "F:" and "E:" allow one member. A member is judged by its original
+# definition's containing type, not by the receiver: "x".GetType() is System.Object.GetType(), which is
+# not listed, although System.String is. Anything not listed is rejected_symbol, named.
+# Excluded by name (and so never listed): ParallelEnumerable/AsParallel, Queryable,
+# System.Linq.Expressions, GetType, reflection, dynamic, tasks and threads, System.IO, processes,
+# interop, unsafe code, P/Invoke.
+# Every line must resolve against the .NET 10 reference assemblies and SwAgent.Kit (a unit test checks).
+
+# --- Kit: the read surface and its plain-data types ---------------------------------------------
+# Only Kit.Read, not T:SwAgent.Kit: that would also allow every type nested in Kit, writes included.
+T:SwAgent.Kit.Read
+T:SwAgent.DocInfo
+T:SwAgent.RefInfo
+T:SwAgent.FeatureInfo
+T:SwAgent.PropInfo
+T:SwAgent.ConfigInfo
+T:SwAgent.DocType
+T:SwAgent.Traverse
+T:SwAgent.SwPath
+
+# --- LINQ to objects -----------------------------------------------------------------------------
+T:System.Linq.Enumerable
+P:System.Linq.IGrouping`2.Key
+# Addition to the spec's starting set: ToLookup (an Enumerable member) returns one.
+T:System.Linq.ILookup`2
+
+# --- Collections ---------------------------------------------------------------------------------
+# T: covers the nested enumerators and Dictionary's KeyCollection / ValueCollection.
+T:System.Collections.Generic.List`1
+T:System.Collections.Generic.Dictionary`2
+T:System.Collections.Generic.HashSet`1
+T:System.Collections.Generic.KeyValuePair`2
+T:System.Collections.Generic.KeyValuePair
+T:System.Collections.Generic.IEnumerable`1
+T:System.Collections.Generic.IEnumerator`1
+# Members reached through interfaces, judged by the interface that declares them.
+M:System.Collections.IEnumerator.MoveNext
+M:System.IDisposable.Dispose
+P:System.Collections.Generic.IReadOnlyCollection`1.Count
+P:System.Collections.Generic.IReadOnlyList`1.Item(System.Int32)
+# Addition: foreach over an array or a non-generic enumerable (Regex's MatchCollection, for one) binds
+# to these (an array's foreach compiles to an index loop, but is bound as IEnumerable).
+M:System.Collections.IEnumerable.GetEnumerator
+P:System.Collections.IEnumerator.Current
+# Addition: dictionary.GetValueOrDefault(key) binds to these extension methods.
+M:System.Collections.Generic.CollectionExtensions.GetValueOrDefault``2(System.Collections.Generic.IReadOnlyDictionary{``0,``1},``0)
+M:System.Collections.Generic.CollectionExtensions.GetValueOrDefault``2(System.Collections.Generic.IReadOnlyDictionary{``0,``1},``0,``1)
+# Arrays: Length and the like are members of System.Array.
+T:System.Array
+# Addition: C# 14 binds calls such as array.Contains(x) to MemoryExtensions over spans (first-class
+# span conversions), not to Enumerable. Spans are views of the query's own memory.
+T:System.MemoryExtensions
+T:System.ReadOnlySpan`1
+T:System.Span`1
+
+# --- Tuples --------------------------------------------------------------------------------------
+T:System.ValueTuple
+T:System.ValueTuple`1
+T:System.ValueTuple`2
+T:System.ValueTuple`3
+T:System.ValueTuple`4
+T:System.ValueTuple`5
+T:System.ValueTuple`6
+T:System.ValueTuple`7
+T:System.ValueTuple`8
+
+# --- Primitives, string, Math ----------------------------------------------------------------------
+T:System.Boolean
+T:System.Char
+T:System.SByte
+T:System.Byte
+T:System.Int16
+T:System.UInt16
+T:System.Int32
+T:System.UInt32
+T:System.Int64
+T:System.UInt64
+T:System.Single
+T:System.Double
+T:System.Decimal
+T:System.String
+T:System.Math
+T:System.StringComparison
+T:System.Runtime.CompilerServices.DefaultInterpolatedStringHandler
+M:System.Enum.ToString
+M:System.Enum.ToString(System.String)
+# Additions: int? and the like; foreach over a string; StringComparer.OrdinalIgnoreCase for
+# Distinct/ToDictionary/GroupBy; ^1 and 1..3 (Index and Range).
+T:System.Nullable`1
+T:System.CharEnumerator
+T:System.StringComparer
+T:System.Index
+T:System.Range
+# Additions: object's and ValueType's members (not GetType), for values typed as object, and the
+# message of an exception a query catches.
+M:System.Object.ToString
+M:System.Object.Equals(System.Object)
+M:System.Object.Equals(System.Object,System.Object)
+M:System.Object.GetHashCode
+M:System.ValueType.ToString
+M:System.ValueType.Equals(System.Object)
+M:System.ValueType.GetHashCode
+P:System.Exception.Message
+
+# --- Regex: matching members only ------------------------------------------------------------------
+# No overload that takes a TimeSpan (the worker's default match timeout, 2 s, must hold), and no
+# static settings (CacheSize). Match, Group, Capture and their collections are plain results.
+M:System.Text.RegularExpressions.Regex.#ctor(System.String)
+M:System.Text.RegularExpressions.Regex.#ctor(System.String,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.IsMatch(System.String)
+M:System.Text.RegularExpressions.Regex.IsMatch(System.String,System.Int32)
+M:System.Text.RegularExpressions.Regex.IsMatch(System.String,System.String)
+M:System.Text.RegularExpressions.Regex.IsMatch(System.String,System.String,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.Match(System.String)
+M:System.Text.RegularExpressions.Regex.Match(System.String,System.Int32)
+M:System.Text.RegularExpressions.Regex.Match(System.String,System.Int32,System.Int32)
+M:System.Text.RegularExpressions.Regex.Match(System.String,System.String)
+M:System.Text.RegularExpressions.Regex.Match(System.String,System.String,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.Matches(System.String)
+M:System.Text.RegularExpressions.Regex.Matches(System.String,System.Int32)
+M:System.Text.RegularExpressions.Regex.Matches(System.String,System.String)
+M:System.Text.RegularExpressions.Regex.Matches(System.String,System.String,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String)
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.Text.RegularExpressions.MatchEvaluator)
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String,System.String)
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String,System.String,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String,System.Text.RegularExpressions.MatchEvaluator)
+M:System.Text.RegularExpressions.Regex.Replace(System.String,System.String,System.Text.RegularExpressions.MatchEvaluator,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.Split(System.String)
+M:System.Text.RegularExpressions.Regex.Split(System.String,System.String)
+M:System.Text.RegularExpressions.Regex.Split(System.String,System.String,System.Text.RegularExpressions.RegexOptions)
+M:System.Text.RegularExpressions.Regex.Escape(System.String)
+M:System.Text.RegularExpressions.Regex.Unescape(System.String)
+T:System.Text.RegularExpressions.RegexOptions
+T:System.Text.RegularExpressions.Capture
+T:System.Text.RegularExpressions.Group
+T:System.Text.RegularExpressions.Match
+T:System.Text.RegularExpressions.CaptureCollection
+T:System.Text.RegularExpressions.GroupCollection
+T:System.Text.RegularExpressions.MatchCollection

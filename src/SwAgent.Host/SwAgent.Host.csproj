@@ -30,4 +30,12 @@
     <!-- Smoke reuses the STA runner and the Running Object Table reader for its own SolidWorks. -->
     <InternalsVisibleTo Include="SwAgent.Smoke" />
   </ItemGroup>
+
+  <!-- The query compiler (SPEC/01 §8.2): Roslyn, the .NET 10 reference assemblies queries compile
+       against, and the allowlist, embedded so it ships inside the worker. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Basic.Reference.Assemblies.Net100" />
+    <EmbeddedResource Include="Query\allowlist.txt" LogicalName="SwAgent.Host.Query.allowlist.txt" />
+  </ItemGroup>
 </Project>
