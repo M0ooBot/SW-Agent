@@ -1,0 +1,47 @@
+# Builds and tests what CI can build without SolidWorks (DESIGN.md §20 Q2): the SolidWorks interop
+# DLLs are not in the repository, so the interop projects (SwAgent.Kit, SwAgent.Host,
+# SwAgent.Smoke, SwAgent.Host.Tests) are built on a developer machine (or a self-hosted runner
+# with SolidWorks 2024) from SwAgent.sln. SwAgent.CI.slnf lists the rest.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore SwAgent.CI.slnf
+
+      - name: Build (warnings are errors)
+        run: dotnet build SwAgent.CI.slnf -c Release --no-restore
+
+      - name: Unit tests
+        run: dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj -c Release --no-build
+
+      # The shim ships as Native AOT; publishing proves the AOT build still links.
+      - name: Publish shim (Native AOT)
+        run: dotnet publish src/SwAgent.Shim/SwAgent.Shim.csproj -c Release -o artifacts/shim

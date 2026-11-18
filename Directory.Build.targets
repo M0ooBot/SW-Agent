@@ -1,0 +1,63 @@
+<Project>
+  <!--
+    SolidWorks interop reference for projects that set UsesSolidWorksInterop (Kit, Host, Smoke and
+    their tests). EmbedInteropTypes is false everywhere, so ISldWorks is one type in Kit, the worker
+    and compiled queries and scripts (DESIGN.md §4.1).
+  -->
+  <ItemGroup Condition="'$(UsesSolidWorksInterop)' == 'true'">
+    <Reference Include="SolidWorks.Interop.sldworks">
+      <HintPath>$(SwInteropDir)SolidWorks.Interop.sldworks.dll</HintPath>
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="SolidWorks.Interop.swconst">
+      <HintPath>$(SwInteropDir)SolidWorks.Interop.swconst.dll</HintPath>
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!--
+    Dependency directions (SPEC/01 §3): Core ← Kit ← Host; Core ← Bridge; Core ← Shim. Kit never
+    references Host; the bridge never references Kit or the interop; the shim has no interop and
+    no WPF. Checked on every build so a stray reference fails at once.
+  -->
+  <PropertyGroup>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Core'">SwAgent.Kit;SwAgent.Host;SwAgent.Bridge;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Kit'">SwAgent.Host;SwAgent.Bridge;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Host'">SwAgent.Bridge;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Bridge'">SwAgent.Kit;SwAgent.Host;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Shim'">SwAgent.Kit;SwAgent.Host;SwAgent.Bridge;SwAgent.Smoke</_SwAgentForbiddenRefs>
+    <_SwAgentNoInterop Condition="'$(MSBuildProjectName)' == 'SwAgent.Core' or '$(MSBuildProjectName)' == 'SwAgent.Bridge' or '$(MSBuildProjectName)' == 'SwAgent.Shim' or '$(MSBuildProjectName)' == 'SwAgent.Core.Tests'">true</_SwAgentNoInterop>
+  </PropertyGroup>
+
+  <Target Name="SwAgentCheckDependencies" BeforeTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <_SwAgentRefNames Include="@(ProjectReference->'%(Filename)')" />
+      <_SwAgentForbidden Include="$(_SwAgentForbiddenRefs)" />
+      <_SwAgentAllowedRefNames Include="@(_SwAgentRefNames)" Exclude="@(_SwAgentForbidden)" />
+    </ItemGroup>
+    <Error Condition="'@(_SwAgentRefNames->Count())' != '@(_SwAgentAllowedRefNames->Count())'"
+           Text="$(MSBuildProjectName) may not reference any of: $(_SwAgentForbiddenRefs) (SPEC/01 section 3). It references: @(_SwAgentRefNames)." />
+    <Error Condition="'$(_SwAgentNoInterop)' == 'true' and '$(UsesSolidWorksInterop)' == 'true'"
+           Text="$(MSBuildProjectName) must not use the SolidWorks interop (SPEC/01 section 3; DESIGN.md section 20 Q2: CI builds it without SolidWorks)." />
+    <Error Condition="'$(MSBuildProjectName)' == 'SwAgent.Shim' and ('$(UseWPF)' == 'true' or '$(UseWindowsForms)' == 'true')"
+           Text="SwAgent.Shim is a Native AOT console: no WPF or WinForms (SPEC/01 section 3)." />
+  </Target>
+
+  <Target Name="SwAgentCheckInterop"
+          BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(UsesSolidWorksInterop)' == 'true'">
+    <Error Condition="!Exists('$(SwInteropDir)SolidWorks.Interop.sldworks.dll') or !Exists('$(SwInteropDir)SolidWorks.Interop.swconst.dll')"
+           Text="SolidWorks interop DLLs not found in '$(SwInteropDir)'. $(MSBuildProjectName) needs SolidWorks.Interop.sldworks.dll and SolidWorks.Interop.swconst.dll from a SolidWorks 2024 'api\redist' folder: set SwInteropDir (property or environment variable). CI builds only SwAgent.CI.slnf, which has no interop projects (DESIGN.md section 20 Q2)." />
+    <GetAssemblyIdentity AssemblyFiles="$(SwInteropDir)SolidWorks.Interop.sldworks.dll">
+      <Output TaskParameter="Assemblies" ItemName="_SwInteropIdentity" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <_SwInteropVersion>%(_SwInteropIdentity.Version)</_SwInteropVersion>
+      <_SwInteropMajor>$(_SwInteropVersion.Split('.')[0])</_SwInteropMajor>
+    </PropertyGroup>
+    <Error Condition="'$(_SwInteropMajor)' != '32' and '$(SwInteropAllowOtherMajor)' != 'true'"
+           Text="SolidWorks interop in '$(SwInteropDir)' is version $(_SwInteropVersion); the build target is SolidWorks 2024 (32.x). Point SwInteropDir at the 2024 'api\redist' folder, or set SwInteropAllowOtherMajor=true for a local experiment." />
+  </Target>
+</Project>

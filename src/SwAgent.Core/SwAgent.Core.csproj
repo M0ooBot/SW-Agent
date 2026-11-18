@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Shared by the bridge, the worker, Kit's implementation and the shim: paths and their
+    translation, IPC messages and framing, error codes, job ids, the journal schema, data-root
+    layout. No COM, no UI. Plain net10.0 (not -windows) and AOT-compatible, because the Native AOT
+    shim references it (SPEC/01 §3). Windows-only APIs are marked [SupportedOSPlatform("windows")].
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- LibraryImport source generation emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn.Replace('CS1591', ''))</NoWarn>
+    <RootNamespace>SwAgent.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

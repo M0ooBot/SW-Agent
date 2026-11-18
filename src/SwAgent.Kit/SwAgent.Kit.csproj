@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The helper library queries and scripts compile against (DESIGN.md §11.3, SPEC/01 §8.1).
+    Its public surface uses no SwAgent.Core type, so a query compilation and the published v0
+    reference assembly need only this assembly (plus the interop). Core is used internally only.
+    Host installs the per-job runtime through an internal setter (InternalsVisibleTo below).
+    The XML documentation file feeds kit_help and the sw_query description; every public member
+    must be documented (CS1591 is an error here).
+  -->
+  <PropertyGroup>
+    <RootNamespace>SwAgent</RootNamespace>
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
+    <NoWarn>$(NoWarn.Replace('CS1591', ''))</NoWarn>
+    <!-- The assembly version is the Kit version: the worker reports it and the query cache keys on it. -->
+    <Version>$(SwAgentKitVersion)</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwAgent.Host" />
+  </ItemGroup>
+</Project>

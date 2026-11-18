@@ -4,8 +4,22 @@ A local **SolidWorks bridge** for AI coding agents. It holds the connection to a
 SolidWorks, and it gives Claude Code or Codex the tools to work with it through an MCP server — in
 any terminal.
 
-Status: **planning.** No code yet; the build spec is [docs/DESIGN.md](docs/DESIGN.md), and the
-SW-Macro-Database changes it needs are planned in [docs/SW-MACRO-DATABASE-PLAN.md](docs/SW-MACRO-DATABASE-PLAN.md).
+Status: **Phase A in progress** ([SPEC/01](SPEC/01-phaseA-thin-slice.md)). The design is
+[docs/DESIGN.md](docs/DESIGN.md), and the SW-Macro-Database changes it needs are planned in
+[docs/SW-MACRO-DATABASE-PLAN.md](docs/SW-MACRO-DATABASE-PLAN.md).
+
+## Building
+
+Windows, .NET 10 SDK (`global.json`). The SolidWorks interop is not in the repository
+(DESIGN.md §20 Q2): projects that need it read it from a SolidWorks 2024 install, by default
+`C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\api\redist\`; set `SwInteropDir` to point
+elsewhere.
+
+```
+dotnet build SwAgent.sln                 # everything (needs the interop)
+dotnet build SwAgent.CI.slnf             # what CI builds: no interop
+dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj
+```
 
 ## What it will do
 

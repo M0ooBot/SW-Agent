@@ -1,0 +1,24 @@
+<Project>
+  <!--
+    Central package management: every version is pinned here, exactly (SPEC/01 §3).
+    Versions checked against nuget.org on 2026-11-18. .NET 10 is the target, so runtime-band
+    packages stay on 10.0.x even where an 11.0 release exists.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Bridge: the official MCP C# SDK (step 5). -->
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
+    <!-- Bridge: knowledge index; the bundled SQLite includes FTS5 (step 7). -->
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <!-- Worker: query compiler (step 4). -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <!-- Worker: .NET 10 reference assemblies for query compilations (step 4). The package has a
+         .NET 10 build (Basic.Reference.Assemblies.Net100), which settles SPEC/01 §3's open point. -->
+    <PackageVersion Include="Basic.Reference.Assemblies.Net100" Version="1.8.15" />
+    <!-- Tests: xUnit v3 on Microsoft.Testing.Platform (global.json selects it for dotnet test). -->
+    <PackageVersion Include="xunit.v3" Version="4.0.3" />
+  </ItemGroup>
+</Project>

@@ -7,6 +7,9 @@
 *.csproj  text eol=crlf
 *.sln     text eol=crlf
 *.json    text eol=crlf
+*.props   text eol=crlf
+*.targets text eol=crlf
+*.slnf    text eol=crlf
 
 # Docs — LF.
 *.md      text eol=lf

@@ -1,0 +1,54 @@
+<Project>
+  <!--
+    Shared build settings for every project (SPEC/01 §3).
+    Defaults: net10.0-windows, x64 code, nullable on, warnings are errors, the .NET analyzers at
+    the "latest-recommended" level with code style enforced in the build.
+    Projects that differ say so in their own file (SwAgent.Core and SwAgent.Shim target plain
+    net10.0 so the Native AOT shim can reference Core).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <Features>strict</Features>
+
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- IDE0005 (unnecessary usings) is only reported in the build when XML docs are generated. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Public XML docs are required in the libraries other code compiles against (Core, Kit);
+         those projects re-enable CS1591. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <Company>SW-Agent</Company>
+    <Product>SW-Agent</Product>
+    <Copyright>SW-Agent contributors</Copyright>
+    <Version>0.1.0</Version>
+    <!-- The Kit version the worker reports in its ready message and that keys the query cache
+         (SPEC/01 §5.1, §8.2). Bumped with every public Kit change. -->
+    <SwAgentKitVersion>0.1.0</SwAgentKitVersion>
+
+    <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
+  </PropertyGroup>
+
+  <!--
+    SolidWorks interop (DESIGN.md §20 Q2, SPEC/01 §1). The DLLs are NOT in the repository: the
+    SolidWorks redistribution grant is "subject to the license terms", and those terms limit use to
+    the licensee's internal business use, so the build reads them from a SolidWorks install.
+    Default: the SolidWorks 2024 (32.5) API redist folder on the development machine. Override with
+    -p:SwInteropDir=... or an environment variable of the same name. Projects opt in with
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>; see Directory.Build.targets.
+  -->
+  <PropertyGroup>
+    <SwInteropDir Condition="'$(SwInteropDir)' == ''">C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\api\redist\</SwInteropDir>
+    <SwInteropDir>$([MSBuild]::EnsureTrailingSlash('$(SwInteropDir)'))</SwInteropDir>
+    <!-- The product compiles against the 2024 interop (major 32), which drives later versions the
+         same way (SPEC/01 §1). Set to true only for a local experiment with another version. -->
+    <SwInteropAllowOtherMajor Condition="'$(SwInteropAllowOtherMajor)' == ''">false</SwInteropAllowOtherMajor>
+  </PropertyGroup>
+</Project>

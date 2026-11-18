@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Tests and measurements against a SolidWorks 2026 it starts itself (SPEC/01 §2, §13).
+    Build step 10 fills it in. Never run it without the user's consent.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Smoke</RootNamespace>
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+</Project>

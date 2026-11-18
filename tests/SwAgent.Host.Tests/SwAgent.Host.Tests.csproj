@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Unit tests of the worker's query analyzer and compiler (build step 4), and of Kit's public
+    surface rules; no SolidWorks. Needs the interop to build, so it is not in SwAgent.CI.slnf.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SwAgent.Host\SwAgent.Host.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Kit\SwAgent.Kit.csproj" />
+    <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+</Project>

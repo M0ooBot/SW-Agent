@@ -1446,12 +1446,32 @@ file name from the user's machine in it.
 1. **Team SolidWorks versions.** Testing runs on SolidWorks 2026 for now, with 2024 (the minimum)
    added before Phase G; which other versions
    teammates run decides what joins the test matrix.
-2. **CI access to the interop DLLs — settle before Phase A.** Both this repo's CI and the database's
-   need them. SW File Manager references them by `HintPath` into the SolidWorks install's
-   `api\redist` folder (`src/SwFm.Core/SwFm.Core.csproj`), which suggests they are redistributable
-   (needs verification). Otherwise this repo (private) can use a self-hosted runner with SolidWorks;
-   the public database repo cannot (fork PRs would run on it) and compiles recipes on a developer
-   machine until this is settled (`docs/SW-MACRO-DATABASE-PLAN.md` §9).
+2. **CI access to the interop DLLs — settled 2026-11-18 (Phase A step 1): not committed.**
+   Evidence, read on this machine:
+   - `api\redist\redist.txt` (identical in the 2024 and 2026 installs) says: "Subject to the
+     license terms for the software, you may redistribute the following .DLL files unmodified",
+     listing `SolidWorks.Interop.sldworks.dll` and `SolidWorks.Interop.swconst.dll` among others.
+   - The license terms themselves do not ship as text: `lang\english\eula.htm` only confirms
+     acceptance of the agreement at `https://www.solidworks.com/3dsclosaela` (not reachable from
+     here). The published Dassault Systèmes CLOSA (US indirect, V13.1.1) grants use "solely for
+     its own internal business use" (§2.1) and, "except as specifically permitted", forbids using
+     an offering "to develop software applications for use by or distribution to any third
+     party" (§2.2); it has no redistributable-files clause of its own. Which CLOSA variant and OST
+     bind this licence was not established.
+
+   So the grant is real but conditional on terms that could not be read in full, which is not the
+   "clearly allowed" the spec asked for. **Decision:** the conservative route. The DLLs stay out
+   of the repository; projects that need them set `UsesSolidWorksInterop` and reference
+   `$(SwInteropDir)` (default: the 2024 `api\redist` folder,
+   `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\api\redist\` on the development machine;
+   override with `-p:SwInteropDir=…` or an environment variable). The build fails with a clear
+   message when they are missing, and when they are not the 2024 (32.x) interop. GitHub CI builds
+   `SwAgent.CI.slnf` (Core, Bridge, Shim, Core.Tests); Kit, Host, Smoke and Host.Tests build on a
+   developer machine, or on a self-hosted runner with SolidWorks 2024 if one is added. Revisit if
+   the user confirms the licence allows keeping the DLLs in a private repository; the switch is
+   one folder and the `SwInteropDir` default. The public database repo's CI still has no
+   interop (`docs/SW-MACRO-DATABASE-PLAN.md` §9): the published `Kit` reference assembly does
+   not contain the interop, so recipes compiling against it still need the DLLs from an install.
 3. **Phase 0 outcomes** (§19): each decides between a preferred design and its fallback.
 4. **Worker recycle thresholds** (200 scripts, 1.5 GB): defaults proposed, not confirmed.
 5. **To verify while building:** whether Claude Code passes a session or agent id to MCP servers,

@@ -33,7 +33,10 @@ monitor, WezTerm profile, tray agent setup (F); installer, signing (G).
   the 2024 `api\redist` folder to `lib/swinterop/32.5/` in this private repo, so CI builds
   everything. Otherwise the projects reference `$(SwInteropDir)` (default: the 2024 `api\redist`
   folder), CI builds only the projects without interop, and a self-hosted runner on this machine
-  builds the rest. Record the decision in D§20.
+  builds the rest. Record the decision in D§20. **Decided (2026-11-18): the DLLs are not
+  committed** (the redistribution grant is subject to licence terms that limit use to internal
+  business use and could not be read in full; D§20 Q2 has the evidence). Interop projects
+  reference `$(SwInteropDir)`; CI builds `SwAgent.CI.slnf`.
 
 ## 2. Test safety
 
@@ -73,13 +76,16 @@ tools/dev-install.ps1          the dev install script (§10)
 knowledge.pin                  the SW-Macro-Database commit Phase A uses (one line: 40-hex sha)
 ```
 
-- Dependencies: Core ← Kit ← Host; Core ← Bridge; Core ← Shim (AOT-safe subset). **Kit never
+- Dependencies: Core ← Kit ← Host; Core ← Bridge; Core ← Shim (AOT-safe subset; Core therefore
+  targets plain `net10.0` and is `IsAotCompatible`). `Directory.Build.targets` fails the build
+  on a reference against these directions. **Kit never
   references Host.** Kit defines `IKitRuntime` (§8.1); Host implements it and installs it for each
   job on the STA thread.
 - `SwPath` and `CallerContext` are defined in `SwAgent.Kit`, and **Kit's public surface uses no
   Core type**, so a query compilation and the published v0 reference assembly need only Kit (Core's
-  translation logic is internal to Kit's implementation through a source-shared file or an internal
-  copy). Host installs the per-job runtime through an `internal` setter visible only to Host
+  translation logic is internal to Kit's implementation: built as Kit referencing the Core
+  assembly and using it only internally, the Core ← Kit arrow above; `tests/SwAgent.Host.Tests`
+  checks that no public or protected Kit signature names a Core type). Host installs the per-job runtime through an `internal` setter visible only to Host
   (`InternalsVisibleTo("SwAgent.Host")`); queries cannot reach it.
 - The bridge does not reference Kit (that would drag in the interop); it ships `SwAgent.Kit.xml` as
   content for `kit_help` and the `sw_query` description.
@@ -89,8 +95,9 @@ knowledge.pin                  the SW-Macro-Database commit Phase A uses (one li
 - Packages (pin exact versions when work starts): `ModelContextProtocol` (the official MCP C# SDK),
   `Microsoft.CodeAnalysis.CSharp`, `Microsoft.Data.Sqlite` (its bundled SQLite includes FTS5), a
   reference-assembly package for compiling queries against .NET 10 (`Basic.Reference.Assemblies`,
-  or the shared framework's reference pack if that package has no .NET 10 build: needs
-  verification), xUnit.
+  or the shared framework's reference pack if that package has no .NET 10 build:
+  **verified 2026-11-18**, `Basic.Reference.Assemblies.Net100` exists), xUnit (v3, on
+  Microsoft.Testing.Platform). Pinned in `Directory.Packages.props`.
 
 ## 4. Reused code
 

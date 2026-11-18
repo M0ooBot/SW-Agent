@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The tray bridge (DESIGN.md §4): pipe server, MCP sessions, jobs, worker lifecycle, knowledge
+    tools. WPF, plus WinForms for the tray NotifyIcon (WPF has none). No COM: it must not
+    reference SwAgent.Kit (that would drag in the interop); it ships SwAgent.Kit.xml as content
+    instead (build step 5). Build step 5 fills it in.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>SwAgent.Bridge</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,11 @@
+{
+  "solution": {
+    "path": "SwAgent.sln",
+    "projects": [
+      "src\\SwAgent.Core\\SwAgent.Core.csproj",
+      "src\\SwAgent.Bridge\\SwAgent.Bridge.csproj",
+      "src\\SwAgent.Shim\\SwAgent.Shim.csproj",
+      "tests\\SwAgent.Core.Tests\\SwAgent.Core.Tests.csproj"
+    ]
+  }
+}

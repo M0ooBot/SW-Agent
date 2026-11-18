@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The worker (DESIGN.md §4.1): a windowless process with one STA thread that owns the
+    SolidWorks COM connection, compiles and runs queries, and writes the journal.
+    WinExe with no window. Published self-contained, not single-file, not trimmed (Roslyn and
+    the reference assemblies must stay loadable as files). Build step 3 fills it in.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>SwAgent.Host</RootNamespace>
+    <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- Self-contained only when publishing, so test projects (framework-dependent executables)
+         can reference the worker's code (NETSDK1151). -->
+    <SelfContained Condition="'$(_IsPublishing)' == 'true'">true</SelfContained>
+    <SelfContained Condition="'$(_IsPublishing)' != 'true'">false</SelfContained>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+    <ProjectReference Include="..\SwAgent.Kit\SwAgent.Kit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwAgent.Host.Tests" />
+  </ItemGroup>
+</Project>
