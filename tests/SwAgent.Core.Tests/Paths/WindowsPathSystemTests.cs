@@ -59,8 +59,26 @@ public sealed class WindowsPathSystemTests : IDisposable
     }
 
     [Fact]
-    public void Final_path_of_a_missing_path_is_null() =>
-        Assert.Null(new WindowsPathSystem().TryGetFinalPath(Path.Combine(_root, "missing")));
+    public void Final_path_of_a_missing_path_is_missing() =>
+        Assert.Equal(FinalPathProbe.Missing, new WindowsPathSystem().ProbeFinalPath(Path.Combine(_root, "missing")));
+
+    [Fact]
+    public void Names_win32_would_change_resolve_through_their_verbatim_form()
+    {
+        // A folder "Work " and a file "a." exist only through \\?\ paths.
+        var folder = @"\\?\" + Path.Combine(_root, "Work ");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(folder + @"\a.", "not a model");
+
+        var c = PathCanonicalizer.Windows;
+        var file = PathTranslator.ToWindows(folder + @"\a.", CallerInfo.Windows);
+        Assert.StartsWith(@"\\?\", file, StringComparison.Ordinal);
+        var resolved = c.Resolve(file);
+        Assert.True(resolved.Complete);
+        Assert.EndsWith(@"\Work \a.", resolved.Path, StringComparison.Ordinal);
+        Assert.True(c.AreSame(file, file.ToUpperInvariant()));
+        Assert.False(c.AreSame(file, Path.Combine(_root, "Work", "a")));
+    }
 
     public void Dispose()
     {
@@ -70,7 +88,7 @@ public sealed class WindowsPathSystemTests : IDisposable
             var link = Path.Combine(_root, "Link");
             if (Directory.Exists(link))
                 Directory.Delete(link);
-            Directory.Delete(_root, recursive: true);
+            Directory.Delete(@"\\?\" + _root, recursive: true);
         }
         catch (IOException)
         {

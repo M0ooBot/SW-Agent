@@ -66,11 +66,17 @@ public sealed partial class WindowsPathSystem : IPathSystem
     }
 
     /// <inheritdoc/>
-    public unsafe string? TryGetFinalPath(string windowsPath)
+    public FinalPathProbe ProbeFinalPath(string windowsPath) =>
+        TryGetFinalPath(windowsPath) is { } final ? FinalPathProbe.Found(final) : FinalPathProbe.Missing;
+
+    private static unsafe string? TryGetFinalPath(string windowsPath)
     {
-        // The extended-length form skips the MAX_PATH limit; the input is already normalised.
-        var extended = windowsPath.StartsWith(@"\\", StringComparison.Ordinal)
-            ? @"\\?\UNC\" + windowsPath[2..]
+        ArgumentNullException.ThrowIfNull(windowsPath);
+
+        // The extended-length form skips the MAX_PATH limit and Win32 normalisation; the input is
+        // already normalised (and may already be in that form).
+        var extended = windowsPath.StartsWith(@"\\?\", StringComparison.Ordinal) ? windowsPath
+            : windowsPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + windowsPath[2..]
             : @"\\?\" + windowsPath;
 
         using var handle = CreateFile(extended, 0, FileShareAll, 0, OpenExisting, FileFlagBackupSemantics, 0);

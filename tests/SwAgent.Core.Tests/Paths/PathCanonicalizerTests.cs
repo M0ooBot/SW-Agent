@@ -122,6 +122,49 @@ public sealed class PathCanonicalizerTests
     }
 
     [Fact]
+    public void Resolved_path_is_complete()
+    {
+        var fs = new FakePathSystem();
+        fs.Final[@"C:\Link"] = @"\\?\D:\Real";
+        Assert.Equal(new CanonicalPath(@"D:\Real\a.sldprt", true), new PathCanonicalizer(fs).Resolve(@"C:\Link\a.sldprt"));
+        Assert.True(new PathCanonicalizer(new FakePathSystem()).Resolve(@"Q:\nothing\here").Complete);
+    }
+
+    [Fact]
+    public void Unresponsive_probe_stops_the_walk_and_marks_the_identity_incomplete()
+    {
+        var fs = new FakePathSystem();
+        fs.Network['Z'] = @"\\nas\cad";
+        fs.Hung.Add(@"\\nas\cad\lib\a.sldprt");
+        var resolved = new PathCanonicalizer(fs).Resolve(@"Z:\lib\a.sldprt");
+
+        Assert.Equal(new CanonicalPath(@"\\nas\cad\lib\a.sldprt", false), resolved); // drive mapping still applied
+        Assert.Equal([@"\\nas\cad\lib\a.sldprt"], fs.Probed); // no shorter prefix asked after the hang
+    }
+
+    [Fact]
+    public void Final_paths_with_names_win32_would_change_keep_them()
+    {
+        var fs = new FakePathSystem();
+        fs.Final[@"\\?\C:\Work \a."] = @"\\?\C:\Work \a.";
+        fs.Final[@"C:\"] = @"\\?\C:\";
+        var c = new PathCanonicalizer(fs);
+
+        Assert.Equal(@"\\?\C:\Work \a.", c.Canonicalize(@"\\?\C:\Work \a."));
+        Assert.Equal(@"\\?\C:\Work \a.\new.sldprt", c.Canonicalize(@"\\?\C:\Work \a.\new.sldprt"));
+        Assert.False(c.AreSame(@"\\?\C:\Work \a.", @"C:\Work\a"));
+    }
+
+    [Fact]
+    public void Junction_to_a_folder_with_an_odd_name_does_not_throw()
+    {
+        var fs = new FakePathSystem();
+        fs.Final[@"C:\Vault"] = @"\\?\D:\Data.\Cad ";
+        var c = new PathCanonicalizer(fs);
+        Assert.Equal(@"\\?\D:\Data.\Cad \a.sldprt", c.Canonicalize(@"C:\Vault\a.sldprt"));
+    }
+
+    [Fact]
     public void Refuses_a_relative_path() =>
         Assert.Throws<PathFormatException>(() => new PathCanonicalizer(new FakePathSystem()).Canonicalize(@"Work\a.sldprt"));
 
@@ -137,6 +180,16 @@ public sealed class PathCanonicalizerTests
 
         public string? GetNetworkDriveTarget(char driveLetter) => Network.GetValueOrDefault(driveLetter);
 
-        public string? TryGetFinalPath(string windowsPath) => Final.GetValueOrDefault(windowsPath);
+        public HashSet<string> Hung { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public List<string> Probed { get; } = [];
+
+        public FinalPathProbe ProbeFinalPath(string windowsPath)
+        {
+            Probed.Add(windowsPath);
+            if (Hung.Contains(windowsPath))
+                return FinalPathProbe.Unresponsive;
+            return Final.TryGetValue(windowsPath, out var final) ? FinalPathProbe.Found(final) : FinalPathProbe.Missing;
+        }
     }
 }

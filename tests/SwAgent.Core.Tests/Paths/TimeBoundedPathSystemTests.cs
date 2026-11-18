@@ -4,95 +4,147 @@ using Xunit;
 
 namespace SwAgent.Core.Tests.Paths;
 
-/// <summary>A share that does not answer must not stall path identity (review finding 1).</summary>
+/// <summary>
+/// A file system that does not answer must not stall path identity. The fake blocks on a gate the
+/// test controls, so nothing depends on timing: paths meant to answer get a generous timeout, and
+/// paths meant to hang never answer until the test ends.
+/// </summary>
 public sealed class TimeBoundedPathSystemTests : IDisposable
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(200);
-    private readonly HangingPathSystem _inner = new();
+    private static readonly TimeSpan Short = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan Long = TimeSpan.FromSeconds(30);
+    private readonly GatedPathSystem _inner = new();
     private readonly ManualClock _clock = new();
+    private readonly List<TimeBoundedPathSystem> _systems = [];
 
     [Fact]
-    public void Stuck_probe_gives_the_lexical_form_within_the_timeout()
+    public void Stuck_share_gives_an_incomplete_identity_without_further_probes()
     {
-        var c = new PathCanonicalizer(new TimeBoundedPathSystem(_inner, Timeout, TimeSpan.FromMinutes(1), _clock));
+        var c = new PathCanonicalizer(Bounded(Short));
         var watch = Stopwatch.StartNew();
-        Assert.Equal(@"\\dead\share\lib\a.sldprt", c.Canonicalize(@"\\dead\share\lib\.\a.sldprt"));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed}");
-        Assert.Equal(1, _inner.Probes); // the shorter prefixes skip the stuck share
+        Assert.Equal(new CanonicalPath(@"\\dead\share\lib\a.sldprt", false), c.Resolve(@"\\dead\share\lib\.\a.sldprt"));
+        Assert.True(watch.Elapsed < Long, $"took {watch.Elapsed}");
+        Assert.Equal(1, _inner.ProbesOf(@"\\dead\"));
     }
 
     [Fact]
-    public void Unresponsive_share_is_skipped_until_its_time_is_up()
+    public void Stuck_share_is_skipped_until_its_time_is_up()
     {
-        var bounded = new TimeBoundedPathSystem(_inner, Timeout, TimeSpan.FromMinutes(1), _clock);
-        Assert.Null(bounded.TryGetFinalPath(@"\\dead\share\a"));
-        Assert.Equal(1, _inner.Probes);
-
-        var watch = Stopwatch.StartNew();
-        Assert.Null(bounded.TryGetFinalPath(@"\\DEAD\share\b"));
-        Assert.True(watch.Elapsed < Timeout, "a remembered share must answer at once");
-        Assert.Equal(1, _inner.Probes);
+        var bounded = Bounded(Short);
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\DEAD\share\b"));
+        Assert.Equal(1, _inner.ProbesOf(@"\\dead\")); // the second answer came from the skip list
 
         _clock.Advance(TimeSpan.FromMinutes(2));
-        Assert.Null(bounded.TryGetFinalPath(@"\\dead\share\c"));
-        Assert.Equal(2, _inner.Probes);
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\c"));
+        Assert.Equal(2, _inner.ProbesOf(@"\\dead\"));
     }
 
     [Fact]
-    public void Other_roots_are_unaffected()
+    public void Other_shares_and_drives_are_unaffected_by_a_stuck_share()
     {
-        var bounded = new TimeBoundedPathSystem(_inner, Timeout, TimeSpan.FromMinutes(1), _clock);
-        Assert.Null(bounded.TryGetFinalPath(@"\\dead\share\a"));
-        Assert.Equal(@"\\?\C:\x", bounded.TryGetFinalPath(@"C:\x"));
-        Assert.Equal(@"\\?\UNC\alive\share\x", bounded.TryGetFinalPath(@"\\alive\share\x"));
+        var bounded = Bounded(Short);
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\x"), bounded.ProbeFinalPath(@"C:\x"));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\UNC\alive\share\x"), bounded.ProbeFinalPath(@"\\alive\share\x"));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\UNC\dead\other\x"), bounded.ProbeFinalPath(@"\\dead\other\x"));
     }
 
     [Fact]
-    public void Failing_probe_is_not_resolvable()
+    public void Stuck_junction_on_a_drive_skips_only_that_folder()
     {
-        var bounded = new TimeBoundedPathSystem(_inner, Timeout, TimeSpan.FromMinutes(1), _clock);
-        Assert.Null(bounded.TryGetFinalPath(@"\\broken\share\x"));
+        // C:\Vault is a junction to a share that does not answer.
+        var bounded = Bounded(Short);
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"C:\Vault"));
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"C:\vault\lib\a.sldprt"));
+        Assert.Equal(1, _inner.ProbesOf(@"C:\Vault"));
+
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\Vaults"), bounded.ProbeFinalPath(@"C:\Vaults"));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\Work\a.sldprt"), bounded.ProbeFinalPath(@"C:\Work\a.sldprt"));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\"), bounded.ProbeFinalPath(@"C:\"));
+    }
+
+    [Fact]
+    public void Probe_thread_is_replaced_after_a_hang_and_keeps_answering()
+    {
+        var bounded = Bounded(Short);
+        Assert.Equal(FinalPathProbe.Unresponsive, bounded.ProbeFinalPath(@"\\dead\share\a"));
+        for (var i = 0; i < 100; i++)
+            Assert.Equal(FinalPathProbe.Found($@"\\?\C:\x{i}"), bounded.ProbeFinalPath($@"C:\x{i}"));
+    }
+
+    [Fact]
+    public void Failing_probe_is_missing()
+    {
+        var bounded = Bounded(Long);
+        Assert.Equal(FinalPathProbe.Missing, bounded.ProbeFinalPath(@"\\broken\share\x"));
+        Assert.Equal(FinalPathProbe.Found(@"\\?\C:\after"), bounded.ProbeFinalPath(@"C:\after"));
     }
 
     [Fact]
     public void Drive_lookups_pass_through()
     {
-        var bounded = new TimeBoundedPathSystem(_inner, Timeout, null, _clock);
+        var bounded = Bounded(Long);
         Assert.Equal(@"C:\subst", bounded.GetSubstTarget('S'));
         Assert.Equal(@"\\alive\share", bounded.GetNetworkDriveTarget('Z'));
     }
 
-    public void Dispose() => _inner.Dispose();
-
-    private sealed class HangingPathSystem : IPathSystem, IDisposable
+    [Fact]
+    public void Disposed_system_refuses_probes()
     {
-        private readonly ManualResetEventSlim _never = new(false);
-        private int _probes;
+        var bounded = Bounded(Long);
+        bounded.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => bounded.ProbeFinalPath(@"C:\x"));
+    }
 
-        public int Probes => Volatile.Read(ref _probes);
+    public void Dispose()
+    {
+        _inner.Dispose();
+        foreach (var s in _systems)
+            s.Dispose();
+    }
+
+    private TimeBoundedPathSystem Bounded(TimeSpan timeout)
+    {
+        var system = new TimeBoundedPathSystem(_inner, timeout, TimeSpan.FromMinutes(1), _clock);
+        _systems.Add(system);
+        return system;
+    }
+
+    /// <summary>"\\dead\share\…" and "C:\Vault…" (not "C:\Vaults") hang until the test ends; "\\broken\…" throws; the rest answer at once.</summary>
+    private sealed class GatedPathSystem : IPathSystem, IDisposable
+    {
+        private readonly ManualResetEventSlim _released = new(false);
+        private readonly Dictionary<string, int> _probes = new(StringComparer.OrdinalIgnoreCase);
+
+        public int ProbesOf(string prefix)
+        {
+            lock (_probes)
+                return _probes.Where(p => p.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).Sum(p => p.Value);
+        }
 
         public string? GetSubstTarget(char driveLetter) => driveLetter == 'S' ? @"C:\subst" : null;
 
         public string? GetNetworkDriveTarget(char driveLetter) => driveLetter == 'Z' ? @"\\alive\share" : null;
 
-        public string? TryGetFinalPath(string windowsPath)
+        public FinalPathProbe ProbeFinalPath(string windowsPath)
         {
-            if (windowsPath.StartsWith(@"\\dead\", StringComparison.OrdinalIgnoreCase))
+            lock (_probes)
+                _probes[windowsPath] = _probes.GetValueOrDefault(windowsPath) + 1;
+            var hangs = windowsPath.StartsWith(@"\\dead\share\", StringComparison.OrdinalIgnoreCase)
+                || windowsPath.Equals(@"C:\Vault", StringComparison.OrdinalIgnoreCase)
+                || windowsPath.StartsWith(@"C:\Vault\", StringComparison.OrdinalIgnoreCase);
+            if (hangs)
             {
-                Interlocked.Increment(ref _probes);
-                _never.Wait(TimeSpan.FromSeconds(10)); // an SMB connect that does not answer
-                return null;
+                _released.Wait();
+                return FinalPathProbe.Missing;
             }
             if (windowsPath.StartsWith(@"\\broken\", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("the network path was not found");
-            return windowsPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + windowsPath[2..] : @"\\?\" + windowsPath;
+            return FinalPathProbe.Found(windowsPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + windowsPath[2..] : @"\\?\" + windowsPath);
         }
 
-        public void Dispose()
-        {
-            _never.Set();
-            _never.Dispose();
-        }
+        public void Dispose() => _released.Set();
     }
 
     private sealed class ManualClock : TimeProvider

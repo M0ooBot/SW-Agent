@@ -18,11 +18,40 @@ public interface IPathSystem
     string? GetNetworkDriveTarget(char driveLetter);
 
     /// <summary>
-    /// The final path of an existing file or folder, with every junction, symbolic link,
-    /// <c>subst</c> drive, mapped drive and 8.3 short name resolved and the on-disk case;
-    /// null when the path does not exist or cannot be opened.
+    /// The final path of a file or folder, with every junction, symbolic link, <c>subst</c> drive,
+    /// mapped drive and 8.3 short name resolved and the on-disk case.
     /// </summary>
-    /// <param name="windowsPath">A normalised absolute Windows path.</param>
-    /// <returns>The final path (any <c>\\?\</c> prefix is allowed), or null.</returns>
-    string? TryGetFinalPath(string windowsPath);
+    /// <param name="windowsPath">An absolute Windows path, as <c>WindowsPath.ToString()</c> gives it (plain or <c>\\?\</c> form).</param>
+    /// <returns>Found with the final path (any <c>\\?\</c> prefix is allowed), Missing, or Unresponsive when the file system did not answer in time.</returns>
+    FinalPathProbe ProbeFinalPath(string windowsPath);
+}
+
+/// <summary>How a final-path probe ended.</summary>
+public enum FinalPathOutcome
+{
+    /// <summary>The path exists; <see cref="FinalPathProbe.FinalPath"/> holds its final path.</summary>
+    Found,
+
+    /// <summary>The path does not exist or cannot be opened.</summary>
+    Missing,
+
+    /// <summary>The file system did not answer in time; nothing is known.</summary>
+    Unresponsive,
+}
+
+/// <summary>The answer to <see cref="IPathSystem.ProbeFinalPath"/>.</summary>
+/// <param name="Outcome">How the probe ended.</param>
+/// <param name="FinalPath">The final path, when found.</param>
+public readonly record struct FinalPathProbe(FinalPathOutcome Outcome, string? FinalPath = null)
+{
+    /// <summary>The path does not exist or cannot be opened.</summary>
+    public static FinalPathProbe Missing => new(FinalPathOutcome.Missing);
+
+    /// <summary>The file system did not answer in time.</summary>
+    public static FinalPathProbe Unresponsive => new(FinalPathOutcome.Unresponsive);
+
+    /// <summary>The path exists.</summary>
+    /// <param name="finalPath">Its final path.</param>
+    /// <returns>The probe.</returns>
+    public static FinalPathProbe Found(string finalPath) => new(FinalPathOutcome.Found, finalPath);
 }
