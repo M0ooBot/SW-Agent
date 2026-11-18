@@ -79,9 +79,13 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll")]
     public static partial nint GetAncestor(nint hwnd, uint flags);
 
-    /// <summary>For another process's window this reads the caption Windows keeps, without sending it a message (so a hung SolidWorks cannot hang the caller).</summary>
-    [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW", StringMarshalling = StringMarshalling.Utf16)]
-    public static partial int GetWindowText(nint hwnd, [Out] char[] text, int maxCount);
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsIconic(nint hwnd);
+
+    /// <summary>Reads the caption Windows keeps for any window, without sending it a message (so a hung window, or this process's own blocked STA thread, cannot hang the caller).</summary>
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int InternalGetWindowText(nint hwnd, [Out] char[] text, int maxCount);
 
     [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial int GetClassName(nint hwnd, [Out] char[] className, int maxCount);
