@@ -97,6 +97,61 @@ public sealed class JournalTests : IDisposable
     }
 
     [Fact]
+    public async Task Save_waits_out_a_reader_that_shares_everything()
+    {
+        var store = new JournalStore(JournalPath);
+        store.Save(JournalDocument.Empty(1, Start));
+        using var reader = new FileStream(JournalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        Assert.Equal(1, store.Load()!.SwPid); // a second reader opens beside the first
+        var release = Task.Run(async () =>
+        {
+            await Task.Delay(150, TestContext.Current.CancellationToken);
+            await reader.DisposeAsync();
+        }, TestContext.Current.CancellationToken);
+
+        store.Save(JournalDocument.Empty(2, Start)); // replacing an open file is refused until it closes
+        await release;
+        Assert.Equal(2, store.Load()!.SwPid);
+    }
+
+    [Fact]
+    public void Load_works_while_the_journal_is_open_for_writing_elsewhere()
+    {
+        var store = new JournalStore(JournalPath);
+        store.Save(JournalDocument.Empty(3, Start));
+        using var writer = new FileStream(JournalPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        Assert.Equal(3, store.Load()!.SwPid);
+    }
+
+    [Fact]
+    public async Task Save_waits_out_a_brief_lock_without_delete_sharing()
+    {
+        var store = new JournalStore(JournalPath);
+        store.Save(JournalDocument.Empty(1, Start));
+        using var holder = new FileStream(JournalPath, FileMode.Open, FileAccess.Read, FileShare.Read); // a scanner's handle
+        var release = Task.Run(async () =>
+        {
+            await Task.Delay(150, TestContext.Current.CancellationToken);
+            await holder.DisposeAsync();
+        }, TestContext.Current.CancellationToken);
+
+        store.Save(JournalDocument.Empty(4, Start));
+        await release;
+        Assert.Equal(4, store.Load()!.SwPid);
+    }
+
+    [Fact]
+    public void Save_gives_up_on_a_lock_that_stays()
+    {
+        var store = new JournalStore(JournalPath);
+        store.Save(JournalDocument.Empty(1, Start));
+        using var holder = new FileStream(JournalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var ex = Record.Exception(() => store.Save(JournalDocument.Empty(5, Start)));
+        Assert.True(ex is IOException or UnauthorizedAccessException, $"unexpected {ex?.GetType().Name ?? "success"}");
+        Assert.Equal(1, store.Load()!.SwPid);
+    }
+
+    [Fact]
     public void Delete_removes_the_journal()
     {
         var store = new JournalStore(JournalPath);

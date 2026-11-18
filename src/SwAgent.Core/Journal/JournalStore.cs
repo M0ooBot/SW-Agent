@@ -13,6 +13,11 @@ public sealed class JournalStore(string path)
     /// <summary>The journal file.</summary>
     public string Path { get; } = path;
 
+    private const int MaxReplaceAttempts = 8;
+    private const int ReplaceRetryDelayMs = 50;
+    private const int ErrorSharingViolation = 32;
+    private const int ErrorLockViolation = 33;
+
     private string TempPath => Path + ".tmp";
 
     /// <summary>Reads the journal.</summary>
@@ -23,7 +28,11 @@ public sealed class JournalStore(string path)
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(Path);
+            // Share read, write and delete, so this read never stops another handle opening; Save
+            // retries while any reader briefly holds the file (Windows refuses to replace an open file).
+            using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
         }
         catch (FileNotFoundException)
         {
@@ -66,8 +75,30 @@ public sealed class JournalStore(string path)
             stream.Write(bytes);
             stream.Flush(flushToDisk: true);
         }
-        File.Move(TempPath, Path, overwrite: true);
+        ReplaceWithRetry();
     }
+
+    // A scanner or indexer may hold the journal open for a moment without delete sharing; retry
+    // the replace briefly (about 1.5 s in all) before giving up.
+    private void ReplaceWithRetry()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(TempPath, Path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < MaxReplaceAttempts && IsTransientLock(ex))
+            {
+                Thread.Sleep(ReplaceRetryDelayMs * attempt);
+            }
+        }
+    }
+
+    private static bool IsTransientLock(Exception ex) =>
+        ex is UnauthorizedAccessException
+        || (ex is IOException && (ex.HResult & 0xFFFF) is ErrorSharingViolation or ErrorLockViolation);
 
     /// <summary>Removes the journal (nothing left to replay).</summary>
     public void Delete()

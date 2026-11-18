@@ -45,7 +45,8 @@ public sealed class DataRootTests
     [Theory]
     [InlineData("smoke")]
     [InlineData("a")]
-    [InlineData("Test-2")]
+    [InlineData("test-2")]
+    [InlineData("0")]
     public void Valid_instance_names(string name) => Assert.True(InstanceName.IsValid(name));
 
     [Theory]
@@ -55,6 +56,8 @@ public sealed class DataRootTests
     [InlineData(@"a\b")]
     [InlineData("a.b")]
     [InlineData("abcdefghijklmnopqrstuvwxyz0123456")]
+    [InlineData("Smoke")]
+    [InlineData("TEST")]
     public void Invalid_instance_names(string name)
     {
         Assert.False(InstanceName.IsValid(name));

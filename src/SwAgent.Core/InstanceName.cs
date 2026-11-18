@@ -3,8 +3,9 @@ namespace SwAgent.Core;
 /// <summary>
 /// Test instance names (<c>--instance &lt;name&gt;</c>, Debug builds only; SPEC/01 §2). An instance
 /// suffixes the bridge mutex, the agent pipe and the data root, so a test bridge never talks to an
-/// installed one. Names are 1–32 characters of ASCII letters, digits and '-', starting with a
-/// letter or digit.
+/// installed one. Names are 1–32 characters of lower-case ASCII letters, digits and '-', starting
+/// with a letter or digit. Lower case only: the pipe and folder names ignore case but the mutex name
+/// does not, so "Smoke" and "smoke" would share a pipe and data root under two mutexes.
 /// </summary>
 public static class InstanceName
 {
@@ -19,7 +20,7 @@ public static class InstanceName
             return false;
         foreach (var c in name)
         {
-            if (!char.IsAsciiLetterOrDigit(c) && c != '-')
+            if (!char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-')
                 return false;
         }
         return true;
@@ -34,7 +35,7 @@ public static class InstanceName
         if (instance is null)
             return string.Empty;
         if (!IsValid(instance))
-            throw new ArgumentException($"'{instance}' is not a valid instance name (1-32 letters, digits or '-').", nameof(instance));
+            throw new ArgumentException($"'{instance}' is not a valid instance name (1-32 lower-case letters, digits or '-').", nameof(instance));
         return "-" + instance;
     }
 }
