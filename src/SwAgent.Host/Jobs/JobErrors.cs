@@ -26,6 +26,26 @@ internal static class JobErrors
     /// <returns>The error.</returns>
     public static JobError Classify(Exception exception, bool cancelRequested, bool connectionLost)
     {
+        if (ClassifyKnown(exception, cancelRequested, connectionLost) is { } known)
+            return known;
+        var ex = Unwrap(exception);
+        return ex is COMException c
+            ? new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}")
+            : new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}");
+    }
+
+    /// <summary>
+    /// The failures the runner classifies itself, whatever code ran: SolidWorks lost, rejecting calls
+    /// or not attached, the job cancelled, and the arguments and files Kit or the worker refused. A
+    /// query's other failures are its own (<see cref="Query.QueryFailures"/>); a tool's are
+    /// <c>query_failed</c> (<see cref="Classify"/>).
+    /// </summary>
+    /// <param name="exception">What the job threw.</param>
+    /// <param name="cancelRequested">Whether the job's cancellation was requested.</param>
+    /// <param name="connectionLost">Whether the attached SolidWorks went away during the job.</param>
+    /// <returns>The error, or null when the failure is none of these.</returns>
+    public static JobError? ClassifyKnown(Exception exception, bool cancelRequested, bool connectionLost)
+    {
         ArgumentNullException.ThrowIfNull(exception);
         var ex = Unwrap(exception);
         if (connectionLost || ComErrors.IsDisconnect(ex))
@@ -43,9 +63,7 @@ internal static class JobErrors
             // HRESULT (E_INVALIDARG, a missing file it was asked about) is SolidWorks failing.
             KitArgumentException or KitFileNotFoundException or DocumentNameConflictException => new(ErrorCode.InvalidArgument, ex.Message),
             DocumentOpenException open when (open.LoadError & CallersFileErrors) != 0 => new(ErrorCode.InvalidArgument, ex.Message),
-
-            COMException c => new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}"),
-            _ => new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}"),
+            _ => null,
         };
     }
 

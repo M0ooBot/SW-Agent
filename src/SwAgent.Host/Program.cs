@@ -4,6 +4,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
+using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
 
 namespace SwAgent.Host;
@@ -24,6 +25,10 @@ internal static class Program
         // The compile server (SPEC/01 §8.2): a child the worker starts to compile queries out of its process.
         if (args is [Query.Server.CompileServer.Switch, .. var serverArgs])
             return Query.Server.CompileServer.RunFromCommandLine(serverArgs);
+
+        // First thing in the worker (SPEC/01 §8.2): Regex reads its default match timeout once, the
+        // first time any code uses it, and option parsing may.
+        QueryEnvironment.Configure();
 
         WorkerOptions options;
         try
@@ -72,6 +77,11 @@ internal static class Program
             return ExitCodes.PipeUnavailable;
         }
 
+        // The query compiler and its cache, made once (SPEC/01 §8.2); the compiler's compile server is
+        // a child in a kill-on-close job of the worker's own, so it ends with the worker however the
+        // worker ends (and, being started inside the bridge's job, with the bridge's job too).
+        using var compiler = new QueryCompiler();
+        using var queries = new QueryCache(compiler);
         using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter());
         using var connection = new SolidWorksConnection(sta, new SolidWorksFinder(log), options.SwPid, log);
         var time = TimeProvider.System;
@@ -84,7 +94,10 @@ internal static class Program
             time,
             dataRoot,
             KitVersion(),
-            options.TestDelayOpen);
+            options.TestDelayOpen)
+        {
+            Queries = queries,
+        };
         return new WorkerHost(services).RunAsync(pipe, CancellationToken.None).GetAwaiter().GetResult();
     }
 

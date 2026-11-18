@@ -11,6 +11,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -131,6 +132,24 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_query_compiler_is_warm_before_ready_and_a_query_runs_through_the_pipe()
+    {
+        using var queries = new QueryCache(Query.Queries.Compiler);
+        await StartAsync(queries: queries);
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.True(_log.Has("query.warm"), string.Join("\n", _log.Lines)); // warmed (the compile server started) before ready
+
+        var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "Enumerable.Range(1, 3).Select(i => new { I = i })" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        await SendAsync(run);
+        var (phases, result) = await ResultOfAsync(run.JobId);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("""[{"I":1},{"I":2},{"I":3}]""", result.Value!.Value.GetRawText());
+        Assert.Equal([JobPhase.Compiling, JobPhase.Running, JobPhase.Serialising], phases);
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task Without_solidworks_a_read_tool_is_sw_not_running()
     {
         await StartAsync();
@@ -206,7 +225,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private async Task StartAsync(TimeSpan? startAttachWait = null, InstanceStateProvider? states = null)
+    private async Task StartAsync(TimeSpan? startAttachWait = null, InstanceStateProvider? states = null, QueryCache? queries = null)
     {
         await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
         var dataRoot = new DataRoot(_root);
@@ -226,6 +245,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             PollInterval = TimeSpan.FromMilliseconds(50),
             StatusInterval = TimeSpan.FromMilliseconds(100),
             StartAttachWait = startAttachWait ?? Generous,
+            Queries = queries,
         };
         _worker = new WorkerHost(services).RunAsync(_client, Ct);
         _bridge = new FramedChannel(_server, leaveOpen: true);

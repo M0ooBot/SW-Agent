@@ -43,7 +43,7 @@ internal static class JobResults
         }
         else
         {
-            summary = Describe(value);
+            summary = Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
         }
 
@@ -93,8 +93,10 @@ internal static class JobResults
             $"{Capitalised(job.DeadlineWhat ?? "the call ran past its deadline")}; it was asked to stop and stopped.");
     }
 
-    private static string Describe(JsonElement value) => value.ValueKind switch
+    // A cut list holds the first items only: its length is not the query's.
+    private static string Describe(JsonElement value, bool cut) => value.ValueKind switch
     {
+        JsonValueKind.Array when cut => string.Create(CultureInfo.InvariantCulture, $"The query returned a list; its first {value.GetArrayLength()} items are shown."),
         JsonValueKind.Array => value.GetArrayLength() == 1 ? "The query returned a list of 1 item." : string.Create(CultureInfo.InvariantCulture, $"The query returned a list of {value.GetArrayLength()} items."),
         JsonValueKind.Object => "The query returned an object.",
         JsonValueKind.String => "The query returned a string.",

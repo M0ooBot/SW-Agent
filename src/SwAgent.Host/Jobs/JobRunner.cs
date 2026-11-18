@@ -9,6 +9,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
+using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
 
 namespace SwAgent.Host.Jobs;
@@ -32,16 +33,26 @@ internal sealed record JobRunnerServices(
     TimeProvider Time,
     DataRoot DataRoot,
     Action<IpcMessage> Send,
-    TimeSpan TestDelayOpen = default);
+    TimeSpan TestDelayOpen = default)
+{
+    /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
+    public QueryCache? Queries { get; init; }
+}
 
 /// <summary>
-/// Runs one job (SPEC/01 §5.1, §5.3): on the STA thread with the job's <see cref="IKitRuntime"/>
-/// installed, reporting its phases; classifies a failure; caps the value and writes the full one
-/// to <c>results\&lt;jobId&gt;.json</c> when cut. The bridge enforces the deadlines; the worker only
-/// honours cancellation.
+/// Runs one job (SPEC/01 §5.1, §5.3, §8.2): a tool, or an <c>sw_query</c>, on the STA thread with
+/// the job's <see cref="IKitRuntime"/> installed, reporting its phases; classifies a failure; caps
+/// the value and writes the full one to <c>results\&amp;lt;jobId&amp;gt;.json</c> when cut. A query is
+/// compiled first, off the STA thread (the compile waits for the compile server, and a wait on the
+/// STA would pump messages and let COM re-enter), then run, materialised and turned into JSON on
+/// the STA. The bridge enforces the deadlines (compile time counts in the compute deadline); the
+/// worker honours the job's cancellation at every step: while compiling, before the run, in every
+/// <c>Kit.Read</c> call, and while the value is walked.
 /// </summary>
 internal sealed class JobRunner(JobRunnerServices services)
 {
+    private const string NoSolidWorks = "No usable SolidWorks (2024 or newer) is running. Ask the user to start it.";
+
     /// <summary>Runs <paramref name="run"/> and returns its result message (phases are sent on the way).</summary>
     /// <param name="run">The job.</param>
     /// <param name="cancel">The job's cancellation (<c>cancel</c> from the bridge, or shutdown).</param>
@@ -50,55 +61,100 @@ internal sealed class JobRunner(JobRunnerServices services)
     {
         ArgumentNullException.ThrowIfNull(run);
         var total = Stopwatch.StartNew();
+        return run.Kind == JobKind.Query
+            ? await RunQueryAsync(run, total, cancel).ConfigureAwait(false)
+            : await RunToolAsync(run, total, cancel).ConfigureAwait(false);
+    }
+
+    private async Task<ResultMessage> RunToolAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    {
         services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
-
-        Outcome outcome;
-        try
-        {
-            outcome = await services.Sta.RunAsync(() => Execute(run, cancel)).ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            outcome = Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
-        }
-        if (outcome.LostInstance is { } lost)
-            services.Connection.ReportLost(lost, "a call failed with a disconnect error");
-
+        var outcome = await OnStaAsync(() => ExecuteTool(run, cancel)).ConfigureAwait(false);
+        ReportLost(outcome);
         if (outcome.Error is { } error)
-        {
-            services.Log.Event("job.failed", $"{run.JobId} {run.Tool ?? run.Kind.ToString()}: {error.Code.ToWire()}: {error.Message}");
-            return ResultMessage.Failure(run.JobId, error, new JobTiming(0, outcome.RunMs, 0, total.ElapsedMilliseconds));
-        }
+            return Failed(run, error, new JobTiming(0, outcome.RunMs, 0, total.ElapsedMilliseconds));
 
         services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
         var serialise = Stopwatch.StartNew();
-        var shaped = ResultShaper.Shape(outcome.Value!);
+        var full = (JsonObject)outcome.Value!;
+        var shaped = ResultShaper.Shape(full);
         string? fullPath = null;
         if (shaped.Truncated)
-        {
-            fullPath = services.DataRoot.ResultPath(run.JobId);
-            Directory.CreateDirectory(services.DataRoot.ResultsDir);
-            await File.WriteAllTextAsync(fullPath, outcome.Value!.ToJsonString(), CancellationToken.None).ConfigureAwait(false);
-        }
+            fullPath = await WriteFullResultAsync(run, full.ToJsonString()).ConfigureAwait(false);
         var value = ToElement(shaped.Value);
         var timing = new JobTiming(0, outcome.RunMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
         services.Log.Event("job.done", $"{run.JobId} {run.Tool} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
         return ResultMessage.Success(run.JobId, value, timing, fullPath);
     }
 
+    private async Task<ResultMessage> RunQueryAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    {
+        string code;
+        try
+        {
+            code = QueryArguments(run.Payload);
+        }
+        catch (ArgumentException ex)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, ex.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+        if (services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.QueryFailed, "This worker has no query compiler."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        var compileClock = Stopwatch.StartNew();
+        QueryCompileResult compiled;
+        try
+        {
+            // Off the STA thread, on the thread pool: QueryCompiler.Compile refuses an STA caller.
+            compiled = await Task.Run(() => queries.GetOrCompile(code, cancel), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The query was cancelled while it compiled."), new JobTiming(compileClock.ElapsedMilliseconds, 0, 0, total.ElapsedMilliseconds));
+        }
+        catch (ObjectDisposedException)
+        {
+            return Failed(run, new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), new JobTiming(compileClock.ElapsedMilliseconds, 0, 0, total.ElapsedMilliseconds));
+        }
+        var compileMs = compileClock.ElapsedMilliseconds;
+
+        Outcome outcome;
+        using (compiled)
+        {
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
+            services.Log.Event("query.compiled", $"{run.JobId} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms{(compiled.ServerElapsed is { } server ? $" (server {server.TotalMilliseconds:0} ms)" : "")}");
+            if (cancel.IsCancellationRequested)
+                return Failed(run, new JobError(ErrorCode.Cancelled, "The query was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
+
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
+            var query = compiled.Query;
+            outcome = await OnStaAsync(() => ExecuteQuery(run, query, cancel)).ConfigureAwait(false);
+        }
+        ReportLost(outcome);
+        if (outcome.Error is { } error)
+            return Failed(run, error, new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds));
+
+        var shaped = ResultShaper.ShapeQuery(outcome.Value);
+        string? fullPath = null;
+        if (shaped.Truncated)
+            fullPath = await WriteFullResultAsync(run, ToText(outcome.Value)).ConfigureAwait(false);
+        var timing = new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
+        services.Log.Event("job.done", $"{run.JobId} query compile={compileMs}ms run={outcome.RunMs}ms serialise={outcome.SerialiseMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
+        return ResultMessage.Success(run.JobId, ToElement(shaped.Value), timing, fullPath);
+    }
+
     // On the STA thread. Never throws: every failure becomes the job's error.
-    private Outcome Execute(RunMessage run, CancellationToken cancel)
+    private Outcome ExecuteTool(RunMessage run, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
-        if (run.Kind == JobKind.Query)
-            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, "sw_query is not available in this worker yet (Phase A build step 4 adds the query compiler)."), 0);
         if (run.Tool is null || !services.Tools.TryGetValue(run.Tool, out var tool))
             return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, $"The worker has no tool '{run.Tool}'."), 0);
 
         var instance = services.Connection.Instance;
         if (tool.NeedsSolidWorks && instance is null)
-            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "No usable SolidWorks (2024 or newer) is running. Ask the user to start it."), 0);
-
+            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
         CallerContext caller;
         try
         {
@@ -109,48 +165,151 @@ internal sealed class JobRunner(JobRunnerServices services)
             return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, ex.Message), 0);
         }
 
-        var runtime = new JobKitRuntime(
-            () => instance?.App as ISldWorks ?? throw new SolidWorksNotAttachedException("No usable SolidWorks (2024 or newer) is running. Ask the user to start it."),
-            caller,
-            app =>
-            {
-                var state = services.StateFor(instance!);
-                return new HiddenDoc<ModelDoc2>(
-                    new SldWorksHiddenDocHost(app),
-                    state.Journal,
-                    state.Leftovers,
-                    state.Unrestored,
-                    services.Log,
-                    services.Time,
-                    new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen));
-            },
-            cancel);
         try
         {
-            using (KitRuntime.Install(runtime))
+            using (KitRuntime.Install(Runtime(run, instance, caller, cancel)))
             {
                 var value = tool.Run(run.Payload, new ToolContext(caller, cancel));
-                return new Outcome(value, null, clock.ElapsedMilliseconds, null);
+                return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
             }
         }
 #pragma warning disable CA1031 // Every failure of the job's code is the job's result, classified for the agent.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            var lost = instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+            var lost = Lost(instance, ex);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }
 
-    private static JsonElement ToElement(JsonNode node)
+    // On the STA thread. Never throws. A query that never calls Kit runs without SolidWorks; one that
+    // does gets sw_not_running from the runtime. The value is walked into JSON inside Execute, with
+    // the runtime still installed, so a lazy sequence that calls Kit.Read finds it.
+    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, CancellationToken cancel)
     {
-        using var document = JsonDocument.Parse(node.ToJsonString());
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        CallerContext caller;
+        try
+        {
+            caller = CallerContext.FromCallerInfo(run.Caller);
+        }
+        catch (ArgumentException ex)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, ex.Message), 0);
+        }
+
+        long runMs = -1;
+        try
+        {
+            var value = query.Execute(Runtime(run, instance, caller, cancel), result =>
+            {
+                runMs = clock.ElapsedMilliseconds;
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+                return QueryResultWalker.ToJson(result, caller, cancel);
+            });
+            return new Outcome(value, null, runMs, clock.ElapsedMilliseconds - runMs, null);
+        }
+#pragma warning disable CA1031 // Every failure of the query is the job's result, classified for the agent.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, ex);
+            services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+            var (ran, serialised) = runMs < 0 ? (clock.ElapsedMilliseconds, 0L) : (runMs, clock.ElapsedMilliseconds - runMs);
+            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost ? instance : null, serialised);
+        }
+    }
+
+    /// <summary>
+    /// A query's failure (DESIGN.md §10.5): the runner's own classes first (SolidWorks lost, rejecting
+    /// or not running; cancelled; Kit's refusals), then a value that cannot be returned, then what
+    /// the query threw, mapped by <see cref="QueryFailures"/> (its type and message, its own lines).
+    /// </summary>
+    private static JobError QueryFailure(Exception exception, bool lost, CancellationToken cancel)
+    {
+        if (JobErrors.ClassifyKnown(exception, cancel.IsCancellationRequested, lost) is { } known)
+            return known;
+        if (exception is QueryValueException value && !cancel.IsCancellationRequested)
+            return new JobError(ErrorCode.QueryFailed, value.Message);
+        var mapped = QueryFailures.FromException(exception, cancel);
+        return new JobError(mapped.Code, mapped.Message);
+    }
+
+    /// <summary>A query job's arguments: <c>{code, timeoutSeconds?}</c> (the bridge has checked them; the deadline is the bridge's).</summary>
+    private static string QueryArguments(JsonElement payload)
+    {
+        var args = new Payload(payload, "sw_query");
+        var code = args.RequiredString("code");
+        _ = args.OptionalInt("timeoutSeconds", 30, 1, 300);
+        args.RejectUnknown();
+        return code;
+    }
+
+    private JobKitRuntime Runtime(RunMessage run, AttachedInstance? instance, CallerContext caller, CancellationToken cancel) => new(
+        () => instance?.App as ISldWorks ?? throw new SolidWorksNotAttachedException(NoSolidWorks),
+        caller,
+        app =>
+        {
+            var state = services.StateFor(instance!);
+            return new HiddenDoc<ModelDoc2>(
+                new SldWorksHiddenDocHost(app),
+                state.Journal,
+                state.Leftovers,
+                state.Unrestored,
+                services.Log,
+                services.Time,
+                new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen));
+        },
+        cancel);
+
+    private bool Lost(AttachedInstance? instance, Exception ex) =>
+        instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
+
+    private async Task<Outcome> OnStaAsync(Func<Outcome> execute)
+    {
+        try
+        {
+            return await services.Sta.RunAsync(execute).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, "The worker is shutting down."), 0);
+        }
+    }
+
+    private void ReportLost(Outcome outcome)
+    {
+        if (outcome.LostInstance is { } lost)
+            services.Connection.ReportLost(lost, "a call failed with a disconnect error");
+    }
+
+    private ResultMessage Failed(RunMessage run, JobError error, JobTiming timing)
+    {
+        services.Log.Event("job.failed", $"{run.JobId} {run.Tool ?? run.Kind.ToString()}: {error.Code.ToWire()}: {error.Message}");
+        return ResultMessage.Failure(run.JobId, error, timing);
+    }
+
+    private async Task<string> WriteFullResultAsync(RunMessage run, string json)
+    {
+        var path = services.DataRoot.ResultPath(run.JobId);
+        Directory.CreateDirectory(services.DataRoot.ResultsDir);
+        await File.WriteAllTextAsync(path, json, CancellationToken.None).ConfigureAwait(false);
+        return path;
+    }
+
+    private static string ToText(JsonNode? node) => node?.ToJsonString() ?? "null";
+
+    private static JsonElement ToElement(JsonNode? node)
+    {
+        using var document = JsonDocument.Parse(ToText(node));
         return document.RootElement.Clone();
     }
 
-    private sealed record Outcome(JsonObject? Value, JobError? Error, long RunMs, AttachedInstance? LostInstance)
+    /// <summary>What running a job on the STA thread gave: a value or an error, and where the time went.</summary>
+    private sealed record Outcome(JsonNode? Value, JobError? Error, long RunMs, long SerialiseMs, AttachedInstance? LostInstance)
     {
-        public static Outcome Failed(JobError error, long runMs, AttachedInstance? lost = null) => new(null, error, runMs, lost);
+        public static Outcome Failed(JobError error, long runMs, AttachedInstance? lost = null, long serialiseMs = 0) => new(null, error, runMs, serialiseMs, lost);
     }
 }

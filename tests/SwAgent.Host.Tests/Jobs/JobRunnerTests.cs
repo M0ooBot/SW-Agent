@@ -111,11 +111,13 @@ public sealed class JobRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Queries_and_unknown_tools_are_refused()
+    public async Task Unknown_tools_are_refused_and_queries_need_a_compiler()
     {
-        var query = new RunMessage(JobId.New(), JobKind.Query, Json(new { code = "1" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
-        Assert.Equal(ErrorCode.InvalidArgument, (await Run(query, Ct)).Error?.Code);
         Assert.Equal(ErrorCode.InvalidArgument, (await Run(Tool("no_such_tool", new { }), Ct)).Error?.Code);
+        var query = new RunMessage(JobId.New(), JobKind.Query, Json(new { code = "1" }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        var refused = await Run(query, Ct); // this runner has no query cache (QueryJobTests has one)
+        Assert.Equal(ErrorCode.QueryFailed, refused.Error?.Code);
+        Assert.Contains("no query compiler", refused.Error!.Message, StringComparison.Ordinal);
     }
 
     [Fact]

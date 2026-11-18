@@ -45,6 +45,9 @@ internal sealed class QueryCache : IDisposable
         MaxEntryBytes = maxEntryBytes;
     }
 
+    /// <summary>The compiler behind the cache (the worker warms it at start).</summary>
+    internal QueryCompiler Compiler => _compiler;
+
     /// <summary>How many compiled queries are kept.</summary>
     internal int Capacity { get; }
 

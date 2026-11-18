@@ -227,4 +227,32 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.True(json["truncated"]!.GetValue<bool>());
         Assert.Equal("/mnt/c/Users/me/AppData/Local/SwAgentData/results/x.json", json["fullResultPath"]!.GetValue<string>());
     }
+
+    [Fact]
+    public async Task A_query_list_cut_by_the_worker_says_it_shows_the_first_items()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(tool: "sw_query", kind: JobKind.Query));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.Result(ResultMessage.Success(job.Id, JsonDocument.Parse("[1,2,3]").RootElement.Clone(), JobTiming.Zero, @"C:\Users\me\AppData\Local\SwAgentData\results\q.json"));
+
+        var json = job.Result!.ToJson();
+
+        Assert.Equal(
+            "The query returned a list; its first 3 items are shown. Cut to the 20,000-character cap; the whole result is at fullResultPath.",
+            json["summary"]!.GetValue<string>());
+        Assert.Equal(3, json["value"]!.AsArray().Count);
+        Assert.True(json["truncated"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task A_query_list_that_was_not_cut_gives_its_length()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(tool: "sw_query", kind: JobKind.Query));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        _port.Result(ResultMessage.Success(job.Id, JsonDocument.Parse("[1,2,3]").RootElement.Clone(), JobTiming.Zero));
+
+        Assert.Equal("The query returned a list of 3 items.", job.Result!.ToJson()["summary"]!.GetValue<string>());
+    }
 }

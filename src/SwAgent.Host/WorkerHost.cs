@@ -6,6 +6,7 @@ using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
+using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
 
 namespace SwAgent.Host;
@@ -49,6 +50,19 @@ internal sealed record WorkerServices(
 
     /// <summary>How long the exit waits for the last messages to be written.</summary>
     public TimeSpan FlushWait { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The compiled-query cache <c>sw_query</c> compiles through, made once at worker start; its
+    /// compiler is warmed (the compile server started) before <c>ready</c>. Without one, queries are
+    /// refused.
+    /// </summary>
+    public QueryCache? Queries { get; init; }
+
+    /// <summary>
+    /// How long the start waits for the query compiler's warm-up before sending <c>ready</c> anyway
+    /// (the warm-up goes on; the first query then waits for it).
+    /// </summary>
+    public TimeSpan WarmWait { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>
@@ -85,7 +99,9 @@ internal sealed class WorkerHost(WorkerServices services)
         services.Connection.StateChanged += OnStateChanged;
         try
         {
+            var warm = WarmQueriesAsync();
             await AttachAtStartAsync().ConfigureAwait(false);
+            await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
             var attachLoop = services.Connection.RunAttachLoopAsync(services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
@@ -121,6 +137,41 @@ internal sealed class WorkerHost(WorkerServices services)
         catch (Exception ex) when (ex is not ObjectDisposedException)
         {
             services.Log.Event("attach.failed", $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    // SPEC/01 §8.2: the compile server is started and Roslyn warmed at worker start, off the STA
+    // thread (Compile refuses an STA caller), so the first query meets DESIGN.md §13.1's 1 s target.
+    // A failed warm-up is logged; tools still work and each query reports its own compile failure.
+    private Task WarmQueriesAsync()
+    {
+        if (services.Queries is not { } queries)
+            return Task.CompletedTask;
+        return Task.Run(() =>
+        {
+            try
+            {
+                var elapsed = queries.Compiler.Warm();
+                services.Log.Event("query.warm", $"the query compiler is warm ({elapsed.TotalMilliseconds:0} ms, compile server pid {queries.Compiler.Server.ServerProcessId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"})");
+            }
+#pragma warning disable CA1031 // A broken compiler must not stop the worker: tools still run, and each query says why it cannot compile.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                services.Log.Event("query.warmFailed", $"{ex.GetType().Name}: {ex.Message}");
+            }
+        });
+    }
+
+    private async Task WaitForWarmAsync(Task warm)
+    {
+        try
+        {
+            await warm.WaitAsync(services.WarmWait).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            services.Log.Event("query.warmSlow", $"not warm within {services.WarmWait.TotalSeconds:0} s; ready is sent now and the warm-up goes on");
         }
     }
 
@@ -226,7 +277,10 @@ internal sealed class WorkerHost(WorkerServices services)
         try
         {
             var runner = new JobRunner(new JobRunnerServices(
-                services.Sta, services.Connection, services.States.For, services.Tools, services.Log, services.Time, services.DataRoot, Post, services.TestDelayOpen));
+                services.Sta, services.Connection, services.States.For, services.Tools, services.Log, services.Time, services.DataRoot, Post, services.TestDelayOpen)
+            {
+                Queries = services.Queries,
+            });
             result = await runner.RunAsync(run, job.Cancel.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A job failing outside its own code is still the job's result; the worker goes on.

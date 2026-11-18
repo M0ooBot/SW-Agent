@@ -44,7 +44,9 @@ internal sealed class StaRunner : IDisposable
     {
         ArgumentNullException.ThrowIfNull(filter);
         Filter = filter;
-        _thread = new Thread(ThreadMain) { IsBackground = true, Name = name };
+        // A 256 MiB stack reserve (SPEC/01 §8.2): queries, their materialisation and serialisation run
+        // here, and deep but finite recursion in a query must work; address space only until used.
+        _thread = new Thread(ThreadMain, ThreadStacks.StaThreadBytes) { IsBackground = true, Name = name };
         _thread.SetApartmentState(ApartmentState.STA);
         _thread.Start();
         try

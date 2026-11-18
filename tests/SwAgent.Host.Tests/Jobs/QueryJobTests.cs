@@ -1,0 +1,238 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Jobs;
+using SwAgent.Host.Journal;
+using SwAgent.Host.Query;
+using SwAgent.Host.Sta;
+using SwAgent.Host.Tests.Support;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+/// <summary>
+/// <c>sw_query</c> jobs through the runner (SPEC/01 §8.2, DESIGN.md §10.5, §11.1), with the real
+/// compile server and no SolidWorks: compiled off the STA thread before the run, run and walked
+/// into JSON on the STA with the job's runtime, phases <c>compiling</c>, <c>running</c>,
+/// <c>serialising</c>; compile errors and refused symbols as such; run-time failures mapped;
+/// cancellation honoured while compiling, running and walking; a long list cut and kept in full.
+/// </summary>
+public sealed class QueryJobTests : IDisposable
+{
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "SwAgent.Host.Tests", Guid.NewGuid().ToString("N"));
+    private readonly StaRunner _sta = new("test STA", new ComMessageFilter());
+    private readonly FakeFinder _finder = new();
+    private readonly TestLog _log = new();
+    private readonly List<IpcMessage> _sent = [];
+    private readonly SolidWorksConnection _connection;
+    private readonly DataRoot _dataRoot;
+    private readonly QueryCache _cache = new(Query.Queries.Compiler);
+
+    public QueryJobTests()
+    {
+        _connection = new SolidWorksConnection(_sta, _finder, null, _log, (_, _) => null);
+        _dataRoot = new DataRoot(_root);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_query_that_touches_no_solidworks_runs_without_it()
+    {
+        var result = await Run(QueryJob("return 1 + 1;"), Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("2", result.Value!.Value.GetRawText());
+        Assert.Equal([JobPhase.Compiling, JobPhase.Running, JobPhase.Serialising], Phases());
+        Assert.False(result.Truncated);
+    }
+
+    [Fact]
+    public async Task Linq_over_constants_returns_objects_in_declaration_order()
+    {
+        var result = await Run(QueryJob("Enumerable.Range(1, 3).Select(i => new { N = i, Square = i * i, Name = \"x\" + i })"), Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("""[{"N":1,"Square":1,"Name":"x1"},{"N":2,"Square":4,"Name":"x2"},{"N":3,"Square":9,"Name":"x3"}]""", result.Value!.Value.GetRawText());
+    }
+
+    [Fact]
+    public async Task A_query_returning_null_succeeds_with_null()
+    {
+        var result = await Run(QueryJob("string? s = null;\nreturn s;"), Ct);
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(JsonValueKind.Null, result.Value!.Value.ValueKind);
+    }
+
+    [Fact]
+    public async Task Paths_come_back_in_the_callers_style()
+    {
+        var result = await Run(QueryJob("(SwPath)\"/mnt/c/Work/a.sldprt\"", CallerInfo.Wsl("Ubuntu")), Ct);
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("/mnt/c/Work/a.sldprt", result.Value!.Value.GetString());
+    }
+
+    [Fact]
+    public async Task Kit_read_without_solidworks_is_sw_not_running()
+    {
+        var result = await Run(QueryJob("Read.OpenDocuments().Count"), Ct);
+        Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_lazy_sequence_calling_kit_while_walked_still_finds_the_jobs_runtime()
+    {
+        // Materialised inside Execute: outside it, Kit would say "only inside a SW-Agent job" (query_failed).
+        var result = await Run(QueryJob("Enumerable.Range(0, 2).Select(i => Read.OpenDocuments().Count)"), Ct);
+        Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
+        Assert.Contains(JobPhase.Serialising, Phases());
+    }
+
+    [Fact]
+    public async Task A_compile_error_is_compile_error_and_nothing_runs()
+    {
+        var result = await Run(QueryJob("return 1 +;"), Ct);
+        Assert.Equal(ErrorCode.CompileError, result.Error?.Code);
+        Assert.Equal([JobPhase.Compiling], Phases());
+    }
+
+    [Fact]
+    public async Task A_member_outside_the_allowlist_is_rejected_symbol_naming_it()
+    {
+        var result = await Run(QueryJob("\"x\".GetType().Name"), Ct);
+        Assert.Equal(ErrorCode.RejectedSymbol, result.Error?.Code);
+        Assert.Contains("GetType", result.Error!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_query_that_throws_is_query_failed_with_its_own_line()
+    {
+        var result = await Run(QueryJob("var zero = 0;\nreturn 1 / zero;"), Ct);
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.Equal("System.DivideByZeroException: Attempted to divide by zero. (at query line 2)", result.Error!.Message);
+    }
+
+    [Fact]
+    public async Task A_value_that_cannot_be_returned_is_query_failed_saying_where()
+    {
+        var result = await Run(QueryJob("var list = new List<object>();\nlist.Add(list);\nreturn list;"), Ct);
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.Contains("value[0] contains itself", result.Error!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_cancelled_job_ends_cancelled_before_compiling()
+    {
+        using var cancel = new CancellationTokenSource();
+        await cancel.CancelAsync();
+        var result = await Run(QueryJob("return 3;"), cancel.Token);
+        Assert.Equal(ErrorCode.Cancelled, result.Error?.Code);
+    }
+
+    [Fact]
+    public async Task Cancelling_a_running_query_ends_it_cancelled_even_if_it_catches_the_cancellation()
+    {
+        // Each Kit call checks the token; this query catches what Kit throws and stops only when cancelled.
+        const string code = """
+            var n = 0;
+            while (true)
+            {
+                try { Read.FeatureTree(@"C:\Work\a.sldprt"); }
+                catch (Exception e) { if (e.Message.Contains("cancel")) break; }
+                n++;
+            }
+            return n;
+            """;
+        using var cancel = new CancellationTokenSource();
+        var running = Run(QueryJob(code), cancel.Token);
+        await WaitForPhase(JobPhase.Running);
+        await Task.Delay(100, Ct);
+        await cancel.CancelAsync();
+
+        var result = await running;
+
+        Assert.Equal(ErrorCode.Cancelled, result.Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_long_list_is_cut_to_the_cap_and_written_in_full()
+    {
+        var run = QueryJob("Enumerable.Range(0, 10_000).Select(i => \"item \" + i)");
+        var result = await Run(run, Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.True(result.Truncated);
+        Assert.Equal(_dataRoot.ResultPath(run.JobId), result.FullResultPath);
+        var shown = result.Value!.Value;
+        Assert.True(shown.GetRawText().Length <= ResultShaper.DefaultCapCharacters - ResultShaper.QueryEnvelopeCharacters);
+        Assert.Equal("item 0", shown[0].GetString());
+        var full = JsonNode.Parse(await File.ReadAllTextAsync(result.FullResultPath!, Ct))!.AsArray();
+        Assert.Equal(10_000, full.Count);
+        Assert.Equal("item 9999", full[^1]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task The_timing_counts_the_compile()
+    {
+        var result = await Run(QueryJob("Enumerable.Range(0, 5).Sum() + " + Guid.NewGuid().GetHashCode()), Ct);
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.True(result.Timing.CompileMs > 0, $"compile {result.Timing.CompileMs} ms");
+        Assert.True(result.Timing.TotalMs >= result.Timing.CompileMs + result.Timing.RunMs);
+    }
+
+    [Fact]
+    public async Task Unknown_arguments_are_invalid_argument()
+    {
+        var run = new RunMessage(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code = "1", extra = true }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        var result = await Run(run, Ct);
+        Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
+    }
+
+    public void Dispose()
+    {
+        _cache.Dispose();
+        _connection.Dispose();
+        _sta.Dispose();
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    private List<JobPhase> Phases()
+    {
+        lock (_sent)
+            return [.. _sent.OfType<PhaseMessage>().Select(p => p.Phase)];
+    }
+
+    private async Task WaitForPhase(JobPhase phase)
+    {
+        var deadline = DateTime.UtcNow + Generous;
+        while (!Phases().Contains(phase))
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"no {phase} phase");
+            await Task.Delay(10, Ct);
+        }
+    }
+
+    private Task<ResultMessage> Run(RunMessage run, CancellationToken cancel)
+    {
+        var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, new Dictionary<string, IToolHandler>(), _log, TimeProvider.System, _dataRoot, m =>
+        {
+            lock (_sent)
+                _sent.Add(m);
+        })
+        {
+            Queries = _cache,
+        });
+        return runner.RunAsync(run, cancel).WaitAsync(Generous, Ct);
+    }
+
+    private static RunMessage QueryJob(string code, CallerInfo? caller = null) =>
+        new(JobId.New(), JobKind.Query, JsonSerializer.SerializeToElement(new { code }), caller ?? CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+}
