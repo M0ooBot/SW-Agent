@@ -81,8 +81,10 @@ tests/SwAgent.Bridge.Tests/    unit tests of the bridge's own logic (knowledge t
 tests/SwAgent.Shim.Tests/      unit tests of the shim, and process tests of the Debug shim against a fake bridge pipe
 src/Shared/mcp-tools.json      the tool definitions: the shim embeds them; the bridge's tools/list must equal them (§11)
 tests/knowledge-questions*.json  the db_search questions (§13): the gating set and the "hard" metric set
-plugin/                        Claude Code plugin source (§10)
-tools/dev-install.ps1          the dev install script (§10)
+plugin/                        Claude Code plugin source (§10): common/ plus the windows/ and wsl/ overlays
+tools/dev-install.ps1          the dev install script (§10); tools/dev-install-wsl.sh is its part inside WSL
+tools/lib/process.ps1          process helpers the PowerShell tools share (exact arguments, UTF-8 output)
+tools/test-deny-hook.ps1       acceptance 11: runs the installed deny hooks on both sides (§10)
 tools/build-knowledge-package.ps1  builds and extracts the knowledge package pinned in knowledge.pin (§9)
 tools/test-build-knowledge-package.ps1  checks its replace and refusal paths, with locked files, in a scratch folder
 knowledge.pin                  the SW-Macro-Database commit Phase A uses (one line: 40-hex sha)
@@ -429,15 +431,47 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 ```
 .claude-plugin/marketplace.json   {"name":"sw-agent-local","owner":{"name":"SW-Agent"},"plugins":[{"name":"sw-agent","source":"./sw-agent"}]}
 sw-agent/.claude-plugin/plugin.json   {"name":"sw-agent","version":"<bridge version>"}
-sw-agent/.mcp.json                server key "swagent": the shim with --caller windows, or sh -c 'exec "$HOME/.local/bin/sw-agent-shim"'
-sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|MultiEdit|Write|NotebookEdit|Grep" → the deny check:
-                                  Windows build: "<data root>\\bin\\SwAgent.Shim.exe --deny-check";
-                                  WSL build: "sh ${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh"
+sw-agent/.mcp.json                {"mcpServers":{"swagent":…}}: the shim with --caller windows, or sh -c 'exec "$HOME/.local/bin/sw-agent-shim"'
+sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|MultiEdit|Write|NotebookEdit|Grep" → the deny check, in exec form
+                                  (command plus args, no shell), timeout 30 s:
+                                  Windows build: command "<data root>\\bin\\SwAgent.Shim.exe", args ["--deny-check"];
+                                  WSL build: command "sh", args ["${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh"]
 sw-agent/hooks/deny-check.sh      WSL build only: src/SwAgent.Shim/wsl/sw-agent-deny-check.sh, filled in
 sw-agent/skills/sw-agent/SKILL.md stub: start with sw_status; sw_query for reads; db_* first; calls self-contained; on pending poll sw_change
 ```
 
-(Exact schemas follow the Claude Code plugin documentation at build time.)
+**Source layout, as built:** `plugin/common/` (the marketplace, `plugin.json` and the skill) and one
+overlay per build, `plugin/windows/` and `plugin/wsl/` (`.mcp.json` and `hooks/hooks.json`). The dev
+install copies `common` plus the overlay and fills in the marketplace name, the plugin version (the
+published bridge's product version), the Windows shim path and a test instance's `--instance`.
+`SwAgent.Shim.Tests` (`PluginTests`) checks the source: both matchers name exactly the tools the
+deny check reads, as a plain list; exec form; no `onFailure`; server key `swagent`; the names that make
+the tool prefix `mcp__plugin_sw-agent_swagent__`.
+
+**Checked against the Claude Code documentation on 2026-11-18** (code.claude.com/docs: plugins
+reference, plugin loading, CLI reference, hooks, MCP; Claude Code 2.1.293 on Windows, 2.1.327 in
+WSL). Where it differs from the earlier text, the documentation was followed:
+
+- **Exec-form hooks.** A hook `command` without `args` runs through a shell: `sh -c` on Linux, but on
+  Windows Git Bash, or PowerShell when Git Bash is missing, so the Windows command line would be
+  re-read by whichever shell the machine has. With `args` the executable is spawned directly with
+  that argument vector on every platform (the documented way to pass a path, spaces included).
+  Both builds use it.
+- **Hook timeout 30 s.** The default for a command hook is 600 s; a hung check would hold a Read for
+  ten minutes. A timed-out hook renders no decision (the call goes ahead), the same as a hook that
+  cannot start, which is the no-`onFailure` choice below.
+- **`.mcp.json`** wraps the servers in `mcpServers` (the documented form; a bare map is accepted too).
+- **No `claude plugin update` after a regeneration** (answers the D§14.3 "needs verification"): a
+  plugin whose marketplace was added from a local folder, with a relative `source`, is **loaded in
+  place** from that folder, not copied into Claude Code's cache, at every session start (or
+  `/reload-plugins`), whatever its `version` says. Rewriting `<data root>\plugin\…` therefore reaches
+  the next session on its own, and there are no plugin updates to turn on (D§14.5). The version is
+  kept for display and diagnosis.
+- **`claude plugin marketplace add`** also declares the marketplace in the user's settings
+  (`extraKnownMarketplaces`); the dev install still never edits Claude Code's files itself.
+- **`CLAUDE_CONFIG_DIR`** moves Claude Code's whole configuration (settings, plugins); the dev
+  install's `-ClaudeConfigDir`/`-WslClaudeConfigDir` use it to register into scratch
+  configurations for tests.
 
 **Deny check:** reads the hook's JSON on stdin, takes `tool_input.file_path` (Read, Write, Edit,
 MultiEdit), `notebook_path` (NotebookEdit) and `path` (Grep; a Grep without one searches the
@@ -466,7 +500,7 @@ every project, not only SolidWorks files. The deny check guards a cooperative ag
 mistakes (D§2), not a hostile one, and the check itself fails closed whenever it runs: the shim
 blocks when it cannot decide, and the WSL script falls back to the extension check.
 
-**`tools/dev-install.ps1`** (run on Windows; safe to re-run):
+**`tools/dev-install.ps1`** (run on Windows, Windows PowerShell 5.1 or PowerShell 7; safe to re-run):
 1. Stop a running bridge (its Quit path) and wait for it to exit.
 2. Create the data root `%LOCALAPPDATA%\SwAgentData\` (D§5).
 3. `dotnet publish` bridge, worker (self-contained, not trimmed) and shim (AOT) into
@@ -479,6 +513,69 @@ blocks when it cannot decide, and the WSL script falls back to the extension che
    on Windows, and inside each chosen WSL distro through `wsl.exe -d <distro> -- bash -lc`, locating
    `claude` as D§14.5 describes. Write the WSL launcher (§11) with the data root's WSL path from
    `wslpath -u`.
+
+**As built (build step 8, 2026-11-18)**, with these decisions:
+
+- **Order.** Everything is published into `%LOCALAPPDATA%\SwAgent\app.staging\` first, so a failed
+  build leaves a running bridge alone; then the bridge is stopped and the staged app is swapped in
+  by directory renames (the old folder renamed aside, put back if the new one cannot be renamed in,
+  then deleted).
+- **Stopping the bridge.** The bridge has no remote quit yet, so the script detects it by its mutex
+  (`Local\SwAgent.Bridge.<SID>[-<instance>]`), asks the user to **Quit** from the tray and waits
+  (`-QuitTimeoutSeconds`, default 300); it stops, having installed nothing, if the bridge or any
+  process from the app folder still runs. An automatic stop needs a quit request the bridge
+  listens for (open item for the bridge).
+- **Not started by default** (decided: a starting bridge attaches its worker to a running
+  SolidWorks, perhaps the user's, and every SolidWorks run needs the user's consent). The Run entry
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `SwAgent`) starts it at the next
+  logon; `-Start` starts it now with `Start-Process`.
+- **One app folder for two self-contained apps.** The bridge starts `SwAgent.Host.exe` from its own
+  folder, so both publish into one. The script merges the two outputs and **stops on any file both
+  publish with different bytes**. It found one at once: the worker, on the base framework only,
+  published the base runtime's facades of `Microsoft.VisualBasic.dll`, `System.Drawing.dll` and
+  `WindowsBase.dll` over the bridge's WPF ones; `SwAgent.Host` now references
+  `Microsoft.WindowsDesktop.App` so both apps carry one runtime set. `SwAgent.Kit.xml` comes with the
+  worker's publish (Kit's documentation file); the script checks it is there.
+- **The shim without the MSVC linker** (decided): Native AOT links with the MSVC linker, which needs
+  Visual Studio or its Build Tools with "Desktop development with C++" (the script asks
+  `vswhere` as the ILCompiler package does). Without it the script publishes the shim
+  self-contained, single-file and ReadyToRun (`-p:PublishAot=false`), with a warning: the same
+  code and behaviour, a slower start (about 60 ms per deny check measured on the development
+  machine, Debug build). `-RequireAot` makes the missing linker an error. CI's AOT publish keeps
+  the AOT build honest.
+- **Knowledge:** `build-knowledge-package.ps1` with `-Clone <data root>\cache\SW-Macro-Database`,
+  `-SkillsDir <data root>\skills`; `-Python` passes through (the development machine has no `py`
+  launcher: `-Python python`), `-ForceKnowledge` passes `-Force`.
+- **WSL.** The distros are `-WslDistro`, or the default distro (from the registry; `-SkipWsl` for
+  none). Commands run with `wsl.exe -d <distro> --exec` (no Linux shell re-reads the arguments) and
+  `WSL_UTF8=1`. The data root's WSL path comes from each distro's `wslpath -u`. `tools/dev-install-wsl.sh`
+  is copied to `<data root>\cache\dev-install\` and run inside the distro: it installs the launcher
+  (filled in by the PowerShell side, LF, no BOM, `'` written `'\''`) as `~/.local/bin/sw-agent-shim`
+  (mode 755, replacing only an SW-Agent launcher), locates `claude` as D§14.5 says (the user's login
+  shell, then an interactive one, then bash, then `~/.local/bin`, `~/.claude/local`, npm and nvm
+  folders) and runs it. One WSL marketplace serves every distro, so its `deny-check.sh` names the
+  shim by the first distro's path; a distro whose automount root gives another path gets a warning
+  (its hook falls back to the extension check).
+- **Registration, each side:** `claude plugin validate` on the marketplace and the plugin folder,
+  `claude plugin marketplace add <folder> --scope user` (a marketplace of that name listed from
+  another folder is removed and added again), `claude plugin install sw-agent@sw-agent-local --scope
+  user`, then `claude plugin list --json` must show it loading without errors (a disabled plugin is
+  reported, not re-enabled). A side without `claude` (Windows-native Claude Code is not installed on
+  the development machine's PATH; the script also looks in `%USERPROFILE%\.local\bin` and npm) is a
+  warning, not a failure. `-SkipWindowsClaude` skips the Windows side.
+- **Ownership.** Every folder the script creates (the app, staging folders, the two marketplaces)
+  carries a `.sw-agent-dev-install` marker; a folder in the way without one stops the install, so it
+  never deletes or replaces what it did not create. The data root itself is never removed.
+- **Test instances** (`-Instance <name>`, §2): a Debug build (Release refuses `--instance`), data root
+  `SwAgentData-<name>`, app `%LOCALAPPDATA%\SwAgent-<name>\app\`, marketplace `sw-agent-local-<name>`,
+  launcher `sw-agent-shim-<name>` (the launcher passes its own arguments on, §11, so the WSL entry
+  adds `--instance <name>`), no Run entry, and registration only into the scratch configurations
+  given with `-ClaudeConfigDir` and `-WslClaudeConfigDir` (`CLAUDE_CONFIG_DIR`), never the real ones.
+- **Acceptance 11:** `tools/test-deny-hook.ps1 [-Instance <name>]` runs the installed hooks as Claude
+  Code runs them (the `hooks.json` entry whose matcher names the tool, its command and args,
+  `${CLAUDE_PLUGIN_ROOT}` filled in, the WSL one inside the distro, the hook JSON on stdin) for
+  Read, Edit and Write of `part.sldprt` and `PART.SLDPRT` (Windows paths; in WSL under `/tmp` and
+  `/mnt/c`), expecting a deny, plus two other-extension controls expecting an allow.
 
 ## 11. Shim
 
@@ -534,13 +631,15 @@ blocks when it cannot decide, and the WSL script falls back to the extension che
   root=${root:-/mnt}; root=${root%/}; root=${root:-/}
   distro=${WSL_DISTRO_NAME:-}
   [ -n "$distro" ] || distro=$(wslpath -w / | sed -n …)   # \\wsl.localhost\<distro>\ or \\wsl$\<distro>\
-  exec '<data root WSL path>/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root"
+  exec '<data root WSL path>/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root" "$@"
   ```
 
   The template is `src/SwAgent.Shim/wsl/sw-agent-shim.sh` (published beside the shim), with
   `@DATA_ROOT_WSL@` for the path; the path is single-quoted, so the install script writes each `'`
   in it as `'\''`, and writes the file LF, without a BOM. `root=${root:-/}` keeps an automount
-  root of `/` (which `${root%/}` empties). `tools/test-wsl-launcher.sh` checks it (CI runs it).
+  root of `/` (which `${root%/}` empties). Arguments given to the launcher follow the caller's (`"$@"`,
+added in build step 8: a test instance's WSL entry passes `--instance <name>`, §10).
+`tools/test-wsl-launcher.sh` checks it (CI runs it).
 
 ## 12. Timing log
 

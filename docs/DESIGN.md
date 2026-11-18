@@ -1135,11 +1135,11 @@ The bridge installs and updates the SW-Macro-Database release package under `<da
 One plugin, `sw-agent`, is the install unit: the MCP server entry (server key `swagent`), the
 hooks, and the skills (`sw-agent` from this repo; `sw-macro-database` and `sw-macro-contribute`
 from the installed package). The bridge generates it into a **local marketplace** in the data root
-and regenerates it on every bridge or package update with a bumped plugin version. Claude Code
-copies a plugin into its cache at install and does not auto-update local marketplaces by default,
-so after each regeneration the bridge runs `claude plugin marketplace update` and
-`claude plugin update` on each side it set up (needs verification); sessions pick the update up at
-their next start.
+and regenerates it on every bridge or package update with a bumped plugin version. **Verified
+2026-11-18** (Claude Code documentation, SPEC/01 §10): a plugin with a relative source in a
+marketplace added from a local folder is loaded in place from that folder at every session start,
+not copied into Claude Code's cache, so a regeneration needs no `claude plugin marketplace update`
+or `claude plugin update`: sessions pick it up at their next start (or `/reload-plugins`).
 
 - **Two builds of the one plugin**, same name and content, differing only in command lines:
   `plugin\windows\` (shim exe, `--caller windows`) and `plugin\wsl\` (`sh -c 'exec
@@ -1179,8 +1179,8 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
   `wsl.exe -d <distro> -- bash -lc '…'`. It locates `claude` explicitly (login shell, then an
   interactive shell, then common install paths such as nvm's, since Ubuntu's `.bashrc` stops early
   in non-interactive shells) and reports a clear failure if it cannot. It adds the `plugin\wsl`
-  marketplace, installs the plugin, turns on its updates, and writes the
-  `~/.local/bin/sw-agent-shim` launcher. It never edits `~/.claude.json` itself.
+  marketplace, installs the plugin, and writes the `~/.local/bin/sw-agent-shim` launcher (a plugin
+  loaded in place from a local marketplace has no updates to turn on, §14.3). It never edits `~/.claude.json` itself.
 - **Codex:** shows the exact `config.toml` lines (server entry, and hooks once supported) with a
   Copy button. The bridge does not edit Codex's config.
 - **WezTerm CAD profile** (`wezterm/sw-agent.lua`): a launch entry that opens Claude Code in the
@@ -1400,8 +1400,8 @@ Acceptance:
 Package install, update, review and rollback (§14.1) against SW-Macro-Database v2.0.0; minimum
 `Kit` check; `db_entry` with C# sidecar recipes; `gotchas_for` with member and language tags;
 **plugin regeneration on package install**, so the rewritten skills and the always-list reach
-sessions (the dev install script runs the `claude plugin` update; tray setup and its automation
-stay in Phase F).
+sessions (the dev install script regenerates the plugin in place, §14.3; tray setup and its
+automation stay in Phase F).
 
 Acceptance: a release installs with its digest checked; a tampered zip, an unlisted file and a
 too-new minimum `Kit` are each refused; a changed script waits for review; rollback works. The test
