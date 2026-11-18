@@ -14,9 +14,12 @@
     4. Runs that commit's tools/build_package.py --version 0.0.0+<sha7> --out <tmp>.
     5. Extracts the zip into a staging folder beside the skills folder (<SkillsDir>.staging\, on
        the same volume) and moves it to <SkillsDir>\0.0.0+<sha7>\ only when complete, so nothing
-       that reads the skills folder ever sees a half-extracted package.
+       that reads the skills folder ever sees a half-extracted package. When it replaces a package
+       (-Force, or a folder whose package.json names another version), the old one is moved aside
+       first and put back if the new one cannot be moved in.
 
-    Safe to re-run: an already extracted package is left alone unless -Force is given.
+    Safe to re-run: an extracted package whose package.json names the pinned version is left
+    alone unless -Force is given.
     The package folder is never written after extraction; the bridge builds its search index
     in <data root>\index\ (SPEC/01 section 9).
 
@@ -66,9 +69,22 @@ if ($pin -cnotmatch '^[0-9a-f]{40}$') {
 $version = '0.0.0+' + $pin.Substring(0, 7)
 $dest = Join-Path $SkillsDir $version
 
-if ((Test-Path -LiteralPath (Join-Path $dest 'package.json')) -and -not $Force) {
+# An extracted package counts only if its package.json names this version.
+$installedVersion = $null
+$installedManifest = Join-Path $dest 'package.json'
+if (Test-Path -LiteralPath $installedManifest) {
+    try {
+        $installedVersion = (Get-Content -LiteralPath $installedManifest -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    } catch {
+        $installedVersion = $null
+    }
+}
+if ($installedVersion -eq $version -and -not $Force) {
     Write-Host "Knowledge package $version is already at $dest."
     return
+}
+if ((Test-Path -LiteralPath $dest) -and $installedVersion -ne $version) {
+    Write-Host "$dest does not hold package $version (its package.json names '$installedVersion'); rebuilding."
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $Clone '.git'))) {
@@ -113,15 +129,34 @@ try {
 
     New-Item -ItemType Directory -Path $SkillsDir, $stagingRoot -Force | Out-Null
     Expand-Archive -LiteralPath $zip -DestinationPath $staging
+    $movedAside = $false
     if (Test-Path -LiteralPath $dest) {
-        # -Force: move the old package out of the skills folder first, delete it afterwards.
+        # Replacing: move the old package out of the skills folder first, delete it once the new
+        # one is in place, and put it back if the new one cannot be moved in.
         Move-Item -LiteralPath $dest -Destination $replaced
+        $movedAside = $true
     }
-    Move-Item -LiteralPath $staging -Destination $dest
+    try {
+        Move-Item -LiteralPath $staging -Destination $dest
+    } catch {
+        $moveError = $_
+        if ($movedAside) {
+            try {
+                Move-Item -LiteralPath $replaced -Destination $dest
+            } catch {
+                Write-Warning "The previous package could not be put back: it is at $replaced; move it to $dest. ($_)"
+            }
+        }
+        throw $moveError
+    }
     Write-Host "Knowledge package $version extracted to $dest"
 } finally {
-    foreach ($leftover in @($staging, $replaced, $temp)) {
+    foreach ($leftover in @($staging, $temp)) {
         if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Recurse -Force }
+    }
+    # The old package is deleted only while a package is in place; otherwise it is all there is.
+    if ((Test-Path -LiteralPath $replaced) -and (Test-Path -LiteralPath (Join-Path $dest 'package.json'))) {
+        Remove-Item -LiteralPath $replaced -Recurse -Force
     }
     if ((Test-Path -LiteralPath $stagingRoot) -and -not (Get-ChildItem -LiteralPath $stagingRoot -Force)) {
         Remove-Item -LiteralPath $stagingRoot -Force
