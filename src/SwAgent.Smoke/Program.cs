@@ -34,6 +34,8 @@ internal static class Program
     /// <returns>The exit code.</returns>
     private static int Main(string[] args)
     {
+        // The report quotes the spec (§, …); the console's legacy code page would print them as '?' or '.'.
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
         if (Parse(args) is not { } options)
         {
             Console.Error.WriteLine(Usage);

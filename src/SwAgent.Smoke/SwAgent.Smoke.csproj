@@ -13,6 +13,8 @@
     <UsesSolidWorksInterop>true</UsesSolidWorksInterop>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
+    <!-- LibraryImport source generation (the foreground watch) emits unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

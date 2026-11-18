@@ -6,7 +6,7 @@ namespace SwAgent.Smoke;
 
 /// <summary>The files a worker smoke run reads, built through the API in Smoke's own SolidWorks.</summary>
 /// <param name="Folder">The fresh folder they are in.</param>
-/// <param name="Part">A part: a boss extrusion and a cut.</param>
+/// <param name="Part">A part: two boss extrusions and a cut.</param>
 /// <param name="Assembly">An assembly holding the part.</param>
 internal sealed record SmokeFixtureSet(string Folder, string Part, string Assembly);
 
@@ -39,6 +39,12 @@ internal static class SmokeFixtures
                 Release(features.FeatureExtrusion3(true, false, false, (int)swEndConditions_e.swEndCondBlind, 0,
                     20 * Mm, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true,
                     (int)swStartConditions_e.swStartSketchPlane, 0, false) ?? throw new InvalidOperationException("The extrusion was not made."));
+                // A second boss, standing 15 mm proud of the block: SolidWorks 2026 calls every
+                // extrude after the first "ICE" in GetTypeName2, and the tree must still say Extrusion.
+                Sketch(partDoc, front, sm => sm.CreateCircle(-15 * Mm, 0, 0, -11 * Mm, 0, 0));
+                Release(features.FeatureExtrusion3(true, false, false, (int)swEndConditions_e.swEndCondBlind, 0,
+                    35 * Mm, 0, false, false, false, false, 0, 0, false, false, false, false, true, true, true,
+                    (int)swStartConditions_e.swStartSketchPlane, 0, false) ?? throw new InvalidOperationException("The second extrusion was not made."));
                 Sketch(partDoc, front, sm => sm.CreateCircle(0, 0, 0, 5 * Mm, 0, 0));
                 Release(features.FeatureCut4(true, false, false, (int)swEndConditions_e.swEndCondMidPlane, 0,
                     200 * Mm, 0, false, false, false, false, 0, 0, false, false, false, false, false, true, true, false, false, false,
@@ -78,6 +84,14 @@ internal static class SmokeFixtures
             throw new InvalidOperationException("The fixtures did not close: " + string.Join(", ", left.Select(d => d.Title)));
         return new SmokeFixtureSet(folder, part, assembly);
     }
+
+    /// <summary>
+    /// Whether a tree's type column shows the part's features as made: two <c>Extrusion</c>s, one
+    /// <c>Cut</c>, and no <c>ICE</c> (what SolidWorks 2026's <c>GetTypeName2</c> calls the second
+    /// extrude and the cut).
+    /// </summary>
+    public static bool HasPartFeatureTypes(IReadOnlyCollection<string?> types) =>
+        types.Count(t => t == "Extrusion") == 2 && types.Count(t => t == "Cut") == 1 && !types.Contains("ICE");
 
     private static string Template(string name)
     {

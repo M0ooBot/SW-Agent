@@ -136,6 +136,7 @@ internal static class WorkerSmoke
             await sw.StopAsync(path => path.Length == 0 || path.StartsWith(folder, StringComparison.OrdinalIgnoreCase), Say).ConfigureAwait(false);
         }
 
+        checks.Note("SolidWorks and the foreground (SPEC/01 §2: started without activation)", sw.Foreground.Describe());
         checks.Print();
         Console.WriteLine();
         Console.WriteLine("Not checked by this run yet (later Smoke steps, or by hand on Smoke's own SolidWorks):");
@@ -184,7 +185,7 @@ internal static class WorkerSmoke
         if (partTree is { } tree)
         {
             var types = tree.GetProperty("rows").EnumerateArray().Select(r => r[1].GetString()).ToList();
-            checks.Check("the part's tree has its extrusion and cut", types.Contains("Extrusion") && types.Contains("Cut"), string.Join(", ", types));
+            checks.Check("the part's tree has its two extrusions and its cut, by type", SmokeFixtures.HasPartFeatureTypes(types), string.Join(", ", types));
         }
         await SessionUnchanged("after the closed part").ConfigureAwait(false);
 

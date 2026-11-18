@@ -78,7 +78,7 @@ internal static class QuerySmoke
             if (types is { } t)
             {
                 var list = t.EnumerateArray().Select(e => e.GetString()).ToList();
-                checks.Check("the query sees the extrusion and the cut", list.Contains("Extrusion") && list.Contains("Cut"), string.Join(", ", list));
+                checks.Check("the query sees the two extrusions and the cut, by type", SmokeFixtures.HasPartFeatureTypes(list), string.Join(", ", list));
             }
             await SessionUnchanged("after the query on the closed part").ConfigureAwait(false);
 

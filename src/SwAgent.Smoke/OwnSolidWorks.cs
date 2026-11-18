@@ -24,13 +24,14 @@ internal sealed class OwnSolidWorks : IDisposable
     private readonly Process _process;
     private ISldWorks? _app;
 
-    private OwnSolidWorks(StaRunner sta, Process process, DateTimeOffset started, ISldWorks app, string revision)
+    private OwnSolidWorks(StaRunner sta, Process process, DateTimeOffset started, ISldWorks app, string revision, ForegroundWatch foreground)
     {
         Sta = sta;
         _process = process;
         Started = started;
         _app = app;
         Revision = revision;
+        Foreground = foreground;
     }
 
     /// <summary>The STA thread Smoke's own SolidWorks calls run on.</summary>
@@ -44,6 +45,9 @@ internal sealed class OwnSolidWorks : IDisposable
 
     /// <summary><c>RevisionNumber</c>.</summary>
     public string Revision { get; }
+
+    /// <summary>Whether this SolidWorks has held the foreground since its launch.</summary>
+    public ForegroundWatch Foreground { get; }
 
     /// <summary>Every SolidWorks process running now (read only; nothing is attached to).</summary>
     public static IReadOnlyList<(int Pid, string? Title)> Running()
@@ -68,7 +72,12 @@ internal sealed class OwnSolidWorks : IDisposable
         return list;
     }
 
-    /// <summary>Starts SolidWorks 2026 minimised without activation and waits until its own moniker answers.</summary>
+    /// <summary>
+    /// Starts SolidWorks 2026 minimised without activation and waits until its own moniker answers
+    /// and it says its start-up has completed (<c>StartupProcessCompleted</c>): a SolidWorks 2026
+    /// asked to do work before that showed a box hidden and stopped answering for good (spike runs,
+    /// 2026-11-18). On a failure SolidWorks is left running for the user to look at.
+    /// </summary>
     /// <param name="sta">The STA thread for Smoke's own calls.</param>
     /// <param name="say">Progress lines.</param>
     /// <returns>The instance.</returns>
@@ -76,11 +85,38 @@ internal sealed class OwnSolidWorks : IDisposable
     {
         if (!File.Exists(Exe))
             throw new FileNotFoundException("SolidWorks 2026 is not installed where SPEC/01 §1 says.", Exe);
-        var process = Launch();
-        var started = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
-        say($"started SolidWorks 2026, PID {process.Id}; waiting for it to register");
-
+        var before = ForegroundWatch.DescribeCurrent();
         var clock = Stopwatch.StartNew();
+        var process = Launch();
+        var foreground = new ForegroundWatch(process.Id, clock, before);
+        try
+        {
+            var started = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
+            say($"started SolidWorks 2026, PID {process.Id}; waiting for it to register");
+            var (app, revision) = await AttachAsync(sta, process, clock).ConfigureAwait(false);
+            say($"SolidWorks {revision} answered after {clock.Elapsed.TotalSeconds:0} s; waiting for its start-up to complete");
+            try
+            {
+                await WaitForStartupAsync(sta, app, process, clock).ConfigureAwait(false);
+            }
+            catch
+            {
+                await sta.RunAsync(() => Marshal.FinalReleaseComObject(app)).ConfigureAwait(false);
+                throw;
+            }
+            say($"SolidWorks start-up completed after {clock.Elapsed.TotalSeconds:0} s");
+            return new OwnSolidWorks(sta, process, started, app, revision, foreground);
+        }
+        catch
+        {
+            foreground.Dispose();
+            process.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<(ISldWorks App, string Revision)> AttachAsync(StaRunner sta, Process process, Stopwatch clock)
+    {
         string problem = "not registered yet";
         while (clock.Elapsed < StartTimeout)
         {
@@ -94,13 +130,38 @@ internal sealed class OwnSolidWorks : IDisposable
                     await sta.RunAsync(() => Marshal.FinalReleaseComObject(app)).ConfigureAwait(false);
                     throw new InvalidOperationException($"PID {process.Id} reports revision {attached.Revision}, not {Major}.x.");
                 }
-                say($"SolidWorks {attached.Revision} answered after {clock.Elapsed.TotalSeconds:0} s");
-                return new OwnSolidWorks(sta, process, started, app, attached.Revision!);
+                return (app, attached.Revision!);
             }
             problem = attached.Problem;
             await Task.Delay(500).ConfigureAwait(false);
         }
         throw new TimeoutException($"SolidWorks (PID {process.Id}) did not answer within {StartTimeout.TotalMinutes:0} min ({problem}). It is left running for you to look at and close.");
+    }
+
+    private static async Task WaitForStartupAsync(StaRunner sta, ISldWorks app, Process process, Stopwatch clock)
+    {
+        string problem = "StartupProcessCompleted is false";
+        while (clock.Elapsed < StartTimeout)
+        {
+            if (process.HasExited)
+                throw new InvalidOperationException($"SolidWorks (PID {process.Id}) exited with code {process.ExitCode} while starting.");
+            var (completed, why) = await sta.RunAsync(() =>
+            {
+                try
+                {
+                    return (app.StartupProcessCompleted, "StartupProcessCompleted is false");
+                }
+                catch (COMException ex)
+                {
+                    return (false, $"it rejected StartupProcessCompleted ({ComErrors.Hex(ex.HResult)})");
+                }
+            }).ConfigureAwait(false);
+            if (completed)
+                return;
+            problem = why;
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+        throw new TimeoutException($"SolidWorks (PID {process.Id}) did not complete its start-up within {StartTimeout.TotalMinutes:0} min ({problem}). It is left running for you to look at and close.");
     }
 
     /// <summary>Runs <paramref name="work"/> on the STA thread with this instance's application object.</summary>
@@ -179,6 +240,7 @@ internal sealed class OwnSolidWorks : IDisposable
         {
             // the STA thread already stopped
         }
+        Foreground.Dispose();
         _process.Dispose();
     }
 
