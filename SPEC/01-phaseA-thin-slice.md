@@ -327,14 +327,15 @@ the same rules, hold included, with the stages reported (the bridge sends no job
 what it can tie to the replayed open; each entry's scope is read once (and kept while the entry
 stays). Documents that look stray (invisible, not open before any replayed open, held by nothing)
 but in no replayed open's scope and not the worker's own leftovers, judged once per pass after
-every entry, and entries older than 24 hours (not swept, their dependencies not read; what they may have left is listed with the strays) (what was open then says too
-little now), are logged (`replay.strays`, `replay.tooOld`) and carried in the `recovery` message's
+every entry, and entries older than 24 hours (what was open then says too little now: not swept,
+their dependencies not read, and what they may have left is listed with the strays), are logged (`replay.strays`, `replay.tooOld`) and carried in the `recovery` message's
 `report`; `sw_status` shows it as `recoveryReport` and the tray says it once. **Quit report:** when
 Quit has to kill a worker that did not shut down within its 30 s, the bridge reads the journal and,
 when it holds entries for a SolidWorks that still runs (`DocumentVisible` left off, documents opened
 hidden), writes `<data root>\quit-report.txt`; the next bridge start writes it to the bridge log in
 full and removes the file only once that write succeeded, and the tray says once, briefly, that
-details are in the log. The bridge never touches SolidWorks: the next worker replays those entries if
+details are in the log; when the log cannot take it, the file stays (shown again at the next start)
+and the tray points at `quit-report.txt` in the data folder instead. The bridge never touches SolidWorks: the next worker replays those entries if
 that SolidWorks still runs.
 
 ## 7. Tools

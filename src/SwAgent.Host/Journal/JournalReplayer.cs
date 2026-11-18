@@ -94,20 +94,22 @@ internal sealed class JournalReplayer<TDoc>(
         foreach (var gone in _scopes.Keys.Except(entries.Select(e => e.Id)).ToList())
             _scopes.Remove(gone);
         var accountedFor = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var now = time.GetUtcNow(); // one age decision per pass
         foreach (var entry in entries)
         {
             try
             {
-                // A too-old entry is dropped unswept: its dependencies are not read, and it accounts for
-                // nothing, so what it may have left open is listed with the strays.
-                var scope = time.GetUtcNow() - entry.At > _maxEntryAge
-                    ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    : ScopeOf(entry, host);
-                accountedFor.UnionWith(scope);
-                var replayed = hidden.Replay(entry, _maxEntryAge, scope);
-                stillOpen.AddRange(replayed.StillOpen);
-                if (replayed.TooOld)
+                if (now - entry.At > _maxEntryAge)
+                {
+                    // Dropped unswept: its dependencies are not read, and it accounts for nothing, so
+                    // what it may have left open is listed with the strays.
+                    hidden.DropTooOld(entry, _maxEntryAge);
                     report.Add($"a hidden open of '{entry.Path}' recorded {entry.At:u} is older than {_maxEntryAge.TotalHours:0} h: not replayed, what it opened is left as it is");
+                    continue;
+                }
+                var scope = ScopeOf(entry, host);
+                accountedFor.UnionWith(scope);
+                stillOpen.AddRange(hidden.Replay(entry, scope));
             }
             catch (Exception ex) when (ComErrors.IsDisconnect(ex))
             {

@@ -69,6 +69,23 @@ public sealed class QuitReportTests : IDisposable
         Assert.False(File.Exists(QuitReport.PathIn(Root)));
     }
 
+    [Fact]
+    public void A_report_logged_but_not_removable_is_still_shown_from_the_log()
+    {
+        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+            .WithEntry(42, Started, new DocumentVisibleEntry("v1", Started, 1, true)));
+        var written = QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true);
+
+        QuitReportFound? taken;
+        using (new FileStream(QuitReport.PathIn(Root), FileMode.Open, FileAccess.Read, FileShare.Read)) // no delete sharing: the removal fails
+            taken = QuitReport.Take(Root, _log);
+
+        Assert.Equal(new QuitReportFound(written!, null), taken); // in the log: the tray points there
+        Assert.Contains(_log.Lines, l => l == "quit.report " + written);
+        Assert.True(_log.Has("quit.reportNotRemoved"));
+        Assert.True(File.Exists(QuitReport.PathIn(Root)));
+    }
+
     public void Dispose() => _temp.Dispose();
 
     private sealed class FailingLog : IBridgeLog

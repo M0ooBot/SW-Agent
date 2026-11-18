@@ -396,7 +396,8 @@ order:
    entries too old) is reported with `done` or `left_open`, never acted on. A kill at **Quit**
    (the worker did not stop when asked) cannot be followed by a replay; when the journal then holds
    entries for a SolidWorks that still runs, the bridge writes a quit report that the next bridge start
-   logs in full (the tray points at it), and the next worker replays them if that SolidWorks still runs.
+   logs in full (the tray points at the log, or at the report file when the log cannot take it, which
+   then stays), and the next worker replays them if that SolidWorks still runs.
 5. **Restore** per §12.10, only if the interruption happened inside `acting`. The record is set to
    `restore_pending` before the first copy and that state is persisted; an unfinished restore
    resumes at the next attach or bridge start. **Exception:** an interrupted document-profile

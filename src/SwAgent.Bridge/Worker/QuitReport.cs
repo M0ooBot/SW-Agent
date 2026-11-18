@@ -7,19 +7,20 @@ using SwAgent.Core.Processes;
 
 namespace SwAgent.Bridge.Worker;
 
+/// <summary>A quit report found at bridge start.</summary>
+/// <param name="Text">The report.</param>
+/// <param name="KeptAt">Where the report file stays when the log could not take it (the tray points there); null once it is in the log (the file is then removed, or left behind if it cannot be).</param>
+internal sealed record QuitReportFound(string Text, string? KeptAt);
+
 /// <summary>
 /// What a Quit that had to kill the worker may have left in SolidWorks (SPEC/01 §6): the bridge reads
 /// the journal once the worker is gone and, when it holds entries for a SolidWorks that still runs
 /// (<c>DocumentVisible</c> left off, documents opened hidden), writes
-/// <c>&lt;data root&gt;\quit-report.txt</c>; the next bridge start writes it to the log in full, removes it
-/// only then, and the tray says once where to read it. The bridge never touches SolidWorks: the next worker replays the entries
-/// if that SolidWorks still runs then.
+/// <c>&lt;data root&gt;\quit-report.txt</c>. The next bridge start writes it to the log in full and only then
+/// removes the file; the tray says once where to read it: the log, or the file when the log could
+/// not take it (the file then stays for the next start). The bridge never touches SolidWorks: the
+/// next worker replays the entries if that SolidWorks still runs then.
 /// </summary>
-/// <summary>A quit report found at bridge start.</summary>
-/// <param name="Text">The report.</param>
-/// <param name="KeptAt">Where the report file stays when the log could not take it (the tray points there); null once it is in the log and the file is gone.</param>
-internal sealed record QuitReportFound(string Text, string? KeptAt);
-
 internal static class QuitReport
 {
     /// <summary>The report's file name under the data root.</summary>
@@ -99,21 +100,34 @@ internal static class QuitReport
     {
         ArgumentNullException.ThrowIfNull(log);
         var path = PathIn(dataRoot);
+        string report;
         try
         {
             if (!File.Exists(path))
                 return null;
-            var report = File.ReadAllText(path, Encoding.UTF8).Trim();
-            var logged = log.TryEvent("quit.report", report); // in full first: the file goes only once the log has it
-            if (logged)
-                File.Delete(path);
-            return report.Length == 0 ? null : new QuitReportFound(report, logged ? null : path);
+            report = File.ReadAllText(path, Encoding.UTF8).Trim();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             log.Event("quit.reportUnreadable", ex.Message);
             return null;
         }
+        if (report.Length == 0)
+            return null;
+
+        // In full first: the file goes only once the log has it.
+        if (!log.TryEvent("quit.report", report))
+            return new QuitReportFound(report, path);
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Logged already: shown from the log; the file is shown again at the next start.
+            log.Event("quit.reportNotRemoved", ex.Message);
+        }
+        return new QuitReportFound(report, null);
     }
 
     private static string TypeName(int type) => type switch

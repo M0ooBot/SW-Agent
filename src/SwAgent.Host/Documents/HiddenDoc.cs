@@ -25,11 +25,6 @@ internal enum CloseOutcome
     StillOpen,
 }
 
-/// <summary>What replaying one hidden open did (<see cref="HiddenDoc{TDoc}.Replay"/>).</summary>
-/// <param name="StillOpen">The open's own documents that would not close.</param>
-/// <param name="TooOld">The entry was too old to sweep: reported and dropped.</param>
-internal sealed record ReplayedOpen(IReadOnlyList<string> StillOpen, bool TooOld);
-
 /// <summary>What <see cref="HiddenDoc{TDoc}"/> reports while it works, and the Debug-only open delay.</summary>
 /// <param name="OnOpening">Called with true just before the open and false when it has returned (the job's <c>opening-document</c> phase).</param>
 /// <param name="TestDelayOpen">
@@ -232,40 +227,46 @@ internal sealed class HiddenDoc<TDoc>
     /// Only that open's own documents (<paramref name="scope"/>: the file it opened and its file-level
     /// dependencies) are closed, each only while it is invisible, not open before the open (by file
     /// name) and held by no visible document; closed with <c>QuitDoc</c>, newest first until a pass
-    /// closes nothing, every wrapper released at once. An entry older than <paramref name="maxAge"/> is
-    /// dropped, not swept: what was open then says too little about what is open now. The entry leaves
-    /// the journal when nothing of its open is left; otherwise what is left is recorded as the worker's
-    /// own (a later hidden read tries it again first and never counts it as the user's), and the entry
-    /// stays. Documents outside every open's scope are the caller's to report (<see cref="Strays"/>).
+    /// closes nothing, every wrapper released at once. The entry leaves the journal when nothing of its
+    /// open is left; otherwise what is left is recorded as the worker's own (a later hidden read tries
+    /// it again first and never counts it as the user's), and the entry stays. Documents outside every
+    /// open's scope are the caller's to report (<see cref="Strays"/>); an entry too old to sweep is the
+    /// caller's to decide (<see cref="DropTooOld"/>).
     /// </summary>
     /// <param name="entry">The journal entry.</param>
-    /// <param name="maxAge">How old an entry may be and still be swept.</param>
     /// <param name="scope">The open's own documents (full paths).</param>
-    /// <returns>What is still open of that open, and whether the entry was too old.</returns>
+    /// <returns>What is still open of that open.</returns>
     /// <exception cref="IOException">The journal could not be written (the documents may be closed; the entry stays).</exception>
-    public ReplayedOpen Replay(HiddenOpenEntry entry, TimeSpan maxAge, IReadOnlySet<string> scope)
+    public IReadOnlyList<string> Replay(HiddenOpenEntry entry, IReadOnlySet<string> scope)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(scope);
-        if (_time.GetUtcNow() - entry.At > maxAge)
-        {
-            _leftovers.Remove(entry.Id);
-            _journal.Remove([entry.Id]);
-            _log.Event("replay.tooOld", $"the open of '{entry.Path}' (entry {entry.Id}, {entry.At:O}) is older than {maxAge.TotalHours:0} h: not swept, its documents left as they are; the entry is dropped");
-            return new ReplayedOpen([], TooOld: true);
-        }
-
         var left = Sweep(FileNames(entry.OpenBefore), new HashSet<string>(StringComparer.OrdinalIgnoreCase), scope);
         if (left.Count > 0)
         {
             _leftovers.Add(entry.Id, left);
             _log.Event("replay.leftOpen", $"the open of '{entry.Path}' (entry {entry.Id}): {string.Join(", ", left)} would not close; the entry stays");
-            return new ReplayedOpen(left, TooOld: false);
+            return left;
         }
         _leftovers.Remove(entry.Id);
         _journal.Remove([entry.Id]);
         _log.Event("replay.openClosed", $"the open of '{entry.Path}' (entry {entry.Id}) left nothing open");
-        return new ReplayedOpen([], TooOld: false);
+        return [];
+    }
+
+    /// <summary>
+    /// Drops an entry too old to sweep (SPEC/01 §6): what was open then says too little about what is
+    /// open now, so its documents are left as they are and nothing is closed.
+    /// </summary>
+    /// <param name="entry">The journal entry.</param>
+    /// <param name="maxAge">The age it is older than, for the log.</param>
+    /// <exception cref="IOException">The journal could not be written (the entry stays).</exception>
+    public void DropTooOld(HiddenOpenEntry entry, TimeSpan maxAge)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        _leftovers.Remove(entry.Id);
+        _journal.Remove([entry.Id]);
+        _log.Event("replay.tooOld", $"the open of '{entry.Path}' (entry {entry.Id}, {entry.At:O}) is older than {maxAge.TotalHours:0} h: not swept, its documents left as they are; the entry is dropped");
     }
 
     /// <summary>
