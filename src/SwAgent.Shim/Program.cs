@@ -4,8 +4,9 @@ namespace SwAgent.Shim;
 
 /// <summary>
 /// The shim's entry point (DESIGN.md §6.3, SPEC/01 §11): the agent-side stdio end of SW-Agent.
-/// Exit codes: 0 the session ended (stdin closed) or the deny check ran; 1 the bridge's pipe
-/// dropped, or the deny check could not read its input; 2 a usage error.
+/// Exit codes for an agent session: 0 the session ended (stdin closed); 1 the bridge's pipe dropped;
+/// 2 a usage error. For <c>--deny-check</c>: 0 decided (allowed, or denied with the hook's deny JSON
+/// on stdout); 2 blocked because it could not decide (the reason on stderr); never 1.
 /// </summary>
 internal static class Program
 {

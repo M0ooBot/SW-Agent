@@ -78,6 +78,10 @@ public sealed partial class DenyCheckTests
     [InlineData("/mnt/d/work/part.sldprt.")]
     [InlineData("/mnt/c/work/part.sldprt/x/..")]
     [InlineData("/c/work/drawing.slddrw")]
+    [InlineData(@"C:\work\a.sldprt\")]
+    [InlineData("C:/work/a.SLDASM/")]
+    [InlineData("a.slddrw\\")]
+    [InlineData("/mnt/c/work/a.sldprt/")]
     public void SolidWorks_files_are_recognised_as_windows_opens_them(string path) =>
         Assert.True(DenyCheck.IsSolidWorksFile(path));
 
@@ -178,6 +182,8 @@ public sealed partial class DenyCheckTests
     [InlineData("""{"tool_name":"Bash"}""")]
     [InlineData("""{"tool_name":"Bash","tool_input":"x"}""")]
     [InlineData("""{"tool_name":"Bash","tool_input":{"path":"C:\u0000x"}}""")]
+    [InlineData("""{"tool_name":"Grep","tool_input":{"pattern":"sldprt","glob":"*.sldprt"}}""")]
+    [InlineData("""{"tool_name":"Grep","tool_input":{"pattern":"x","path":"C:\\work"}}""")]
     public void Anything_else_is_allowed_silently(string input) => AssertAllowed(Run(input));
 
     [Theory]
@@ -193,10 +199,46 @@ public sealed partial class DenyCheckTests
     [InlineData("""{"tool_name":"Read"}""")]
     [InlineData("""{"tool_input":{"file_path":7}}""")]
     [InlineData("""{"tool_name":"Read","tool_input":{"file_path":"C:\u0000x.txt"}}""")]
+    [InlineData("""{"tool_name":"Grep","tool_input":{"pattern":"x","path":7}}""")]
+    [InlineData("""{"tool_name":"Read","tool_input":{"file_path":"\ud800.sldprt"}}""")]
+    [InlineData("""{"\ud800":1,"tool_name":"Read","tool_input":{"file_path":"a.txt"}}""")]
+    [InlineData("""{"tool_name":"Read","tool_input":{"\ud800":1,"file_path":"a.txt"}}""")]
+    [InlineData("""{"tool_name":"Re\ud800ad","tool_input":{"file_path":"a.txt"}}""")]
     public void When_it_cannot_decide_for_a_file_tool_it_blocks(string input) => AssertBlocked(Run(input));
 
     [Fact]
     public void A_stdin_that_breaks_blocks() => AssertBlocked(Run(new BrokenStream()));
+
+    [Fact]
+    public void Any_unexpected_failure_blocks()
+    {
+        AssertBlocked(Run(new FailingStream(new InvalidOperationException("unexpected"))));
+        AssertBlocked(Run(new FailingStream(new NotSupportedException("unexpected"))));
+
+        // A denial that cannot be written blocks too.
+        using var log = new StringWriter();
+        var exit = DenyCheck.Run(new MemoryStream(Encoding.UTF8.GetBytes(HookJson("Read", ("file_path", "a.sldprt")))), new FailingStream(new IOException("stdout closed")), log);
+        Assert.Equal(DenyCheck.ExitBlocked, exit);
+        Assert.Contains("stdout closed", log.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_block_whose_stderr_fails_is_still_a_block()
+    {
+        using var output = new MemoryStream();
+        Assert.Equal(DenyCheck.ExitBlocked, DenyCheck.Run(new MemoryStream("not json"u8.ToArray()), output, new FailingWriter()));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"tool_name":"Read","tool_input":{"file_path":"C:\u0000x.txt"}}""")]
+    [InlineData("""{"tool_name":"Read"}""")]
+    public void The_reason_reads_as_one_sentence_each(string input)
+    {
+        var (_, _, log) = Run(input);
+        Assert.DoesNotContain("..", log, StringComparison.Ordinal);
+        Assert.Contains(". If the path is not a SolidWorks file", log, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Input_of_any_size_is_read_and_only_the_path_fields_matter()
@@ -240,6 +282,24 @@ public sealed partial class DenyCheckTests
         public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(count, 3));
 
         public override int Read(Span<byte> buffer) => base.Read(buffer[..Math.Min(buffer.Length, 3)]);
+    }
+
+    /// <summary>Throws the given exception on any read or write.</summary>
+    private sealed class FailingStream(Exception failure) : MemoryStream
+    {
+        public override int Read(byte[] buffer, int offset, int count) => throw failure;
+
+        public override int Read(Span<byte> buffer) => throw failure;
+
+        public override void Write(byte[] buffer, int offset, int count) => throw failure;
+
+        public override void Write(ReadOnlySpan<byte> buffer) => throw failure;
+    }
+
+    /// <summary>A stderr that cannot be written.</summary>
+    private sealed class FailingWriter : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new IOException("stderr closed");
     }
 
     /// <summary>Gives the start of a hook input, then fails.</summary>

@@ -172,6 +172,11 @@ public sealed class ShimProcessTests
         var blocked = await Check("""{"tool_name":"Write","tool_input":{"file_path":""");
         Assert.Equal((2, ""), (blocked.Exit, blocked.Stdout));
         Assert.Contains("could not decide", blocked.Stderr, StringComparison.Ordinal);
+
+        // A lone surrogate escape used to crash the process (an exit code Claude Code lets through).
+        var surrogate = await Check("""{"tool_name":"Read","tool_input":{"file_path":"\ud800.sldprt"}}""");
+        Assert.Equal((2, ""), (surrogate.Exit, surrogate.Stdout));
+        Assert.Contains("could not decide", surrogate.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]

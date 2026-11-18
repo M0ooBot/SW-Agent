@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -9,7 +10,8 @@ namespace SwAgent.Shim;
 /// Reads the hook's JSON on stdin and denies a call whose <c>tool_input</c> names a SolidWorks file
 /// (<c>.sldprt</c>, <c>.sldasm</c>, <c>.slddrw</c>), since generic tools must never open those
 /// binaries. The path fields are those of Claude Code's file tools: <c>file_path</c> (Read, Write,
-/// Edit, MultiEdit), <c>notebook_path</c> (NotebookEdit) and <c>path</c>.
+/// Edit, MultiEdit), <c>notebook_path</c> (NotebookEdit) and <c>path</c> (Grep; a Grep without one
+/// searches the working folder and is allowed).
 /// </summary>
 /// <remarks>
 /// It fails closed: when it cannot decide (unreadable or malformed input, a path field that is not
@@ -31,7 +33,7 @@ internal static partial class DenyCheck
     public const int ExitBlocked = 2;
 
     /// <summary>Claude Code's tools whose input names a file; the check fails closed for these.</summary>
-    public static IReadOnlySet<string> FileTools { get; } = new HashSet<string>(StringComparer.Ordinal) { "Read", "Write", "Edit", "MultiEdit", "NotebookEdit" };
+    public static IReadOnlySet<string> FileTools { get; } = new HashSet<string>(StringComparer.Ordinal) { "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep" };
 
     /// <summary>The <c>tool_input</c> fields that hold a path.</summary>
     public static IReadOnlyList<string> PathFields { get; } = ["file_path", "notebook_path", "path"];
@@ -43,12 +45,25 @@ internal static partial class DenyCheck
     /// <param name="output">Where a denial goes (stdout).</param>
     /// <param name="log">Where the reason for a block goes (stderr).</param>
     /// <returns><see cref="ExitDecided"/>, or <see cref="ExitBlocked"/> when it cannot decide.</returns>
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "The check must fail closed: an unexpected exception would end the process with an exit code Claude Code treats as a non-blocking error, letting the call through.")]
     public static int Run(Stream input, Stream output, TextWriter log)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(log);
+        try
+        {
+            return Decide(input, output, log);
+        }
+        catch (Exception ex)
+        {
+            return Block(log, $"the check failed unexpectedly ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
 
+    private static int Decide(Stream input, Stream output, TextWriter log)
+    {
         var hook = HookInput.Read(input);
         var failSafe = hook.ToolName is null || FileTools.Contains(hook.ToolName);
         string? undecided = hook.Error;
@@ -80,8 +95,26 @@ internal static partial class DenyCheck
 
         if (undecided is null || !failSafe)
             return ExitDecided;
-        log.WriteLine($"SW-Agent's SolidWorks-file check could not decide, so it blocked this call: {undecided}. "
-            + "If the path is not a SolidWorks file (.sldprt, .sldasm, .slddrw), retry with a plain absolute path.");
+        return Block(log, undecided);
+    }
+
+    /// <summary>Writes why the call is blocked to stderr and returns <see cref="ExitBlocked"/>; a failing stderr does not change the outcome.</summary>
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification =
+        "Nothing may turn a block into a crash: the call stays blocked even when stderr cannot be written.")]
+    private static int Block(TextWriter log, string reason)
+    {
+        reason = reason.TrimEnd();
+        var sentence = reason.EndsWith('.') ? reason : reason + ".";
+        try
+        {
+            log.WriteLine($"SW-Agent's SolidWorks-file check could not decide, so it blocked this call: {sentence} "
+                + "If the path is not a SolidWorks file (.sldprt, .sldasm, .slddrw), retry with a plain absolute path.");
+            log.Flush();
+        }
+        catch (Exception)
+        {
+            // The exit code alone still blocks the call.
+        }
         return ExitBlocked;
     }
 
@@ -125,7 +158,8 @@ internal static partial class DenyCheck
     private static bool JudgeWindowsPath(string path)
     {
         var verbatim = path.StartsWith(@"\\?\", StringComparison.Ordinal);
-        var full = verbatim ? path : Path.GetFullPath(path);
+        // A trailing separator (a.sldprt\) still names the file, so it is judged without one.
+        var full = Path.TrimEndingDirectorySeparator(verbatim ? path : Path.GetFullPath(path));
         var file = WithoutStream(full);
         if (HasSolidWorksExtension(file))
             return true;
@@ -222,6 +256,11 @@ internal sealed class HookInput
         catch (IOException ex)
         {
             hook.Error = "the hook input could not be read: " + ex.Message;
+        }
+        catch (InvalidOperationException ex)
+        {
+            // GetString on a string that does not decode, such as a lone surrogate escape.
+            hook.Error = "the hook input holds text that cannot be decoded: " + ex.Message;
         }
         return hook;
     }
