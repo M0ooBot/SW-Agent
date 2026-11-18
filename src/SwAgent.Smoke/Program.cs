@@ -35,19 +35,28 @@ internal static class Program
     private static int Main(string[] args)
     {
         // The report quotes the spec (§, …); the console's legacy code page would print them as '?' or '.'.
+        // The code page belongs to the console, which outlives Smoke: it is set back afterwards.
+        var previous = Console.OutputEncoding;
         Console.OutputEncoding = System.Text.Encoding.UTF8;
-        if (Parse(args) is not { } options)
+        try
         {
-            Console.Error.WriteLine(Usage);
-            return 2;
+            if (Parse(args) is not { } options)
+            {
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+            return options.Command switch
+            {
+                "worker" => WorkerSmoke.RunAsync(options).GetAwaiter().GetResult(),
+                "query" => QuerySmoke.RunAsync(options).GetAwaiter().GetResult(),
+                "--timing-report" => TimingReport.Run(options.LogsDir ?? DataRoot.ForCurrentUser(options.Instance).LogsDir, options.Slowest),
+                _ => 2,
+            };
         }
-        return options.Command switch
+        finally
         {
-            "worker" => WorkerSmoke.RunAsync(options).GetAwaiter().GetResult(),
-            "query" => QuerySmoke.RunAsync(options).GetAwaiter().GetResult(),
-            "--timing-report" => TimingReport.Run(options.LogsDir ?? DataRoot.ForCurrentUser(options.Instance).LogsDir, options.Slowest),
-            _ => 2,
-        };
+            Console.OutputEncoding = previous;
+        }
     }
 
     private static SmokeOptions? Parse(string[] args)
