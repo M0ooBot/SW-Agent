@@ -39,9 +39,12 @@ They build against the SolidWorks **2024** interop (`SOLIDWORKS (2)\api\redist`)
   SolidWorks it started may be left running (see the next point). Otherwise the last line in the terminal says
   whether a SolidWorks started by the run is still running, and its PID. Fixtures and logs stay in
   `C:\SwAgentSpikes\`.
-- **The spikes folder is the spikes' own.** `C:\SwAgentSpikes` (or the folder in `SWAGENT_SPIKES_ROOT`) may hold
-  only `state`, `runs`, `fixtures` and `src`; the programs and `run.ps1` refuse to run if it holds anything
-  else, so the variable can never point the spike at a folder of yours.
+- **The spikes folder is provably the spikes' own.** `C:\SwAgentSpikes` (or the folder in `SWAGENT_SPIKES_ROOT`)
+  carries a marker file, `.swagent-spikes-root`, which the programs and `run.ps1` write only into a folder that is
+  missing, empty, or holds nothing but `run.ps1`'s own copy in `src`. A non-empty folder without the marker is
+  refused, and so is one that holds anything besides `state`, `runs`, `fixtures` and `src`; every spike
+  process checks this, the workers included. So the variable can never point the spike at a folder of yours, even
+  one that happens to have a `fixtures` folder.
 - If a SolidWorks it is starting fails to come up, the spike ends it at once only if it never registered and
   never showed a window (nothing can be open in it). Otherwise it treats it like any other instance it stops: it
   closes it only if it can read that nothing of yours is open, and asks you otherwise. A start that times out
