@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using Vec = (double X, double Y, double Z);
 
 namespace SwAgent.Spikes;
 
@@ -209,7 +210,8 @@ public static class Fixtures
             made.Add(Cut(doc, front, sm => Circle(sm, -30, 0, 4), com));
             var seedCut = Cut(doc, front, sm => Circle(sm, 20, 0, 5), com);
             made.Add(seedCut);
-            made.Add(Pattern(doc, seedCut, edgeAt: (0, -30 * Mm, 0), count: 2, spacing: 15 * Mm, com));
+            // Along the base block's X edge on the Front plane (its lower long edge, y = -30 mm).
+            made.Add(Pattern(doc, seedCut, made[0], along: (1, 0, 0), near: (0, -30 * Mm, 0), count: 2, spacing: 15 * Mm, com));
             made.Add(OffsetPlane(doc, front, 30 * Mm, com));
             made.Add(Cut(doc, front, sm => sm.CreateCornerRectangle(30 * Mm, 10 * Mm, 0, 45 * Mm, 25 * Mm, 0), com));
             made.Add(Extrude(doc, front, sm => Circle(sm, 40, -18, 6), 30 * Mm, com));
@@ -241,7 +243,7 @@ public static class Fixtures
                 ?? throw new InvalidOperationException($"AddComponent5 returned nothing for {partB}.");
             doc.EditRebuild3();
 
-            var (inContext, problem) = InContextPart(app, doc, asm, third, log, com);
+            var (inContext, problem) = InContextPart(app, doc, asm, a, third, log, com);
             string thirdPath = third;
             if (!inContext)
             {
@@ -266,19 +268,18 @@ public static class Fixtures
         /// prompt for a template: that prompt would be a dialog the harness may not answer. Needs verification: whether
         /// InsertNewPart2 leaves a sketch open on the face (handled either way, and logged).
         /// </summary>
-        private static (bool Ok, string? Problem) InContextPart(ISldWorks app, ModelDoc2 doc, AssemblyDoc asm, string path, JsonLog log, ComScope com)
+        private static (bool Ok, string? Problem) InContextPart(ISldWorks app, ModelDoc2 doc, AssemblyDoc asm, Component2 partA, string path, JsonLog log, ComScope com)
         {
             if (!app.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swAlwaysUseDefaultTemplates))
                 return Fail("SolidWorks is set to prompt for a template for new parts; making the in-context part would raise that dialog");
 
             // A point on part A's face in the Front plane (z = 0): clear of every hole the ten features cut.
-            var at = (X: -10 * Mm, Y: 20 * Mm, Z: 0.0);
-            var ext = com.Add(doc.Extension);
+            // Part A's frame is the identity, so the part's coordinates are the assembly's.
+            Vec at = (-10 * Mm, 20 * Mm, 0.0);
             doc.ClearSelection2(true);
-            if (!ext.SelectByID2("", "FACE", at.X, at.Y, at.Z, false, 0, null, 0))
-                return Fail("could not select part A's front face");
-            var selection = com.Add((SelectionMgr)doc.SelectionManager);
-            object face = com.Add(selection.GetSelectedObject6(1, -1));
+            object face;
+            try { face = SelectComponentFace(doc, partA, at, "part A's front face", com); }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException) { return Fail(ex.Message); }
 
             int status = asm.InsertNewPart2(path, face);
             log.Event("fixtures.inContext.insertNewPart2", new { path, status, statusName = ((swInsertNewPartErrorCode_e)status).ToString() });
@@ -291,15 +292,18 @@ public static class Fixtures
             log.Event("fixtures.inContext.editing", new { component = target?.Name2, sketchOpenAfterInsert = sketchOpen });
             if (target is null) return Fail("InsertNewPart2 did not leave the new part in edit mode");
 
-            if (!sketchOpen)
+            try
             {
+                if (!sketchOpen)
+                {
+                    doc.ClearSelection2(true);
+                    SelectComponentFace(doc, partA, at, "part A's front face, for the sketch", com);
+                    sm.InsertSketch(true);
+                }
                 doc.ClearSelection2(true);
-                if (!ext.SelectByID2("", "FACE", at.X, at.Y, at.Z, false, 0, null, 0)) return FailEditing("could not reselect the face for the sketch");
-                sm.InsertSketch(true);
+                SelectComponentFace(doc, partA, at, "part A's front face, to convert", com);
             }
-
-            doc.ClearSelection2(true);
-            if (!ext.SelectByID2("", "FACE", at.X, at.Y, at.Z, false, 0, null, 0)) return FailEditing("could not select part A's face to convert");
+            catch (Exception ex) when (ex is InvalidOperationException or COMException) { return FailEditing(ex.Message); }
             bool converted = sm.SketchUseEdge3(false, false);
             log.Event("fixtures.inContext.convertEntities", new { converted });
             if (!converted) return FailEditing("SketchUseEdge3 converted nothing");
@@ -356,13 +360,12 @@ public static class Fixtures
             {
                 var doc = NewDocument(app, template, swDocumentTypes_e.swDocPART, com);
                 var front = com.Add(RefPlanes(doc, com)[0]);
-                Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 500 * Mm, 500 * Mm, 0), 5 * Mm, com);
+                var plate = Extrude(doc, front, sm => sm.CreateCenterRectangle(0, 0, 0, 500 * Mm, 500 * Mm, 0), 5 * Mm, com);
                 var seed = Extrude(doc, front, sm => Circle(sm, 1.5, 1.5, 1), 8 * Mm, com);
 
-                var ext = com.Add(doc.Extension);
                 doc.ClearSelection2(true);
-                Require(ext.SelectByID2("", "EDGE", 0, -500 * Mm, 0, false, 1, null, 0), "select the plate's X edge");
-                Require(ext.SelectByID2("", "EDGE", -500 * Mm, 0, 0, true, 2, null, 0), "select the plate's Y edge");
+                SelectEdge(doc, plate, along: (1, 0, 0), near: (0, -500 * Mm, 0), append: false, mark: 1, "the plate's X edge", com);
+                SelectEdge(doc, plate, along: (0, 1, 0), near: (-500 * Mm, 0, 0), append: true, mark: 2, "the plate's Y edge", com);
                 Require(seed.Select2(true, 4), "select the seed boss");
                 var pattern = com.Add(com.Add(doc.FeatureManager).FeatureLinearPattern5(perSide, 3 * Mm, perSide, 3 * Mm, false, false, "NULL", "NULL",
                     false, false, false, false, false, false, false, false, false, false, 0, 0, false, false));
@@ -490,15 +493,99 @@ public static class Fixtures
             return f ?? throw new InvalidOperationException("A cut was not made.");
         }
 
-        private static Feature Pattern(ModelDoc2 doc, Feature seed, (double X, double Y, double Z) edgeAt, int count, double spacing, ComScope com)
+        /// <summary>A one-direction linear pattern of <paramref name="seed"/>, its direction a straight edge of
+        /// <paramref name="edgeOf"/> running <paramref name="along"/>, nearest <paramref name="near"/>
+        /// (<see cref="SelectEdge"/>).</summary>
+        private static Feature Pattern(ModelDoc2 doc, Feature seed, Feature edgeOf, Vec along, Vec near, int count, double spacing, ComScope com)
         {
-            var ext = com.Add(doc.Extension);
             doc.ClearSelection2(true);
-            Require(ext.SelectByID2("", "EDGE", edgeAt.X, edgeAt.Y, edgeAt.Z, false, 1, null, 0), "select the pattern direction edge");
+            SelectEdge(doc, edgeOf, along, near, append: false, mark: 1, "the pattern direction edge", com);
             Require(seed.Select2(true, 4), "select the pattern seed");
             var f = com.Add(com.Add(doc.FeatureManager).FeatureLinearPattern5(count, spacing, 1, 0, false, false, "NULL", "NULL",
                 false, false, false, false, false, false, false, false, false, false, 0, 0, false, false));
             return f ?? throw new InvalidOperationException("The linear pattern was not made.");
+        }
+
+/// <summary>
+        /// Selects, as the entity itself (<c>IEntity.Select4</c>), the straight edge of <paramref name="feature"/>'s
+        /// faces that runs along <paramref name="along"/> and passes nearest <paramref name="near"/> (model space,
+        /// metres). Not <c>SelectByID2("", "EDGE", x, y, z)</c>: that returned False for points exactly on the edge in
+        /// the spikes' minimised SolidWorks 2026 (first real runs, 2026-11-18), and an edge has no name to select it
+        /// by (SW-Macro-Database API-LEDGER, IEntity.Select4: "the only route for an edge").
+        /// </summary>
+        private static void SelectEdge(ModelDoc2 doc, Feature feature, Vec along, Vec near, bool append, int mark, string what, ComScope com)
+        {
+            Edge? best = null;
+            double bestDistance = double.PositiveInfinity;
+            foreach (var face in Items<Face2>(feature.GetFaces(), com))
+            {
+                foreach (var edge in Items<Edge>(face.GetEdges(), com))
+                {
+                    if (com.Add(edge.GetCurve() as Curve) is not { } curve || !curve.IsLine()) continue;
+                    if (edge.GetCurveParams2() is not double[] { Length: >= 6 } p) continue;
+                    Vec start = (p[0], p[1], p[2]), end = (p[3], p[4], p[5]);
+                    Vec d = (end.X - start.X, end.Y - start.Y, end.Z - start.Z);
+                    double length = Math.Sqrt(Dot(d, d));
+                    if (length < 1e-9 || Math.Abs(Dot(d, along)) < 0.9999 * length * Math.Sqrt(Dot(along, along))) continue;
+                    double distance = DistanceToSegment(near, start, d);
+                    if (distance < bestDistance) (best, bestDistance) = (edge, distance);
+                }
+            }
+            if (best is null) throw new InvalidOperationException($"Could not find {what}: {feature.Name} has no straight edge along {along}.");
+            SelectEntity(doc, (Entity)best, append, mark, what, com);
+        }
+
+        /// <summary>
+        /// Selects the planar face of <paramref name="component"/> that passes through <paramref name="at"/> (the part's
+        /// own coordinates, metres), as the assembly sees it (<c>IComponent2.GetCorresponding</c>, then
+        /// <c>Select4</c>; SW-Macro-Database API-LEDGER, verified on SolidWorks 2026). Returns the assembly-context face.
+        /// </summary>
+        private static object SelectComponentFace(ModelDoc2 assembly, Component2 component, Vec at, string what, ComScope com)
+        {
+            var part = com.Add(component.GetModelDoc2() as PartDoc)
+                       ?? throw new InvalidOperationException($"{component.Name2} has no part document loaded.");
+            foreach (var body in Items<Body2>(part.GetBodies2((int)swBodyType_e.swSolidBody, true), com))
+            {
+                foreach (var face in Items<Face2>(body.GetFaces(), com))
+                {
+                    if (com.Add(face.GetSurface() as Surface) is not { } surface || !surface.IsPlane()) continue;
+                    if (face.GetClosestPointOn(at.X, at.Y, at.Z) is not double[] { Length: >= 3 } c) continue;
+                    Vec gap = (c[0] - at.X, c[1] - at.Y, c[2] - at.Z);
+                    if (Math.Sqrt(Dot(gap, gap)) > 1e-7) continue;
+                    object inAssembly = com.Add(component.GetCorresponding(face))
+                                        ?? throw new InvalidOperationException($"GetCorresponding gave nothing for {what}.");
+                    SelectEntity(assembly, (Entity)inAssembly, append: false, mark: 0, what, com);
+                    return inAssembly;
+                }
+            }
+            throw new InvalidOperationException($"Could not find {what}: no planar face of {component.Name2} passes through {at}.");
+        }
+
+        /// <summary>Selects one entity with a mark and checks the selection count says it took.</summary>
+        private static void SelectEntity(ModelDoc2 doc, Entity entity, bool append, int mark, string what, ComScope com)
+        {
+            var selection = com.Add((SelectionMgr)doc.SelectionManager);
+            int before = append ? selection.GetSelectedObjectCount2(-1) : 0;
+            var data = com.Add((SelectData)selection.CreateSelectData());
+            data.Mark = mark;
+            bool ok = entity.Select4(append, data);
+            int after = selection.GetSelectedObjectCount2(-1);
+            if (!ok || after != before + 1)
+                throw new InvalidOperationException($"Could not select {what} (Select4 returned {ok}; {after} selected, {before + 1} expected).");
+        }
+
+        /// <summary>The items of a COM array result (null when there are none), each added to <paramref name="com"/>.</summary>
+        private static IEnumerable<T> Items<T>(object? array, ComScope com) where T : class =>
+            array is object[] items ? items.Select(i => com.Add((T)i)) : [];
+
+        private static double Dot(Vec a, Vec b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+        /// <summary>The distance from <paramref name="p"/> to the segment from <paramref name="start"/> along <paramref name="d"/>.</summary>
+        private static double DistanceToSegment(Vec p, Vec start, Vec d)
+        {
+            double t = Math.Clamp(Dot((p.X - start.X, p.Y - start.Y, p.Z - start.Z), d) / Dot(d, d), 0, 1);
+            Vec gap = (start.X + t * d.X - p.X, start.Y + t * d.Y - p.Y, start.Z + t * d.Z - p.Z);
+            return Math.Sqrt(Dot(gap, gap));
         }
 
         private static Feature OffsetPlane(ModelDoc2 doc, Feature from, double distance, ComScope com)
