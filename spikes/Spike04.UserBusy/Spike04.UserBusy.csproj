@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 4, "User-busy detection" (SPEC/00-phase0-spikes.md): every detection route polled and timed while the user
+       sits in a sketch, a PropertyManager, Measure, a modal dialog, or idle; then a hidden open of another fixture while
+       the user is mid-command. Needs the user at the terminal and at the spike's SolidWorks. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike04</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>
