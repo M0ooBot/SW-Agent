@@ -100,10 +100,14 @@ internal sealed class KnowledgeService : IDisposable
         }
     }
 
-    /// <summary>How to install the pinned package today (the dev install script arrives in build step 8).</summary>
-    /// <param name="replace">Whether a folder of the wrong package is in the way, which the script replaces only with -Force.</param>
+    /// <summary>
+    /// How to install the pinned package (SPEC/01 §9, §10): the dev install, which builds it, or the
+    /// package script on its own.
+    /// </summary>
+    /// <param name="replace">Whether a folder of the wrong package is in the way, which the scripts replace only when forced.</param>
     private string InstallHint(bool replace) =>
-        $"Build it on Windows from the SW-Agent repository with tools\\build-knowledge-package.ps1 -Clone \"{_cloneDir}\" -SkillsDir \"{_skillsDir}\"{(replace ? " -Force" : "")}, then restart SW-Agent.";
+        $"Install it on Windows from the SW-Agent repository with tools\\dev-install.ps1{(replace ? " -ForceKnowledge" : "")}, " +
+        $"or build only the package with tools\\build-knowledge-package.ps1 -Clone \"{_cloneDir}\" -SkillsDir \"{_skillsDir}\"{(replace ? " -Force" : "")}; then restart SW-Agent.";
 
     private ToolResult Run(Func<KnowledgeTools, ToolResult> call)
     {

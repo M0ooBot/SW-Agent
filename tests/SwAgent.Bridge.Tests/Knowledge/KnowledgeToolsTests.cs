@@ -176,7 +176,8 @@ public sealed class KnowledgeToolsTests : IDisposable
         var error = Error(service.DbSearch("title"), ErrorCode.NotFound);
         Assert.Contains("is version 0.0.0+other", (string?)error["message"], StringComparison.Ordinal);
         Assert.Contains("not " + TestPaths.FixtureVersion, (string?)error["message"], StringComparison.Ordinal);
-        Assert.Contains(" -Force,", (string?)error["message"], StringComparison.Ordinal);
+        Assert.Contains("dev-install.ps1 -ForceKnowledge,", (string?)error["message"], StringComparison.Ordinal);
+        Assert.Contains(" -Force;", (string?)error["message"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -285,12 +286,14 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.Contains(root.SkillsVersionDir(TestPaths.FixtureVersion), (string?)error["message"], StringComparison.Ordinal);
         Assert.False(service.TryLoad(out var problem));
         Assert.Contains("not installed", problem, StringComparison.Ordinal);
-        Assert.Contains($"-Clone \"{Path.Combine(root.CacheDir, "SW-Macro-Database")}\" -SkillsDir \"{root.SkillsDir}\",", problem, StringComparison.Ordinal);
+        Assert.Contains("tools\\dev-install.ps1,", problem, StringComparison.Ordinal);
+        Assert.Contains($"-Clone \"{Path.Combine(root.CacheDir, "SW-Macro-Database")}\" -SkillsDir \"{root.SkillsDir}\";", problem, StringComparison.Ordinal);
 
-        // A folder without package.json is in the way: the script replaces it only with -Force.
+        // A folder without package.json is in the way: the scripts replace it only when forced.
         Directory.CreateDirectory(root.SkillsVersionDir(TestPaths.FixtureVersion));
         Assert.False(service.TryLoad(out problem));
-        Assert.Contains("\" -Force,", problem, StringComparison.Ordinal);
+        Assert.Contains("dev-install.ps1 -ForceKnowledge,", problem, StringComparison.Ordinal);
+        Assert.Contains("\" -Force;", problem, StringComparison.Ordinal);
         Directory.Delete(root.SkillsVersionDir(TestPaths.FixtureVersion));
 
         TempFolder.Copy(TestPaths.FixturePackage, root.SkillsVersionDir(TestPaths.FixtureVersion));
@@ -310,7 +313,8 @@ public sealed class KnowledgeToolsTests : IDisposable
 
         var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
         Assert.Contains("manifest.json entry 1: 'id' must be a string", (string?)error["message"], StringComparison.Ordinal);
-        Assert.Contains(" -Force,", (string?)error["message"], StringComparison.Ordinal);
+        Assert.Contains("dev-install.ps1 -ForceKnowledge,", (string?)error["message"], StringComparison.Ordinal);
+        Assert.Contains(" -Force;", (string?)error["message"], StringComparison.Ordinal);
     }
 
     private static JsonObject Ok(ToolResult result)
