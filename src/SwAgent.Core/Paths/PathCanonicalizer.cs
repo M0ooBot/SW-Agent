@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 namespace SwAgent.Core.Paths;
@@ -107,7 +106,7 @@ public sealed class PathCanonicalizer(IPathSystem system)
                 case FinalPathOutcome.Unresponsive:
                     return Unreached(path, prefix, $"'{prefix}' did not answer within the {total.TotalSeconds:0.#} s budget");
                 case FinalPathOutcome.Error:
-                    return Unreached(path, prefix, $"'{prefix}' could not be opened: Win32 error {probe.ErrorCode} ({Marshal.GetPInvokeErrorMessage(probe.ErrorCode)})");
+                    return Unreached(path, prefix, $"'{prefix}' could not be opened: {probe.DescribeError()}");
             }
         }
         var root = path.Take(0).ToString();

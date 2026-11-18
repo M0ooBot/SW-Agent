@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using SwAgent.Core.Paths;
 using Xunit;
@@ -192,6 +193,31 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     }
 
     [Fact]
+    public void Throwing_probe_keeps_the_win32_code_it_carries()
+    {
+        var bounded = Bounded();
+        Assert.Equal(FinalPathProbe.Error(1231), bounded.ProbeFresh(@"\\win32\share\x", Generous));
+        Assert.Equal(FinalPathProbe.Error(67), bounded.ProbeFresh(@"\\hresult\share\x", Generous));
+
+        var gate = new PathCanonicalizer(Bounded()).ResolveForGate(@"\\hresult\share\a.sldprt");
+        Assert.False(gate.Complete);
+        Assert.Contains("Win32 error 67", gate.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Throwing_probe_without_a_win32_code_reports_the_exception_not_a_code()
+    {
+        var probe = Bounded().ProbeFresh(@"\\broken\share\x", Generous);
+        Assert.Equal(0, probe.ErrorCode);
+        Assert.Equal("IOException: the network path was not found", probe.ErrorMessage);
+
+        var gate = new PathCanonicalizer(Bounded()).ResolveForGate(@"\\broken\share\a.sldprt");
+        Assert.False(gate.Complete);
+        Assert.Contains("could not be opened: IOException: the network path was not found", gate.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("Win32", gate.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Drive_lookups_pass_through()
     {
         var bounded = Bounded();
@@ -223,7 +249,8 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     }
 
     /// <summary>
-    /// "\\dead\share\…" and "C:\Vault…" (not "C:\Vaults") hang until the test ends; "\\broken\…" throws;
+    /// "\\dead\share\…" and "C:\Vault…" (not "C:\Vaults") hang until the test ends; "\\broken\…" throws an
+    /// exception with no Win32 code, "\\win32\…" a Win32Exception and "\\hresult\…" one with an HRESULT_FROM_WIN32;
     /// "\\refused\…" fails with ERROR_BAD_NETPATH and anything below "C:\Locked" with ERROR_ACCESS_DENIED;
     /// "C:\Work\new…" and drive Q: are missing; everything else is found at once.
     /// </summary>
@@ -256,6 +283,10 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
             }
             if (windowsPath.StartsWith(@"\\broken\", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("the network path was not found");
+            if (windowsPath.StartsWith(@"\\win32\", StringComparison.OrdinalIgnoreCase))
+                throw new Win32Exception(1231); // ERROR_NETWORK_UNREACHABLE
+            if (windowsPath.StartsWith(@"\\hresult\", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("the network name cannot be found", unchecked((int)0x80070043)); // HRESULT_FROM_WIN32(ERROR_BAD_NET_NAME)
             if (windowsPath.StartsWith(@"\\refused\", StringComparison.OrdinalIgnoreCase))
                 return FinalPathProbe.Error(53); // ERROR_BAD_NETPATH, at once
             if (windowsPath.StartsWith(@"C:\Locked\", StringComparison.OrdinalIgnoreCase))

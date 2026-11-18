@@ -364,7 +364,7 @@ public sealed partial class TimeBoundedPathSystem : IBoundedPathSystem, IDisposa
                 catch (Exception ex)
 #pragma warning restore CA1031
                 {
-                    result = FinalPathProbe.Error(ex.HResult);
+                    result = FinalPathProbe.FromException(ex);
                 }
                 finally
                 {
