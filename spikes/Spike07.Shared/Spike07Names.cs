@@ -21,4 +21,14 @@ public static class Spike07Names
 
     /// <summary>Where both stand-ins write their logs, one file per process.</summary>
     public static string LogFolder => Path.Combine(Root, "runs", "spike07");
+
+    /// <summary>The marker that proves the root is the spikes' own (SpikePaths.MarkerFile in spikes/Common).</summary>
+    public const string MarkerFile = ".swagent-spikes-root";
+
+    /// <summary>
+    /// Whether the root exists and carries the marker. The stand-ins never make the root themselves: a root created by
+    /// their log folder would hold "runs" without the marker, and every other spike would then refuse it. run.ps1
+    /// (through spike07.ps1 -Action Build) makes and marks it.
+    /// </summary>
+    public static bool RootIsMarked => File.Exists(Path.Combine(Root, MarkerFile));
 }

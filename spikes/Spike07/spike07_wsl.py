@@ -157,6 +157,9 @@ class Spike:
     def __init__(self, args):
         self.args = args
         self.root = windows_spikes_root()
+        if not (self.root / ".swagent-spikes-root").is_file():
+            sys.exit(f"{self.root} is missing or has no .swagent-spikes-root: run spike07.ps1 -Action Build first "
+                     "(it prepares the spikes root).")
         self.logs = self.root / "runs" / "spike07"
         self.stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.log = Log(self.logs / f"wsl-{self.stamp}.jsonl")

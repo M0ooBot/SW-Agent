@@ -16,6 +16,9 @@ for (int i = 0; i < args.Length; i++)
         minutes = m;
 }
 
+// Without a marked spikes root there is nowhere to log (see Spike07Names.RootIsMarked): nothing to do.
+if (!Spike07Names.RootIsMarked) return 2;
+
 var clock = Stopwatch.StartNew();
 using var log = new SpikeLog("bridge", Path.Combine(Spike07Names.LogFolder, $"bridge-{Environment.ProcessId}.jsonl"), echo: null);
 

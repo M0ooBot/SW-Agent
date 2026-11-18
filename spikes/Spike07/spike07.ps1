@@ -52,7 +52,7 @@ function Stop-Bridges {
     $running = @(Get-Process -Name 'Spike07.Bridge' -ErrorAction SilentlyContinue)
     if ($running.Count -eq 0) { return }
     $shim = @((Join-Path $spike 'shim-aot\Spike07.Shim.exe'), (Join-Path $spike 'shim-jit\Spike07.Shim.exe')) |
-        Where-Object { Test-Path $_ } | Select-Object -First 1
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if ($shim) { & $shim stop-bridge --tag 'ps-stop-bridge' 2>$null | Out-Null }
     $running | ForEach-Object { $_.WaitForExit(10000) | Out-Null }
     $left = @(Get-Process -Name 'Spike07.Bridge' -ErrorAction SilentlyContinue)
@@ -62,7 +62,7 @@ function Stop-Bridges {
 }
 
 function Copy-Folder([string] $from, [string] $to) {
-    if (-not (Test-Path $from)) { throw "$from is missing: did the build succeed?" }
+    if (-not (Test-Path -LiteralPath $from)) { throw "$from is missing: did the build succeed?" }
     New-Item -ItemType Directory -Force -Path $to | Out-Null
     robocopy $from $to /MIR /NFL /NDL /NJH /NJS /NP | Out-Host
     if ($LASTEXITCODE -ge 8) { throw "robocopy $from -> $to failed with exit code $LASTEXITCODE" }
@@ -93,7 +93,7 @@ switch ($Action) {
 
     'Register' {
         if (Get-SpikeTask) { throw "A task \$TaskName exists already. Run -Action Unregister first (or -Action Status to look at it)." }
-        if (-not (Test-Path $bridgeExe)) { throw "$bridgeExe is missing: run -Action Build first." }
+        if (-not (Test-Path -LiteralPath $bridgeExe -PathType Leaf)) { throw "$bridgeExe is missing: run -Action Build first." }
         $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
         $xml = Get-Content -Raw -Encoding UTF8 (Join-Path $here 'SwAgentSpike07.xml')

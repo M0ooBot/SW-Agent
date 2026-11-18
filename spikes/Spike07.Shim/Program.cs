@@ -71,6 +71,12 @@ if (!valid || (tag is not null && tag.IndexOfAny(Path.GetInvalidFileNameChars())
     return 2;
 }
 
+if (!Spike07Names.RootIsMarked)
+{
+    Console.Error.WriteLine($"The spikes root {Spike07Names.Root} is missing or has no {Spike07Names.MarkerFile}: run spikes\\Spike07\\spike07.ps1 -Action Build first (it prepares the root).");
+    return 2;
+}
+
 using var log = new SpikeLog("shim", Path.Combine(Spike07Names.LogFolder, $"shim-{tag ?? Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}.jsonl"), Console.Error);
 log.Event("shim.start",
     ("command", command), ("via", via), ("then", then), ("task", task), ("tag", tag),
