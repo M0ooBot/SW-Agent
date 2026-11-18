@@ -63,6 +63,10 @@ exec {pause}<> <(:)
 coproc SHIM { exec "$0" trigger --via "$1" --then stdin --tag "$2" --max-minutes "$3" 2>/dev/null; }
 shim_pid=$SHIM_PID
 echo "proxy=$shim_pid" >&2
+# A ping written after the shim's interop process is gone must fail (EPIPE: closed=1 below), not kill this shell with
+# SIGPIPE before it can report the EOF and the exit status. Set only after the coproc started, so the shim's interop
+# process keeps the default SIGPIPE, as the child of a real MCP client would.
+trap '' PIPE
 # Own copies of the pipe ends: bash closes the coproc's when the shim exits, which would turn the read below into
 # "bad file descriptor" instead of a plain EOF.
 exec {out}<&"${SHIM[0]}" {in}>&"${SHIM[1]}"
