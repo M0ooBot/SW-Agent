@@ -59,6 +59,18 @@ public sealed class WindowsPathSystemTests : IDisposable
     }
 
     [Fact]
+    public void Share_that_does_not_exist_is_an_error_not_missing()
+    {
+        var probe = new WindowsPathSystem().ProbeFinalPath(@"\\127.0.0.1\swagent-no-such-share-" + Guid.NewGuid().ToString("N") + @"\a.sldprt");
+        Assert.Equal(FinalPathOutcome.Error, probe.Outcome);
+        Assert.NotEqual(0, probe.ErrorCode);
+    }
+
+    [Fact]
+    public void Missing_folder_on_an_existing_drive_is_missing() =>
+        Assert.Equal(FinalPathProbe.Missing, new WindowsPathSystem().ProbeFinalPath(Path.Combine(_root, "no", "such", "file")));
+
+    [Fact]
     public void Final_path_of_a_missing_path_is_missing() =>
         Assert.Equal(FinalPathProbe.Missing, new WindowsPathSystem().ProbeFinalPath(Path.Combine(_root, "missing")));
 

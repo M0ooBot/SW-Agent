@@ -18,6 +18,8 @@ public sealed partial class WindowsPathSystem : IPathSystem
     private const uint FileNameNormalizedVolumeDos = 0;       // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
     private const uint ErrorConnectionUnavail = 1201;         // remembered but not connected
     private const uint ErrorMoreData = 234;
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
 
     /// <inheritdoc/>
     public unsafe string? GetSubstTarget(char driveLetter)
@@ -66,10 +68,13 @@ public sealed partial class WindowsPathSystem : IPathSystem
     }
 
     /// <inheritdoc/>
-    public FinalPathProbe ProbeFinalPath(string windowsPath) =>
-        TryGetFinalPath(windowsPath) is { } final ? FinalPathProbe.Found(final) : FinalPathProbe.Missing;
-
-    private static unsafe string? TryGetFinalPath(string windowsPath)
+    /// <remarks>
+    /// Missing is reported only for ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND: the file system
+    /// answered that the name does not exist. Every other failure (access denied, a share that does
+    /// not exist or refused the connection, a device not ready) is an Error with its code, because
+    /// nothing is known about what the path names.
+    /// </remarks>
+    public unsafe FinalPathProbe ProbeFinalPath(string windowsPath)
     {
         ArgumentNullException.ThrowIfNull(windowsPath);
 
@@ -81,7 +86,10 @@ public sealed partial class WindowsPathSystem : IPathSystem
 
         using var handle = CreateFile(extended, 0, FileShareAll, 0, OpenExisting, FileFlagBackupSemantics, 0);
         if (handle.IsInvalid)
-            return null;
+        {
+            var error = Marshal.GetLastPInvokeError();
+            return error is ErrorFileNotFound or ErrorPathNotFound ? FinalPathProbe.Missing : FinalPathProbe.Error(error);
+        }
 
         var size = 512u;
         while (true)
@@ -91,9 +99,9 @@ public sealed partial class WindowsPathSystem : IPathSystem
             fixed (char* p = buffer)
                 length = GetFinalPathNameByHandle(handle, p, size, FileNameNormalizedVolumeDos);
             if (length == 0)
-                return null;
+                return FinalPathProbe.Error(Marshal.GetLastPInvokeError());
             if (length < size)
-                return new string(buffer, 0, (int)length);
+                return FinalPathProbe.Found(new string(buffer, 0, (int)length));
             size = length + 1;
         }
     }

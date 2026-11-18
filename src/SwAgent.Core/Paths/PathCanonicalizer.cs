@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 namespace SwAgent.Core.Paths;
@@ -46,7 +47,12 @@ public sealed class PathCanonicalizer(IPathSystem system)
     /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
     public string Canonicalize(string windowsPath) => Resolve(windowsPath).Path;
 
-    /// <summary>The canonical form of an absolute Windows path, and whether every probe answered.</summary>
+    /// <summary>
+    /// The canonical form of an absolute Windows path, and whether it was verified: complete only
+    /// when a prefix was found and no probe on the way failed or went unanswered. A probe that
+    /// fails (access denied, a share that refused) is treated like a missing name for the lookup
+    /// identity, but leaves it incomplete; so does a walk that reaches a root it cannot open.
+    /// </summary>
     /// <param name="windowsPath">An absolute Windows path (normalised or not).</param>
     /// <returns>The canonical path and its completeness.</returns>
     /// <exception cref="PathFormatException">The input is not an absolute Windows path.</exception>
@@ -66,8 +72,12 @@ public sealed class PathCanonicalizer(IPathSystem system)
     /// <summary>
     /// The gate's identity for a path (DESIGN.md §12.3): every prefix the walk asks about is probed
     /// afresh (the skip list of unresponsive shares is neither consulted nor fed), and the whole walk
-    /// shares one budget. Run in preflight, before the write slot is taken. An incomplete answer
-    /// names the prefix that did not answer; the gate then refuses with <c>preflight_failed</c>.
+    /// shares one budget. Run in preflight, before the write slot is taken. The answer is complete
+    /// only when a prefix was found and every probe before it said "not found"; a probe that fails
+    /// (access denied, a share that refused), one that does not answer, the budget running out, or
+    /// a root that cannot be opened all make it incomplete, with <see cref="CanonicalPath.Unreachable"/>
+    /// naming the prefix and <see cref="CanonicalPath.Problem"/> saying why (with the Win32 code).
+    /// The gate then refuses with <c>preflight_failed</c>.
     /// </summary>
     /// <param name="windowsPath">An absolute Windows path (normalised or not).</param>
     /// <param name="budget">The total time allowed; <see cref="GateBudget"/> when null.</param>
@@ -88,20 +98,23 @@ public sealed class PathCanonicalizer(IPathSystem system)
             var prefix = path.Take(count).ToString();
             var remaining = total - Stopwatch.GetElapsedTime(started);
             if (remaining <= TimeSpan.Zero)
-                return Unreached(path, prefix);
+                return Unreached(path, prefix, $"the {total.TotalSeconds:0.#} s budget ran out before '{prefix}' was probed");
             var probe = bounded.ProbeFresh(prefix, remaining);
             switch (probe.Outcome)
             {
                 case FinalPathOutcome.Found:
                     return new CanonicalPath(WithCanonicalHost(WindowsPath.Parse(probe.FinalPath!).Append(path.Segments[count..])).ToString(), true);
                 case FinalPathOutcome.Unresponsive:
-                    return Unreached(path, prefix);
+                    return Unreached(path, prefix, $"'{prefix}' did not answer within the {total.TotalSeconds:0.#} s budget");
+                case FinalPathOutcome.Error:
+                    return Unreached(path, prefix, $"'{prefix}' could not be opened: Win32 error {probe.ErrorCode} ({Marshal.GetPInvokeErrorMessage(probe.ErrorCode)})");
             }
         }
-        return new CanonicalPath(WithCanonicalHost(path).ToString(), true);
+        var root = path.Take(0).ToString();
+        return Unreached(path, root, $"the root '{root}' does not exist");
 
-        static CanonicalPath Unreached(WindowsPath path, string prefix) =>
-            new(WithCanonicalHost(path).ToString(), false, prefix);
+        static CanonicalPath Unreached(WindowsPath path, string prefix, string problem) =>
+            new(WithCanonicalHost(path).ToString(), false, prefix, problem);
     }
 
     /// <summary>Whether two absolute Windows paths name the same file or folder (for lookups; see the remarks).</summary>
@@ -131,9 +144,11 @@ public sealed class PathCanonicalizer(IPathSystem system)
 
     // Walks from the full path towards the root; the first prefix that exists supplies the final
     // path. A probe that does not answer stops the walk: the shorter prefixes are on the same
-    // stuck file system, and asking again would only wait again.
+    // stuck file system, and asking again would only wait again. A probe that fails is passed over
+    // like a missing name, but the result is then not verified.
     private bool ResolveFinalPath(ref WindowsPath path)
     {
+        var failed = false;
         for (var count = path.Segments.Length; count >= 0; count--)
         {
             var probe = system.ProbeFinalPath(path.Take(count).ToString());
@@ -141,20 +156,24 @@ public sealed class PathCanonicalizer(IPathSystem system)
             {
                 case FinalPathOutcome.Found:
                     path = WindowsPath.Parse(probe.FinalPath!).Append(path.Segments[count..]);
-                    return true;
+                    return !failed;
                 case FinalPathOutcome.Unresponsive:
                     return false;
+                case FinalPathOutcome.Error:
+                    failed = true;
+                    break;
             }
         }
-        return true;
+        return false; // not even the root could be opened
     }
 }
 
 /// <summary>A canonical path and whether it was fully resolved.</summary>
 /// <param name="Path">The canonical path.</param>
 /// <param name="Complete">
-/// True when every file-system probe answered. False when one did not, so links beyond the
-/// drive mapping were not resolved: good for lookups, never for a destructive or gated operation.
+/// True when the identity was verified: a prefix was found and no probe on the way failed or went
+/// unanswered. False otherwise: good for lookups, never for a destructive or gated operation.
 /// </param>
-/// <param name="Unreachable">From <see cref="PathCanonicalizer.ResolveForGate"/>: the prefix that did not answer in time, when incomplete.</param>
-public readonly record struct CanonicalPath(string Path, bool Complete, string? Unreachable = null);
+/// <param name="Unreachable">From <see cref="PathCanonicalizer.ResolveForGate"/>, when incomplete: the prefix that could not be verified.</param>
+/// <param name="Problem">From <see cref="PathCanonicalizer.ResolveForGate"/>, when incomplete: why, for the <c>preflight_failed</c> message (with the Win32 code when there is one).</param>
+public readonly record struct CanonicalPath(string Path, bool Complete, string? Unreachable = null, string? Problem = null);

@@ -127,7 +127,7 @@ public sealed class PathCanonicalizerTests
         var fs = new FakePathSystem();
         fs.Final[@"C:\Link"] = @"\\?\D:\Real";
         Assert.Equal(new CanonicalPath(@"D:\Real\a.sldprt", true), new PathCanonicalizer(fs).Resolve(@"C:\Link\a.sldprt"));
-        Assert.True(new PathCanonicalizer(new FakePathSystem()).Resolve(@"Q:\nothing\here").Complete);
+        Assert.False(new PathCanonicalizer(new FakePathSystem()).Resolve(@"Q:\nothing\here").Complete); // not even the root opened
     }
 
     [Fact]
@@ -165,6 +165,17 @@ public sealed class PathCanonicalizerTests
     }
 
     [Fact]
+    public void Failed_probe_is_passed_over_like_a_missing_name_but_leaves_the_identity_unverified()
+    {
+        var fs = new FakePathSystem();
+        fs.Errors[@"C:\Link\secret\a.sldprt"] = 5;
+        fs.Errors[@"C:\Link\secret"] = 5;
+        fs.Final[@"C:\Link"] = @"\\?\D:\Real";
+        var resolved = new PathCanonicalizer(fs).Resolve(@"C:\Link\secret\a.sldprt");
+        Assert.Equal(new CanonicalPath(@"D:\Real\secret\a.sldprt", false), resolved);
+    }
+
+    [Fact]
     public void Gate_identity_needs_a_bounded_path_system() =>
         Assert.Throws<InvalidOperationException>(() => new PathCanonicalizer(new FakePathSystem()).ResolveForGate(@"C:\x"));
 
@@ -186,6 +197,8 @@ public sealed class PathCanonicalizerTests
 
         public HashSet<string> Hung { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        public Dictionary<string, int> Errors { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public List<string> Probed { get; } = [];
 
         public FinalPathProbe ProbeFinalPath(string windowsPath)
@@ -193,6 +206,8 @@ public sealed class PathCanonicalizerTests
             Probed.Add(windowsPath);
             if (Hung.Contains(windowsPath))
                 return FinalPathProbe.Unresponsive;
+            if (Errors.TryGetValue(windowsPath, out var code))
+                return FinalPathProbe.Error(code);
             return Final.TryGetValue(windowsPath, out var final) ? FinalPathProbe.Found(final) : FinalPathProbe.Missing;
         }
     }

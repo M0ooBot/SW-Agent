@@ -22,7 +22,11 @@ public interface IPathSystem
     /// mapped drive and 8.3 short name resolved and the on-disk case.
     /// </summary>
     /// <param name="windowsPath">An absolute Windows path, as <c>WindowsPath.ToString()</c> gives it (plain or <c>\\?\</c> form).</param>
-    /// <returns>Found with the final path (any <c>\\?\</c> prefix is allowed), Missing, or Unresponsive when the file system did not answer in time.</returns>
+    /// <returns>
+    /// Found with the final path (any <c>\\?\</c> prefix is allowed); Missing only when the file
+    /// system said the path does not exist; Error with the Win32 code for any other failure (access
+    /// denied, a share that refused or does not exist); Unresponsive when it did not answer in time.
+    /// </returns>
     FinalPathProbe ProbeFinalPath(string windowsPath);
 }
 
@@ -36,7 +40,7 @@ public interface IBoundedPathSystem : IPathSystem
     /// <summary>Probes <paramref name="windowsPath"/> now, waiting at most <paramref name="timeout"/>, without consulting or feeding any skip list.</summary>
     /// <param name="windowsPath">An absolute Windows path, as <c>WindowsPath.ToString()</c> gives it.</param>
     /// <param name="timeout">The longest to wait.</param>
-    /// <returns>Found, Missing, or Unresponsive when the file system did not answer in time.</returns>
+    /// <returns>As <see cref="IPathSystem.ProbeFinalPath"/>: Found, Missing, Error, or Unresponsive when the file system did not answer in time.</returns>
     FinalPathProbe ProbeFresh(string windowsPath, TimeSpan timeout);
 }
 
@@ -46,8 +50,11 @@ public enum FinalPathOutcome
     /// <summary>The path exists; <see cref="FinalPathProbe.FinalPath"/> holds its final path.</summary>
     Found,
 
-    /// <summary>The path does not exist or cannot be opened.</summary>
+    /// <summary>The file system said the path does not exist (file or path not found).</summary>
     Missing,
+
+    /// <summary>The path could not be opened for another reason; <see cref="FinalPathProbe.ErrorCode"/> holds the Win32 code. Nothing is known about it.</summary>
+    Error,
 
     /// <summary>The file system did not answer in time; nothing is known.</summary>
     Unresponsive,
@@ -56,9 +63,10 @@ public enum FinalPathOutcome
 /// <summary>The answer to <see cref="IPathSystem.ProbeFinalPath"/>.</summary>
 /// <param name="Outcome">How the probe ended.</param>
 /// <param name="FinalPath">The final path, when found.</param>
-public readonly record struct FinalPathProbe(FinalPathOutcome Outcome, string? FinalPath = null)
+/// <param name="ErrorCode">The Win32 error code, for <see cref="FinalPathOutcome.Error"/>.</param>
+public readonly record struct FinalPathProbe(FinalPathOutcome Outcome, string? FinalPath = null, int ErrorCode = 0)
 {
-    /// <summary>The path does not exist or cannot be opened.</summary>
+    /// <summary>The file system said the path does not exist.</summary>
     public static FinalPathProbe Missing => new(FinalPathOutcome.Missing);
 
     /// <summary>The file system did not answer in time.</summary>
@@ -68,4 +76,9 @@ public readonly record struct FinalPathProbe(FinalPathOutcome Outcome, string? F
     /// <param name="finalPath">Its final path.</param>
     /// <returns>The probe.</returns>
     public static FinalPathProbe Found(string finalPath) => new(FinalPathOutcome.Found, finalPath);
+
+    /// <summary>The path could not be opened.</summary>
+    /// <param name="errorCode">The Win32 error code.</param>
+    /// <returns>The probe.</returns>
+    public static FinalPathProbe Error(int errorCode) => new(FinalPathOutcome.Error, ErrorCode: errorCode);
 }

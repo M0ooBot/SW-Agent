@@ -123,6 +123,56 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     }
 
     [Fact]
+    public void Gate_refuses_a_share_that_fails_fast()
+    {
+        // A share that refuses at once (ERROR_BAD_NETPATH) must not walk down to its root and
+        // come back as the input text, verified.
+        var c = new PathCanonicalizer(Bounded());
+        var gate = c.ResolveForGate(@"\\refused\share\lib\a.sldprt");
+        Assert.False(gate.Complete);
+        Assert.Equal(@"\\refused\share\lib\a.sldprt", gate.Unreachable);
+        Assert.Contains("Win32 error 53", gate.Problem, StringComparison.Ordinal);
+
+        var lookup = c.Resolve(@"\\refused\share\lib\a.sldprt");
+        Assert.Equal(@"\\refused\share\lib\a.sldprt", lookup.Path);
+        Assert.False(lookup.Complete);
+    }
+
+    [Fact]
+    public void Access_denied_part_way_down_is_never_verified()
+    {
+        // C:\Locked exists; what is below it cannot be opened (ERROR_ACCESS_DENIED).
+        var c = new PathCanonicalizer(Bounded());
+        var gate = c.ResolveForGate(@"C:\Locked\sub\a.sldprt");
+        Assert.False(gate.Complete);
+        Assert.Equal(@"C:\Locked\sub\a.sldprt", gate.Unreachable);
+        Assert.Contains("Win32 error 5", gate.Problem, StringComparison.Ordinal);
+
+        var lookup = c.Resolve(@"C:\Locked\sub\a.sldprt");
+        Assert.Equal(@"C:\Locked\sub\a.sldprt", lookup.Path); // the lexical tail on the found prefix
+        Assert.False(lookup.Complete);
+    }
+
+    [Fact]
+    public void Missing_names_under_a_found_folder_are_verified()
+    {
+        var c = new PathCanonicalizer(Bounded());
+        Assert.Equal(new CanonicalPath(@"C:\Work\new\a.sldprt", true), c.ResolveForGate(@"C:\Work\new\a.sldprt"));
+        Assert.True(c.Resolve(@"C:\Work\new\a.sldprt").Complete);
+    }
+
+    [Fact]
+    public void Root_that_cannot_be_opened_is_never_a_verified_identity()
+    {
+        var c = new PathCanonicalizer(Bounded());
+        var gate = c.ResolveForGate(@"Q:\lib\a.sldprt");
+        Assert.False(gate.Complete);
+        Assert.Equal(@"Q:\", gate.Unreachable);
+        Assert.Contains("does not exist", gate.Problem, StringComparison.Ordinal);
+        Assert.False(c.Resolve(@"Q:\lib\a.sldprt").Complete);
+    }
+
+    [Fact]
     public void Gate_budget_covers_the_whole_walk()
     {
         var c = new PathCanonicalizer(Bounded());
@@ -134,10 +184,10 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
     }
 
     [Fact]
-    public void Failing_probe_is_missing()
+    public void Throwing_probe_is_an_error_not_missing()
     {
         var bounded = Bounded();
-        Assert.Equal(FinalPathProbe.Missing, bounded.ProbeFresh(@"\\broken\share\x", Generous));
+        Assert.Equal(FinalPathOutcome.Error, bounded.ProbeFresh(@"\\broken\share\x", Generous).Outcome);
         Assert.Equal(FinalPathProbe.Found(@"\\?\C:\after"), bounded.ProbeFresh(@"C:\after", Generous));
     }
 
@@ -172,7 +222,11 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
         return system;
     }
 
-    /// <summary>"\\dead\share\…" and "C:\Vault…" (not "C:\Vaults") hang until the test ends; "\\broken\…" throws; the rest answer at once.</summary>
+    /// <summary>
+    /// "\\dead\share\…" and "C:\Vault…" (not "C:\Vaults") hang until the test ends; "\\broken\…" throws;
+    /// "\\refused\…" fails with ERROR_BAD_NETPATH and anything below "C:\Locked" with ERROR_ACCESS_DENIED;
+    /// "C:\Work\new…" and drive Q: are missing; everything else is found at once.
+    /// </summary>
     private sealed class GatedPathSystem : IPathSystem, IDisposable
     {
         private readonly ManualResetEventSlim _released = new(false);
@@ -202,6 +256,13 @@ public sealed class TimeBoundedPathSystemTests : IDisposable
             }
             if (windowsPath.StartsWith(@"\\broken\", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("the network path was not found");
+            if (windowsPath.StartsWith(@"\\refused\", StringComparison.OrdinalIgnoreCase))
+                return FinalPathProbe.Error(53); // ERROR_BAD_NETPATH, at once
+            if (windowsPath.StartsWith(@"C:\Locked\", StringComparison.OrdinalIgnoreCase))
+                return FinalPathProbe.Error(5); // ERROR_ACCESS_DENIED
+            if (windowsPath.StartsWith(@"C:\Work\new", StringComparison.OrdinalIgnoreCase)
+                || windowsPath.StartsWith("Q:", StringComparison.OrdinalIgnoreCase))
+                return FinalPathProbe.Missing;
             return FinalPathProbe.Found(windowsPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + windowsPath[2..] : @"\\?\" + windowsPath);
         }
 

@@ -19,9 +19,10 @@ namespace SwAgent.Core.Paths;
 /// one to the operating system.</para>
 /// <para>What timed out is remembered for a while, so later probes answer at once instead of
 /// waiting again: a UNC root (<c>\\server\share</c>, the unit an SMB timeout blocks), or, for a
-/// drive path, the parent folder of the prefix that hung and everything below it (a junction on
-/// <c>C:</c> that leads to a dead share must not make all of <c>C:\</c> unresponsive, nor cost
-/// the timeout once per file in the folder).</para>
+/// drive path, the parent folder of the prefix that hung and everything below it, but never the
+/// drive root: a path one level down (<c>C:\Vault</c>) is its own key (a junction on <c>C:</c>
+/// that leads to a dead share must not make all of <c>C:\</c> unresponsive, nor cost the timeout
+/// once per file in the folder).</para>
 /// <para><see cref="ProbeFresh"/> is the gate's probe (DESIGN.md §12.3): it ignores and does not
 /// feed that skip list.</para>
 /// <para>The caller's wait does not pump messages (it spins briefly, then on Windows calls
@@ -120,9 +121,10 @@ public sealed partial class TimeBoundedPathSystem : IBoundedPathSystem, IDisposa
         ArgumentOutOfRangeException.ThrowIfGreaterThan(timeout, TimeSpan.FromMilliseconds(int.MaxValue - 1), name);
     }
 
-    // The skip key: a UNC root, or the parent folder of a drive path (a drive root is its own key).
+    // The skip key: a UNC root; on a drive, the parent folder of the path that hung, but never the
+    // drive root (C:\Vault hanging must not skip all of C:), so a path one level down keys itself.
     private static string SkipKey(WindowsPath path) =>
-        path.IsUnc ? path.Root : path.Take(Math.Max(0, path.Segments.Length - 1)).PlainForm;
+        path.IsUnc ? path.Root : path.Take(Math.Max(Math.Min(1, path.Segments.Length), path.Segments.Length - 1)).PlainForm;
 
     /// <summary>Runs one probe on the probe thread; Hung is true when it started and did not finish in time.</summary>
     private (FinalPathProbe Probe, bool Hung) Run(string windowsPath, TimeSpan timeout)
@@ -358,11 +360,11 @@ public sealed partial class TimeBoundedPathSystem : IBoundedPathSystem, IDisposa
                 {
                     result = _inner.ProbeFinalPath(request.Path);
                 }
-#pragma warning disable CA1031 // A failing probe must not end the probe thread; it means "not resolvable".
-                catch (Exception)
+#pragma warning disable CA1031 // A failing probe must not end the probe thread; it is an Error, never Missing.
+                catch (Exception ex)
 #pragma warning restore CA1031
                 {
-                    result = FinalPathProbe.Missing;
+                    result = FinalPathProbe.Error(ex.HResult);
                 }
                 finally
                 {
