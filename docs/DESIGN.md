@@ -690,9 +690,10 @@ Read.OpenDocuments()
   deep but finite recursion works; a stack overflow cannot be caught and ends the worker, the
   bridge restarts it, and the agent gets an error naming a probable stack overflow. The result
   walker that turns the value into JSON is iterative (or depth-capped) and detects cycles.
-  Compiling is bounded too (code length, nesting, a time budget, a thread with a large stack; a
-  compilation that ignores its budget gets the worker replaced when idle). Result cap and
-  truncation as §10.1.
+  Compiling is bounded too (code length, bracket, lambda and syntax nesting, a time budget, a
+  thread with a large stack), and never runs on the STA thread. A compilation that ignores its
+  budget is abandoned and **the worker is replaced right away**, as after a deadline kill: the
+  abandoned thread cannot be stopped. Result cap and truncation as §10.1.
 - **Description.** The tool description is generated from the `Kit.Read` assembly documentation,
   trimmed to the 2,048-character limit; the full reference is `kit_help` and the skill.
 
@@ -707,7 +708,9 @@ targets (§12.1, §15).
   namespaces are imported. `ScriptContext` lives in `SwAgent.Kit`. Same compilation, load context, cache key and null
   resolvers as queries. No allowlist: full trust (§2). Synchronous code only. Scripts run on the
   same STA thread, so the stack rule of §11.1 holds for them too: deep recursion works within the
-  256 MiB reserve, and a stack overflow ends the worker and is reported as one.
+  256 MiB reserve, and a stack overflow ends the worker and is reported as one. Scripts and
+  snippets are compiled like queries, off the STA thread and within the same compile limits, and
+  a runaway compilation of one replaces the worker right away (§11.1).
 - **`ctx`** keeps its existing members. `Kit` is in scope next to it and uses the job's context
   (cancellation, journal, reporting) implicitly:
 

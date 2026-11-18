@@ -331,6 +331,10 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 - An open document is read in place; a closed one is read through `IKitRuntime.WithHidden`
   (open-use-close). `References` on a closed file uses `GetDocumentDependencies2` without opening it.
 - Every method checks `Cancel` before each SolidWorks call.
+- **Every method returns a fresh collection, or an immutable one, on each call** (never a cached
+  `List<T>` or array): a query can downcast the `IReadOnlyList<T>` it gets (`(List<DocInfo>)x`
+  is a conversion, which the allowlist does not stop) and mutate it through allowlisted members,
+  which must not change what the next call or the next job sees.
 - XML doc comments on every public member feed `kit_help` and the `sw_query` description.
 
 ### 8.2 Compilation and the read-only check
@@ -346,15 +350,27 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   (`X();`).
 - **Compile-cost limits, checked before Roslyn binds** (`QueryLimits`; each is `compile_error`):
   at most 64 Ki characters; brackets nested at most 64 deep and at most 3 interpolated strings
-  inside one interpolated string, both counted on tokens before parsing; a syntax tree at most
-  1,000 levels deep. Measured 2026-11-18 (Roslyn 5.12): about 17,000 levels of nested lambdas
+  inside one interpolated string, both counted on tokens before parsing (inside an interpolated
+  string, level by level through its holes, skipping literals); a syntax tree at most 1,000
+  levels deep; lambdas passed as call arguments nested at most 4 deep (Roslyn binds each once per
+  candidate overload without looking at cancellation: with `Sum`, 4 deep took 1.3 s, 5 deep ran
+  past any budget; realistic queries nest 1 to 3 and compile in about 100 ms). Measured 2026-11-18 (Roslyn 5.12): about 17,000 levels of nested lambdas
   overflowed even a 256 MiB stack in the binder; interpolated strings nested in one another bind
   in time exponential in their depth (20 deep: 12 s); nested collection expressions parse in time
   growing with the cube of their depth. Each compilation runs on its own thread with a 256 MiB
   stack reserve, inside a 10 s budget (its cancellation token). A compilation still running at
-  15 s has ignored the token: the caller gets `compile_error`, the compiler counts a runaway
-  compilation, and the job runner asks the bridge to replace the worker when it is idle (a thread
-  cannot be stopped; the abandoned one releases its result when it ends).
+  15 s has ignored the token: the caller gets `compile_error`, the compiler counts it
+  (`QueryCompiler.RunawayCompilations`) and raises `QueryCompiler.CompilationAbandoned`, and,
+  while it still runs, refuses new compilations with a `compile_error` saying the worker is being
+  restarted. **A runaway compilation means the worker is recycled right away, not when idle**
+  (decided 2026-11-18): the abandoned thread keeps a core busy and cannot be stopped, so the job
+  runner (step 3) reports it with the job's result, and the bridge (step 5) then replaces the
+  worker as it does after a deadline kill (the IPC field or message for it is step 5's).
+- **Compilation never runs on the STA thread** (decided 2026-11-18): it blocks its caller for up
+  to 15 s, and a wait on the STA would pump messages and let COM calls re-enter. The job runner
+  compiles on a thread-pool thread (and the compiler's own thread) before it queues the job to
+  the STA; `QueryCompiler.Compile` refuses an STA caller. `Warm()` at worker start runs off the
+  STA too.
 - **Rejected before analysis:** `extern`, any attribute (so no `[DllImport]` local functions),
   `unsafe`, `fixed`, `stackalloc`, function pointers, `__arglist`, `__makeref`, `__reftype`,
   `__refvalue`, `dynamic`, `typeof`, `nameof` on non-local symbols, `System.Linq.Expressions`.
@@ -373,7 +389,10 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
   `"x".GetType()` is `object.GetType`, which is not allowed even though `string` is). Lambdas and
   local functions declared in the query are walked, not exempted. **The walk fails closed:** it
   accepts only an explicit set of operation kinds; any other kind (a new language feature) is
-  rejected by name.
+  rejected by name, and so is a known kind in a syntax shape the walk does not expect. A
+  user-defined `&&`/`||` is checked with every `operator true`/`false` candidate of its type. An
+  interpolated string may be converted only to `string` (not `FormattableString` or
+  `IFormattable`, whose construction the walk cannot see).
 - **Allowlist file** `src/SwAgent.Host/Query/allowlist.txt`: one documentation-comment id per line
   (`T:` all members **declared by** that type, `M:`/`P:`/`F:` single members; a leading `-` denies
   one, and a denial wins over any allowance). Starting set:
