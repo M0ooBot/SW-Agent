@@ -1,131 +1,324 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
 namespace SwAgent.Shim;
 
 /// <summary>
-/// <c>--deny-check</c> (SPEC/01 §10): Claude Code's PreToolUse hook for Read, Edit and Write on
-/// Windows. Reads the hook's JSON on stdin and denies a <c>tool_input.file_path</c> or
-/// <c>tool_input.path</c> that names a SolidWorks file (<c>.sldprt</c>, <c>.sldasm</c>,
-/// <c>.slddrw</c>, any case), since generic tools must never open those binaries.
+/// <c>--deny-check</c> (SPEC/01 §10): Claude Code's PreToolUse hook for the file tools on Windows.
+/// Reads the hook's JSON on stdin and denies a call whose <c>tool_input</c> names a SolidWorks file
+/// (<c>.sldprt</c>, <c>.sldasm</c>, <c>.slddrw</c>), since generic tools must never open those
+/// binaries. The path fields are those of Claude Code's file tools: <c>file_path</c> (Read, Write,
+/// Edit, MultiEdit), <c>notebook_path</c> (NotebookEdit) and <c>path</c>.
 /// </summary>
-internal static class DenyCheck
+/// <remarks>
+/// It fails closed: when it cannot decide (unreadable or malformed input, a path field that is not
+/// a string, a path that cannot be resolved) for a file tool, or for a tool it cannot name, it
+/// blocks the call with exit code 2 and the reason on stderr, which Claude Code shows the agent.
+/// The input is read as a stream, with no size limit: only the fields above are kept, so a long
+/// <c>content</c> costs one token's worth of buffer, never a document.
+/// </remarks>
+internal static partial class DenyCheck
 {
-    /// <summary>The hook's answer for a SolidWorks file, printed on stdout.</summary>
+    /// <summary>The hook's answer for a SolidWorks file, printed on stdout with exit code 0.</summary>
     public const string DenyJson =
         """{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}""";
 
-    /// <summary>The most hook input read, in bytes.</summary>
-    public const int MaxInputBytes = 4 * 1024 * 1024;
+    /// <summary>Exit code: decided (allowed, or denied with <see cref="DenyJson"/> on stdout).</summary>
+    public const int ExitDecided = 0;
+
+    /// <summary>Exit code: could not decide, so the call is blocked (Claude Code's blocking hook error).</summary>
+    public const int ExitBlocked = 2;
+
+    /// <summary>Claude Code's tools whose input names a file; the check fails closed for these.</summary>
+    public static IReadOnlySet<string> FileTools { get; } = new HashSet<string>(StringComparer.Ordinal) { "Read", "Write", "Edit", "MultiEdit", "NotebookEdit" };
+
+    /// <summary>The <c>tool_input</c> fields that hold a path.</summary>
+    public static IReadOnlyList<string> PathFields { get; } = ["file_path", "notebook_path", "path"];
 
     private static readonly string[] SolidWorksExtensions = [".sldprt", ".sldasm", ".slddrw"];
 
     /// <summary>Runs the check.</summary>
     /// <param name="input">The hook input (stdin).</param>
-    /// <param name="output">Where the decision goes (stdout).</param>
-    /// <param name="log">Diagnostics (stderr).</param>
-    /// <returns>
-    /// 0, with the deny JSON on stdout for a SolidWorks file and nothing otherwise; 1 (a
-    /// non-blocking hook error: the tool call goes ahead) when the input cannot be read.
-    /// </returns>
+    /// <param name="output">Where a denial goes (stdout).</param>
+    /// <param name="log">Where the reason for a block goes (stderr).</param>
+    /// <returns><see cref="ExitDecided"/>, or <see cref="ExitBlocked"/> when it cannot decide.</returns>
     public static int Run(Stream input, Stream output, TextWriter log)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(log);
 
-        byte[] json;
-        try
+        var hook = HookInput.Read(input);
+        var failSafe = hook.ToolName is null || FileTools.Contains(hook.ToolName);
+        string? undecided = hook.Error;
+        if (undecided is null && hook.ToolName is { } tool && FileTools.Contains(tool) && !hook.HasToolInput)
+            undecided = $"the {tool} call has no tool_input object";
+
+        if (undecided is null)
         {
-            json = ReadAll(input);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException)
-        {
-            log.WriteLine($"SwAgent.Shim --deny-check: cannot read the hook input: {ex.Message}");
-            return 1;
+            foreach (var path in hook.Paths)
+            {
+                bool solidWorks;
+                try
+                {
+                    solidWorks = IsSolidWorksFile(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    undecided = $"cannot resolve the path '{path}': {ex.Message}";
+                    break;
+                }
+                if (solidWorks)
+                {
+                    output.Write(Encoding.UTF8.GetBytes(DenyJson + "\n"));
+                    output.Flush();
+                    return ExitDecided;
+                }
+            }
         }
 
-        IReadOnlyList<string> paths;
-        try
-        {
-            paths = PathsIn(json);
-        }
-        catch (JsonException ex)
-        {
-            log.WriteLine($"SwAgent.Shim --deny-check: the hook input is not JSON: {ex.Message}");
-            return 1;
-        }
-
-        if (paths.Any(IsSolidWorksFile))
-        {
-            var bytes = Encoding.UTF8.GetBytes(DenyJson + "\n");
-            output.Write(bytes);
-            output.Flush();
-        }
-        return 0;
+        if (undecided is null || !failSafe)
+            return ExitDecided;
+        log.WriteLine($"SW-Agent's SolidWorks-file check could not decide, so it blocked this call: {undecided}. "
+            + "If the path is not a SolidWorks file (.sldprt, .sldasm, .slddrw), retry with a plain absolute path.");
+        return ExitBlocked;
     }
 
-    /// <summary>Whether a path names a SolidWorks file, by its extension, ignoring case.</summary>
+    /// <summary>
+    /// Whether a path names a SolidWorks file, as Windows would open it. A path other than
+    /// <c>\\?\</c> is normalised as Windows does (<see cref="Path.GetFullPath(string)"/>: trailing
+    /// periods and spaces, <c>.</c> and <c>..</c>); a stream suffix (<c>::$DATA</c>, <c>:name</c>) is
+    /// dropped; a file that exists is also judged by its long name (an 8.3 alias such as
+    /// <c>PART~1.SLD</c>) and, for a link, by its final target. POSIX drive paths (<c>/mnt/c/…</c>,
+    /// Git Bash's <c>/c/…</c>) are judged as the Windows path too.
+    /// </summary>
     /// <param name="path">A path in any form.</param>
-    /// <returns>True for <c>.sldprt</c>, <c>.sldasm</c> and <c>.slddrw</c>.</returns>
-    /// <remarks>
-    /// Trailing periods and spaces are dropped first, as Windows drops them when it opens a file
-    /// (DESIGN.md §9), so <c>part.SLDPRT.</c> is caught too; so is the data stream suffix
-    /// <c>::$DATA</c>, which names the same file's content.
-    /// </remarks>
+    /// <returns>True for <c>.sldprt</c>, <c>.sldasm</c> and <c>.slddrw</c>, in any case.</returns>
+    /// <exception cref="ArgumentException">The path cannot be normalised (for example, it holds a NUL).</exception>
+    /// <exception cref="IOException">A file that exists cannot be resolved.</exception>
+    /// <exception cref="UnauthorizedAccessException">A file that exists cannot be resolved.</exception>
     public static bool IsSolidWorksFile(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        var name = path.AsSpan();
-        while (true)
+        if (path.Length == 0)
+            return false;
+        if (path.Contains('\0', StringComparison.Ordinal))
+            throw new ArgumentException("The path holds a NUL character.", nameof(path));
+
+        if (JudgeWindowsPath(path))
+            return true;
+        return PosixDrivePath(path) is { } windows && JudgeWindowsPath(windows);
+    }
+
+    /// <summary><c>/mnt/&lt;d&gt;/…</c> or <c>/&lt;d&gt;/…</c> as <c>&lt;D&gt;:\…</c>; null for any other path.</summary>
+    internal static string? PosixDrivePath(string path)
+    {
+        if (!path.StartsWith('/'))
+            return null;
+        var rest = path.StartsWith("/mnt/", StringComparison.Ordinal) ? path[5..] : path[1..];
+        if (rest.Length == 0 || !char.IsAsciiLetter(rest[0]) || (rest.Length > 1 && rest[1] != '/'))
+            return null;
+        return char.ToUpperInvariant(rest[0]) + ":\\" + rest[Math.Min(2, rest.Length)..].Replace('/', '\\');
+    }
+
+    private static bool JudgeWindowsPath(string path)
+    {
+        var verbatim = path.StartsWith(@"\\?\", StringComparison.Ordinal);
+        var full = verbatim ? path : Path.GetFullPath(path);
+        var file = WithoutStream(full);
+        if (HasSolidWorksExtension(file))
+            return true;
+
+        var info = new FileInfo(file);
+        if (info.LinkTarget is not null)
         {
-            var before = name.Length;
-            name = name.TrimEnd(". ");
-            if (name.EndsWith("::$DATA", StringComparison.OrdinalIgnoreCase))
-                name = name[..^"::$DATA".Length];
-            if (name.Length == before)
-                break;
+            var target = File.ResolveLinkTarget(file, returnFinalTarget: true);
+            if (target is not null && HasSolidWorksExtension(target.FullName))
+                return true;
         }
+        if (info.Exists && HasSolidWorksExtension(LongPath(file)))
+            return true;
+        return false;
+    }
+
+    /// <summary>The path without a stream suffix on its last name (<c>a.sldprt::$DATA</c>, <c>a.sldprt:s</c>, <c>a.sldprt:s:$DATA</c>).</summary>
+    private static string WithoutStream(string path)
+    {
+        var nameStart = path.AsSpan().LastIndexOfAny('\\', '/') + 1;
+        // A drive's colon ("C:") is not a stream separator; it only appears in a path with no separator after it.
+        var colon = path.IndexOf(':', nameStart);
+        if (colon == 1 && nameStart == 0)
+            colon = path.IndexOf(':', 2);
+        return colon < 0 ? path : path[..colon];
+    }
+
+    private static bool HasSolidWorksExtension(string path)
+    {
         foreach (var extension in SolidWorksExtensions)
         {
-            if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            if (path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
     }
 
-    /// <summary>The string values of <c>tool_input.file_path</c> and <c>tool_input.path</c>.</summary>
-    /// <param name="json">The hook input.</param>
-    /// <returns>The paths found (none, one or two).</returns>
-    /// <exception cref="JsonException">The input is not JSON.</exception>
-    internal static IReadOnlyList<string> PathsIn(ReadOnlySpan<byte> json)
+    /// <summary>The long form of an existing file's path (8.3 aliases expanded).</summary>
+    private static string LongPath(string path)
     {
-        using var document = JsonDocument.Parse(json.ToArray());
-        var paths = new List<string>(2);
-        if (document.RootElement.ValueKind == JsonValueKind.Object
-            && document.RootElement.TryGetProperty("tool_input", out var toolInput)
-            && toolInput.ValueKind == JsonValueKind.Object)
+        var buffer = new char[Math.Max(path.Length + 1, 260)];
+        while (true)
         {
-            foreach (var key in (ReadOnlySpan<string>)["file_path", "path"])
-            {
-                if (toolInput.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
-                    paths.Add(value.GetString()!);
-            }
+            var length = GetLongPathName(path, buffer, (uint)buffer.Length);
+            if (length == 0)
+                throw new IOException($"GetLongPathName failed (Win32 error {Marshal.GetLastPInvokeError()}).");
+            if (length < buffer.Length)
+                return new string(buffer, 0, (int)length);
+            buffer = new char[length];
         }
-        return paths;
     }
 
-    private static byte[] ReadAll(Stream input)
+    [LibraryImport("kernel32.dll", EntryPoint = "GetLongPathNameW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial uint GetLongPathName(string shortPath, [Out] char[] longPath, uint bufferLength);
+}
+
+/// <summary>
+/// The parts of a PreToolUse hook input the deny check needs, read as a stream with
+/// <see cref="Utf8JsonReader"/>: <c>tool_name</c> and the <see cref="DenyCheck.PathFields"/> of
+/// <c>tool_input</c>. Nothing else is kept, and there is no size limit.
+/// </summary>
+internal sealed class HookInput
+{
+    private HookInput()
     {
-        using var buffer = new MemoryStream();
-        var chunk = new byte[64 * 1024];
-        int read;
-        while ((read = input.Read(chunk)) > 0)
+    }
+
+    /// <summary>The <c>tool_name</c>, when read before any error.</summary>
+    public string? ToolName { get; private set; }
+
+    /// <summary>Whether <c>tool_input</c> is an object.</summary>
+    public bool HasToolInput { get; private set; }
+
+    /// <summary>The string values of the path fields, in input order.</summary>
+    public List<string> Paths { get; } = [];
+
+    /// <summary>Why the input could not be read in full; null when it was.</summary>
+    public string? Error { get; private set; }
+
+    /// <summary>Reads a hook input to its end.</summary>
+    /// <param name="input">The stream.</param>
+    /// <returns>What was read; <see cref="Error"/> says when the input was not a complete, valid hook input.</returns>
+    public static HookInput Read(Stream input)
+    {
+        var hook = new HookInput();
+        try
         {
-            if (buffer.Length + read > MaxInputBytes)
-                throw new InvalidDataException($"The hook input is longer than {MaxInputBytes} bytes.");
-            buffer.Write(chunk, 0, read);
+            hook.Scan(input);
         }
-        return buffer.ToArray();
+        catch (JsonException ex)
+        {
+            hook.Error = "the hook input is not a valid hook input: " + ex.Message;
+        }
+        catch (IOException ex)
+        {
+            hook.Error = "the hook input could not be read: " + ex.Message;
+        }
+        return hook;
+    }
+
+    private void Scan(Stream input)
+    {
+        var buffer = new byte[64 * 1024];
+        var length = 0;
+        var final = false;
+        var state = new JsonReaderState(new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow });
+        var scanner = new Scanner(this);
+        while (true)
+        {
+            // Fill the buffer before each parse, and double it when a token does not fit, so a long
+            // token arriving in small reads is rescanned O(log n) times, not once per read.
+            if (length == buffer.Length)
+                Array.Resize(ref buffer, buffer.Length * 2);
+            while (!final && length < buffer.Length)
+            {
+                var read = input.Read(buffer, length, buffer.Length - length);
+                if (read == 0)
+                    final = true;
+                length += read;
+            }
+
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, length), final, state);
+            while (reader.Read())
+                scanner.Token(ref reader);
+            if (final)
+            {
+                // A final block that reads to its end without throwing holds one complete value.
+                return;
+            }
+            var consumed = (int)reader.BytesConsumed;
+            state = reader.CurrentState;
+            buffer.AsSpan(consumed, length - consumed).CopyTo(buffer);
+            length -= consumed;
+        }
+    }
+
+    /// <summary>Follows the tokens: the root object, its <c>tool_name</c>, and the path fields of its <c>tool_input</c>.</summary>
+    private sealed class Scanner(HookInput hook)
+    {
+        private string? _rootProperty;
+        private string? _toolInputProperty;
+        private bool _inToolInput;
+
+        public void Token(ref Utf8JsonReader reader)
+        {
+            var depth = reader.CurrentDepth;
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.PropertyName when depth == 1:
+                    _rootProperty = reader.GetString();
+                    return;
+                case JsonTokenType.PropertyName when depth == 2 && _inToolInput:
+                    _toolInputProperty = reader.GetString();
+                    return;
+                case JsonTokenType.EndObject when depth == 1:
+                    _inToolInput = false;
+                    return;
+                case JsonTokenType.PropertyName or JsonTokenType.Comment:
+                    return;
+                case JsonTokenType.EndObject or JsonTokenType.EndArray:
+                    return;
+            }
+
+            // A value (or the start of one).
+            if (depth == 0)
+            {
+                if (reader.TokenType != JsonTokenType.StartObject)
+                    throw new JsonException("The hook input is not a JSON object.");
+            }
+            else if (depth == 1 && _rootProperty == "tool_name")
+            {
+                hook.ToolName = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            }
+            else if (depth == 1 && _rootProperty == "tool_input")
+            {
+                if (reader.TokenType != JsonTokenType.StartObject)
+                    throw new JsonException("tool_input is not an object.");
+                hook.HasToolInput = true;
+                _inToolInput = true;
+            }
+            else if (depth == 2 && _inToolInput && _toolInputProperty is { } field && DenyCheck.PathFields.Contains(field))
+            {
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.String:
+                        hook.Paths.Add(reader.GetString()!);
+                        break;
+                    case JsonTokenType.Null:
+                        break;
+                    default:
+                        throw new JsonException($"tool_input.{field} is not a string.");
+                }
+            }
+        }
     }
 }

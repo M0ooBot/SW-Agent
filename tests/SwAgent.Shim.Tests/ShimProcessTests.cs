@@ -149,6 +149,32 @@ public sealed class ShimProcessTests
     }
 
     [Fact]
+    public async Task Deny_check_as_a_process_denies_allows_and_blocks()
+    {
+        using var deadline = Deadline();
+        var ct = deadline.Token;
+
+        async Task<(int Exit, string Stdout, string Stderr)> Check(string input)
+        {
+            await using var shim = ShimProcess.Start("--deny-check");
+            await StreamText.WriteAsync(shim.Stdin, input, ct);
+            shim.CloseStdin();
+            var stdout = await StreamText.ReadToEndAsync(shim.Stdout, ct);
+            return (await shim.WaitForExitAsync(ct), System.Text.Encoding.UTF8.GetString(stdout), shim.Stderr);
+        }
+
+        var denied = await Check("""{"tool_name":"Read","tool_input":{"file_path":"C:\\w\\PART.SLDPRT."}}""");
+        Assert.Equal((0, DenyCheck.DenyJson + "\n"), (denied.Exit, denied.Stdout));
+
+        var allowed = await Check("""{"tool_name":"Read","tool_input":{"file_path":"C:\\w\\notes.md"}}""");
+        Assert.Equal((0, ""), (allowed.Exit, allowed.Stdout));
+
+        var blocked = await Check("""{"tool_name":"Write","tool_input":{"file_path":""");
+        Assert.Equal((2, ""), (blocked.Exit, blocked.Stdout));
+        Assert.Contains("could not decide", blocked.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_release_shim_refuses_the_instance_switch()
     {
         Assert.SkipWhen(DebugShim, "Checked against a Release shim.");
