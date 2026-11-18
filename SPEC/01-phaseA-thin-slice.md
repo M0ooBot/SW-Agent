@@ -15,6 +15,13 @@ only once `DESIGN.md` states spike 1's finding. While it is disabled the bridge 
 worker: a job past its deadline is sent `cancel` and, if it stops, ends `timeout`; one that ignores
 the cancel runs on (the tray says so), and a worker that will not exit is left to end by itself or
 with the bridge (its kill-on-close job object). The known limits this leaves are listed under §14.
+**Spike 1 is finished (2026-11-18, `docs/spikes/01-kill-mid-call.md`), and `DESIGN.md` states its
+outcome** (D§7.3–D§7.5, D§19 Phase A): the preferred one. A killed worker's call runs to completion
+before SolidWorks answers anyone (0.2 s to 24 s after the kill, by how much of the call was left),
+the documents it left close at once (first try, 0.2 s after the kill, held pointers or not), and the
+heartbeat makes `MessagePending` fire once a second behind a dialog. So the gate's condition is met;
+`KillGate.Spike1Settled` stays `false` until the change that enables it, which is scheduled
+separately, and until then the limits under §14 still apply.
 
 ## Out of scope (later phases)
 
@@ -249,9 +256,9 @@ it (an earlier worker's) count as outstanding too, and the worker gives that vis
 attach, before `ready` (decided 2026-11-18, fifth review: it closes nothing and is cheap), even
 before replay exists; what it cannot give back there is logged loudly (`attach.visibilityNotRestored`)
 and stays outstanding for the next hidden read. Replay runs in every new worker after
-SolidWorks answers and before it reports `ready`, with a retry window set by spike 1: if a killed
-client's documents close only after N minutes, replay retries for N plus a margin; if never, it ends
-`left_open`.
+SolidWorks answers and before it reports `ready`; a close that fails is retried within replay's 60 s
+deadline (D§7.4 step 4: spike 1 found a killed client's documents close at once), and what is still
+open then ends `left_open`.
 
 ## 7. Tools
 
