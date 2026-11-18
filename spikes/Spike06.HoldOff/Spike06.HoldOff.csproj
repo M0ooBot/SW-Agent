@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 6, "Input hold-off" (SPEC/00-phase0-spikes.md): the parent. It starts SolidWorks, makes the fixtures, runs
+       the worker (Spike06.Worker.exe, copied beside this program) that holds input off, kills it with the hold-off on,
+       and tries CommandInProgress alone. Needs the user at the terminal and at the spike's SolidWorks. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike06</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+    <!-- Built first and copied into this output folder, so the parent finds Spike06.Worker.exe beside itself. -->
+    <ProjectReference Include="..\Spike06.Worker\Spike06.Worker.csproj" />
+  </ItemGroup>
+
+</Project>

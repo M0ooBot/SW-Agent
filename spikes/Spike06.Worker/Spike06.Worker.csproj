@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 6's worker: holds input off the spike's SolidWorks with a blocking window or a low-level input hook, on its
+       own message-loop thread, until told to stop, its time is up, the release key is pressed, or it is killed. It
+       touches SolidWorks through COM only to set CommandInProgress when asked. -->
+  <Import Project="..\SolidWorksInterop.props" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike06.Worker</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Common\SwAgent.Spikes.Common.csproj" />
+  </ItemGroup>
+
+</Project>

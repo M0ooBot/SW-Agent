@@ -1,0 +1,475 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace SwAgent.Spikes.Spike06;
+
+/// <summary>
+/// Spike 6 (SPEC/00 spike 6), with the user at the terminal, at the spike's own SolidWorks, and at another app of
+/// their choice:
+/// <list type="bullet">
+/// <item>A: for each mechanism, a worker process holds input off the spike's SolidWorks for <see cref="Options.Seconds"/>
+/// (a blocking window over the frame, or low-level hooks filtered to that SolidWorks; see Spike06.Worker), counted down
+/// here; the user tries SolidWorks, the other app, and the spike's own <c>SendMsgToUser2</c> box, raised meanwhile; the
+/// release key Ctrl+Alt+Break ends it early.</item>
+/// <item>B: for each mechanism, the hold-off goes on and the worker is killed with it on; the user checks SolidWorks
+/// takes input again.</item>
+/// <item>C: CommandInProgress = true and nothing else while the user clicks, types, sketches and saves; then a worker
+/// sets it and is killed, and the spike reads whether it stayed set.</item>
+/// </list>
+/// The hold-off lives only in the worker, which is in the spike's kill-on-close job: whatever happens to the spike, the
+/// worker dies with it and Windows removes its hooks and window. Every hold-off is also bounded by the worker itself
+/// (at most 60 s), and ends on the release key. The worker's report that it removed its hook or window is checked; if it
+/// could not, the worker is killed, the user warned loudly, and the run stops. CommandInProgress is always set back
+/// (<see cref="CommandInProgressGuard"/>). The spike never moves the mouse, sends keys or changes focus; the box is the
+/// spike's own, and is closed by the user (asked) or by <see cref="Dialogs.Dismiss"/>.
+/// </summary>
+internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, string runDir, CancellationToken ct)
+{
+    public const string SummaryFile = "spike06-summary.json";
+
+    private const string BoxText = Dialogs.Marker + " (except now: in spike 6's hold-off test, please try to click OK on this box).";
+
+    private readonly JsonObject _summary = new() { ["runId"] = runId, ["started"] = JsonLog.Now() };
+    private SwSession? _sw;
+    private FixtureSet? _fx;
+    private Task<int>? _box;
+    private bool _userInvolved;
+
+    private SwSession Sw => _sw ?? throw new InvalidOperationException("SolidWorks is not running.");
+
+    private FixtureSet Fx => _fx ?? throw new InvalidOperationException("No fixtures yet.");
+
+    private TimeSpan CallTimeout => TimeSpan.FromMinutes(o.CallTimeoutMinutes);
+
+    public async Task<int> Run()
+    {
+        _summary["options"] = JsonLog.ToNode(o);
+        log.Event("run.begin", new { runId, runDir, options = o });
+        try
+        {
+            _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
+            _fx = await Fixtures.Create(Sw, SpikePaths.FixturesFolder(runId), log,
+                new FixtureOptions { HeavyFirstPerSide = 20, HeavyAttempts = 1 }, ct);
+            _summary["fixtures"] = JsonLog.ToNode(_fx);
+            await Restart("a fresh instance for the user's steps, holding nothing from the fixture build");
+            _summary["opened"] = JsonLog.ToNode(await Call(app => Docs.Open(app, Fx.Part, swOpenDocOptions_e.swOpenDocOptions_Silent)));
+
+            await Introduce();
+            if (o.Parts.Contains('A'))
+            {
+                var a = new JsonObject();
+                _summary["A"] = a;
+                foreach (string m in o.Mechanisms) a[m] = await HoldWhileUserTries(m);
+            }
+            if (o.Parts.Contains('B'))
+            {
+                var b = new JsonObject();
+                _summary["B"] = b;
+                foreach (string m in o.Mechanisms) b[m] = await KillWithHoldOffOn(m);
+            }
+            if (o.Parts.Contains('C'))
+            {
+                _summary["C_alone"] = await CommandInProgressAlone();
+                _summary["C_workerKilled"] = await CommandInProgressWorkerKilled();
+            }
+            _summary["outcome"] = "completed";
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            _summary["outcome"] = $"failed: {ex.GetType().Name}: {ex.Message}";
+            throw;
+        }
+        finally
+        {
+            await CloseBoxIfUp();
+            try { await CommandInProgressGuard.Clear(log); }
+            catch (RestoreFailedException ex) { _summary["commandInProgressRestored"] = ex.Message; }
+            if (_sw is not null)
+            {
+                await AnnounceStop();
+                try { await _sw.Stop(); }
+                catch (Exception ex) { log.Event("sw.stopFailed", new { pid = _sw.Pid, error = ex.Message }); }
+            }
+            _summary["finished"] = JsonLog.Now();
+            await File.WriteAllTextAsync(Path.Combine(runDir, SummaryFile), _summary.ToJsonString(new() { WriteIndented = true }), CancellationToken.None);
+            log.Event("run.summary", new { file = Path.Combine(runDir, SummaryFile) });
+        }
+    }
+
+    // ---- A: hold-off on while the user tries ----------------------------------------------------------------
+
+    private async Task<JsonObject> HoldWhileUserTries(string mechanism)
+    {
+        var worker = await StartWorker($"A-{mechanism}");
+        try
+        {
+            return await HoldWhileUserTries(worker, mechanism);
+        }
+        finally
+        {
+            await StopWorker(worker);
+        }
+    }
+
+    private async Task<JsonObject> HoldWhileUserTries(ChildProcess worker, string mechanism)
+    {
+        await UserPrompt.Step(log, $"A-{mechanism}-before",
+            $"""
+            Next: {Describe(mechanism)}, for {o.Seconds} s, counted down here. When you press Enter it goes on. Then:
+              1. In SolidWorks (PID {Sw.Pid}): click things (a feature in the tree, a face, a menu, a toolbar button), type
+                 a few letters, scroll the mouse wheel over the model. Do not save.
+              2. Switch to your other app (click it) and click and type there as usual.
+              3. At {o.BoxAfterSeconds} s a SolidWorks message box from the spike appears: try to click OK on it.
+              4. At about {o.Seconds - 5} s (the terminal says when), press Ctrl+Alt+Break: the hold-off should end at once.
+            Leave this terminal alone until the countdown ends.
+            """, askWhatYouSaw: false, ct);
+
+        var started = await worker.Request("holdOff", new { mechanism, seconds = o.Seconds }, TimeSpan.FromSeconds(30), ct);
+        var ended = worker.WaitFor(e => ChildProcess.Ev(e) == "holdOff.ended", TimeSpan.FromSeconds(o.Seconds + 60), ct: ct);
+        var clock = Stopwatch.StartNew();
+        DateTime? boxRaisedUtc = null;
+        bool releaseKeyAsked = false;
+        int lastSaid = int.MaxValue;
+        while (!ended.IsCompleted && clock.Elapsed.TotalSeconds < o.Seconds)
+        {
+            int left = o.Seconds - (int)clock.Elapsed.TotalSeconds;
+            if (_box is null && clock.Elapsed.TotalSeconds >= o.BoxAfterSeconds)
+            {
+                boxRaisedUtc = DateTime.UtcNow;
+                _box = Sw.Sta.Run(() => Dialogs.Raise(Sw, BoxText));
+                await Console.Error.WriteLineAsync("  The spike's message box is up in SolidWorks now: try to click OK on it.");
+            }
+            if (!releaseKeyAsked && left <= 5)
+            {
+                releaseKeyAsked = true;
+                await Console.Error.WriteLineAsync("  Now press Ctrl+Alt+Break (anywhere): the hold-off should end at once.");
+            }
+            if (left % 5 == 0 && left != lastSaid)
+            {
+                lastSaid = left;
+                await Console.Error.WriteLineAsync($"  Input held off: {left} s left.");
+            }
+            await Task.WhenAny(ended, Task.Delay(250, ct));
+        }
+        if (!ended.IsCompleted) worker.Send("release");
+        var end = await ended;
+        var endedAtUtc = DateTime.UtcNow;
+        await Console.Error.WriteLineAsync($"  The hold-off has ended ({end["reason"]}).");
+        await RequireRemoved(worker, end, started);
+
+        var box = await AfterBox(boxRaisedUtc, endedAtUtc, mechanism);
+        var node = new JsonObject
+        {
+            ["started"] = started.DeepClone(),
+            ["ended"] = end.DeepClone(),
+            ["box"] = box,
+            ["inSolidWorks"] = await UserPrompt.Answer(log, $"A-{mechanism}-solidworks",
+                "During the hold-off, in SolidWorks: did your clicks do anything? Your typing? The mouse wheel? Did the cursor change?", ct),
+            ["otherApp"] = await UserPrompt.Answer(log, $"A-{mechanism}-other-app",
+                "In your other app: did clicking and typing work as usual? Did the focus or the window in front ever change by itself?", ct),
+            ["boxAnswer"] = await UserPrompt.Answer(log, $"A-{mechanism}-box",
+                "The spike's message box: could you click OK on it during the hold-off? Did it show in front of your windows?", ct),
+            ["releaseKey"] = await UserPrompt.Answer(log, $"A-{mechanism}-release-key",
+                "Did Ctrl+Alt+Break end the hold-off at once (the terminal said so)? Anything else odd (flicker, a window moving, a key stuck)?", ct),
+        };
+        log.Event("A.result", new { mechanism, result = node.DeepClone() });
+        return node;
+    }
+
+    /// <summary>
+    /// After a part A hold-off: when the box was answered (during the hold-off or after), or, if it is still up, the
+    /// user is asked to click OK on it now that input is free (which also shows SolidWorks takes clicks again); failing
+    /// that, the spike closes it itself (<see cref="Dialogs.Dismiss"/>).
+    /// </summary>
+    private async Task<JsonObject> AfterBox(DateTime? raisedUtc, DateTime holdOffEndedUtc, string mechanism)
+    {
+        var node = new JsonObject { ["raisedAt"] = raisedUtc?.ToString("O") };
+        if (_box is null) return node;
+        if (_box.IsCompleted)
+        {
+            node["answeredDuringHoldOff"] = true;
+            node["result"] = await _box;
+            _box = null;
+            return node;
+        }
+        node["answeredDuringHoldOff"] = false;
+        node["userAfter"] = await UserPrompt.Step(log, $"A-{mechanism}-box-after",
+            "The hold-off is off. If the spike's message box is still up in SolidWorks, click OK on it now.", askWhatYouSaw: true, ct);
+        if (await Task.WhenAny(_box, Task.Delay(TimeSpan.FromSeconds(10), ct)) != _box)
+        {
+            node["dismissedBySpike"] = JsonLog.ToNode(await Dialogs.Dismiss(Sw.Pid, log, TimeSpan.FromSeconds(10)));
+        }
+        node["result"] = await _box.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        node["answeredAfterHoldOffSeconds"] = Math.Round((DateTime.UtcNow - holdOffEndedUtc).TotalSeconds, 1);
+        _box = null;
+        return node;
+    }
+
+    // ---- B: the worker killed with the hold-off on ----------------------------------------------------------
+
+    private async Task<JsonObject> KillWithHoldOffOn(string mechanism)
+    {
+        var worker = await StartWorker($"B-{mechanism}");
+        try
+        {
+            await UserPrompt.Step(log, $"B-{mechanism}-before",
+                $"""
+                Next: {Describe(mechanism)} goes on when you press Enter, and {o.KillAfterSeconds} s later the spike kills the
+                worker process holding it, as a crash would. When the terminal says it is killed, try SolidWorks (PID
+                {Sw.Pid}): click a feature, type a letter, scroll the wheel. Does it take input again at once?
+                """, askWhatYouSaw: false, ct);
+            var started = await worker.Request("holdOff", new { mechanism, seconds = o.Seconds }, TimeSpan.FromSeconds(30), ct);
+            await Task.Delay(TimeSpan.FromSeconds(o.KillAfterSeconds), ct);
+            var killedAt = worker.Kill();
+            bool exited = await worker.WaitForExit(TimeSpan.FromSeconds(30));
+            long hwnd = HwndOf(started);
+            var afterKill = new
+            {
+                killedAt,
+                exited,
+                windowStillThere = hwnd != 0 && Win32Windows.Exists(hwnd),
+                frame = Sw.FrameHwnd != 0 ? Win32Windows.Describe(new IntPtr(Sw.FrameHwnd)) : null,
+                foreground = Win32Windows.Foreground(),
+            };
+            log.Event("B.afterKill", new { mechanism, afterKill });
+            await Console.Error.WriteLineAsync("  The worker is killed. Try SolidWorks now.");
+            if (!exited)
+            {
+                // The worker (a child of this spike, held by handle) did not die: its hold-off may still be on.
+                Restore.WarnLoudly(Sw.Pid, "input", "a killed worker did not exit, so its hold-off may still be on (end Spike06.Worker.exe in Task Manager).");
+                throw new RestoreFailedException("The killed worker did not exit.");
+            }
+            var node = new JsonObject
+            {
+                ["started"] = started.DeepClone(),
+                ["afterKill"] = JsonLog.ToNode(afterKill),
+                ["user"] = await UserPrompt.Answer(log, $"B-{mechanism}-after-kill",
+                    "After the kill: did SolidWorks take your clicks, keys and the wheel at once? Anything left behind (cursor, a window, a stuck key)?", ct),
+            };
+            log.Event("B.result", new { mechanism, result = node.DeepClone() });
+            return node;
+        }
+        finally
+        {
+            worker.Dispose();
+        }
+    }
+
+    // ---- C: CommandInProgress -----------------------------------------------------------------------------------
+
+    private async Task<JsonObject> CommandInProgressAlone()
+    {
+        await UserPrompt.Step(log, "C1-before",
+            $"""
+            Next: when you press Enter, the spike sets CommandInProgress = true in its SolidWorks (PID {Sw.Pid}) and
+            nothing else. Then, in SolidWorks: click a feature and rename it (F2); select Front Plane, start a sketch, draw
+            a line, exit the sketch; press Ctrl+B; save with Ctrl+S (saving the test part is fine). Come back here and
+            press Enter when done; the spike then sets CommandInProgress back to false.
+            """, askWhatYouSaw: false, ct);
+        var before = await Call(ReadState);
+        CommandInProgressGuard.Arm(Sw);
+        var set = await Call(app =>
+        {
+            app.CommandInProgress = true;
+            return app.CommandInProgress;
+        });
+        string tried = await UserPrompt.Step(log, "C1-try",
+            $"CommandInProgress now reads {set}. Do the things listed above in SolidWorks, then press Enter here.", askWhatYouSaw: true, ct);
+        var during = await Call(ReadState);
+        await CommandInProgressGuard.Clear(log); // ends the run, loudly, if it cannot be set back
+        var after = await Call(ReadState);
+        var node = new JsonObject
+        {
+            ["before"] = JsonLog.ToNode(before),
+            ["readBackAfterSet"] = set,
+            ["afterUser"] = JsonLog.ToNode(during),
+            ["afterClear"] = JsonLog.ToNode(after),
+            ["userTried"] = tried,
+            ["whatDidNotWork"] = await UserPrompt.Answer(log, "C1-what-blocked",
+                "What, if anything, did not work as usual while CommandInProgress was true (clicks, typing, the sketch, the rebuild, the save, the screen redrawing)?", ct),
+        };
+        log.Event("C.alone", node.DeepClone());
+        return node;
+    }
+
+    private async Task<JsonObject> CommandInProgressWorkerKilled()
+    {
+        var worker = await StartWorker("C-commandInProgress");
+        try
+        {
+            await UserPrompt.Step(log, "C2-before",
+                """
+                Next: when you press Enter, a worker process attaches to the spike's SolidWorks, sets CommandInProgress =
+                true, and is killed, as a crashed bridge worker would be. The terminal then says what CommandInProgress
+                reads, and asks you to try SolidWorks as in the step before.
+                """, askWhatYouSaw: false, ct);
+            CommandInProgressGuard.Arm(Sw);
+            var set = await worker.Request("commandInProgress", new { on = true }, TimeSpan.FromMinutes(2), ct);
+            bool parentRead = await Call(app => app.CommandInProgress);
+            var killedAt = worker.Kill();
+            bool exited = await worker.WaitForExit(TimeSpan.FromSeconds(30));
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            var afterKill = await Call(ReadState);
+            string tried = await UserPrompt.Step(log, "C2-try",
+                $"The worker is gone; CommandInProgress reads {afterKill.CommandInProgress}. Try SolidWorks as before (click, rename, sketch, Ctrl+B; no save), then press Enter.",
+                askWhatYouSaw: true, ct);
+            var beforeClear = await Call(ReadState);
+            await CommandInProgressGuard.Clear(log);
+            var node = new JsonObject
+            {
+                ["setByWorker"] = set.DeepClone(),
+                ["parentReadWhileWorkerAlive"] = parentRead,
+                ["killedAt"] = killedAt,
+                ["workerExited"] = exited,
+                ["afterKill"] = JsonLog.ToNode(afterKill),
+                ["afterUser"] = JsonLog.ToNode(beforeClear),
+                ["userTried"] = tried,
+            };
+            log.Event("C.workerKilled", node.DeepClone());
+            return node;
+        }
+        finally
+        {
+            worker.Dispose();
+        }
+    }
+
+    private sealed record State(bool CommandInProgress, DocStamp? Part);
+
+    private State ReadState(ISldWorks app)
+    {
+        using var com = new ComScope();
+        var doc = com.Add(app.GetOpenDocumentByName(Fx.Part)) as ModelDoc2;
+        return new State(app.CommandInProgress, doc is null ? null : ModelReads.Stamp(doc));
+    }
+
+    // ---- the worker ----------------------------------------------------------------------------------------------
+
+    private async Task<ChildProcess> StartWorker(string role)
+    {
+        string exe = Path.Combine(AppContext.BaseDirectory, "Spike06.Worker.exe");
+        var worker = ChildProcess.Start(exe, ["--pid", Sw.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--role", role], log, $"spike06-{role}");
+        try
+        {
+            var first = await worker.WaitFor(e => ChildProcess.Ev(e) is "worker.ready" or "worker.refused", TimeSpan.FromSeconds(30), ct: ct);
+            if (ChildProcess.Ev(first) == "worker.refused") throw new InvalidOperationException($"The worker refused: {first["error"]}");
+            return worker;
+        }
+        catch
+        {
+            worker.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The worker says whether it removed its hook or window. If it did not, the worker (the spike's own child, held by
+    /// handle) is killed, which makes Windows remove both; a window still there after that, or a worker that will not
+    /// die, is warned about loudly and stops the run.
+    /// </summary>
+    private async Task RequireRemoved(ChildProcess worker, JsonObject end, JsonObject started)
+    {
+        if (end["removed"]?.GetValue<bool>() == true) return;
+        log.Event("holdOff.notRemoved", new { end = end.DeepClone() });
+        worker.Kill();
+        bool exited = await worker.WaitForExit(TimeSpan.FromSeconds(30));
+        long hwnd = HwndOf(started);
+        bool windowGone = hwnd == 0 || !Win32Windows.Exists(hwnd);
+        if (exited && windowGone)
+        {
+            log.Event("holdOff.removedByKill", new { pid = worker.Pid });
+            return;
+        }
+        Restore.WarnLoudly(Sw.Pid, "input", "the hold-off could not remove itself and its worker did not end, so SolidWorks may not take clicks or keys (end Spike06.Worker.exe in Task Manager).");
+        throw new RestoreFailedException("The hold-off could not be removed.");
+    }
+
+    /// <summary>Ends a worker that is done: asks it to exit (it releases any hold-off first), then disposes it, which
+    /// kills it only if it is still there.</summary>
+    private async Task StopWorker(ChildProcess worker)
+    {
+        if (!worker.HasExited)
+        {
+            try { worker.Send("exit"); }
+            catch (IOException) { /* it is ending already */ }
+            if (!await worker.WaitForExit(TimeSpan.FromSeconds(10))) log.Event("worker.exitTimedOut", new { pid = worker.Pid });
+        }
+        worker.Dispose();
+    }
+
+    /// <summary>The blocking window's handle from a holdOff command's answer (0 for a hook).</summary>
+    private static long HwndOf(JsonObject started) =>
+        started["result"]?["hwnd"] is JsonValue v && v.TryGetValue(out long hwnd) ? hwnd : 0;
+
+    private static string Describe(string mechanism) => mechanism switch
+    {
+        "window" => "an invisible window owned by the spike's SolidWorks covers its main window and swallows clicks",
+        "window-unowned" => "an invisible window, not owned by SolidWorks, is kept over its main window and swallows clicks",
+        "hook" => "a low-level input hook swallows clicks over the spike's SolidWorks main window, and keys while it has the focus",
+        _ => "a low-level input hook swallows clicks and keys for every window of the spike's SolidWorks, its dialogs included",
+    };
+
+    // ---- the user and SolidWorks ----------------------------------------------------------------------------------
+
+    private async Task Introduce()
+    {
+        _userInvolved = true;
+        await UserPrompt.Step(log, "intro",
+            $"""
+            The spike's SolidWorks {(int)o.Version} is running, minimised: PID {Sw.Pid}. Bring it up yourself from the
+            taskbar (the spike never moves the mouse or the focus). If more than one SolidWorks button is in the taskbar,
+            this one is the SolidWorks {(int)o.Version} started last. It has the spike's test part open:
+              {Fx.Part}
+            Also open another app of your own to try during the hold-offs (Notepad is fine), and place it beside
+            SolidWorks so you can see both and this terminal. Open nothing else in this SolidWorks.
+            """, askWhatYouSaw: false, ct);
+    }
+
+    private async Task AnnounceStop()
+    {
+        if (!_userInvolved || _sw is null || _sw.HasExited) return;
+        if (ct.IsCancellationRequested)
+        {
+            await Console.Error.WriteLineAsync($"Stopping: the spike now closes its SolidWorks (PID {_sw.Pid}) without saving its test files.");
+            return;
+        }
+        try
+        {
+            await UserPrompt.Step(log, "stop",
+                $"The spike is done with its SolidWorks (PID {_sw.Pid}) and will close it now, discarding your changes to its " +
+                "test part. If you opened a file of your own in it, save and close it first.", askWhatYouSaw: false, ct);
+        }
+        catch (OperationCanceledException) { /* Ctrl+C at the prompt: close anyway, as asked */ }
+        catch (EndOfStreamException)
+        {
+            await Console.Error.WriteLineAsync($"The terminal's input ended: the spike closes its SolidWorks (PID {_sw.Pid}) without the announcement.");
+        }
+    }
+
+    /// <summary>On the way out: the spike's own box, if still up, is closed by the spike (WM_COMMAND to that box only).</summary>
+    private async Task CloseBoxIfUp()
+    {
+        if (_box is null || _box.IsCompleted || _sw is null) return;
+        var dismissed = await Dialogs.Dismiss(_sw.Pid, log, TimeSpan.FromSeconds(10));
+        try { await _box.WaitAsync(TimeSpan.FromSeconds(30)); }
+        catch (Exception ex) when (ex is TimeoutException or System.Runtime.InteropServices.COMException)
+        {
+            log.Event("box.notClosed", new { dismissed, error = ex.Message });
+        }
+    }
+
+    private Task<T> Call<T>(Func<ISldWorks, T> work) => Sw.Run(work).WaitAsync(CallTimeout, ct);
+
+    private async Task Restart(string reason)
+    {
+        log.Event("sw.restart", new { reason });
+        var old = _sw;
+        _sw = null;
+        if (old is not null) await old.Stop();
+        ct.ThrowIfCancellationRequested();
+        _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
+    }
+}
