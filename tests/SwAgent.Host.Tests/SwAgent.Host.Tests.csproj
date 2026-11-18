@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="Basic.Reference.Assemblies.Net100" />
   </ItemGroup>
 
   <ItemGroup>
@@ -19,4 +21,21 @@
     <ProjectReference Include="..\..\src\SwAgent.Kit\SwAgent.Kit.csproj" />
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
   </ItemGroup>
+
+  <!--
+    KitReferenceAssemblyTests compiles a query against Kit's reference assembly alone. The path of
+    that assembly (the one this project compiled against) is passed in as assembly metadata.
+  -->
+  <Target Name="SwAgentEmbedKitReferenceAssembly"
+          BeforeTargets="GetAssemblyAttributes"
+          DependsOnTargets="ResolveReferences;FindReferenceAssembliesForReferences">
+    <ItemGroup>
+      <_SwAgentKitRef Include="@(ReferencePathWithRefAssemblies)" Condition="'%(Filename)' == 'SwAgent.Kit'" />
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>KitReferenceAssembly</_Parameter1>
+        <_Parameter2>@(_SwAgentKitRef->'%(FullPath)')</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+    <Error Condition="'@(_SwAgentKitRef)' == ''" Text="SwAgent.Kit's reference assembly was not found among the references." />
+  </Target>
 </Project>

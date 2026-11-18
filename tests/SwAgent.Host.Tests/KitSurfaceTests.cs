@@ -11,6 +11,9 @@ namespace SwAgent.Host.Tests;
 /// </summary>
 public sealed class KitSurfaceTests
 {
+    private const BindingFlags Declared =
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
     private static readonly Assembly KitAssembly = typeof(Kit).Assembly;
 
     [Fact]
@@ -19,50 +22,62 @@ public sealed class KitSurfaceTests
         var offenders = new List<string>();
         foreach (var type in KitAssembly.GetExportedTypes())
         {
-            Check(type.FullName!, type.BaseType);
+            var name = type.FullName!;
+            Check(name + " (base)", type.BaseType, offenders);
             foreach (var i in type.GetInterfaces())
-                Check(type.FullName!, i);
+                Check(name + " (interface)", i, offenders);
+            CheckGenericParameters(name, type.IsGenericTypeDefinition ? type.GetGenericArguments() : [], offenders);
+            foreach (var attribute in type.CustomAttributes)
+                Check(name + " (attribute)", attribute.AttributeType, offenders);
 
-            const BindingFlags Visible = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-            foreach (var member in type.GetMembers(Visible))
+            // Every method reachable from outside the assembly: ordinary methods, constructors,
+            // operators, and the accessors of properties, indexers and events (so setter-only and
+            // protected-internal accessors, and event handler types, are covered too).
+            foreach (var method in type.GetMethods(Declared).Cast<MethodBase>().Concat(type.GetConstructors(Declared)))
             {
-                var where = type.FullName + "." + member.Name;
-                switch (member)
+                if (!IsVisible(method))
+                    continue;
+                var where = name + "." + method.Name;
+                if (method is MethodInfo m)
                 {
-                    case MethodBase method when method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly:
-                        if (method is MethodInfo m)
-                            Check(where, m.ReturnType);
-                        foreach (var p in method.GetParameters())
-                            Check(where, p.ParameterType);
-                        break;
-                    case PropertyInfo property when property.GetMethod is { } get && (get.IsPublic || get.IsFamily):
-                        Check(where, property.PropertyType);
-                        break;
-                    case FieldInfo field when field.IsPublic || field.IsFamily:
-                        Check(where, field.FieldType);
-                        break;
+                    Check(where + " (return)", m.ReturnType, offenders);
+                    CheckGenericParameters(where, m.IsGenericMethodDefinition ? m.GetGenericArguments() : [], offenders);
                 }
+                foreach (var p in method.GetParameters())
+                    Check(where + " (" + p.Name + ")", p.ParameterType, offenders);
+            }
+
+            foreach (var property in type.GetProperties(Declared))
+            {
+                if (property.GetMethod is { } get && IsVisible(get) || property.SetMethod is { } set && IsVisible(set))
+                    Check(name + "." + property.Name, property.PropertyType, offenders);
+            }
+
+            foreach (var e in type.GetEvents(Declared))
+            {
+                if (e.AddMethod is { } add && IsVisible(add))
+                    Check(name + "." + e.Name, e.EventHandlerType, offenders);
+            }
+
+            foreach (var field in type.GetFields(Declared))
+            {
+                if (field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly)
+                    Check(name + "." + field.Name, field.FieldType, offenders);
             }
         }
         Assert.Empty(offenders);
+    }
 
-        void Check(string where, Type? type)
-        {
-            if (type is null)
-                return;
-            if (type.HasElementType)
-            {
-                Check(where, type.GetElementType());
-                return;
-            }
-            if (type.IsGenericType)
-            {
-                foreach (var arg in type.GetGenericArguments())
-                    Check(where, arg);
-            }
-            if (type.Assembly.GetName().Name == "SwAgent.Core")
-                offenders.Add($"{where}: {type.FullName}");
-        }
+    [Fact]
+    public void Surface_check_sees_a_core_type_in_every_position()
+    {
+        // The check itself must catch each kind of member it claims to cover.
+        var offenders = new List<string>();
+        Check("probe", typeof(List<Core.Paths.CallerInfo>), offenders);
+        Check("probe", typeof(Core.Paths.CallerInfo[]), offenders);
+        Check("probe", typeof(Func<Core.Jobs.JobId>), offenders);
+        Check("probe", typeof(Core.Jobs.JobId).MakeByRefType(), offenders);
+        Assert.Equal(4, offenders.Count);
     }
 
     [Fact]
@@ -75,4 +90,33 @@ public sealed class KitSurfaceTests
     [Fact]
     public void Kit_version_is_the_assembly_version() =>
         Assert.Equal(new Version(0, 1, 0, 0), KitAssembly.GetName().Version);
+
+    private static bool IsVisible(MethodBase method) => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
+
+    private static void CheckGenericParameters(string where, Type[] parameters, List<string> offenders)
+    {
+        foreach (var parameter in parameters)
+        {
+            foreach (var constraint in parameter.GetGenericParameterConstraints())
+                Check(where + " (constraint on " + parameter.Name + ")", constraint, offenders);
+        }
+    }
+
+    private static void Check(string where, Type? type, List<string> offenders)
+    {
+        if (type is null || type.IsGenericParameter)
+            return;
+        if (type.HasElementType)
+        {
+            Check(where, type.GetElementType(), offenders);
+            return;
+        }
+        if (type.IsGenericType)
+        {
+            foreach (var arg in type.GetGenericArguments())
+                Check(where, arg, offenders);
+        }
+        if (type.Assembly.GetName().Name == "SwAgent.Core")
+            offenders.Add($"{where}: {type.FullName}");
+    }
 }
