@@ -24,7 +24,7 @@ internal static class Program
                SwAgent.Smoke query  [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
                SwAgent.Smoke --timing-report [--instance <name> | --logs <folder>] [--slowest <n>]
           worker           the worker (build step 3) against a SolidWorks 2026 Smoke starts and closes itself
-          query            sw_query (SPEC/01 §14 item 3) through the worker, against Smoke's own SolidWorks 2026
+          query            sw_query (SPEC/01 §14 item 3) through the worker, and the deadline kill through the real bridge, against Smoke's own SolidWorks 2026
           --timing-report  per-tool medians and the slowest calls from the bridge's timing log (no SolidWorks)
         Exit codes: 0 all passed, 1 a check failed (or no timing log), 2 bad arguments, 3 refused (another SolidWorks is running), 130 not confirmed.
         """;

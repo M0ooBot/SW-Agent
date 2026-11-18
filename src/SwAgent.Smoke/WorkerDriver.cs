@@ -36,13 +36,29 @@ internal sealed class WorkerDriver : IAsyncDisposable
     /// <summary>The last <c>state</c> the worker sent.</summary>
     public StateMessage? LastState { get; private set; }
 
+    private readonly List<RecoveryMessage> _recovery = [];
+
+    /// <summary>The <c>recovery</c> messages the worker has sent so far, in order (a worker sends them before <c>ready</c>).</summary>
+    public IReadOnlyList<RecoveryMessage> Recovery
+    {
+        get
+        {
+            lock (_recovery)
+                return [.. _recovery];
+        }
+    }
+
     /// <summary>Starts the worker and waits for it to connect.</summary>
-    public static async Task<WorkerDriver> StartAsync(string workerExe, int swPid, string instance)
+    /// <param name="workerExe">The worker executable.</param>
+    /// <param name="swPid">The SolidWorks it is pinned to (<c>--sw-pid</c>).</param>
+    /// <param name="instance">The test instance (<c>--instance</c>).</param>
+    /// <param name="more">More arguments, as the bridge passes them (<c>--recovering</c>, <c>--test-delay-open &lt;s&gt;</c>).</param>
+    public static async Task<WorkerDriver> StartAsync(string workerExe, int swPid, string instance, params string[] more)
     {
         var name = Endpoints.NewWorkerPipeName();
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         var info = new ProcessStartInfo(workerExe) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "--pipe", name, "--sw-pid", swPid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--instance", instance })
+        foreach (var arg in new[] { "--pipe", name, "--sw-pid", swPid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--instance", instance }.Concat(more))
             info.ArgumentList.Add(arg);
         var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {workerExe}.");
         try
@@ -61,6 +77,9 @@ internal sealed class WorkerDriver : IAsyncDisposable
         return new WorkerDriver(process, pipe);
     }
 
+    /// <summary>Waits for a <c>recovery</c> message the worker sends (all of them are also kept in <see cref="Recovery"/>).</summary>
+    public Task<RecoveryMessage> RecoveryAsync(Func<RecoveryMessage, bool> wanted, TimeSpan timeout) => NextAsync(wanted, timeout);
+
     /// <summary>Waits for <c>ready</c>, and for the <c>state</c> that follows when attached.</summary>
     public async Task<ReadyMessage> ReadyAsync(TimeSpan timeout)
     {
@@ -74,11 +93,15 @@ internal sealed class WorkerDriver : IAsyncDisposable
     public bool HasExited => _process.HasExited;
 
     /// <summary>Runs one tool job and returns its result and the phases it went through.</summary>
-    public async Task<(ResultMessage Result, IReadOnlyList<JobPhase> Phases)> RunToolAsync(string tool, object payload, CallerInfo caller, TimeSpan timeout)
+    public async Task<(ResultMessage Result, IReadOnlyList<JobPhase> Phases)> RunToolAsync(string tool, object payload, CallerInfo caller, TimeSpan timeout) =>
+        await ResultAsync(await SendToolAsync(tool, payload, caller).ConfigureAwait(false), timeout).ConfigureAwait(false);
+
+    /// <summary>Sends one tool job without waiting for it.</summary>
+    public async Task<JobId> SendToolAsync(string tool, object payload, CallerInfo caller)
     {
         var run = new RunMessage(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(payload), caller, new JobDeadlines(30_000, 600_000), tool);
         await _channel.SendAsync(run).ConfigureAwait(false);
-        return await ResultAsync(run.JobId, timeout).ConfigureAwait(false);
+        return run.JobId;
     }
 
     /// <summary>Sends one <c>sw_query</c> job, as the bridge does (payload <c>{code}</c>), without waiting for it.</summary>
@@ -112,14 +135,15 @@ internal sealed class WorkerDriver : IAsyncDisposable
     public Task<PhaseMessage> PhaseAsync(JobId job, JobPhase phase, TimeSpan timeout) =>
         NextAsync<PhaseMessage>(p => p.JobId == job && p.Phase == phase, timeout);
 
-    /// <summary>Sends <c>cancel</c> for a job, as the bridge does for <c>sw_cancel</c> and, while the kill is gated, at a deadline.</summary>
+    /// <summary>Sends <c>cancel</c> for a job, as the bridge does for <c>sw_cancel</c>.</summary>
     public Task CancelAsync(JobId job) => _channel.SendAsync(new CancelMessage(job));
 
-    /// <summary>Ends the worker process at once (what the bridge's deadline kill does once the gate opens).</summary>
-    public void Kill()
+    /// <summary>Ends the worker process and its compile server at once, as the bridge's deadline kill does, and waits for it to be gone.</summary>
+    public async Task KillAsync()
     {
         if (!_process.HasExited)
             _process.Kill(entireProcessTree: true);
+        await _process.WaitForExitAsync().ConfigureAwait(false);
     }
 
     /// <summary>Asks the worker to shut down and waits for it to exit.</summary>
@@ -195,6 +219,10 @@ internal sealed class WorkerDriver : IAsyncDisposable
                         break;
                     case StateMessage state:
                         LastState = state;
+                        break;
+                    case RecoveryMessage recovery:
+                        lock (_recovery)
+                            _recovery.Add(recovery);
                         break;
                 }
                 await _received.Writer.WriteAsync(message).ConfigureAwait(false);

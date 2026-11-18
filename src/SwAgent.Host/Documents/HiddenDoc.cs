@@ -27,7 +27,11 @@ internal enum CloseOutcome
 
 /// <summary>What <see cref="HiddenDoc{TDoc}"/> reports while it works, and the Debug-only open delay.</summary>
 /// <param name="OnOpening">Called with true just before the open and false when it has returned (the job's <c>opening-document</c> phase).</param>
-/// <param name="TestDelayOpen">Debug builds, <c>--test-delay-open</c>: how long to hold each open after its journal entry is written, so a kill lands inside it.</param>
+/// <param name="TestDelayOpen">
+/// Debug builds, <c>--test-delay-open</c>: how long to hold each open once <c>OpenDoc6</c> has returned,
+/// before visibility is set back, so a kill lands inside the open and leaves what spike 1 found a
+/// killed hidden open leaves: the document loaded invisible and <c>DocumentVisible</c> off.
+/// </param>
 internal sealed record HiddenDocOptions(Action<bool>? OnOpening = null, TimeSpan TestDelayOpen = default);
 
 /// <summary>
@@ -266,15 +270,16 @@ internal sealed class HiddenDoc<TDoc>
         _options.OnOpening?.Invoke(true);
         try
         {
-            if (_options.TestDelayOpen > TimeSpan.Zero)
-            {
-                _log.Event("hidden.testDelayOpen", $"holding the open of '{path}' for {_options.TestDelayOpen.TotalSeconds:0.#} s");
-                cancel.WaitHandle.WaitOne(_options.TestDelayOpen);
-                cancel.ThrowIfCancellationRequested();
-            }
             var document = _host.Open(path, type, out var errors, out var warnings);
             alreadyOpen = (warnings & (int)swFileLoadWarning_e.swFileLoadWarning_AlreadyOpen) != 0;
             _log.Event("hidden.open", $"'{path}' opened={document is not null} errors={errors} warnings={warnings}");
+            if (_options.TestDelayOpen > TimeSpan.Zero)
+            {
+                // After the open, so the document is assigned and cleaned up as usual; a cancel only
+                // shortens the hold (the caller checks the token once visibility is back).
+                _log.Event("hidden.testDelayOpen", $"holding the open of '{path}' for {_options.TestDelayOpen.TotalSeconds:0.#} s");
+                cancel.WaitHandle.WaitOne(_options.TestDelayOpen);
+            }
             return document ?? throw new DocumentOpenException(path, errors, LoadErrors.Describe(errors));
         }
         finally

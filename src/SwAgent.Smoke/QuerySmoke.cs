@@ -12,9 +12,10 @@ namespace SwAgent.Smoke;
 /// <c>SwAgent.Smoke query</c>: <c>sw_query</c> against a SolidWorks 2026 Smoke starts itself (SPEC/01
 /// §13, §14 item 3), through the real worker with Smoke standing in for the bridge: DESIGN.md
 /// §11.1's example over an open assembly, a query reading a closed part (no hidden document left),
-/// paths for a WSL caller, constructs refused by name, <c>sw_cancel</c> on a running query, and
-/// <c>while(true){}</c> under the kill gate. Never run without the user's consent: it shows
-/// SolidWorks windows.
+/// paths for a WSL caller, constructs refused by name, <c>sw_cancel</c> on a running query,
+/// <c>while(true){}</c> ended at its deadline by the kill and the next query run by a recovering
+/// worker, and a query passing a WSL path to Kit refused. Never run without the user's consent: it
+/// shows SolidWorks windows.
 /// </summary>
 internal static class QuerySmoke
 {
@@ -28,8 +29,7 @@ internal static class QuerySmoke
 
     private static readonly string[] NotYetChecked =
     [
-        "while(true){} ended by the deadline kill and the next query running (SPEC/01 §14 item 3): needs the kill gate open (KillGate.Spike1Settled) and the real bridge (build step 10)",
-        "a second session unaffected while a query hangs (SPEC/01 §5.3): needs the real bridge and two sessions (build step 10)",
+        "a second session while a query hangs against SolidWorks (SwAgent.EndToEnd.Tests' DeadlineKillTests checks it without SolidWorks)",
         "the D§11.1 example finding a missing reference: the fixtures have none (making one would mean deleting a SolidWorks file outside the API)",
     ];
 
@@ -118,6 +118,8 @@ internal static class QuerySmoke
             await Query("typeof is refused by name", "typeof(string).Name", expectError: ErrorCode.RejectedSymbol, errorNames: "typeof").ConfigureAwait(false);
             await Query("a compile error is compile_error with its line", "var a = 1;\nreturn a +;", expectError: ErrorCode.CompileError, errorNames: "line 2").ConfigureAwait(false);
             await Query("a query that throws is query_failed with its line", "var docs = Read.OpenDocuments();\nreturn docs[docs.Count];", expectError: ErrorCode.QueryFailed, errorNames: "(at query line 2)").ConfigureAwait(false);
+            await Query("a query passing a WSL path to Kit is invalid_argument naming it (SPEC/01 §14 item 15)", "Read.FeatureTree(\"/home/smoke/assembly.SLDASM\").Count", CallerInfo.Wsl("Ubuntu"), ErrorCode.InvalidArgument, "'/home/smoke/assembly.SLDASM' is on the WSL file system").ConfigureAwait(false);
+            await SessionUnchanged("after the WSL path was refused").ConfigureAwait(false);
 
             // sw_cancel on a running query: every Kit call checks the job's token.
             var looping = await worker.SendQueryAsync("var n = 0;\nwhile (true) { n += Read.OpenDocuments().Count; }", CallerInfo.Windows).ConfigureAwait(false);
@@ -129,29 +131,26 @@ internal static class QuerySmoke
             await Query("the next query runs after a cancel", "return 2 + 2;").ConfigureAwait(false);
             await SessionUnchanged("after the cancelled query").ConfigureAwait(false);
 
-            // while(true){} never calls Kit, so it never sees the cancel the gated bridge sends at the
-            // deadline (SPEC/01 §14, known limits until the gate opens). Smoke owns this worker, so it
-            // ends it itself afterwards, and a fresh worker must find SolidWorks as it was.
+            // while(true){} never calls Kit, so no cancel reaches it: at its deadline (5 s here) the bridge
+            // kills the worker and starts the next one with --recovering (SPEC/01 §5.4). Smoke stands in
+            // for the bridge and does both; a fresh worker must find SolidWorks as it was and run the
+            // next query.
             var spinning = await worker.SendQueryAsync("while (true) { }", CallerInfo.Windows, computeMs: 5_000).ConfigureAwait(false);
             await worker.PhaseAsync(spinning, JobPhase.Running, TimeSpan.FromMinutes(1)).ConfigureAwait(false);
             await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            await worker.CancelAsync(spinning).ConfigureAwait(false);
-            try
-            {
-                var (ended, _) = await worker.ResultAsync(spinning, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
-                checks.Note("while(true){} under the kill gate", $"it ended after the cancel ({(ended.Ok ? "ok" : ended.Error!.Code.ToWire())}), which SPEC/01 §14 does not expect: look at why");
-            }
-            catch (TimeoutException)
-            {
-                checks.Note("while(true){} under the kill gate", "still running 15 s after the cancel, as SPEC/01 §14's known limit says; Smoke kills its own worker (the gated bridge would not)");
-            }
-            worker.Kill();
+            var stillRunning = !worker.HasExited;
+            await worker.KillAsync().ConfigureAwait(false);
             await worker.DisposeAsync().ConfigureAwait(false);
             worker = null;
+            checks.Check("while(true){} was still running at its deadline and its worker is killed", stillRunning, "killed as the bridge's deadline kill does");
             await SessionUnchanged("after the spinning worker was killed").ConfigureAwait(false);
 
-            worker = await WorkerDriver.StartAsync(workerExe, sw.Pid, WorkerSmoke.Instance).ConfigureAwait(false);
-            await worker.ReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            worker = await WorkerDriver.StartAsync(workerExe, sw.Pid, WorkerSmoke.Instance, Endpoints.WorkerRecoveringSwitch).ConfigureAwait(false);
+            var again = await worker.ReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            var stages = string.Join(", ", worker.Recovery.Select(r => r.Stage));
+            checks.Check("the next worker, started recovering, waits before its bind and is ready (nothing to replay)",
+                again.State == ConnectionState.Attached && stages == "Waiting, Done", $"{stages}; ready {again.State} after {clock.Elapsed.TotalSeconds:0.0} s");
             await Query("a new worker runs the next query", "Read.OpenDocuments().Count").ConfigureAwait(false);
 
             await sw.RunAsync(app =>
@@ -167,6 +166,51 @@ internal static class QuerySmoke
             if (worker is not null)
                 await worker.DisposeAsync().ConfigureAwait(false);
         }
+
+        await DeadlineKillThroughTheBridgeAsync(sw, checks, journal).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// SPEC/01 §14 item 3 through the real bridge, against Smoke's own SolidWorks: <c>while(true){}</c>
+    /// with a 5 s deadline ends <c>timeout</c>; the bridge kills its worker and starts one with
+    /// <c>--recovering</c>, which waits before its bind and is ready again; the next query reads
+    /// SolidWorks; SolidWorks is as it was.
+    /// </summary>
+    private static async Task DeadlineKillThroughTheBridgeAsync(OwnSolidWorks sw, Checks checks, JournalStore journal)
+    {
+        var baseline = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
+        await using var bridge = await SmokeBridge.StartAsync(sw.Pid, WorkerSmoke.Instance).ConfigureAwait(false);
+        var status = await bridge.WaitUntilReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+        checks.Check("the real bridge is ready, attached to Smoke's own SolidWorks",
+            status["state"]?.GetValue<string>() == "ready" && status["solidWorks"]?["pid"]?.GetValue<int>() == sw.Pid, status["summary"]?.GetValue<string>() ?? status.ToJsonString());
+        var first = bridge.Workers();
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var (spun, spunError) = await bridge.CallAsync("sw_query", new { code = "while (true) { }", timeoutSeconds = 5 }).ConfigureAwait(false);
+        var elapsed = clock.Elapsed;
+        checks.Check("through the bridge, while(true){} ends timeout at its deadline",
+            spunError && spun["error"]?["code"]?.GetValue<string>() == "timeout" && elapsed < TimeSpan.FromSeconds(20),
+            $"after {elapsed.TotalSeconds:0.0} s: {spun["error"]?["message"]?.GetValue<string>() ?? spun.ToJsonString()}");
+
+        var again = await bridge.WaitUntilReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+        var now = bridge.Workers();
+        checks.Check("the bridge killed the worker and a new one is ready",
+            again["state"]?.GetValue<string>() == "ready" && first.Count == 1 && now.Count == 1 && first[0] != now[0],
+            $"workers before {string.Join(",", first)}, after {string.Join(",", now)}; {again["summary"]?.GetValue<string>()} after {clock.Elapsed.TotalSeconds:0.0} s");
+        var (next, nextError) = await bridge.CallAsync("sw_query", new { code = "Read.OpenDocuments().Count" }).ConfigureAwait(false);
+        checks.Check("the new worker runs the next query, reading SolidWorks", !nextError && next["ok"]?.GetValue<bool>() == true, next.ToJsonString());
+
+        var bridgeLog = bridge.Logs("bridge-*.log");
+        var workerLog = bridge.Logs("worker-*.log");
+        checks.Check("the bridge logged the deadline kill and the recovering start",
+            bridgeLog.Contains("worker.deadlineKill", StringComparison.Ordinal) && bridgeLog.Contains("recovering=True", StringComparison.Ordinal)
+                && workerLog.Contains("recovery.waiting", StringComparison.Ordinal) && workerLog.Contains("recovery.done", StringComparison.Ordinal),
+            "worker.deadlineKill, worker.started recovering=True, recovery.waiting, recovery.done");
+        var after = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
+        checks.Check("after the kill through the bridge: SolidWorks as before, journal empty",
+            after.SameAs(baseline) && (journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? []).Count == 0, $"before {baseline}; after {after}");
+        var exit = await bridge.StopAsync().ConfigureAwait(false);
+        checks.Check("Quit: the bridge exits with 0 and its worker with it", exit == 0 && bridge.Workers().Count == 0, exit is null ? "killed after a minute" : $"exit code {exit}");
     }
 
     private static string FirstLines(string text)

@@ -5,7 +5,9 @@
     (sw_query, §14 item 3) and the timing report (§12, reads logs only); build step 10 the rest.
     Never run it without the user's consent: it shows SolidWorks windows.
     It references the worker for its STA runner and Running Object Table reader (internals
-    visible to Smoke), and starts the worker's own executable, built next to it, as the bridge will.
+    visible to Smoke), and starts the worker's own executable, built next to it, standing in for the
+    bridge. The query command also runs the real bridge (built next to it, with the worker copied
+    to worker\ under it as the dev install lays it out) for the deadline kill, through an MCP session.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -20,10 +22,29 @@
   <ItemGroup>
     <!-- Starts Smoke's own SolidWorks through WMI (OwnSolidWorks.Launch). -->
     <PackageReference Include="System.Management" />
+    <!-- The MCP session to the real bridge (SmokeBridge). -->
+    <PackageReference Include="ModelContextProtocol.Core" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
     <ProjectReference Include="..\SwAgent.Host\SwAgent.Host.csproj" />
+    <!-- The bridge's executable lands next to Smoke, which starts it as a process. -->
+    <ProjectReference Include="..\SwAgent.Bridge\SwAgent.Bridge.csproj" />
   </ItemGroup>
+
+  <!-- The real worker with everything it runs with, copied to worker\ under Smoke's output: the
+       layout the bridge starts its worker from (BridgeConfig.WorkerExePath), as in SwAgent.EndToEnd.Tests. -->
+  <Target Name="SwAgentCopyWorker" AfterTargets="Build">
+    <MSBuild Projects="..\SwAgent.Host\SwAgent.Host.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration);Platform=$(Platform)">
+      <Output TaskParameter="TargetOutputs" ItemName="_SwAgentWorkerTarget" />
+    </MSBuild>
+    <PropertyGroup>
+      <_SwAgentWorkerDir>@(_SwAgentWorkerTarget->'%(RootDir)%(Directory)')</_SwAgentWorkerDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_SwAgentWorkerFiles Include="$(_SwAgentWorkerDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SwAgentWorkerFiles)" DestinationFiles="@(_SwAgentWorkerFiles->'$(OutDir)worker\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

@@ -7,6 +7,7 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Sta;
 
 namespace SwAgent.Smoke;
@@ -67,6 +68,7 @@ internal static class WorkerSmoke
         "a document opened while DocumentVisible is off reports IModelDoc2.Visible == false",
         "View.ReferencedDocument gives a drawing's views' models (the 'held by a visible document' rule)",
         "a DocumentVisible restore that fails, and is set back by the next read",
+        "a kill while OpenDoc6 itself runs, so the recovering worker's bind waits for the dead call (the fixture opens in well under a second)",
         "how often in-context documents are left open by the close rules (reads failing with documents left open)",
     ];
     /// <summary>How long one job may take before the run calls it a failure.</summary>
@@ -218,6 +220,12 @@ internal static class WorkerSmoke
             checks.Check("paths come back in the WSL caller's style", paths.Contains(wslPart, StringComparer.Ordinal), string.Join(", ", paths));
         }
 
+        // SPEC/01 §14 item 15: SolidWorks documents on the WSL file system are refused before anything is opened.
+        await Tool("a part under \\\\wsl.localhost is invalid_argument", "sw_feature_tree", new { file = @"\\wsl.localhost\Ubuntu\home\smoke\part.SLDPRT" }, expectError: ErrorCode.InvalidArgument).ConfigureAwait(false);
+        await Tool("an assembly under \\\\wsl$ is invalid_argument", "sw_references", new { file = @"\\wsl$\Ubuntu\home\smoke\assembly.SLDASM" }, expectError: ErrorCode.InvalidArgument).ConfigureAwait(false);
+        await Tool("a drawing at a WSL caller's /home path is invalid_argument", "sw_feature_tree", new { file = "/home/smoke/drawing.SLDDRW" }, CallerInfo.Wsl("Ubuntu"), ErrorCode.InvalidArgument).ConfigureAwait(false);
+        await SessionUnchanged("after the WSL paths were refused").ConfigureAwait(false);
+
         await Tool("a missing file is invalid_argument", "sw_feature_tree", new { file = Path.Combine(fixtures.Folder, "missing.SLDPRT") }, expectError: ErrorCode.InvalidArgument).ConfigureAwait(false);
         await Tool("a relative path is invalid_argument", "sw_feature_tree", new { file = "part.SLDPRT" }, expectError: ErrorCode.InvalidArgument).ConfigureAwait(false);
 
@@ -247,6 +255,158 @@ internal static class WorkerSmoke
 
         var exitCode = await worker.ShutdownAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         checks.Check("shutdown: the worker exits with 0", exitCode == 0, exitCode is null ? "killed after 30 s" : $"exit code {exitCode}");
+
+        await KillInsideAHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, baseline).ConfigureAwait(false);
+        await ReplayHoldsWhileADialogIsUpAsync(sw, fixtures, workerExe, checks, journal, baseline).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// SPEC/01 §14 item 5: a worker killed inside a hidden open of the fixture assembly
+    /// (<c>--test-delay-open</c> holds the open once <c>OpenDoc6</c> has returned, so the kill leaves
+    /// what spike 1 found a killed open leaves: the assembly and its part loaded invisible, and
+    /// <c>DocumentVisible</c> off), then the worker the bridge starts next (<c>--recovering</c>) waits,
+    /// replays and reports ready: no hidden document is left, its references included, and
+    /// <c>DocumentVisible</c> is back. Ending <c>left_open</c> fails the item.
+    /// </summary>
+    private static async Task KillInsideAHiddenOpenAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks, JournalStore journal, SessionSnapshot baseline)
+    {
+        if (!await LeaveAKilledHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, "").ConfigureAwait(false))
+            return;
+
+        var recovering = await WorkerDriver.StartAsync(workerExe, sw.Pid, Instance, Endpoints.WorkerRecoveringSwitch).ConfigureAwait(false);
+        await using (recovering.ConfigureAwait(false))
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var ready = await recovering.ReadyAsync(TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+            var stages = Stages(recovering);
+            checks.Check("the recovering worker waits, replays and is done before ready (not left_open)",
+                ready.State == ConnectionState.Attached && stages == "Waiting, Replaying, Done", $"{stages}; ready {ready.State} after {clock.Elapsed.TotalSeconds:0.0} s");
+            await ReplayedAsync(sw, checks, journal, baseline, "after replay").ConfigureAwait(false);
+            checks.Note("what the dialog check saw in SolidWorks' windows during replay", WorkerLogLine("recovery.windows") ?? "no recovery.windows line in the worker log");
+            var exit = await recovering.ShutdownAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            checks.Check("shutdown: the recovering worker exits with 0", exit == 0, exit is null ? "killed after 30 s" : $"exit code {exit}");
+        }
+    }
+
+    /// <summary>
+    /// SPEC/01 §5.4, §6 (DESIGN.md §7.4 step 3): replay holds while a dialog owned by SolidWorks'
+    /// frame is up. Smoke leaves a killed hidden open again, raises a box in its own SolidWorks
+    /// (<c>SendMsgToUser2</c>, from a second thread of its own, as spike 1 step 5 did), starts the
+    /// recovering worker, which must report waiting with the box's title and replay nothing while it
+    /// is up; then Smoke answers its own box (a posted OK, no keyboard or focus) and the worker
+    /// replays and is ready.
+    /// </summary>
+    private static async Task ReplayHoldsWhileADialogIsUpAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks, JournalStore journal, SessionSnapshot baseline)
+    {
+        var dialogs = new Win32DialogDetector();
+        if (dialogs.FindModal(sw.Pid) is { } before)
+        {
+            checks.Fail("no dialog is up before Smoke raises its own", $"'{before.Name}' is up; Smoke answers only a box it raised itself");
+            return;
+        }
+        if (!await LeaveAKilledHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, " (again, for the dialog hold)").ConfigureAwait(false))
+            return;
+
+        using var boxThread = new StaRunner("SwAgent.Smoke box STA", new ComMessageFilter());
+        var box = boxThread.RunAsync(() => SmokeDialogs.Raise(sw.Pid, "SW-Agent Smoke: replay must wait while this box is up; Smoke answers it itself."));
+        SolidWorksDialog? dialog = null;
+        for (var waited = TimeSpan.Zero; dialog is null && !box.IsCompleted && waited < TimeSpan.FromSeconds(30); waited += TimeSpan.FromMilliseconds(100))
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+            dialog = dialogs.FindModal(sw.Pid);
+        }
+        checks.Check("the Win32 check sees SendMsgToUser2's box as a dialog over a disabled frame", dialog is not null,
+            dialog is null ? $"not seen; windows: {dialogs.Describe(sw.Pid)}" : $"'{dialog.Name}' ({dialog.ClassName}); windows: {dialogs.Describe(sw.Pid)}");
+        if (dialog is null)
+            return; // the box stays up for whoever looks; SolidWorks is closed at the end of the run
+
+        var recovering = await WorkerDriver.StartAsync(workerExe, sw.Pid, Instance, Endpoints.WorkerRecoveringSwitch).ConfigureAwait(false);
+        await using (recovering.ConfigureAwait(false))
+        {
+            var held = await recovering.RecoveryAsync(r => r.Stage == RecoveryStage.Waiting && r.Dialog is not null, TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            var during = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
+            var entries = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
+            checks.Check("replay holds while the box is up: waiting names it, nothing replayed 3 s later",
+                held.Dialog == dialog.Name && entries.Count > 0 && during.Documents.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase)
+                    && !recovering.Recovery.Any(r => r.Stage == RecoveryStage.Replaying),
+                $"waiting for '{held.Dialog}'; {during}; {entries.Count} journal entries; stages so far {Stages(recovering)}");
+
+            var answered = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            var answer = await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            checks.Check("Smoke answered its own box (a posted OK)", answered, $"{answered}; SendMsgToUser2 returned {answer}");
+
+            var ready = await recovering.ReadyAsync(TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+            var stages = Stages(recovering);
+            checks.Check("once the box is gone the worker replays and is ready",
+                ready.State == ConnectionState.Attached && stages == $"Waiting, Waiting ('{dialog.Name}'), Replaying, Done", stages);
+            await ReplayedAsync(sw, checks, journal, baseline, "after the held replay").ConfigureAwait(false);
+            var exit = await recovering.ShutdownAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            checks.Check("shutdown: the held worker exits with 0", exit == 0, exit is null ? "killed after 30 s" : $"exit code {exit}");
+        }
+    }
+
+    private static string Stages(WorkerDriver worker) =>
+        string.Join(", ", worker.Recovery.Select(r => r.Stage + (r.Dialog is { } d ? $" ('{d}')" : "")));
+
+    private static async Task ReplayedAsync(OwnSolidWorks sw, Checks checks, JournalStore journal, SessionSnapshot baseline, string after)
+    {
+        var now = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
+        checks.Check($"{after}: no hidden document (the part included), DocumentVisible restored, the session as before the kill", now.SameAs(baseline), $"before {baseline}; after {now}");
+        var left = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
+        checks.Check($"{after}: journal empty", left.Count == 0, $"{left.Count} entries");
+    }
+
+    /// <summary>
+    /// Starts a worker that holds its hidden opens (<c>--test-delay-open</c>), reads the closed fixture
+    /// assembly with it, and kills it once the open has loaded the assembly: what spike 1 found a
+    /// killed hidden open leaves. Returns whether it did.
+    /// </summary>
+    private static async Task<bool> LeaveAKilledHiddenOpenAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks, JournalStore journal, string label)
+    {
+        var killed = await WorkerDriver.StartAsync(workerExe, sw.Pid, Instance, "--test-delay-open", "120").ConfigureAwait(false);
+        await using (killed.ConfigureAwait(false))
+        {
+            await killed.ReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            var job = await killed.SendToolAsync("sw_feature_tree", new { file = fixtures.Assembly }, CallerInfo.Windows).ConfigureAwait(false);
+            await killed.PhaseAsync(job, JobPhase.OpeningDocument, TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            var loaded = false;
+            for (var waited = TimeSpan.Zero; !loaded && waited < TimeSpan.FromMinutes(1); waited += TimeSpan.FromMilliseconds(250))
+            {
+                await Task.Delay(250).ConfigureAwait(false);
+                loaded = await sw.RunAsync(app => OwnSolidWorks.Documents(app).Any(d => string.Equals(d.Path, fixtures.Assembly, StringComparison.OrdinalIgnoreCase))).ConfigureAwait(false);
+            }
+            checks.Check($"the hidden open of the assembly has loaded it (the kill lands inside the open){label}", loaded, fixtures.Assembly);
+            await killed.KillAsync().ConfigureAwait(false);
+        }
+
+        var left = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
+        var entries = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
+        var asFound = left.Documents.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase) && left.Visible.All(v => !v)
+            && entries.OfType<HiddenOpenEntry>().Any() && entries.OfType<DocumentVisibleEntry>().Count() == 3;
+        checks.Check($"the kill left what spike 1 found: the assembly loaded hidden, DocumentVisible off, both in the journal{label}", asFound,
+            $"{left}; journal: {string.Join(", ", entries.Select(e => e.GetType().Name))}");
+        return asFound;
+    }
+
+    /// <summary>The last line of today's worker logs (Smoke's instance) with this event, or null.</summary>
+    internal static string? WorkerLogLine(string eventName)
+    {
+        var logs = DataRoot.ForCurrentUser(Instance).LogsDir;
+        if (!Directory.Exists(logs))
+            return null;
+        string? last = null;
+        foreach (var path in Directory.GetFiles(logs, "worker-*.log").Order(StringComparer.Ordinal))
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            while (reader.ReadLine() is { } line)
+            {
+                if (line.Contains(" " + eventName + " ", StringComparison.Ordinal))
+                    last = line;
+            }
+        }
+        return last;
     }
 
     /// <summary>A Windows path on a fixed drive as a WSL caller writes it (default automount).</summary>
