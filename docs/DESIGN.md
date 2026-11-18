@@ -312,9 +312,8 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
   starting: one whose `StartupProcessCompleted` is still false is skipped, since a SolidWorks 2026
   asked to work before then raised a box hidden and hung; meanwhile another usable instance, if any,
   is ranked and attached as usual, and the one starting is considered at a later poll only while
-  the worker has none, decided 2026-11-18): one with
-  an active document first (that is where the user is working), then the highest revision, then
-  the longest-running process. SW-Macro-Database connect/05 discusses both orderings; this is the
+  the worker has none, decided 2026-11-18): one with an active document first (that is where the
+  user is working), then the highest revision, then the longest-running process. SW-Macro-Database connect/05 discusses both orderings; this is the
   one SW-Agent uses.
 - The bridge never launches SolidWorks on an agent's request. **Start SolidWorks** exists only in
   the tray menu and launches it visible, through the shell, so it does not inherit the job object
