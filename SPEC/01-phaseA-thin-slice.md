@@ -541,7 +541,9 @@ blocks when it cannot decide, and the WSL script falls back to the extension che
   runtime files that differ: the worker, on the base framework, has the base runtime's facades of
   `Microsoft.VisualBasic.dll`, `System.Drawing.dll` and `WindowsBase.dll`, the WPF bridge the
   desktop framework's.) `SwAgent.Kit.xml` comes with the worker's publish (Kit's documentation
-  file) and is copied beside the bridge, where `kit_help` reads it.
+  file) and is copied beside the bridge, where `kit_help` reads it. Checked 2026-11-18 with no
+  SolidWorks running: a devtest bridge from the dev install started `app\worker\SwAgent.Host.exe`,
+  which reported ready in `NoSolidWorks`, and answered `sw_status` and `db_search` through the shim.
 - **The shim without the MSVC linker** (decided): Native AOT links with the MSVC linker, which needs
   Visual Studio or its Build Tools with "Desktop development with C++" (the script asks
   `vswhere` as the ILCompiler package does). Without it the script publishes the shim
