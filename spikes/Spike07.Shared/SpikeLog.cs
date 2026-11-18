@@ -9,7 +9,8 @@ namespace SwAgent.Spikes.Spike07;
 /// Spike 7's JSON log: one object per line with the UTC time <c>t</c>, the source <c>src</c>, the process id
 /// <c>pid</c> and the event name <c>ev</c>, then the event's fields, as the harness's <c>JsonLog</c> writes them. Written
 /// with <see cref="Utf8JsonWriter"/> and a fixed set of value types, so it needs no reflection and is Native AOT-safe.
-/// Each process writes its own file (two processes appending to one file could interleave). Thread-safe.
+/// Each process writes its own file (two processes appending to one file could interleave). Thread-safe. Field names
+/// must not repeat <c>t</c>, <c>src</c>, <c>pid</c> or <c>ev</c>: another process's PID goes in a field of its own name.
 /// </summary>
 /// <remarks>
 /// Field values may be null, a string, a bool, any integer type, a double, a <see cref="DateTime"/>, a

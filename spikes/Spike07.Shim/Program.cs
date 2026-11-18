@@ -10,10 +10,13 @@ const string Usage = """
     Spike07.Shim info                    Log how this process was started (parent, token, stdio, job) and exit.
     Spike07.Shim probe                   Read the task through the Task Scheduler COM API (state, last run, XML);
                                          does not run it. With no task registered it fails at GetTask, logged.
-    Spike07.Shim trigger --via com|schtasks [--then stdin|exit] [--max-minutes N]
+    Spike07.Shim trigger --via com|schtasks [--then stdin|exit] [--wait-trigger-exit] [--max-minutes N]
                                          Start the task: (com) ITaskService.Connect, GetFolder, GetTask,
                                          IRegisteredTask.Run; (schtasks) schtasks /run, fully detached. Then
                                          live until stdin closes (stdin, the default) or exit at once (exit).
+                                         --wait-trigger-exit (schtasks, with --then exit): before exiting, wait
+                                         up to 10 s for schtasks to end and log its exit code (the real shim
+                                         never waits; the spike wants the code on record).
     Spike07.Shim stop-bridge             Set the stand-in bridge's stop event.
     Spike07.Shim wait-exit --pid N [--timeout-seconds S]
                                          Wait (default 60 s) for process N to exit and log when, with its exit
@@ -34,6 +37,7 @@ if (args.Length == 0 || args[0] is "--help" or "-h")
 string command = args[0];
 string task = Spike07Names.TaskName;
 string? via = null, then = "stdin", tag = null;
+bool waitTriggerExit = false;
 int maxMinutes = 30, pid = 0, timeoutSeconds = 60;
 for (int i = 1; i < args.Length; i++)
 {
@@ -45,6 +49,7 @@ for (int i = 1; i < args.Length; i++)
             case "--task": task = Next(); break;
             case "--via": via = Next(); break;
             case "--then": then = Next(); break;
+            case "--wait-trigger-exit": waitTriggerExit = true; break;
             case "--tag": tag = Next(); break;
             case "--max-minutes": maxMinutes = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture); break;
             case "--pid": pid = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture); break;
@@ -61,7 +66,8 @@ for (int i = 1; i < args.Length; i++)
 bool valid = command switch
 {
     "info" or "probe" or "stop-bridge" => true,
-    "trigger" => via is "com" or "schtasks" && then is "stdin" or "exit" && maxMinutes > 0,
+    "trigger" => via is "com" or "schtasks" && then is "stdin" or "exit" && maxMinutes > 0
+                 && (!waitTriggerExit || (via == "schtasks" && then == "exit")),
     "wait-exit" => pid > 0 && timeoutSeconds > 0,
     _ => false,
 };
@@ -112,12 +118,15 @@ switch (command)
     default:
     {
         var clock = Stopwatch.StartNew();
+        Thread? schtasksWatcher = null;
         bool ok = via == "com"
             ? TaskSchedulerCom.Run(log, task)
-            : SchtasksLauncher.Start(log, task, logExitCode: then == "stdin");
+            : SchtasksLauncher.Start(log, task, logExitCode: then == "stdin" || waitTriggerExit, out schtasksWatcher);
         log.Event("trigger.done", ("via", via), ("ok", ok), ("ms", clock.Elapsed.TotalMilliseconds), ("aliveSeconds", started.Elapsed.TotalSeconds));
         if (then == "exit")
         {
+            if (waitTriggerExit && schtasksWatcher is not null && !schtasksWatcher.Join(TimeSpan.FromSeconds(10)))
+                log.Event("schtasks.notExitedWithin10s");
             log.Event("shim.exit", ("reason", "then-exit"), ("aliveSeconds", started.Elapsed.TotalSeconds));
             return ok ? 0 : 1;
         }

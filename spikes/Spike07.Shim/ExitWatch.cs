@@ -17,19 +17,19 @@ internal static class ExitWatch
         nint process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (process == 0)
         {
-            log.Event("waitExit.notFound", ("pid", pid), ("win32Error", Marshal.GetLastPInvokeError()));
+            log.Event("waitExit.notFound", ("watchedPid", pid), ("win32Error", Marshal.GetLastPInvokeError()));
             return 1;
         }
         try
         {
-            log.Event("waitExit.watching", ("pid", pid), ("timeoutSeconds", timeout.TotalSeconds));
+            log.Event("waitExit.watching", ("watchedPid", pid), ("timeoutSeconds", timeout.TotalSeconds));
             var clock = Stopwatch.StartNew();
             uint wait = WaitForSingleObject(process, (uint)timeout.TotalMilliseconds);
             bool exited = wait == WAIT_OBJECT_0;
             uint code = 0;
             bool read = exited && GetExitCodeProcess(process, out code);
             log.Event("waitExit.done",
-                ("pid", pid), ("exited", exited), ("exitCode", read ? (object)code : null),
+                ("watchedPid", pid), ("exited", exited), ("exitCode", read ? (object)code : null),
                 ("waitedSeconds", clock.Elapsed.TotalSeconds), ("waitResult", $"0x{wait:X}"));
             return exited ? 0 : 1;
         }

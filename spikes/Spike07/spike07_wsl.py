@@ -44,6 +44,8 @@ TASK = "SwAgentSpike07"
 SCENARIOS = ["stdin-closed", "shell-killed", "shell-hup", "tree-killed", "proxy-killed"]
 TASKLIST = "/mnt/c/Windows/System32/tasklist.exe"
 TASKKILL = "/mnt/c/Windows/System32/taskkill.exe"
+SHIM_IMAGE = "Spike07.Shim.exe"
+BRIDGE_IMAGE = "Spike07.Bridge.exe"
 
 # The WSL client of the "life" part. $0 is the shim, $1 the trigger, $2 the log tag, $3 the lifetime cap in minutes.
 # It holds the shim's stdin (writes "ping" about once a second) and stdout (drains the "pong" answers). Only bash
@@ -138,9 +140,24 @@ def first(events, ev):
     return next((e for e in events if e.get("ev") == ev), None)
 
 
-def windows_pid_alive(pid):
-    out = subprocess.run([TASKLIST, "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True)
-    return f'"{pid}"' in out.stdout
+def windows_processes(image):
+    """The PIDs of every Windows process running 'image', or None if tasklist could not say (unknown)."""
+    out = subprocess.run([TASKLIST, "/FI", f"IMAGENAME eq {image}", "/NH", "/FO", "CSV"], capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    pids = []
+    for row in out.stdout.splitlines():
+        cells = [c.strip('"') for c in row.split('","')]
+        if len(cells) >= 2 and cells[0].strip('"').lower() == image.lower() and cells[1].isdigit():
+            pids.append(int(cells[1]))
+    return pids
+
+
+def windows_process_is(pid, image):
+    """True if PID 'pid' is a process running 'image', False if not, None if unknown. Checked by image as well as by
+    PID, so a PID Windows has reused for another program never counts."""
+    pids = windows_processes(image)
+    return None if pids is None else pid in pids
 
 
 def linux_pid_alive(pid):
@@ -230,17 +247,51 @@ class Spike:
             sys.exit(f"The task \\{TASK} is not registered (or not readable): run spike07.ps1 -Action Register first. "
                      f"Shim log: {self.logs / f'shim-{tag}.jsonl'}")
         self.summary["taskXml"] = task.get("xml")
-        running = subprocess.run([TASKLIST, "/FI", "IMAGENAME eq Spike07.Bridge.exe", "/NH"], capture_output=True, text=True)
-        if "Spike07.Bridge" in running.stdout:
-            self.stop_bridges("preflight")
-            time.sleep(2)
+        if not self.no_bridge_running("preflight"):
+            sys.exit("A stand-in bridge is still running and did not stop: see the log; it exits by itself within its "
+                     "--minutes, or stop it with spike07.ps1 -Action Unregister.")
+
+    def no_bridge_running(self, before):
+        """Makes sure no stand-in bridge runs before a trigger (with IgnoreNew a running one would swallow it): asks a
+        running one to stop and waits up to 20 s. False if one is still running, or if tasklist could not say."""
+        pids = windows_processes(BRIDGE_IMAGE)
+        if pids == []:
+            return True
+        if pids is not None:
+            self.stop_bridges(before)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                pids = windows_processes(BRIDGE_IMAGE)
+                if pids == []:
+                    return True
+                time.sleep(0.5)
+        self.log.event("bridge.stillRunning", before=before, pids=pids, unknown=pids is None)
+        return False
+
+    def probe_task(self, what):
+        """The task as Task Scheduler reports it now (state, last run time, last result), read without running it."""
+        tag = self.tag(f"probe-{what}")
+        self.run_shim("probe", tag=tag)
+        task = first(self.shim_events(tag), "com.task")
+        if task:
+            task = {k: task.get(k) for k in ("state", "lastRunTime", "lastTaskResult")}
+        return task
 
     # ---- part "start" ----------------------------------------------------------------------
 
     def start_trial(self, via, stdio):
         tag = self.tag(f"start-{via}-{stdio}")
+        if not self.no_bridge_running(f"{via}-{stdio}"):
+            trial = {"via": via, "stdio": stdio, "skipped": "a stand-in bridge was still running (or tasklist could not say)"}
+            self.log.event("start.trial", **trial)
+            self.summary["start"].append(trial)
+            return
         before = self.bridge_files()
-        argv = [str(self.shim), "trigger", "--via", via, "--then", "exit", "--tag", tag]
+        # With schtasks the shim waits (at most 10 s) for schtasks' exit code before it exits, so the code is on
+        # record; wslReturnSeconds then includes that wait (schtasksExited.ms says how long it was), and whether the
+        # caller's pipes are held is read from wslPipesEofSeconds against the shim's own exit.
+        wait = ["--wait-trigger-exit"] if via == "schtasks" else []
+        argv = [str(self.shim), "trigger", "--via", via, "--then", "exit", *wait, "--tag", tag]
         clock = time.monotonic()
         if stdio == "devnull":
             p = subprocess.Popen(argv, cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -271,6 +322,8 @@ class Spike:
             "comRun": first(events, "com.run"), "comRunningTask": first(events, "com.runningTask"),
             "schtasks": first(events, "schtasks.createProcess"),
             "schtasksWithoutBreakaway": first(events, "schtasks.createProcess.withoutBreakaway"),
+            "schtasksExited": first(events, "schtasks.exited"),
+            "shimExit": first(events, "shim.exit"),
             "bridgeStarted": start is not None,
             "bridge": start,
         }
@@ -278,12 +331,16 @@ class Spike:
         if start:
             # IgnoreNew: a second trigger while the bridge runs must not start another one.
             before_second = self.bridge_files()
-            second = self.run_shim("trigger", "--via", via, "--then", "exit", tag=self.tag(f"start-{via}-{stdio}-again"))
+            again_tag = self.tag(f"start-{via}-{stdio}-again")
+            second = self.run_shim("trigger", "--via", via, "--then", "exit", *wait, tag=again_tag)
             _, again = self.wait_for_bridge(before_second, 8)
             trial["secondTrigger"] = {"exitCode": second.returncode, "secondBridgeStarted": again is not None,
-                                      "secondBridge": again}
+                                      "secondBridge": again,
+                                      "comRun": first(self.shim_events(again_tag), "com.run"),
+                                      "schtasksExited": first(self.shim_events(again_tag), "schtasks.exited")}
             self.stop_bridges(f"{via}-{stdio}")
             trial["bridgeExit"] = self.wait_for_bridge_exit(bridge_path)
+        trial["taskAfter"] = self.probe_task(f"{via}-{stdio}")
         self.log.event("start.trial", **trial)
         self.summary["start"].append(trial)
 
@@ -353,13 +410,22 @@ class Spike:
             trial["orphaned"] = False
         else:
             trial["windowsShimExitedSeconds"] = None
-            trial["orphaned"] = windows_pid_alive(win_pid)
+            # True, False, or None when tasklist could not say. By image as well as PID: a reused PID never counts.
+            trial["orphaned"] = windows_process_is(win_pid, SHIM_IMAGE)
         trial["shellAliveAfter"] = client.poll() is None
         trial["proxyAliveAfter"] = proxy is not None and linux_pid_alive(proxy)
-        if trial["orphaned"]:
-            # The spike's own stand-in, orphaned: end it, so it does not live out its lifetime cap.
-            kill = subprocess.run([TASKKILL, "/PID", str(win_pid), "/F"], capture_output=True, text=True)
+        if trial["orphaned"] is True:
+            # The spike's own stand-in, orphaned: end it, so it does not live out its lifetime cap. The filters make
+            # taskkill end the PID only while it still runs Spike07.Shim.exe.
+            kill = subprocess.run([TASKKILL, "/F", "/FI", f"PID eq {win_pid}", "/FI", f"IMAGENAME eq {SHIM_IMAGE}"],
+                                  capture_output=True, text=True)
             trial["orphanKilled"] = {"exitCode": kill.returncode, "output": kill.stdout.strip() or kill.stderr.strip()}
+        elif trial["orphaned"] is None:
+            trial["orphanKilled"] = None
+            trial["orphanUnknown"] = (f"tasklist could not say whether PID {win_pid} still runs {SHIM_IMAGE}; nothing was "
+                                      "killed. It exits by itself at its lifetime cap (10 minutes).")
+            print(f"Could not tell whether the shim PID {win_pid} is still running; left alone (it ends itself within "
+                  "10 minutes).", file=sys.stderr)
         self.finish_life(trial, tag, client)
 
     def finish_life(self, trial, tag, client):

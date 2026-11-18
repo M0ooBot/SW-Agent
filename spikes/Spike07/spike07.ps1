@@ -48,7 +48,18 @@ $bin = 'bin\Release\net10.0-windows'
 
 function Get-SpikeTask { Get-ScheduledTask -TaskPath '\' -TaskName $TaskName -ErrorAction SilentlyContinue }
 
-function Stop-Bridges {
+# The --minutes the registered task starts the bridge with (what a running bridge actually waits), or $null.
+function Get-RegisteredBridgeMinutes {
+    $task = Get-SpikeTask
+    if (-not $task) { return $null }
+    foreach ($a in @($task.Actions)) {
+        if ("$($a.Arguments)" -match '--minutes\s+(\d+)') { return [int]$Matches[1] }
+    }
+    return $null
+}
+
+# Asks every running stand-in bridge to stop and waits up to 10 s each; throws if one is still running.
+function Stop-Bridges([object] $minutes) {
     $running = @(Get-Process -Name 'Spike07.Bridge' -ErrorAction SilentlyContinue)
     if ($running.Count -eq 0) { return }
     $shim = @((Join-Path $spike 'shim-aot\Spike07.Shim.exe'), (Join-Path $spike 'shim-jit\Spike07.Shim.exe')) |
@@ -57,7 +68,8 @@ function Stop-Bridges {
     $running | ForEach-Object { $_.WaitForExit(10000) | Out-Null }
     $left = @(Get-Process -Name 'Spike07.Bridge' -ErrorAction SilentlyContinue)
     if ($left.Count -gt 0) {
-        throw "A stand-in bridge is still running (PID $($left.Id -join ', ')); it exits by itself within $BridgeMinutes minutes."
+        $when = if ($null -ne $minutes) { "within $minutes minutes of its start (the task's --minutes)" } else { "when the --minutes it was started with have passed" }
+        throw "A stand-in bridge is still running (PID $($left.Id -join ', ')); it exits by itself $when."
     }
 }
 
@@ -73,7 +85,7 @@ switch ($Action) {
         & (Join-Path (Split-Path -Parent $here) 'run.ps1') -BuildOnly
         if ($LASTEXITCODE -ne 0) { throw "run.ps1 -BuildOnly failed with exit code $LASTEXITCODE" }
         $src = Join-Path $root 'src'
-        Stop-Bridges # a running bridge locks its exe
+        Stop-Bridges (Get-RegisteredBridgeMinutes) # a running bridge locks its exe
         Copy-Folder (Join-Path $src "Spike07.Bridge\$bin") $bridgeDir
         Copy-Folder (Join-Path $src "Spike07.Shim\$bin") (Join-Path $spike 'shim-jit')
 
@@ -118,12 +130,15 @@ switch ($Action) {
     }
 
     'Unregister' {
-        Stop-Bridges
+        # The task goes first, whatever a bridge does: removing it must never depend on stopping one.
+        $minutes = Get-RegisteredBridgeMinutes
         if (Get-SpikeTask) {
             Unregister-ScheduledTask -TaskPath '\' -TaskName $TaskName -Confirm:$false
             Write-Host "Removed \$TaskName."
         } else {
             Write-Host "No task \$TaskName is registered; nothing to remove."
         }
+        try { Stop-Bridges $minutes }
+        catch { Write-Warning "$_" }
     }
 }

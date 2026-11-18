@@ -19,10 +19,11 @@ namespace SwAgent.Spikes.Spike07;
 internal static class SchtasksLauncher
 {
     /// <summary>Starts schtasks and never waits on it in the calling thread. With
-    /// <paramref name="logExitCode"/> a background thread logs its exit code (up to a minute) for the spike's
-    /// evidence; otherwise its handles are closed at once.</summary>
-    public static bool Start(SpikeLog log, string taskName, bool logExitCode)
+    /// <paramref name="logExitCode"/> a background thread (<paramref name="exitWatcher"/>) logs its exit code, waiting
+    /// up to a minute, for the spike's evidence; otherwise its handles are closed at once.</summary>
+    public static bool Start(SpikeLog log, string taskName, bool logExitCode, out Thread? exitWatcher)
     {
+        exitWatcher = null;
         string system = Environment.SystemDirectory;
         string exe = Path.Combine(system, "schtasks.exe");
         string commandLine = $"\"{exe}\" /Run /TN \"{taskName}\"";
@@ -46,7 +47,7 @@ internal static class SchtasksLauncher
         if (!ok) return false;
 
         CloseHandle(pi.hThread);
-        log.Event("schtasks.started", ("pid", pi.dwProcessId));
+        log.Event("schtasks.started", ("schtasksPid", pi.dwProcessId));
         if (!logExitCode)
         {
             CloseHandle(pi.hProcess);
@@ -74,6 +75,7 @@ internal static class SchtasksLauncher
             Name = "schtasks-exit",
         };
         watcher.Start();
+        exitWatcher = watcher;
         return true;
     }
 

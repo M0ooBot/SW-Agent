@@ -19,8 +19,8 @@ internal static class ShimLife
         long bytes = 0, lines = 0;
 
         var parent = ParentWatch.Open(out string why);
-        log.Event("parent.watch", ("pid", parent?.Pid), ("image", parent?.Image), ("notWatched", parent is null ? why : null));
-        parent?.OnExit(() => log.Event("parent.exited", ("pid", parent.Pid), ("aliveSeconds", sinceStart.Elapsed.TotalSeconds)));
+        log.Event("parent.watch", ("parentPid", parent?.Pid), ("image", parent?.Image), ("notWatched", parent is null ? why : null));
+        parent?.OnExit(() => log.Event("parent.exited", ("parentPid", parent.Pid), ("aliveSeconds", sinceStart.Elapsed.TotalSeconds)));
 
         var reader = new Thread(() =>
         {
