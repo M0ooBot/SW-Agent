@@ -8,7 +8,7 @@ namespace SwAgent.Spikes;
 /// <summary>
 /// An open as SW File Manager's HiddenDoc makes it: every document type hidden (<c>DocumentVisible(false)</c>),
 /// <c>OpenDoc6</c> silent and read-only, visibility given back, all in one STA work item so no window is left for
-/// anyone else's open to fall into. Each type's restore is tried on its own; if any failed, the restore is retried
+/// anyone else's open to fall into. Each type's restore is tried on its own and read back; if any failed, it is retried
 /// (<see cref="Restore.Require"/>: loud, and <see cref="RestoreFailedException"/> ends the run if it never comes back)
 /// before an exception from the open itself is rethrown, unmasked.
 /// The document stays open; the pointer is released.
@@ -54,7 +54,11 @@ public static class HiddenOpen
         var failures = new List<string>();
         foreach (var (type, visible) in before)
         {
-            try { app.DocumentVisible(visible, type); }
+            try
+            {
+                app.DocumentVisible(visible, type);
+                if (app.GetDocumentVisible(type) != visible) failures.Add($"type {type}: set back, but reads {!visible}");
+            }
             catch (Exception ex) when (ex is COMException or InvalidComObjectException)
             {
                 failures.Add($"type {type}: 0x{ex.HResult:X8} {ex.Message}");

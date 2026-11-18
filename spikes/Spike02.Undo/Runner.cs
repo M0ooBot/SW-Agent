@@ -290,9 +290,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         finally
         {
             // Each on its own, so one failure does not keep the others changed; a failure is retried by the caller.
-            if (command is { } c) TryRestore(failures, "CommandInProgress", () => app.CommandInProgress = c);
-            if (tree is { } t) TryRestore(failures, "EnableFeatureTree", () => features!.EnableFeatureTree = t);
-            if (graphics is { } g) TryRestore(failures, "EnableGraphicsUpdate", () => view!.EnableGraphicsUpdate = g);
+            if (command is { } c) TryRestore(failures, "CommandInProgress", () => app.CommandInProgress = c, () => app.CommandInProgress == c);
+            if (tree is { } t) TryRestore(failures, "EnableFeatureTree", () => features!.EnableFeatureTree = t, () => features!.EnableFeatureTree == t);
+            if (graphics is { } g) TryRestore(failures, "EnableGraphicsUpdate", () => view!.EnableGraphicsUpdate = g, () => view!.EnableGraphicsUpdate == g);
         }
         // Past this point the settings are back (or their failure is in the list): an error is recorded, not thrown, so
         // the caller always sees the list and retries what failed.
@@ -311,9 +311,15 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         return new Recording(stepName, before, after, applied, editError, finished, rebuilt, new Settings(graphics, tree, command), whileChanged, failures);
     }
 
-    private static void TryRestore(List<string> failures, string what, Action restore)
+    /// <summary>Sets a value back and reads it back; a throw or a value that did not take goes in
+    /// <paramref name="failures"/>, which the caller retries.</summary>
+    private static void TryRestore(List<string> failures, string what, Action restore, Func<bool> tookEffect)
     {
-        try { restore(); }
+        try
+        {
+            restore();
+            if (!tookEffect()) failures.Add($"{what}: set back, but reads a different value");
+        }
         catch (Exception ex) when (ex is COMException or InvalidComObjectException) { failures.Add($"{what}: 0x{ex.HResult:X8} {ex.Message}"); }
     }
 
@@ -476,67 +482,94 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     // ---- T: two documents at once ------------------------------------------------------------------------
 
+    /// <summary>
+    /// Two cases, each on a freshly opened pair (part, then part-b, so part-b is the active one) with a recording open
+    /// on both at once: undo the part (not active), then undo part-b (active). Each case starts from both documents
+    /// edited, and every undo reads both documents before and after, so a result says which document the undo
+    /// actually changed (EditUndo2 may act on the active document, whatever it is called on).
+    /// </summary>
     private async Task<JsonObject> PartT()
     {
-        await HandsOff("T", "The spike now opens its test part and part-b afresh and records a change on each at once.");
-        var opened = await Fresh(Fx.Part, Fx.PartB);
-        var (a, b) = (opened[0], opened[1]);
-        var recorded = await Call(app =>
+        await HandsOff("T", "The spike now opens its test part and part-b afresh, twice, and records a change on each at once.");
+        var t = new JsonObject();
+        foreach (var (label, targetIndex) in new[] { ("undoNotActive", 0), ("undoActive", 1) })
         {
-            using var com = new ComScope();
-            var docA = Doc(app, a, com);
-            var docB = Doc(app, b, com);
-            var extA = com.Add(docA.Extension);
-            var extB = com.Add(docB.Extension);
-            var beforeA = Read(docA);
-            var beforeB = Read(docB);
-            // Interleaved: both recordings open before either edit, both edits before either finish.
-            extA.StartRecordingUndoObject();
-            extB.StartRecordingUndoObject();
-            bool renamedA = ModelEdits.Rename(docA, _renameTarget, "SwAgentTwoDocsA");
-            bool renamedB = ModelEdits.Rename(docB, _renameTarget, "SwAgentTwoDocsB");
-            bool finishedA = extA.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents A", false);
-            bool finishedB = extB.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents B", false);
-            return new
+            var opened = await Fresh(Fx.Part, Fx.PartB);
+            var recorded = await Call(app => RecordBoth(app, opened[0], opened[1]));
+            string target = opened[targetIndex], other = opened[1 - targetIndex];
+            var (targetBefore, otherBefore) = targetIndex == 0 ? (recorded.BeforeA, recorded.BeforeB) : (recorded.BeforeB, recorded.BeforeA);
+            var node = new JsonObject
             {
-                beforeA, beforeB, renamedA, renamedB, finishedA, finishedB,
-                afterA = Read(docA), afterB = Read(docB),
-                active = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle(),
+                ["target"] = target,
+                ["other"] = other,
+                ["recorded"] = JsonLog.ToNode(recorded),
+                ["undo"] = JsonLog.ToNode(await Call(app => UndoOne(app, target, other, targetBefore, otherBefore))),
             };
-        });
-        var t = new JsonObject
-        {
-            ["recorded"] = JsonLog.ToNode(recorded),
-            ["undoA"] = JsonLog.ToNode(await UndoOne(a, b, recorded.beforeA)),
-            ["undoB"] = JsonLog.ToNode(await UndoOne(b, a, recorded.beforeB)),
-        };
-        log.Event("T.result", t.DeepClone());
+            log.Event("T.result", new { label, result = node.DeepClone() });
+            t[label] = node;
+        }
         return t;
     }
 
-    /// <summary>EditUndo2(1) on <paramref name="target"/> without activating it; if it did not get back, activate it
-    /// (ActivateDoc3) and undo once more. Both documents are read each time.</summary>
-    private async Task<object> UndoOne(string target, string other, DocRead before) => await Call(app =>
+    private sealed record TwoRecorded(
+        DocRead BeforeA, DocRead BeforeB, bool RenamedA, bool RenamedB, bool FinishedA, bool FinishedB, DocRead AfterA, DocRead AfterB, string? Active);
+
+    /// <summary>Interleaved: both recordings open before either edit, both edits before either finish.</summary>
+    private TwoRecorded RecordBoth(ISldWorks app, string a, string b)
+    {
+        using var com = new ComScope();
+        var docA = Doc(app, a, com);
+        var docB = Doc(app, b, com);
+        var extA = com.Add(docA.Extension);
+        var extB = com.Add(docB.Extension);
+        var beforeA = Read(docA);
+        var beforeB = Read(docB);
+        extA.StartRecordingUndoObject();
+        extB.StartRecordingUndoObject();
+        bool renamedA = ModelEdits.Rename(docA, _renameTarget, "SwAgentTwoDocsA");
+        bool renamedB = ModelEdits.Rename(docB, _renameTarget, "SwAgentTwoDocsB");
+        bool finishedA = extA.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents A", false);
+        bool finishedB = extB.FinishRecordingUndoObject2("SW-Agent: spike 2 two documents B", false);
+        return new TwoRecorded(beforeA, beforeB, renamedA, renamedB, finishedA, finishedB, Read(docA), Read(docB),
+            (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle());
+    }
+
+    /// <summary>
+    /// EditUndo2(1) on <paramref name="target"/> without activating it; if that did not change the target, activate it
+    /// (ActivateDoc3) and undo once more. Every undo records, for both documents, whether it changed them and whether
+    /// they are back to their state before the recordings, and which document was active.
+    /// </summary>
+    private object UndoOne(ISldWorks app, string target, string other, DocRead targetBefore, DocRead otherBefore)
     {
         using var com = new ComScope();
         var doc = Doc(app, target, com);
-        string? activeBefore = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle();
-        doc.EditUndo2(1);
-        var now = ReadByTitle(app, target);
-        var otherNow = ReadByTitle(app, other);
-        var first = new { activeBefore, back = Same(before, now), diff = TreeDiff.Of(before.Tree, now.Tree), otherTree = otherNow.Tree.Select(f => f.Name) };
-        if (first.back) return (object)new { withoutActivating = first };
+        object Once(string how)
+        {
+            string? active = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle();
+            var t0 = ReadByTitle(app, target);
+            var o0 = ReadByTitle(app, other);
+            doc.EditUndo2(1);
+            var t1 = ReadByTitle(app, target);
+            var o1 = ReadByTitle(app, other);
+            return new
+            {
+                how,
+                activeDocument = active,
+                targetChanged = !Same(t0, t1),
+                targetBack = Same(targetBefore, t1),
+                otherChanged = !Same(o0, o1),
+                otherBack = Same(otherBefore, o1),
+                targetDiff = TreeDiff.Of(t0.Tree, t1.Tree),
+                otherDiff = TreeDiff.Of(o0.Tree, o1.Tree),
+            };
+        }
+
+        var withoutActivating = Once("without activating");
+        if (Same(targetBefore, ReadByTitle(app, target))) return new { withoutActivating };
         int errors = 0;
         com.Add(app.ActivateDoc3(target, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors));
-        doc.EditUndo2(1);
-        now = ReadByTitle(app, target);
-        otherNow = ReadByTitle(app, other);
-        return new
-        {
-            withoutActivating = first,
-            afterActivating = new { activateErrors = errors, back = Same(before, now), diff = TreeDiff.Of(before.Tree, now.Tree), otherTree = otherNow.Tree.Select(f => f.Name) },
-        };
-    });
+        return new { withoutActivating, activateErrors = errors, afterActivating = Once("after ActivateDoc3") };
+    }
 
     // ---- S: save, rebuild, configuration switch after a recorded step ---------------------------------------
 
