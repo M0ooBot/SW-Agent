@@ -4,7 +4,8 @@ A local **SolidWorks bridge** for AI coding agents. It holds the connection to a
 SolidWorks, and it gives Claude Code or Codex the tools to work with it through an MCP server — in
 any terminal.
 
-Status: **planning.** No code yet; the draft design is in [docs/DESIGN.md](docs/DESIGN.md).
+Status: **planning.** No code yet; the build spec is [docs/DESIGN.md](docs/DESIGN.md), and the
+SW-Macro-Database changes it needs are planned in [docs/SW-MACRO-DATABASE-PLAN.md](docs/SW-MACRO-DATABASE-PLAN.md).
 
 ## What it will do
 

@@ -1,56 +1,57 @@
 # SW-Macro-Database restructure plan
 
-Status: **plan**, 2026-11-18. Work happens in the SW-Macro-Database repo
-([MoZ200701/SW-Macro-Database](https://github.com/MoZ200701/SW-Macro-Database), public); it is
-planned here because SW-Agent is now its main consumer. `DESIGN.md` §15 lists what SW-Agent needs
-from it; this document says how the database gets there.
+Status: **plan**, 2026-11-18. The work happens in the SW-Macro-Database repo
+([MoZ200701/SW-Macro-Database](https://github.com/MoZ200701/SW-Macro-Database), public, v1.0.0
+released); it is planned here because SW-Agent is now its main consumer. `DESIGN.md` §15 lists
+what SW-Agent needs; this document says how the database gets there.
 
 ## 1. Why
 
 The database was built for people and for agents reading files directly, with pywin32 as the main
-way to run code, and its release package was designed for SW File Manager's assistant plan (never
-built). SW-Agent changes three things:
+way to run code; its release package was designed for SW File Manager's assistant plan, which was
+never built. SW-Agent changes three things:
 
-- **C# is what runs.** Snippets and scripts are early-bound C# against `Kit`; 62 of 98 entries are
+- **C# is what runs.** Snippets and scripts are early-bound C# against `Kit`. 62 of 98 entries are
   Python-only, and "verified" was earned in Python.
 - **Lookups are tools, not file reads.** `db_search`, `db_entry`, `gotchas_for` and `api_status`
-  need structured fields, not prose to grep.
-- **The database grows from use.** The contribution loop (`DESIGN.md` §17) opens one PR per
-  suggestion, so each kind of fact needs a home that one small PR can touch without conflicts.
+  need structured fields.
+- **The database grows from use.** The contribution loop (`DESIGN.md` §17) will open one PR per
+  suggestion, so each kind of fact needs a home one small PR can touch without conflicts.
 
 ## 2. Constraints
 
-- **Stays useful without SW-Agent.** The repo is public; someone with pywin32 and no bridge must
-  still be able to read it, run the Python recipes and use the stand-alone lookup script.
-- **CI stays the gate.** `validate` (Ubuntu, Python stdlib) remains the required check on `main`.
+- **Status stays true.** CONTRIBUTING calls status load-bearing. No step may claim a language was
+  verified unless that language's code was run; where the data is ambiguous, a person decides.
+- **Stays useful without SW-Agent.** Someone with pywin32 and no bridge can still read the repo, run
+  the Python recipes and use the stand-alone lookup script.
+- **CI stays the gate.** `validate` (Ubuntu, Python 3.12, stdlib only) remains the required check
+  on `main`, so every format must be readable by stdlib code.
 - **The package stays deterministic and reviewable:** byte-identical builds, every file hashed,
   script changes held for review by the installer (`DESIGN.md` §14.1).
-- **Links keep working.** `GOTCHAS §N` is cited all over the entries and `DESIGN.md`; the
-  numbers never change.
-- Each migration step is one PR that leaves CI green and the package buildable.
+- **Links keep working.** `GOTCHAS §N` is cited throughout; the numbers never change.
+- **Every step is one PR** that leaves CI green, updates the docs and templates for the files it
+  changes, and keeps the package buildable. **No release is tagged between steps 2 and 7.**
 
 ## 3. Target layout
 
 ```
 entries/<category>/NN-slug.md      one question each; front matter schema 2 (§4)
+entries/<category>/NN-slug.csx     the entry's C# recipe, when it has one (§4)
 gotchas/NNN-slug.md                one gotcha each, numbered as today (§5)
-api-ledger.json                    one row per API member (§6)
-evidence/<id>.json                 one verification each (§7)
+api-ledger.json                    the ledger as data (§6)
+evidence/<id>.json                 one new verification each (§7)
 scripts/<id>/script.json, .csx     packaged scripts (§8)
-code/<language>/…                  longer code an entry links to; unchanged layout
+code/<language>/…                  longer code entries link to; layout unchanged
 kit.version                        the pinned Kit reference-assembly version (§9)
-skills/sw-macro-database/          knowledge skill (§10)
-skills/sw-macro-contribute/        contribution skill (§10)
-tools/                             build_manifest, validate, build_package, migrate (§11)
-GOTCHAS.md, API-LEDGER.md, INDEX.md   generated for humans, never edited by hand
+skills/…, tools/…                  §10, §11
+GOTCHAS.md, API-LEDGER.md          generated for humans, never edited by hand
+INDEX.md                           stays hand-curated ("I want to…" rows); validate checks every entry is linked
 ```
-
-`code/` keeps its per-language folders: moving the Python, VBA and VBScript code would break
-links for no gain. C# recipes live inside their entries (§4), not under `code/`.
 
 ## 4. Entries: front matter schema 2
 
-The front matter becomes the structured truth; the body stays readable markdown.
+The front matter becomes the structured truth. Keys stay **flat** (scalars and `[a, b]` lists), so
+the existing stdlib parser in `tools/build_manifest.py` reads them:
 
 ```yaml
 ---
@@ -58,161 +59,191 @@ schema: 2
 id: sketches-04-section-sketch
 title: Draw a closed section sketch on a plane
 answers: "How do I draw a closed profile on a reference plane from code?"
-category: sketches
-keywords: [section, profile, closed sketch, InsertSketch]
+keywords: [section, profile, closed sketch]
 api: [ISketchManager.CreateLine, IModelDocExtension.SelectByID2]
-recipes:
-  csharp:
-    status: verified            # unverified | partly-verified | verified | superseded
-    evidence: [2026-11-25-sketches-04-cs-32.5]
-  python:
-    status: verified
-    evidence: [legacy-sketches-04-py]
+languages: [csharp, python, vba]
+csharp_status: verified          # the ctx + Kit recipe in NN-slug.csx
+csharp_evidence: [2026-11-25-sketches-04-cs-32]
+python_status: verified
+python_verified_on: "SolidWorks 2024 SP5 (32.5.0)"
+python_majors: [32]
+vba_status: unverified
+standalone_csharp_status: null   # existing full programs or fragments under code/csharp
 superseded_by: null
 ---
 ```
 
-- **One recipe per language**, each with its own status and evidence list. `verified_majors` is
-  never written by hand: the manifest derives it from the evidence records (§7).
-- **Fixed body sections**, in this order: `## What this is for`, `## Recipe (C#)`,
-  `## Recipe (Python)` (and any other language present), `## Why it is not obvious`,
-  `## What it does not do`, `## Evidence`, `## See also`. `db_entry(section: "recipe")` returns
-  the C# recipe when present, else the first other recipe marked "translation needed".
-- **A C# recipe is a script body** written against `ScriptContext ctx` and `Kit`, the same wrapper
-  as packaged scripts (`DESIGN.md` §11.2), so CI can compile every recipe (§9) and an agent can
-  paste it into `sw_run_snippet` unchanged.
-- Entry-level `status` in the manifest is derived: the best recipe status, with the C# status
-  shown separately.
-- `_TEMPLATE.md` is rewritten for schema 2. `validate` accepts schema 1 and 2 during migration
-  and only schema 2 afterwards.
+- **Keys per language:** `<lang>_status` for every language in `languages`;
+  `<lang>_verified_on` (legacy free text) and `<lang>_majors` (parsed revision majors) for
+  verifications made before schema 2; `<lang>_evidence` (ids, §7) for verifications made after.
+- **`csharp` means a `ctx` + `Kit` recipe and nothing else.** It lives in a sidecar file
+  `NN-slug.csx` next to the entry: a script body (`DESIGN.md` §11.2) that CI compiles (§9) and
+  an agent can paste into `sw_run_snippet`. Existing C# (fragments in entries, full programs under
+  `code/csharp/`) is `standalone_csharp`, keeps its own status, and is never compiled as a recipe.
+- **Recipe inputs.** A sidecar recipe reads its inputs only through `ctx.Params`, using the role
+  names the snippet host synthesises (`targets`, `output`) plus names it declares in a header
+  comment; `validate` checks the header.
+- **Entries with no code** (today `language: n/a` or `any`) use `languages: []` and one
+  `status` key for the entry as a whole.
+- **Bodies stay free-form.** No fixed sections are imposed (CONTRIBUTING rule 3: do not tidy). The
+  C# recipe is the sidecar; `db_entry(section: "recipe")` returns the sidecar when there is one,
+  otherwise the whole entry marked "no C# recipe; translation needed" (`DESIGN.md` §10.3).
+- Entry-level status in the manifest is derived: `csharp_status` when present, else the best other
+  language status, else `status`; each language's status is also exposed.
+- `_TEMPLATE.md`, CONTRIBUTING and AGENTS change in the step that changes the format.
 
 ## 5. Gotchas: one file each
 
-`GOTCHAS.md` (116 sections, about 1,500 lines) is split into `gotchas/NNN-slug.md`, keeping each
-number:
+`GOTCHAS.md` (116 sections numbered 1–116 with no gaps, about 1,500 lines) is split into
+`gotchas/NNN-slug.md`, keeping each number:
 
 ```yaml
 ---
 id: G22
 title: Closing a file saved by an older version can ask to rewrite it
 always: false
-members: [ISldWorks.CloseDoc, IModelDoc2.Save3]
+members: [ISldWorks.CloseDoc]
 languages: [all]                 # all | csharp | pywin32 | late-bound
-entries: [files-03-upgrade-file-version]
 ---
 ```
 
-- The **always-list** is the gotchas with `always: true`; target about ten.
-- `languages` lets `gotchas_for` drop pywin32-only traps for a C# agent.
-- New gotchas take the next free number. Retired ones stay as a stub pointing to their replacement.
-- `GOTCHAS.md` is generated from the files in number order, so `GOTCHAS §22` links still land.
+- The **always-list** is the gotchas with `always: true`, about ten, chosen by review.
+- New gotchas take the next free number; a retired one stays as a stub pointing to its replacement.
+- The 130 relative links in `GOTCHAS.md` are written from the repo root (`entries/…`); in
+  `gotchas/` they become `../entries/…`, and the generator rewrites them back for `GOTCHAS.md`.
+  `check_links` covers both.
+- The package ships `gotchas/` (for `gotchas_for`) and the generated `GOTCHAS.md` (for stand-alone
+  readers).
 
 ## 6. API ledger as data
 
-`API-LEDGER.md` (about 900 lines) becomes `api-ledger.json`: one row per member with interface,
-member, status per language, evidence ids and notes. `API-LEDGER.md` is generated from it.
-`api_status` reads the JSON; the contribution loop adds or updates rows mechanically.
+`API-LEDGER.md` has 455 rows in 46 sections, one row per **call form** (several `SelectByID2(…)`
+rows), no language column, about 50 free-form status values, and provenance (probe run ids) in the
+section preambles. `api-ledger.json` keeps that shape instead of inventing data:
 
-## 7. Evidence records
+- `header`: the hand-written preamble text, per section.
+- `rows[]`: `interface`, `member`, `form` (the call form as written), `status` (`verified`,
+  `partly-verified`, `unverified`, `fails`, `absent`), `note` (the original wording when it says
+  more than the enum, for example "Verified for 1 and 4"), `languages` (optional; empty when the
+  row does not say), `provenance` (legacy text), `majors` (parsed), `evidence` (new rows only).
+- For `fails` and `absent`, `majors` lists where the failure or absence was observed.
+- `API-LEDGER.md` is generated with the same sections and preambles.
+- Ambiguous rows go on a review list rather than being guessed.
 
-Each verification is one file, `evidence/<id>.json`:
+## 7. Evidence
 
-```json
-{ "id": "2026-11-25-sketches-04-cs-32.5", "subject": "sketches-04-section-sketch",
-  "language": "csharp", "swRevision": "32.5.0", "major": 2024, "date": "2026-11-25",
-  "method": "smoke", "observed": "Closed profile of 4 lines on Front Plane; sketch fully defined." }
-```
+**Major means the revision major** everywhere: 32 for SolidWorks 2024, 33 for 2025, 34 for 2026, as
+`RevisionNumber` reports and as CONTRIBUTING rule 8 and connect/05 already use. Years are for
+display only. `DESIGN.md` §12.4 compares the running revision major with these lists.
 
-- `method`: `smoke` (`SwAgent.Smoke`), `contribution` (the bridge's capture), `probe` (the
-  existing probe harness), `manual`, or `legacy` (migrated from today's free-text
-  `verified_on`).
-- `verified_majors` of a recipe, script or ledger row = the majors of its evidence. The
-  "verified on a different major" risk rule (`DESIGN.md` §12.4) reads it from the manifest.
-- Records never contain user paths or file names (the contribution capture scrubs them; `validate`
-  rejects absolute Windows or WSL paths in `observed`).
+- **Legacy verification stays inline:** the free-text `<lang>_verified_on` plus `<lang>_majors`
+  parsed from it. A text naming several versions ("2026 (34.0.0 and 34.1.1) and 2024 SP5 (32.5.0)")
+  gives several majors; a bare year gives its major; text with no observation ("standard across
+  versions", "documented API surface") gives none and goes on the review list.
+- **New verifications** each get one record, `evidence/<id>.json`:
+
+  ```json
+  { "id": "2026-11-25-sketches-04-cs-32", "subject": "sketches-04-section-sketch",
+    "language": "csharp", "swRevision": "32.5.0", "major": 32, "date": "2026-11-25",
+    "method": "smoke", "result": "pass", "scope": "full",
+    "observed": "Closed profile of 4 lines on Front Plane; sketch fully defined." }
+  ```
+
+  `swRevision` may be null when only the major is known. `method`: `smoke` (`SwAgent.Smoke`),
+  `contribution`, `probe`, `manual`. `result`: `pass` or `fail`; `scope`: `full` or `partial`.
+- A subject's majors = its parsed legacy majors plus the majors of its passing evidence.
+- Records never contain user paths or file names; `validate` rejects absolute Windows or WSL paths
+  in `observed`.
 
 ## 8. Packaged scripts
 
-- `script.json` drops `status`, `verified_on` and `evidence` in favour of an `evidence` id list
-  (status and `verified_majors` derived as for recipes), and gains `openTargets` (default false:
-  file profile only, `DESIGN.md` §12.1).
+- `script.json` keeps an explicit `status`, with the rule that `verified` needs at least one
+  evidence id; `verified_on` becomes an `evidence` id list, and `majors` is derived from it.
 - `effects` gains `edits-open-document`, with its parameter-role rules in `validate`.
-- `validate` flags a script that calls `OpenDoc6`, `OpenDoc7`, `CloseDoc` or `CloseAllDocuments`
-  directly: scripts open and close through `Kit.Docs`.
-- The three current scripts are ported to `Kit.Docs` once `Kit.Docs` exists (SW-Agent Phase D);
-  until then they stay file-profile only, which SW-Agent enforces.
+- `openTargets` (default false): when true, `validate` fails a script that calls `OpenDoc6`,
+  `OpenDoc7`, `LoadFile4`, `CloseDoc` or `QuitDoc` directly (it must use `Kit.Docs`).
+  `CloseAllDocuments` stays forbidden for every script, as today. Scripts with `openTargets: false`
+  run in SW-Agent's file profile only, so the check does not apply to them yet.
+- `split-configurations` and `upgrade-file-version` are ported to `Kit.Docs` in step 9 and then
+  set `openTargets` where safe. `convert-step` imports STEP files (`LoadFile4`) into new files and
+  has no targets; it stays as it is until `Kit.Docs.Import` exists.
 
 ## 9. Compiling C# in CI
 
 - `kit.version` pins a `Kit` reference-assembly version. CI downloads that version and the
   script-wrapper template from SW-Agent's public release feed (`DESIGN.md` §18).
-- A `compile` job extracts every `## Recipe (C#)` block and every `script.csx`, wraps each in the
-  template and compiles it against `Kit` and the SolidWorks 2024 interop. It passes with zero C#
-  recipes, so it can land before any recipe is ported.
-- How CI gets the interop DLLs is open (`DESIGN.md` §20 Q2). Until settled, `compile` runs on a
-  developer machine through `tools/compile_recipes` and is not yet a required check.
-- `package.json` carries `minKit`: the highest `Kit` version any recipe or script needs. The
-  bridge refuses a package whose `minKit` is newer than its own `Kit`.
+- A `compile` job wraps every `entries/**/*.csx` and every `scripts/*/script.csx` in the template
+  and compiles it against `Kit` and the SolidWorks 2024 interop. It passes with zero recipes.
+- It becomes a required check once CI can get the interop DLLs (`DESIGN.md` §20 Q2). Until then it
+  runs on a developer machine through `tools/compile_recipes`, and a recipe's `csharp_status` may
+  not be `verified` without a passing `smoke` evidence record, which proves it compiled. A
+  self-hosted runner with SolidWorks is not used for this public repo (fork PRs would run on it).
+- `package.json` carries `minKit`: the highest `Kit` version any recipe or script needs.
 
-## 10. Skills
+## 10. Skills and docs
 
 - **`sw-macro-database`** becomes knowledge only: how to read status and evidence, the always-list,
   and "with SW-Agent's tools available, use `db_*` and `gotchas_for`; without them, read the files
-  and run `tools/lookup.py`". Tool-use guidance lives in SW-Agent's own skill.
-- **`sw-macro-contribute`** accepts a contribution bundle from the bridge (candidate kind, code,
-  evidence, scrubbed context) and writes the matching files: an entry or recipe block, a gotcha
-  file, a ledger row, an evidence record. One bundle, one PR.
-- `CONTRIBUTING.md` and `AGENTS.md` describe the host as SW-Agent, the `ctx` + `Kit` contract,
-  schema 2 and the evidence rules.
+  and run `tools/lookup.py`". Tool-use guidance lives in SW-Agent's skill.
+- **`sw-macro-contribute`** is rewritten for schema 2 (sidecar recipes, gotcha files, ledger rows,
+  evidence records). Accepting bundles from the bridge waits for the contribution loop's own review
+  (`DESIGN.md` §17).
+- `CONTRIBUTING.md` and `AGENTS.md` describe SW-Agent as the host, the `ctx` + `Kit` contract
+  and schema 2; `AGENTS.md` points stand-alone agents at `lookup.py` rather than reading the whole
+  manifest.
 
 ## 11. Tools and package
 
-- **`build_manifest.py`** emits manifest schema 2: entries with per-recipe status, derived
-  `verified_majors`, api members and tags; gotchas with members, languages and `always`; ledger
-  rows; scripts. It also defines the FTS5 schema (`fts-schema.sql`: BM25 over title, answers,
-  keywords, api), which consumers build at install; no prebuilt index in the package.
-- **`tools/lookup.py`** (stdlib, ships in the package) builds the same index on first use for
-  stand-alone agents.
-- **`build_package.py`** produces `sw-macro-database-<version>.zip` instead of
-  `swfm-skills-<version>.zip`, with `package.json` schema 2 (`minKit`, scripts with hashes as
-  today), still deterministic.
-- **Generators** for `GOTCHAS.md`, `API-LEDGER.md` and `INDEX.md`; `validate` fails when a
-  generated file is stale.
-- **`tools/migrate.py`** does the mechanical conversions of §12 and is deleted afterwards.
+- **`build_manifest.py`** emits manifest schema 2: entries with per-language status and majors.
+  Gotchas and the ledger stay in their own files (`gotchas/`, `api-ledger.json`), so
+  `manifest.json` does not grow.
+- **Search:** the package ships `search.sql`: the FTS5 table definition **and** the ranking query
+  with its BM25 weights (weights are query arguments, so both travel together). `db_search` and
+  `tools/lookup.py` both run it, so they rank the same. If a Python build lacks FTS5 (python.org
+  Windows builds: needs verification), `lookup.py` falls back to a pure-Python BM25 with the same
+  fields and weights.
+- **`build_package.py`** produces `sw-macro-database-<version>.zip`; `package.json` schema 2
+  adds `minKit`. The rename also covers `.github/workflows/release.yml` (which hard-codes
+  `dist/swfm-skills-$VERSION.zip`), the docstring and CONTRIBUTING "Releases".
+- **Generators** for `GOTCHAS.md` and `API-LEDGER.md`; `validate` fails when one is stale.
+- **`tools/migrate.py`** does the conversions of §12, writes the review lists, and is deleted
+  after step 5.
 
 ## 12. Migration steps
 
-Each step is one PR; CI stays green and the package builds after every one.
+Each step is one PR, keeps CI green, updates `_TEMPLATE.md`, CONTRIBUTING and AGENTS for what it
+changes, and keeps emitting a manifest that v1 readers understand until step 7.
 
 | # | Step | Needed by SW-Agent |
 |---|---|---|
-| 1 | Reconcile connect/05's two instance orderings (`DESIGN.md` §15 row 1). | Phase A |
-| 2 | Tooling accepts schema 1 and 2; generators for `INDEX.md`; `validate` checks generated files. No content change. | — |
-| 3 | `migrate.py` converts all 98 entries to schema 2: `recipes.<language>` from today's `language` and `status`, a `legacy` evidence record per entry from `verified_on`. Free-text `verified_on` that names no revision (for example "a machine carrying SolidWorks 2024, 2025 and 2026") goes on a review list instead of being guessed. | Phase C |
-| 4 | Split `GOTCHAS.md` into `gotchas/`; members tagged from the API names each gotcha mentions, languages and `always` set by review; `GOTCHAS.md` generated. | Phase C |
-| 5 | `API-LEDGER.md` → `api-ledger.json`; markdown generated. | Phase C |
-| 6 | `script.json` schema update, `edits-open-document`, `openTargets`, the direct open/close check. | Phase C |
-| 7 | Manifest schema 2, `fts-schema.sql`, `lookup.py`, package schema 2 and the asset rename; skills rewritten (§10). Release **v2.0.0**. | Phase C |
-| 8 | `kit.version`, the wrapper template and the `compile` job (passes with zero C# recipes). | Phase D |
-| 9 | Port the three scripts to `Kit.Docs`; set `openTargets` where safe. | Phase E2 |
-| 10 | C# recipes for the entries behind the first `Kit` functions (`Docs`, `Batch`, `Features`, `Select`, `Prefs`), each with a `smoke` evidence record on SolidWorks 2024. | Phases D–E1 |
+| 1 | connect/05: add a cross-reference note that SW-Agent's instance ranking is stated in SW-Agent's `DESIGN.md` §7.2 (the entry's two orderings are deliberate and stay). | — |
+| 2 | Tooling: a schema-2 reader beside the schema-1 one, the `GOTCHAS.md` and `API-LEDGER.md` generators (not yet switched on), `INDEX.md` link check. No content change. | — |
+| 3 | `migrate.py` converts all 98 entries to schema 2 and `validate` becomes schema-2 only in the same PR. Per-language keys from today's `language` list. **Status is copied only to a single-language entry.** The 19 multi-language entries, the 5 with `n/a`/`any`, the existing C# (to `standalone_csharp`) and every `verified_on` that yields no major go on a review list, and a person sets them in this PR. | Phase C |
+| 4 | Split `GOTCHAS.md` into `gotchas/`; members tagged from the API names each mentions, languages and `always` set by review; generator switched on. | Phase C |
+| 5 | `API-LEDGER.md` → `api-ledger.json` with its review list; generator switched on; `migrate.py` deleted. | Phase C |
+| 6 | `script.json` changes: explicit status rule, `evidence`, `edits-open-document`, `openTargets` and its check. | Phase C |
+| 7 | Manifest schema 2, `search.sql`, `lookup.py`, package schema 2 and the asset rename (workflow included); skills rewritten. Release **v2.0.0**. | Phase C |
+| 8 | `kit.version`, the wrapper template, `tools/compile_recipes` and the `compile` job (passes with zero recipes). | Phase D |
+| 9 | Port `split-configurations` and `upgrade-file-version` to `Kit.Docs`; set `openTargets` where safe. | Phase E2 |
+| 10 | Sidecar C# recipes, each with a passing `smoke` record on SolidWorks 2024, for the entries behind the first `Kit` functions (`Docs`, `Batch`, `Features`, `Select`, `Prefs`). | Phases D–E1 |
 
-After step 10, C# recipes arrive on demand: SW-Agent's monitor flags and the contribution loop.
+After step 10, C# recipes arrive on demand: SW-Agent's monitor flags and, later, the contribution
+loop.
 
 ## 13. Acceptance
 
 - v2.0.0 satisfies every row of `DESIGN.md` §15, and SW-Agent's CI pins it.
+- No language status in v2.0.0 claims more than its source text supports (the review lists are
+  empty or resolved).
 - A fixed set of test questions finds the right entry in the top 5 through both `db_search` and
-  `lookup.py`.
+  `lookup.py`, with the same ranking.
 - The stand-alone path still works: the skill and `lookup.py` answer a question with no SW-Agent
-  installed, and the Python recipes are where they were.
-- `GOTCHAS §N` links resolve for every N cited in the entries and in SW-Agent's `DESIGN.md`.
+  installed, and the Python recipes and `code/` are where they were.
+- `GOTCHAS §N` resolves for every N cited in the entries and in SW-Agent's `DESIGN.md`.
 - Building the same commit twice gives a byte-identical package.
 
 ## 14. Open questions
 
-1. **Interop DLLs in CI** (`DESIGN.md` §20 Q2) decide whether `compile` can be a required check.
-2. **The always-list:** which gotchas earn `always: true`. Proposed: settled during step 4 by
-   review, about ten.
-3. **Entries with unparseable `verified_on`** (step 3): each needs a person to name the revision,
-   or the evidence stays `legacy` with no major.
+1. **Interop DLLs in CI** (`DESIGN.md` §20 Q2): whether `compile` can be a required check.
+2. **The always-list:** which gotchas earn `always: true` (step 4, by review).
+3. **The review lists** of steps 3 and 5 need a person who knows what was actually run.
