@@ -1,3 +1,4 @@
+using SwAgent.Core.Journal;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -5,9 +6,11 @@ using Xunit;
 namespace SwAgent.Host.Tests.Documents;
 
 /// <summary>
-/// HiddenDoc's order of work with the journal (SPEC/01 §6): every DocumentVisible toggle and the open
-/// are journaled before they happen and removed once undone; the document is released before it is
-/// closed; what the open dragged in is swept newest first; nothing the user had open is touched.
+/// HiddenDoc (SPEC/01 §4, §6): every DocumentVisible toggle and the open are journaled before they
+/// happen and removed once undone; a document is closed only when it is provably the call's own
+/// (it appeared during the call, is invisible, and no visible document references it), by its own
+/// path or title, never by a name the user's documents could answer to. The fake matches names as
+/// loosely as SolidWorks does and records any unsaved work a close throws away.
 /// </summary>
 public sealed class HiddenDocTests
 {
@@ -16,13 +19,15 @@ public sealed class HiddenDocTests
     private readonly List<string> _events = [];
     private readonly FakeHiddenDocHost _host;
     private readonly RecordingJournal _journal;
+    private readonly LeftoverDocuments _leftovers = new();
     private readonly TestLog _log = new();
+    private Action? _onOpening;
 
     public HiddenDocTests()
     {
         _host = new FakeHiddenDocHost(_events);
         _journal = new RecordingJournal(_events);
-        _host.AddUserDocument(new FakeDoc(User));
+        _host.AddUserDocument(new FakeDoc(User) { Dirty = true });
     }
 
     [Fact]
@@ -51,8 +56,8 @@ public sealed class HiddenDocTests
             "phase running",
             "work a.SLDASM",
             "release a.SLDASM",
-            @"quit C:\Work\a.SLDASM",
             @"quit C:\Work\p.SLDPRT",
+            @"quit C:\Work\a.SLDASM",
             "journal.remove open a.SLDASM before=[user.SLDPRT]",
             "setVisible 1 True",
             "setVisible 2 True",
@@ -62,6 +67,21 @@ public sealed class HiddenDocTests
             "journal.remove visible 3 old=True",
         ], _events);
         AssertSessionAsFound();
+    }
+
+    [Fact]
+    public void Another_file_with_the_same_name_open_is_refused_before_anything_changes()
+    {
+        // The reviewer's case: the user has C:\A\bolt.SLDPRT open with unsaved work, the agent reads
+        // C:\B\bolt.SLDPRT. SolidWorks holds one document per file name, so an open would hand back
+        // the user's document and a close by that name would throw their work away.
+        _host.AddUserDocument(new FakeDoc(@"C:\A\bolt.SLDPRT") { Dirty = true });
+
+        var ex = Assert.Throws<DocumentNameConflictException>(() => HiddenDoc().With(@"C:\B\bolt.SLDPRT", _ => 0, CancellationToken.None));
+
+        Assert.Contains(@"C:\A\bolt.SLDPRT", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(_events); // nothing journaled, toggled, opened or closed
+        Assert.Contains(_host.Documents, d => d.Path == @"C:\A\bolt.SLDPRT");
     }
 
     [Fact]
@@ -87,14 +107,14 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
-    public void A_failed_open_reports_the_load_error_and_undoes_everything()
+    public void A_failed_open_closes_nothing_and_undoes_everything()
     {
         _host.OpenErrors[Assembly] = 2; // swFileNotFoundError
         var ex = Assert.Throws<DocumentOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
 
         Assert.Contains("file not found", ex.Message, StringComparison.Ordinal);
         Assert.Equal(2, ex.LoadError);
-        Assert.DoesNotContain(_events, e => e.StartsWith("work", StringComparison.Ordinal));
+        Assert.DoesNotContain(_events, e => e.StartsWith("quit", StringComparison.Ordinal) || e.StartsWith("work", StringComparison.Ordinal));
         AssertSessionAsFound();
     }
 
@@ -125,17 +145,99 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
-    public void A_document_that_will_not_close_keeps_the_opens_journal_entry()
+    public void A_document_the_user_opens_during_the_read_is_left_open()
     {
-        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\stuck.SLDPRT") { Stuck = true }];
+        // Visible: the user's, whenever it came.
+        _host.Drags[Assembly] = [];
+        HiddenDoc().With(Assembly, _ =>
+        {
+            _host.AddUserDocument(new FakeDoc(@"C:\Work\new.SLDPRT") { Dirty = true });
+            return 0;
+        }, CancellationToken.None);
+
+        Assert.DoesNotContain(_events, e => e.Contains("new.SLDPRT", StringComparison.Ordinal) && e.StartsWith("quit", StringComparison.Ordinal));
+        Assert.Contains(_host.Documents, d => d.Path == @"C:\Work\new.SLDPRT");
+        Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void A_document_a_visible_document_references_is_left_open()
+    {
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\shared.SLDPRT")];
+        _host.References[User] = [@"C:\Work\shared.SLDPRT"];
 
         HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
 
+        Assert.DoesNotContain(@"quit C:\Work\shared.SLDPRT", _events);
+        Assert.Contains(_host.Documents, d => d.Path == @"C:\Work\shared.SLDPRT");
+        Assert.True(_log.Has("hidden.skipReferenced"));
+        Assert.Empty(_journal.Entries); // not provably the call's own, so not a leftover either
+    }
+
+    [Fact]
+    public void A_document_the_open_hands_back_already_open_is_never_closed()
+    {
+        // A race: the user opens the very file between the check and the open.
+        _onOpening = () => _host.AddUserDocument(new FakeDoc(Assembly) { Dirty = true });
+
+        HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
+
+        Assert.DoesNotContain(_events, e => e.StartsWith("quit", StringComparison.Ordinal));
+        Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
+        Assert.True(_log.Has("hidden.alreadyOpen"));
+    }
+
+    [Fact]
+    public void No_close_uses_a_name_a_users_document_answers_to()
+    {
+        // The user has bolt.SLDDRW open (title "bolt - Sheet1", name without extension "bolt"). The
+        // worker's own stray answers only to its title "bolt": closing by it could reach the drawing.
+        _host.AddUserDocument(new FakeDoc(@"C:\Work\bolt.SLDDRW", "bolt - Sheet1") { Dirty = true });
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Other\bolt.SLDPRT", "bolt") { Stuck = true }];
+
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.DoesNotContain("quit bolt", _events);
+        Assert.Contains(@"quit C:\Other\bolt.SLDPRT", _events); // by its own path only
+        Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Leftovers_fail_the_read_stay_on_record_and_are_closed_by_the_next_read()
+    {
+        var stuck = new FakeDoc(@"C:\Work\stuck.SLDPRT") { Stuck = true };
+        _host.Drags[Assembly] = [stuck];
+
+        var ex = Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Equal([@"C:\Work\stuck.SLDPRT"], ex.LeftOpen);
         Assert.Single(_events, "collect");
-        var kept = Assert.Single(_journal.Entries);
-        Assert.IsType<Core.Journal.HiddenOpenEntry>(kept);
-        Assert.True(_log.Has("hidden.leftOpen"));
+        var kept = Assert.IsType<HiddenOpenEntry>(Assert.Single(_journal.Entries));
+        Assert.Equal([@"C:\Work\stuck.SLDPRT"], _leftovers.Paths);
         Assert.All(_host.Visible.Values, Assert.True); // visibility is restored all the same
+
+        // The next read: the leftover is the worker's own, not the user's; it is retried and closes.
+        stuck.Stuck = false;
+        _events.Clear();
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.Equal(@"quit C:\Work\stuck.SLDPRT", _events[0]);
+        Assert.Contains($"journal.remove open a.SLDASM before=[user.SLDPRT]", _events);
+        Assert.False(_leftovers.Any);
+        AssertSessionAsFound();
+    }
+
+    [Fact]
+    public void A_leftover_that_still_will_not_close_is_not_counted_among_the_users_documents()
+    {
+        _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\stuck.SLDPRT") { Stuck = true }];
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+
+        var second = _journal.Entries.OfType<HiddenOpenEntry>().Any(e => e.Path.EndsWith("b.SLDPRT", StringComparison.Ordinal));
+        Assert.False(second); // b's open closed cleanly and lost its entry
+        Assert.Contains("journal.append open b.SLDPRT before=[user.SLDPRT]", _events); // stuck.SLDPRT is not "before"
     }
 
     [Fact]
@@ -150,27 +252,6 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
-    public void A_document_already_open_is_refused_and_nothing_changes()
-    {
-        Assert.Throws<InvalidOperationException>(() => HiddenDoc().With(User.ToUpperInvariant(), _ => 0, CancellationToken.None));
-        Assert.Empty(_events);
-    }
-
-    [Fact]
-    public void A_name_a_document_open_before_answers_to_is_never_used_to_close()
-    {
-        // The stray answers only to a title, and that title is also the user's document's title:
-        // closing by it could close the user's document, so the sweep leaves the stray instead.
-        _host.Drags[Assembly] = [new FakeDoc(@"C:\Other\user.SLDPRT", "user.SLDPRT") { TitleOnly = true }];
-
-        HiddenDoc().With(Assembly, _ => 0, CancellationToken.None);
-
-        Assert.DoesNotContain("quit user.SLDPRT", _events);
-        Assert.Contains(_host.Documents, d => d.Path == User);
-        Assert.Single(_journal.Entries); // the stray is on record for replay
-    }
-
-    [Fact]
     public void Cancellation_before_the_open_changes_nothing()
     {
         using var cancelled = new CancellationTokenSource();
@@ -182,17 +263,23 @@ public sealed class HiddenDocTests
     [Fact]
     public void Only_solidworks_documents_are_opened()
     {
-        Assert.Throws<ArgumentException>(() => HiddenDoc().With(@"C:\Work\notes.txt", _ => 0, CancellationToken.None));
+        Assert.ThrowsAny<ArgumentException>(() => HiddenDoc().With(@"C:\Work\notes.txt", _ => 0, CancellationToken.None));
         Assert.Empty(_events);
     }
 
     private HiddenDoc<FakeDoc> HiddenDoc() =>
-        new(_host, _journal, _log, TimeProvider.System, new HiddenDocOptions(opening => _events.Add(opening ? "phase opening" : "phase running")));
+        new(_host, _journal, _leftovers, _log, TimeProvider.System, new HiddenDocOptions(opening =>
+        {
+            _events.Add(opening ? "phase opening" : "phase running");
+            if (opening)
+                _onOpening?.Invoke();
+        }));
 
     private void AssertSessionAsFound()
     {
         Assert.Equal([User], _host.Documents.Select(d => d.Path));
         Assert.All(_host.Visible.Values, Assert.True);
         Assert.Empty(_journal.Entries);
+        Assert.DoesNotContain(_events, e => e.StartsWith("LOST", StringComparison.Ordinal));
     }
 }

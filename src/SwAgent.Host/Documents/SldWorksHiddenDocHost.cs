@@ -35,7 +35,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
             try
             {
                 if (item is ModelDoc2 model)
-                    documents.Add(new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty));
+                    documents.Add(new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty, model.Visible));
             }
             finally
             {
@@ -43,6 +43,46 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
             }
         }
         return documents;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// An assembly's components are read from memory (<c>GetComponents</c>, every level), so a
+    /// component the user added during the call counts; any other document's references are read
+    /// from its file (<c>GetDocumentDependencies2</c>, every level, stored paths). Needs
+    /// verification on SolidWorks: that a drawing's models and a derived part's base are listed.
+    /// </remarks>
+    public IReadOnlyCollection<string> ReferencedByVisibleDocuments()
+    {
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        {
+            try
+            {
+                if (item is not ModelDoc2 { Visible: true } model)
+                    continue;
+                if (model is AssemblyDoc assembly)
+                {
+                    foreach (var component in ComObjects.AsArray(assembly.GetComponents(false)))
+                    {
+                        if (component is Component2 c && c.GetPathName() is { Length: > 0 } componentPath)
+                            referenced.Add(componentPath);
+                        ComObjects.Release(component);
+                    }
+                }
+                else if (model.GetPathName() is { Length: > 0 } path)
+                {
+                    var flat = ComObjects.AsStrings(app.GetDocumentDependencies2(path, true, false, false));
+                    for (var i = 1; i < flat.Length; i += 2)
+                        referenced.Add(flat[i]);
+                }
+            }
+            finally
+            {
+                ComObjects.Release(item);
+            }
+        }
+        return referenced;
     }
 
     /// <inheritdoc/>
@@ -57,7 +97,8 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
     public string TitleOf(ModelDoc2 document) => document.GetTitle() ?? string.Empty;
 
     /// <inheritdoc/>
-    public void Release(ModelDoc2 document) => ComObjects.Release(document);
+    /// <remarks>Every reference at once: the worker opened the document and nothing else in the worker holds it.</remarks>
+    public void Release(ModelDoc2 document) => ComObjects.ReleaseFinal(document);
 
     /// <inheritdoc/>
     public void QuitDoc(string name) => app.QuitDoc(name);

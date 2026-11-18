@@ -11,20 +11,41 @@ using SwAgent.Host.Sta;
 
 namespace SwAgent.Smoke;
 
-/// <summary>What the smoke run sees of its SolidWorks between jobs: the open documents and the visibility defaults.</summary>
+/// <summary>
+/// What the smoke run sees of its SolidWorks between jobs (DESIGN.md §8.2's read stamp): the open
+/// documents, the visibility defaults, and the active document.
+/// </summary>
 /// <param name="Documents">The open documents' paths (titles for unsaved ones), sorted.</param>
 /// <param name="Visible">DocumentVisible for part, assembly and drawing.</param>
-internal sealed record SessionSnapshot(IReadOnlyList<string> Documents, IReadOnlyList<bool> Visible)
+/// <param name="Active">The active document's path (its title when unsaved), or empty when none.</param>
+internal sealed record SessionSnapshot(IReadOnlyList<string> Documents, IReadOnlyList<bool> Visible, string Active)
 {
     public static SessionSnapshot Of(ISldWorks app) => new(
         [.. OwnSolidWorks.Documents(app).Select(d => d.Path.Length > 0 ? d.Path : d.Title).Order(StringComparer.OrdinalIgnoreCase)],
-        [app.GetDocumentVisible(1), app.GetDocumentVisible(2), app.GetDocumentVisible(3)]);
+        [app.GetDocumentVisible(1), app.GetDocumentVisible(2), app.GetDocumentVisible(3)],
+        ActiveOf(app));
 
     public bool SameAs(SessionSnapshot other) =>
-        Documents.SequenceEqual(other.Documents, StringComparer.OrdinalIgnoreCase) && Visible.SequenceEqual(other.Visible);
+        Documents.SequenceEqual(other.Documents, StringComparer.OrdinalIgnoreCase)
+        && Visible.SequenceEqual(other.Visible)
+        && string.Equals(Active, other.Active, StringComparison.OrdinalIgnoreCase);
 
     public override string ToString() =>
-        $"[{string.Join(", ", Documents.Select(Path.GetFileName))}] visible={string.Join("/", Visible)}";
+        $"[{string.Join(", ", Documents.Select(Path.GetFileName))}] visible={string.Join("/", Visible)} active={(Active.Length > 0 ? Path.GetFileName(Active) : "none")}";
+
+    private static string ActiveOf(ISldWorks app)
+    {
+        var active = app.ActiveDoc;
+        try
+        {
+            return active is ModelDoc2 doc ? (doc.GetPathName() is { Length: > 0 } path ? path : doc.GetTitle() ?? string.Empty) : string.Empty;
+        }
+        finally
+        {
+            if (active is not null && Marshal.IsComObject(active))
+                Marshal.ReleaseComObject(active);
+        }
+    }
 }
 
 /// <summary>
@@ -124,7 +145,7 @@ internal static class WorkerSmoke
         async Task SessionUnchanged(string after)
         {
             var now = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
-            checks.Check($"{after}: no hidden document left, DocumentVisible as before", now.SameAs(baseline), $"before {baseline}; after {now}");
+            checks.Check($"{after}: no hidden document left, DocumentVisible and the active document as before", now.SameAs(baseline), $"before {baseline}; after {now}");
             var entries = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
             checks.Check($"{after}: journal empty", entries.Count == 0, $"{entries.Count} entries");
         }

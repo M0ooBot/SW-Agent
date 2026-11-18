@@ -1,6 +1,8 @@
 using System.Reflection;
+using System.Text.Json;
 using System.Runtime.InteropServices;
 using SwAgent.Core.Errors;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
 using Xunit;
 
@@ -35,10 +37,39 @@ public sealed class JobErrorsTests
         Assert.Equal(ErrorCode.SwRejected, Code(ComError(hr)));
 
     [Fact]
-    public void Bad_arguments_and_missing_files_are_invalid_argument()
+    public void Arguments_kit_or_the_worker_refused_and_missing_files_are_invalid_argument()
     {
-        Assert.Equal(ErrorCode.InvalidArgument, Code(new ArgumentException("relative path")));
-        Assert.Equal(ErrorCode.InvalidArgument, Code(new FileNotFoundException("'C:\\x.sldprt' does not exist.")));
+        // Kit's own refusals are internal to Kit; they are reached through its public surface. A
+        // missing file is covered end to end in JobRunnerTests.
+        Assert.Equal(ErrorCode.InvalidArgument, Code(KitRefusal()));
+        Assert.Equal(ErrorCode.InvalidArgument, Code(new DocumentNameConflictException(@"C:\B\bolt.SLDPRT", @"C:\A\bolt.SLDPRT", false)));
+        Assert.Equal(ErrorCode.InvalidArgument, Code(Assert.ThrowsAny<ArgumentException>(() => new Payload(JsonDocument.Parse("[]").RootElement, "t"))));
+    }
+
+    [Fact]
+    public void An_argument_or_file_error_from_solidworks_itself_is_not_the_callers_argument()
+    {
+        // The interop raises E_INVALIDARG as an ArgumentException and ERROR_FILE_NOT_FOUND as a
+        // FileNotFoundException: SolidWorks failing, not the agent's argument.
+        Assert.Equal(ErrorCode.QueryFailed, Code(Assert.IsType<ArgumentException>(Marshal.GetExceptionForHR(unchecked((int)0x80070057)))));
+        Assert.Equal(ErrorCode.QueryFailed, Code(new FileNotFoundException("x")));
+    }
+
+    [Theory]
+    [InlineData(8192, ErrorCode.InvalidArgument)] // swFutureVersion
+    [InlineData(2, ErrorCode.InvalidArgument)] // swFileNotFoundError
+    [InlineData(1024, ErrorCode.InvalidArgument)] // swInvalidFileTypeError
+    [InlineData(1, ErrorCode.QueryFailed)] // swGenericError
+    [InlineData(65536, ErrorCode.QueryFailed)] // swFileWithSameTitleAlreadyOpen
+    public void A_failed_open_is_the_callers_file_only_when_solidworks_says_so(int loadError, ErrorCode code) =>
+        Assert.Equal(code, Code(new DocumentOpenException(@"C:\x.sldprt", loadError, "test")));
+
+    [Fact]
+    public void Documents_left_open_after_a_read_fail_it_with_what_is_left()
+    {
+        var error = JobErrors.Classify(new HiddenDocumentsLeftOpenException(@"C:\a.SLDASM", [@"C:\p.SLDPRT"]), false, false);
+        Assert.Equal(ErrorCode.QueryFailed, error.Code);
+        Assert.Contains("p.SLDPRT", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -57,9 +88,12 @@ public sealed class JobErrorsTests
     [Fact]
     public void Wrappers_are_looked_through()
     {
-        Assert.Equal(ErrorCode.InvalidArgument, Code(new AggregateException(new ArgumentException("x"))));
-        Assert.Equal(ErrorCode.InvalidArgument, Code(new TargetInvocationException(new ArgumentException("x"))));
+        Assert.Equal(ErrorCode.InvalidArgument, Code(new AggregateException(KitRefusal())));
+        Assert.Equal(ErrorCode.InvalidArgument, Code(new TargetInvocationException(KitRefusal())));
     }
+
+    private static ArgumentException KitRefusal() =>
+        Assert.ThrowsAny<ArgumentException>(() => SwPath.From(@"relative\a.sldprt", CallerContext.Windows));
 
     private static COMException ComError(int hr) => Assert.IsType<COMException>(Marshal.GetExceptionForHR(hr));
 

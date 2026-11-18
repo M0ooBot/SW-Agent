@@ -1,10 +1,11 @@
 using System.Text.Json;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
 /// <summary>
-/// Reads a tool job's arguments (the <c>run</c> message's payload object). Every failure is an
-/// <see cref="ArgumentException"/> naming the argument, which the job reports as
+/// Reads a tool job's arguments (the <c>run</c> message's payload object). Every failure is a
+/// <see cref="KitArgumentException"/> naming the argument, which the job reports as
 /// <c>invalid_argument</c>; an argument the tool does not take is refused too.
 /// </summary>
 internal sealed class Payload
@@ -19,7 +20,7 @@ internal sealed class Payload
     public Payload(JsonElement payload, string tool)
     {
         if (payload.ValueKind != JsonValueKind.Object)
-            throw new ArgumentException($"{tool}: the arguments must be a JSON object.", nameof(payload));
+            throw new KitArgumentException($"{tool}: the arguments must be a JSON object.", nameof(payload));
         _payload = payload;
         _tool = tool;
     }
@@ -85,7 +86,7 @@ internal sealed class Payload
         foreach (var property in _payload.EnumerateObject())
         {
             if (!_read.Contains(property.Name))
-                throw new ArgumentException($"{_tool}: unknown argument '{property.Name}'.", property.Name);
+                throw new KitArgumentException($"{_tool}: unknown argument '{property.Name}'.", property.Name);
         }
     }
 
@@ -95,5 +96,5 @@ internal sealed class Payload
         return _payload.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null ? value : null;
     }
 
-    private ArgumentException Bad(string name, string why) => new($"{_tool}: '{name}' {why}.", name);
+    private KitArgumentException Bad(string name, string why) => new($"{_tool}: '{name}' {why}.", name);
 }

@@ -54,7 +54,7 @@ public sealed class JobRunnerTests : IDisposable
         // After the job the STA thread has no runtime: strings are read as a Windows caller's again.
         await _sta.RunAsync(() =>
         {
-            Assert.Throws<ArgumentException>(() => SwPath.FromString("/home/me/a.sldprt"));
+            Assert.ThrowsAny<ArgumentException>(() => SwPath.FromString("/home/me/a.sldprt"));
             Assert.Throws<InvalidOperationException>(() => Kit.Read.OpenDocuments());
         }).WaitAsync(Generous, Ct);
     }
@@ -77,6 +77,18 @@ public sealed class JobRunnerTests : IDisposable
         // The fake instance is no ISldWorks: Kit got as far as asking the job's runtime for it.
         var result = await Run(Tool("open_documents", new { }), Ct);
         Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_missing_file_kit_looked_for_is_invalid_argument()
+    {
+        _finder.Next(FakeFinder.Instance());
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("references", new { path = Path.Combine(_root, "no-such.SLDPRT") }), Ct);
+
+        Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
+        Assert.Contains("does not exist", result.Error!.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -150,18 +162,19 @@ public sealed class JobRunnerTests : IDisposable
         var tools = new IToolHandler[]
         {
             new ProbeTool(),
-            new FakeTool("open_documents", true, _ => new JsonObject { ["summary"] = Kit.Read.OpenDocuments().Count }),
-            new FakeTool("wait_for_cancel", false, c =>
+            new FakeTool("open_documents", true, (_, _) => new JsonObject { ["summary"] = Kit.Read.OpenDocuments().Count }),
+            new FakeTool("wait_for_cancel", false, (_, c) =>
             {
                 c.Cancel.WaitHandle.WaitOne(Generous);
                 c.Cancel.ThrowIfCancellationRequested();
                 return new JsonObject { ["summary"] = "not cancelled" };
             }),
-            new FakeTool("big", false, _ => ReadTools.Table("big", ["name"], Enumerable.Range(0, 5_000).Select(i => new JsonArray("Feature" + i)), 5_000)),
-            new FakeTool("disconnect", true, _ => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!), // RPC_E_DISCONNECTED
+            new FakeTool("big", false, (_, _) => ReadTools.Table("big", ["name"], Enumerable.Range(0, 5_000).Select(i => new JsonArray("Feature" + i)), 5_000)),
+            new FakeTool("references", true, (payload, _) => new JsonObject { ["summary"] = Kit.Read.References(SwPath.FromString(payload.GetProperty("path").GetString()!)).Count }),
+            new FakeTool("disconnect", true, (_, _) => throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!), // RPC_E_DISCONNECTED
         }.ToDictionary(t => t.Name);
-        var journals = new JournalProvider(_dataRoot, _log, TimeProvider.System);
-        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, journals.For, tools, _log, TimeProvider.System, _dataRoot, m =>
+        var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, tools, _log, TimeProvider.System, _dataRoot, m =>
         {
             lock (_sent)
                 _sent.Add(m);
@@ -205,12 +218,12 @@ public sealed class JobRunnerTests : IDisposable
         }
     }
 
-    private sealed class FakeTool(string name, bool needsSolidWorks, Func<ToolContext, JsonObject> run) : IToolHandler
+    private sealed class FakeTool(string name, bool needsSolidWorks, Func<JsonElement, ToolContext, JsonObject> run) : IToolHandler
     {
         public string Name => name;
 
         public bool NeedsSolidWorks => needsSolidWorks;
 
-        public JsonObject Run(JsonElement payload, ToolContext context) => run(context);
+        public JsonObject Run(JsonElement payload, ToolContext context) => run(payload, context);
     }
 }

@@ -74,7 +74,7 @@ internal static class Program
         var services = new WorkerServices(
             sta,
             connection,
-            new JournalProvider(dataRoot, log, time),
+            new InstanceStateProvider(dataRoot, log, time),
             ReadTools.Create(options.TestSleepJob),
             log,
             time,

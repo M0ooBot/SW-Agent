@@ -1,8 +1,11 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -12,6 +15,10 @@ internal sealed class SolidWorksNotAttachedException(string message) : InvalidOp
 /// <summary>Turns what a job threw into the error the agent sees (DESIGN.md §10.5, SPEC/01 §7.2).</summary>
 internal static class JobErrors
 {
+    // OpenDoc6 load errors that say the file named is not one this SolidWorks can open.
+    private const int CallersFileErrors =
+        (int)swFileLoadError_e.swFutureVersion | (int)swFileLoadError_e.swFileNotFoundError | (int)swFileLoadError_e.swInvalidFileTypeError;
+
     /// <summary>Classifies a job's failure.</summary>
     /// <param name="exception">What the job threw.</param>
     /// <param name="cancelRequested">Whether the job's cancellation was requested.</param>
@@ -30,8 +37,13 @@ internal static class JobErrors
         return ex switch
         {
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),
-            FileNotFoundException or DirectoryNotFoundException => new(ErrorCode.InvalidArgument, ex.Message),
-            ArgumentException => new(ErrorCode.InvalidArgument, ex.Message),
+
+            // Only arguments Kit or the worker refused itself, and files SolidWorks says are not for
+            // it: an ArgumentException or FileNotFoundException the interop raises for a SolidWorks
+            // HRESULT (E_INVALIDARG, a missing file it was asked about) is SolidWorks failing.
+            KitArgumentException or KitFileNotFoundException or DocumentNameConflictException => new(ErrorCode.InvalidArgument, ex.Message),
+            DocumentOpenException open when (open.LoadError & CallersFileErrors) != 0 => new(ErrorCode.InvalidArgument, ex.Message),
+
             COMException c => new(ErrorCode.QueryFailed, $"COMException {ComErrors.Hex(c.HResult)}: {c.Message}"),
             _ => new(ErrorCode.QueryFailed, $"{ex.GetType().Name}: {ex.Message}"),
         };

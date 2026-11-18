@@ -71,7 +71,7 @@ internal static class KitReader
         var runtime = KitRuntime.Required;
         var file = RequireDocumentPath(path, runtime);
         if (!File.Exists(file))
-            throw new FileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
+            throw new KitFileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
 
         // GetDocumentDependencies2(document, traverse, search, addReadOnlyInfo): a flat array
         // alternating name, path. Read without opening the file (SW-Macro-Database reading/01).
@@ -162,7 +162,14 @@ internal static class KitReader
         return rows;
     });
 
-    /// <summary>Reads a document in place when SolidWorks has it open, otherwise opened hidden for the call.</summary>
+    /// <summary>
+    /// Reads a document in place when SolidWorks has it open, otherwise opened hidden for the call.
+    /// SolidWorks holds one document per file name (GOTCHAS §99), so every open document with the
+    /// same file name is looked at, not just an exact path match: when it is the same file by
+    /// canonical identity (another spelling, a mapped drive, a junction) it is read in place; when
+    /// it is another file of that name the read is refused, since opening would hand back, and
+    /// closing could close, that other document.
+    /// </summary>
     private static T WithDocument<T>(SwPath path, Func<ModelDoc2, IKitRuntime, T> read)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -170,29 +177,79 @@ internal static class KitReader
         var file = RequireDocumentPath(path, runtime);
 
         runtime.Cancel.ThrowIfCancellationRequested();
-        var open = runtime.App.GetOpenDocumentByName(file);
-        if (open is ModelDoc2 openDoc)
+        var open = FindSameName(runtime.App, path, runtime);
+        if (open is not null)
         {
             try
             {
-                return read(openDoc, runtime);
+                return read(open, runtime);
             }
             finally
             {
                 ComObjects.Release(open);
             }
         }
-        ComObjects.Release(open);
 
         if (!File.Exists(file))
-            throw new FileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
+            throw new KitFileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
         return runtime.WithHidden(path, doc => read(doc, runtime));
+    }
+
+    /// <summary>
+    /// The open document that is <paramref name="path"/>, or null when none with its file name is
+    /// open; every other wrapper is released.
+    /// </summary>
+    /// <exception cref="KitArgumentException">Another file with the same name is open.</exception>
+    private static ModelDoc2? FindSameName(ISldWorks app, SwPath path, IKitRuntime runtime)
+    {
+        var name = path.Name;
+        var stem = Path.GetFileNameWithoutExtension(path.WindowsPath);
+        ModelDoc2? match = null;
+        string? conflict = null;
+        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        {
+            var keep = false;
+            try
+            {
+                if (item is not ModelDoc2 doc || match is not null || conflict is not null)
+                    continue;
+                var docPath = doc.GetPathName() ?? string.Empty;
+                var sameName = docPath.Length > 0
+                    ? Path.GetFileName(docPath).Equals(name, StringComparison.OrdinalIgnoreCase)
+                    : (doc.GetTitle() ?? string.Empty) is var title && (title.Equals(name, StringComparison.OrdinalIgnoreCase) || title.Equals(stem, StringComparison.OrdinalIgnoreCase));
+                if (!sameName)
+                    continue;
+                if (docPath.Length > 0 && KitPaths.FromSolidWorks(docPath) == path)
+                {
+                    match = doc;
+                    keep = true;
+                }
+                else
+                {
+                    conflict = docPath.Length > 0 ? docPath : doc.GetTitle();
+                }
+            }
+            finally
+            {
+                if (!keep)
+                    ComObjects.Release(item);
+            }
+        }
+
+        if (conflict is not null)
+        {
+            ComObjects.Release(match);
+            throw new KitArgumentException(
+                $"'{path.ToString(runtime.Caller)}' cannot be read now: SolidWorks has another document named '{name}' open ('{conflict}'), " +
+                "and it holds only one document per file name. Read that one, or ask the user to close it.", nameof(path));
+        }
+        return match;
     }
 
     private static string RequireDocumentPath(SwPath path, IKitRuntime runtime)
     {
         if (DocTypes.FromPath(path.WindowsPath) == DocType.Other)
-            throw new ArgumentException($"'{path.ToString(runtime.Caller)}' is not a SolidWorks part, assembly or drawing (.sldprt, .sldasm, .slddrw).", nameof(path));
+            throw new KitArgumentException($"'{path.ToString(runtime.Caller)}' is not a SolidWorks part, assembly or drawing (.sldprt, .sldasm, .slddrw).", nameof(path));
         return path.WindowsPath;
     }
 
@@ -326,13 +383,13 @@ internal static class KitReader
     private static void RequireConfiguration(ModelDoc2 doc, DocType type, string configuration, SwPath path, IKitRuntime runtime)
     {
         if (type == DocType.Drawing)
-            throw new ArgumentException($"'{path.ToString(runtime.Caller)}' is a drawing; drawings have no configurations.", nameof(configuration));
+            throw new KitArgumentException($"'{path.ToString(runtime.Caller)}' is a drawing; drawings have no configurations.", nameof(configuration));
         runtime.Cancel.ThrowIfCancellationRequested();
         var found = doc.GetConfigurationByName(configuration);
         var exists = found is not null;
         ComObjects.Release(found);
         if (!exists)
-            throw new ArgumentException($"'{path.ToString(runtime.Caller)}' has no configuration '{configuration}'.", nameof(configuration));
+            throw new KitArgumentException($"'{path.ToString(runtime.Caller)}' has no configuration '{configuration}'.", nameof(configuration));
     }
 
     private static string KeyOf(string? pathName, string? title) =>

@@ -19,8 +19,8 @@ public sealed class SwPathTests
     {
         SwPath gitBash = "/c/Work/a.SLDPRT";
         Assert.Equal(@"C:\Work\a.SLDPRT", gitBash.ToString());
-        Assert.Throws<ArgumentException>(() => (SwPath)"/home/me/a.sldprt");
-        Assert.Throws<ArgumentException>(() => SwPath.FromString(@"Work\a.sldprt"));
+        Assert.ThrowsAny<ArgumentException>(() => (SwPath)"/home/me/a.sldprt");
+        Assert.ThrowsAny<ArgumentException>(() => SwPath.FromString(@"Work\a.sldprt"));
     }
 
     [Fact]

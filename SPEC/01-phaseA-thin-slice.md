@@ -117,7 +117,7 @@ From SW File Manager `src/SwFm.Core/Sw/`, moved to .NET 10 and the `SwAgent.Host
 |---|---|---|
 | `StaComRunner.cs` | the worker's STA thread | it is a `BlockingCollection` loop with no Win32 message pump; add a pump (`MsgWaitForMultipleObjectsEx` while waiting for work) and the message filter (§5.2) |
 | `ComActivation.cs` | ROT enumeration | add an enumerate-all method (today it returns only the first match; ranking needs every instance) |
-| `HiddenDoc.cs` | open-use-close of closed files | journal each `DocumentVisible` toggle and each open (§6); bring over the `OpResult`, `SwFileTypes` and disconnect-check helpers it uses; its close sweep stays as is (it closes everything new since `openBefore`, which is right for a normal close) |
+| `HiddenDoc.cs` | open-use-close of closed files | journal each `DocumentVisible` toggle and each open (§6); bring over the `SwFileTypes` and disconnect-check helpers it uses (failures throw instead of returning `OpResult`, so a job can tell `sw_lost` from `sw_rejected`); the close sweep is **changed** (decided 2026-11-18, after review): it closes only documents that are provably its own, the same rule as replay (§6): saved, not open before the open (matched by file name, since SolidWorks holds one document per file name), invisible, and not referenced by a visible document; it closes by the document's exact path or the title the document reports, never by a name a document open before could answer to; a document with the same file name already open is read in place when it is the same file by canonical identity, and otherwise refused (`invalid_argument`), never opened |
 | `SwConnector.cs` | only its dependency reading (`GetDocumentDependencies2`, lines ~150–190) for `Read.References` | everything else is **rewritten** (§5.2): ROT by moniker only, no ProgID, no launch |
 
 ## 5. Bridge and worker
@@ -213,7 +213,11 @@ two instances' entries coexist; entries of an instance that no longer runs are d
 | `documentVisible {type, old}` | each `DocumentVisible` toggle | set the old value |
 | `hiddenOpen {path, openBefore[]}` | each hidden open | close, with `QuitDoc`, every document not in `openBefore` that is invisible and not referenced by a visible document; sweep newest first until a pass closes nothing; release every pointer at once (as `HiddenDoc.IsOpen`) |
 
-An entry is removed when `HiddenDoc` finishes normally. Replay runs in every new worker after
+An entry is removed when `HiddenDoc` finishes normally. `HiddenDoc`'s own close sweep uses the
+same rule as the `hiddenOpen` replay. Documents of its own that will not close stay open hidden:
+the worker records them as its own (never counted among the user's documents, and tried again
+before its next hidden open), their `hiddenOpen` entry stays, and the read fails with `query_failed`
+naming them (results carry no warning field, D§10.1). Replay runs in every new worker after
 SolidWorks answers and before it reports `ready`, with a retry window set by spike 1: if a killed
 client's documents close only after N minutes, replay retries for N plus a margin; if never, it ends
 `left_open`.

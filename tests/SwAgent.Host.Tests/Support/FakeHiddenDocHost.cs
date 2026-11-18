@@ -9,6 +9,11 @@ internal sealed class FakeDoc(string path, string? title = null)
 
     public string Title { get; } = title ?? System.IO.Path.GetFileName(path);
 
+    public bool Visible { get; set; }
+
+    /// <summary>Has unsaved changes (the user's work: closing it without saving loses them).</summary>
+    public bool Dirty { get; set; }
+
     /// <summary>Opened by the call; it will not close while the worker holds its wrapper.</summary>
     public bool HeldByWrapper { get; set; }
 
@@ -21,18 +26,22 @@ internal sealed class FakeDoc(string path, string? title = null)
     /// <summary>Stays open until unreferenced wrappers are collected.</summary>
     public bool LeakedWrapper { get; set; }
 
-    /// <summary>Answers to its title only, not its path.</summary>
-    public bool TitleOnly { get; set; }
-
+    /// <summary>
+    /// Whether a close or lookup by <paramref name="name"/> reaches this document. As SolidWorks: by
+    /// path, by title, and by file name, with or without extension, whatever folder a path names.
+    /// </summary>
     public bool AnswersTo(string name) =>
-        name.Equals(Title, StringComparison.OrdinalIgnoreCase) || (!TitleOnly && name.Equals(Path, StringComparison.OrdinalIgnoreCase));
+        name.Equals(Path, StringComparison.OrdinalIgnoreCase)
+        || name.Equals(Title, StringComparison.OrdinalIgnoreCase)
+        || System.IO.Path.GetFileName(name).Equals(System.IO.Path.GetFileName(Path), StringComparison.OrdinalIgnoreCase)
+        || name.Equals(System.IO.Path.GetFileNameWithoutExtension(Path), StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>
 /// A SolidWorks session for <see cref="HiddenDoc{TDoc}"/>: visibility defaults, an ordered list of
-/// open documents, opens that drag references in, and closes that refuse the way SolidWorks does
-/// (a document a client holds, a reference its holder still needs). Every call is recorded into
-/// the shared event list.
+/// open documents, opens that drag references in, one document per file name, and closes that match
+/// names as loosely as SolidWorks and refuse the way it does (a document a client holds, a reference
+/// its holder still needs). Every call is recorded into the shared event list.
 /// </summary>
 internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<FakeDoc>
 {
@@ -41,16 +50,23 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
 
     public Dictionary<int, bool> Visible { get; } = new() { [1] = true, [2] = true, [3] = true };
 
-    /// <summary>What opening a path drags in, in order.</summary>
+    /// <summary>What opening a path drags in, in order (shown or hidden as the defaults are then).</summary>
     public Dictionary<string, List<FakeDoc>> Drags { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Paths whose open fails, with the load error.</summary>
     public Dictionary<string, int> OpenErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>What each document references (for the visible-reference rule).</summary>
+    public Dictionary<string, List<string>> References { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The documents open now, in order.</summary>
     public IReadOnlyList<FakeDoc> Documents => _open;
 
-    public void AddUserDocument(FakeDoc doc) => _open.Add(doc);
+    public void AddUserDocument(FakeDoc doc)
+    {
+        doc.Visible = true;
+        _open.Add(doc);
+    }
 
     public bool GetDocumentVisible(int type) => Visible[type];
 
@@ -60,7 +76,10 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         Visible[type] = visible;
     }
 
-    public IReadOnlyList<OpenDocument> OpenDocuments() => [.. _open.Select(d => new OpenDocument(d.Path, d.Title))];
+    public IReadOnlyList<OpenDocument> OpenDocuments() => [.. _open.Select(d => new OpenDocument(d.Path, d.Title, d.Visible))];
+
+    public IReadOnlyCollection<string> ReferencedByVisibleDocuments() =>
+        [.. _open.Where(d => d.Visible).SelectMany(d => References.GetValueOrDefault(d.Path) ?? [])];
 
     public FakeDoc? Open(string path, int type, out int errors, out int warnings)
     {
@@ -68,10 +87,25 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         warnings = 0;
         if (OpenErrors.TryGetValue(path, out errors))
             return null;
-        var doc = new FakeDoc(path) { HeldByWrapper = true };
+        var sameName = _open.FirstOrDefault(d => System.IO.Path.GetFileName(d.Path).Equals(System.IO.Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
+        if (sameName is not null)
+        {
+            if (!sameName.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+            {
+                errors = 65536; // swFileWithSameTitleAlreadyOpen
+                return null;
+            }
+            warnings = 128; // swFileLoadWarning_AlreadyOpen: the user's document comes back
+            return sameName;
+        }
+        var doc = new FakeDoc(path) { HeldByWrapper = true, Visible = Visible[1] };
         _open.Add(doc);
         if (Drags.TryGetValue(path, out var dragged))
+        {
+            foreach (var d in dragged)
+                d.Visible = Visible[1];
             _open.AddRange(dragged);
+        }
         return doc;
     }
 
@@ -92,6 +126,8 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         if (doc.HeldBy is { } holder && _open.Exists(d => d.Path.Equals(holder, StringComparison.OrdinalIgnoreCase)))
             return;
         _open.Remove(doc);
+        if (doc.Dirty)
+            events.Add($"LOST UNSAVED WORK in {doc.Path}");
     }
 
     public bool IsOpen(string path) => _open.Exists(d => d.Path.Equals(path, StringComparison.OrdinalIgnoreCase));

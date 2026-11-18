@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using SwAgent.Core.Paths;
+using SwAgent.Internal;
 
 namespace SwAgent;
 
@@ -81,7 +82,7 @@ public sealed class SwPath : IEquatable<SwPath>
         }
         catch (PathFormatException ex)
         {
-            throw new ArgumentException(ex.Message, nameof(path), ex);
+            throw new KitArgumentException(ex.Message, nameof(path), ex);
         }
     }
 

@@ -16,7 +16,7 @@ namespace SwAgent.Host.Jobs;
 /// <summary>What a <see cref="JobRunner"/> needs.</summary>
 /// <param name="Sta">The STA thread jobs run on.</param>
 /// <param name="Connection">The SolidWorks connection.</param>
-/// <param name="JournalFor">The journal of an attached instance (called on the STA thread).</param>
+/// <param name="StateFor">The journal and leftovers of an attached instance (called on the STA thread).</param>
 /// <param name="Tools">The tools by name.</param>
 /// <param name="Log">The worker log.</param>
 /// <param name="Time">The clock.</param>
@@ -26,7 +26,7 @@ namespace SwAgent.Host.Jobs;
 internal sealed record JobRunnerServices(
     StaRunner Sta,
     SolidWorksConnection Connection,
-    Func<AttachedInstance, IWorkerJournal> JournalFor,
+    Func<AttachedInstance, InstanceState> StateFor,
     IReadOnlyDictionary<string, IToolHandler> Tools,
     IWorkerLog Log,
     TimeProvider Time,
@@ -112,12 +112,17 @@ internal sealed class JobRunner(JobRunnerServices services)
         var runtime = new JobKitRuntime(
             () => instance?.App as ISldWorks ?? throw new SolidWorksNotAttachedException("No usable SolidWorks (2024 or newer) is running. Ask the user to start it."),
             caller,
-            app => new HiddenDoc<ModelDoc2>(
-                new SldWorksHiddenDocHost(app),
-                services.JournalFor(instance!),
-                services.Log,
-                services.Time,
-                new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen)),
+            app =>
+            {
+                var state = services.StateFor(instance!);
+                return new HiddenDoc<ModelDoc2>(
+                    new SldWorksHiddenDocHost(app),
+                    state.Journal,
+                    state.Leftovers,
+                    services.Log,
+                    services.Time,
+                    new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen));
+            },
             cancel);
         try
         {

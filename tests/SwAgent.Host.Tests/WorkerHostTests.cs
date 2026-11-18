@@ -203,7 +203,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             }),
             new FeatureTreeTool(),
         }.ToDictionary(t => t.Name);
-        var services = new WorkerServices(_sta, _connection, new JournalProvider(dataRoot, _log, TimeProvider.System), tools, _log, TimeProvider.System, dataRoot, "0.1.0")
+        var services = new WorkerServices(_sta, _connection, new InstanceStateProvider(dataRoot, _log, TimeProvider.System), tools, _log, TimeProvider.System, dataRoot, "0.1.0")
         {
             PollInterval = TimeSpan.FromMilliseconds(50),
             StatusInterval = TimeSpan.FromMilliseconds(100),

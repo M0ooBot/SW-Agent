@@ -13,7 +13,7 @@ namespace SwAgent.Host;
 /// <summary>What the worker is made of; the program builds the real ones, tests their own.</summary>
 /// <param name="Sta">The STA thread.</param>
 /// <param name="Connection">The SolidWorks connection.</param>
-/// <param name="Journals">The attached instance's journal.</param>
+/// <param name="States">The attached instance's journal and leftovers.</param>
 /// <param name="Tools">The tools by name.</param>
 /// <param name="Log">The worker log.</param>
 /// <param name="Time">The clock.</param>
@@ -23,7 +23,7 @@ namespace SwAgent.Host;
 internal sealed record WorkerServices(
     StaRunner Sta,
     SolidWorksConnection Connection,
-    JournalProvider Journals,
+    InstanceStateProvider States,
     IReadOnlyDictionary<string, IToolHandler> Tools,
     IWorkerLog Log,
     TimeProvider Time,
@@ -147,7 +147,7 @@ internal sealed class WorkerHost(WorkerServices services)
                     Post(message);
             }
             if (message.State == ConnectionState.Attached && services.Connection.Instance is { } instance && services.Sta.IsCurrentThread)
-                services.Journals.For(instance); // opened at attach, so entries an earlier worker left are logged at once
+                services.States.For(instance); // opened at attach, so entries an earlier worker left are logged at once
         }
 #pragma warning disable CA1031 // A failure here (an unreadable journal folder) must not undo the attach; the next job meets it again.
         catch (Exception ex)
@@ -226,7 +226,7 @@ internal sealed class WorkerHost(WorkerServices services)
         try
         {
             var runner = new JobRunner(new JobRunnerServices(
-                services.Sta, services.Connection, services.Journals.For, services.Tools, services.Log, services.Time, services.DataRoot, Post, services.TestDelayOpen));
+                services.Sta, services.Connection, services.States.For, services.Tools, services.Log, services.Time, services.DataRoot, Post, services.TestDelayOpen));
             result = await runner.RunAsync(run, job.Cancel.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A job failing outside its own code is still the job's result; the worker goes on.
