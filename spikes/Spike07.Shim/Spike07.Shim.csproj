@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 7's stand-in "shim" (SPEC/00 spike 7), started from WSL. It starts the stand-in bridge through the
+       scheduled task SwAgentSpike07 (a) with the Task Scheduler COM API through source-generated COM interop, or
+       (b) with schtasks /run started fully detached, then lives like the real shim: until its stdin closes.
+
+       PublishAot is on so that the trimming, AOT and single-file analyzers run at every build, and with
+       TreatWarningsAsErrors (Directory.Build.props) any code that would not work under Native AOT fails the build.
+       The AOT publish itself (spike07.ps1 -Action Build) needs the MSVC linker from the Visual Studio C++ build tools;
+       a plain build gives a JIT executable that runs the same code. BuiltInComInteropSupport=false makes the JIT build
+       refuse the built-in COM interop as Native AOT does, so a JIT run cannot pass by using it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike07</RootNamespace>
+    <AssemblyName>Spike07.Shim</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Spike07.Shared\Spike07.Shared.csproj" />
+  </ItemGroup>
+
+</Project>

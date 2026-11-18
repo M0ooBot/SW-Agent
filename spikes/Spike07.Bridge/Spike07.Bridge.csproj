@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 7's stand-in "bridge" (SPEC/00 spike 7): started only by the on-demand scheduled task SwAgentSpike07,
+       it logs how it was started (parent, token, session, working directory, stdio) and waits. A GUI-subsystem
+       program (WinExe), as the real bridge is a tray app: a console program started by the task would open a console
+       window on the user's screen for as long as it waits. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>SwAgent.Spikes.Spike07</RootNamespace>
+    <AssemblyName>Spike07.Bridge</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Spike07.Shared\Spike07.Shared.csproj" />
+  </ItemGroup>
+
+</Project>

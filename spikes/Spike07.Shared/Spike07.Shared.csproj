@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Spike 7 (SPEC/00 "Bridge start and shim life from WSL"): what the stand-in bridge and the stand-in shim share,
+       the JSON log and the facts each process logs about itself. No SolidWorks, no built-in COM, no reflection: the
+       shim is published with Native AOT, so this library must be AOT- and trim-clean (its analyzers run at build). -->
+  <PropertyGroup>
+    <RootNamespace>SwAgent.Spikes.Spike07</RootNamespace>
+    <AssemblyName>SwAgent.Spikes.Spike07.Shared</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+</Project>
