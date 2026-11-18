@@ -1,0 +1,277 @@
+{
+  "tools": [
+    {
+      "name": "sw_status",
+      "title": "SolidWorks status",
+      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection or recovery state, the SolidWorks revision and PID, the active document, the open-document count, asOf (when the worker last reported), this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_query",
+      "title": "Read SolidWorks with C#",
+      "description": "Run a read-only C# snippet against the running SolidWorks and get its value as JSON. Use it for every read the other tools do not cover. The code is a method body (statements ending in return, or one expression) with System, System.Linq, System.Collections.Generic and SwAgent in scope. Read through Kit.Read, callable as Kit.Read.X(), Read.X() or X(): OpenDocuments(), References(path), FeatureTree(path, filter), Properties(path, configuration), Configurations(path); kit_help documents them. Paths may be Windows paths or, from WSL, POSIX paths. Only allow-listed members compile: compile_error gives diagnostics, rejected_symbol names the member refused. Each call is self-contained. Deadline: timeoutSeconds (default 30, at most 300). A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The C# method body or single expression."
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "description": "Compute deadline in seconds; default 30, at most 300.",
+            "minimum": 1,
+            "maximum": 300
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_feature_tree",
+      "title": "Feature tree",
+      "description": "The feature tree of a part or assembly, open or not (a closed file is opened hidden and closed again). Columns name, type, suppressed, error. At most 500 rows unless detail is \"full\". A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The model file: a Windows path, or from WSL a POSIX path."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Keep only features whose name or type matches this text."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
+            ],
+            "default": "summary",
+            "description": "\"summary\" caps the list at 500 rows; \"full\" returns every row."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_references",
+      "title": "File references",
+      "description": "The files a model references, read without opening it. Columns path, type, exists. traverse \"direct\" lists the model's own references, \"all\" the whole tree; search lets SolidWorks look for missing references in its search folders. A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The model file: a Windows path, or from WSL a POSIX path."
+          },
+          "traverse": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "all"
+            ],
+            "default": "direct",
+            "description": "\"direct\" for the model's own references, \"all\" for every level."
+          },
+          "search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Let SolidWorks search its folders for references not found at their stored path."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "kit_help",
+      "title": "Kit.Read reference",
+      "description": "The reference for Kit.Read, the read API that sw_query code calls, from its XML documentation. With no name: the list of types and members. With a name (a type such as FeatureInfo, or a member such as References or Kit.Read.FeatureTree): its signature and documentation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A type or member name; leave it out for the overview."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_change",
+      "title": "Wait for a pending call",
+      "description": "The state or final result of a call that returned {pending: true, id}. Waits up to waitSeconds (default 45) for it to finish, then answers the final result or its current stage (queued, compiling, opening-document, running, serialising). Finished results are kept for an hour.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The job id from the pending answer."
+          },
+          "waitSeconds": {
+            "type": "integer",
+            "default": 45,
+            "minimum": 0,
+            "description": "How long to wait for the call to finish, in seconds; default 45."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_cancel",
+      "title": "Cancel a pending call",
+      "description": "Cancel a queued or running call of this session, by the id of its pending answer; the call ends with cancelled. Only the session that started a call can cancel it (else not_owner).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The job id from the pending answer."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "db_search",
+      "title": "Search SW-Macro-Database",
+      "description": "Search SW-Macro-Database, the SolidWorks API knowledge base, before writing SolidWorks code. Ranks entries by full-text match on title, the questions each answers, keywords, API names and body. Columns id, title, status, verified_on, answers; best first. Read a hit with db_entry(id).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What you want to do, or the error you got, in words; API names welcome.",
+            "maxLength": 2000
+          },
+          "k": {
+            "type": "integer",
+            "default": 5,
+            "minimum": 1,
+            "maximum": 50,
+            "description": "How many entries to return; default 5."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "db_entry",
+      "title": "Read a database entry",
+      "description": "One SW-Macro-Database entry: its id, title, status, verified_on, path and whole markdown. Entries have no C# recipe; translate them for sw_query. A long entry is cut at a heading, with truncated: true and fullResultPath naming the entry's file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "An entry id from db_search."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "api_status",
+      "title": "API ledger lookup",
+      "description": "What SW-Macro-Database's API ledger records about a SolidWorks API member: whether it has been seen working, and what it is for. Columns section, member (the call form), status, purpose, and on where present. Matches the member name whole, ignoring case; not_found when the ledger has no row.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "member": {
+            "type": "string",
+            "description": "A member name, or Interface.Member, such as OpenDoc6 or IModelDoc2.GetTitle."
+          }
+        },
+        "required": [
+          "member"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "gotchas_for",
+      "title": "Known API gotchas",
+      "description": "Known SolidWorks API pitfalls from SW-Macro-Database's GOTCHAS list. Give exactly one of members (the gotchas naming any of those API members) or topic (the best 5 gotchas for that text). Columns number, title, text.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "API member names, or Interface.Member, such as [\"OpenDoc6\", \"IModelDoc2.Save3\"]."
+          },
+          "topic": {
+            "type": "string",
+            "description": "Free text, such as \"closing documents\".",
+            "maxLength": 2000
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "scripts_list",
+      "title": "Packaged scripts",
+      "description": "The scripts packaged with SW-Macro-Database. Columns id, title, params, effects, irreversible, status. This lists them only; running scripts arrives in a later version.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  ]
+}
