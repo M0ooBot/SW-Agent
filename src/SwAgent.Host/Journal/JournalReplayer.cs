@@ -70,6 +70,10 @@ internal sealed class JournalReplayer<TDoc>(
 
     private readonly TimeSpan _maxEntryAge = maxEntryAge ?? DefaultMaxEntryAge;
 
+    // Each entry's scope, read once (GetDocumentDependencies2 reads the file) and kept while the entry
+    // is in the journal; an unreadable read is not kept, so the next pass tries again.
+    private readonly Dictionary<string, HashSet<string>> _scopes = new(StringComparer.Ordinal);
+
     /// <inheritdoc/>
     public bool HasEntries(AttachedInstance instance) => states.For(instance).Journal.Entries.Count > 0;
 
@@ -86,16 +90,20 @@ internal sealed class JournalReplayer<TDoc>(
         var hidden = new HiddenDoc<TDoc>(host, state.Journal, state.Leftovers, state.Unrestored, log, time);
         var stillOpen = new List<string>();
         var report = new List<string>();
-        foreach (var entry in state.Journal.Entries.OfType<HiddenOpenEntry>().Reverse().ToList())
+        var entries = state.Journal.Entries.OfType<HiddenOpenEntry>().Reverse().ToList();
+        foreach (var gone in _scopes.Keys.Except(entries.Select(e => e.Id)).ToList())
+            _scopes.Remove(gone);
+        var accountedFor = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
         {
             try
             {
-                var replayed = hidden.Replay(entry, _maxEntryAge);
+                var scope = ScopeOf(entry, host);
+                accountedFor.UnionWith(scope);
+                var replayed = hidden.Replay(entry, _maxEntryAge, scope);
                 stillOpen.AddRange(replayed.StillOpen);
                 if (replayed.TooOld)
                     report.Add($"a hidden open of '{entry.Path}' recorded {entry.At:u} is older than {_maxEntryAge.TotalHours:0} h: not replayed, what it opened is left as it is");
-                if (replayed.Strays.Count > 0)
-                    report.Add($"left open, not provably SW-Agent's: {string.Join(", ", replayed.Strays)} (invisible, held by no visible document)");
             }
             catch (Exception ex) when (ComErrors.IsDisconnect(ex))
             {
@@ -109,6 +117,29 @@ internal sealed class JournalReplayer<TDoc>(
             }
         }
 
+        // Strays are judged once, after every entry, against every entry's scope: one open's documents
+        // are never reported while another entry's replay accounts for them.
+        if (entries.Count > 0)
+        {
+            try
+            {
+                var strays = hidden.Strays(accountedFor, entries.SelectMany(e => e.OpenBefore));
+                if (strays.Count > 0)
+                {
+                    log.Event("replay.strays", $"{string.Join(", ", strays)} look stray (invisible, not open before, held by no visible document) but are no replayed open's documents: reported, not closed");
+                    report.Add($"left open, not provably SW-Agent's: {string.Join(", ", strays)} (invisible, held by no visible document)");
+                }
+            }
+            catch (Exception ex) when (ComErrors.IsDisconnect(ex))
+            {
+                return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while the documents were being listed");
+            }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException)
+            {
+                log.Event("replay.straysUnread", $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+            }
+        }
+
         var visibilityOff = state.Unrestored.Entries.Select(e => e.Type).ToList();
         if (stillOpen.Count == 0 && visibilityOff.Count == 0)
             return new ReplayPass(ReplayOutcome.Done, "every journal entry for this SolidWorks is undone", report);
@@ -118,6 +149,25 @@ internal sealed class JournalReplayer<TDoc>(
         if (visibilityOff.Count > 0)
             left.Add("DocumentVisible still off for types " + string.Join(", ", visibilityOff));
         return new ReplayPass(ReplayOutcome.Incomplete, string.Join("; ", left), report);
+    }
+
+    // The open's own documents: what it opened and that file's dependencies, the recorded paths and the
+    // paths SolidWorks' search rules give (either may be what was loaded). A disconnect is thrown on.
+    private HashSet<string> ScopeOf(HiddenOpenEntry entry, IHiddenDocHost<TDoc> host)
+    {
+        if (_scopes.TryGetValue(entry.Id, out var known))
+            return known;
+        var scope = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entry.Path };
+        try
+        {
+            scope.UnionWith(host.Dependencies(entry.Path));
+            _scopes[entry.Id] = scope;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException && !ComErrors.IsDisconnect(ex))
+        {
+            log.Event("replay.dependenciesUnread", $"'{entry.Path}': {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}; only the document itself is closed this pass");
+        }
+        return scope;
     }
 
     // Visibility an earlier worker left off (or a read could not set back) is given back first: it

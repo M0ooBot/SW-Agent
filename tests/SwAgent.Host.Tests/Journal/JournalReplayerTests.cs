@@ -104,6 +104,40 @@ public sealed class JournalReplayerTests : IDisposable
     }
 
     [Fact]
+    public void A_document_another_entry_accounts_for_is_not_reported_as_a_stray_even_when_it_stays_open()
+    {
+        // Two opens; the newer one's document will not close. It is still the older entry's
+        // replay's business, never a stray of the other.
+        _host.Visible[1] = _host.Visible[2] = _host.Visible[3] = false;
+        _host.AddDocument(new FakeDoc(@"C:\Work\older.SLDPRT"));
+        _host.AddDocument(new FakeDoc(@"C:\Work\newer.SLDPRT") { Stuck = true });
+        Store.Save(JournalDocument.Empty
+            .WithEntry(42, Start, new HiddenOpenEntry("older", Start, @"C:\Work\older.SLDPRT", [User]))
+            .WithEntry(42, Start, new HiddenOpenEntry("newer", Start.AddSeconds(1), @"C:\Work\newer.SLDPRT", [User])));
+
+        var pass = Replayer().Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.Empty(pass.Report!);
+        Assert.False(_log.Has("replay.strays"));
+    }
+
+    [Fact]
+    public void Each_entrys_dependencies_are_read_once_across_passes()
+    {
+        LeaveAKilledHiddenOpen();
+        _host.Documents.Single(d => d.Path == Part).Stuck = true;
+        var replayer = Replayer();
+
+        replayer.Replay(Instance);
+        replayer.Replay(Instance);
+        _host.Documents.Single(d => d.Path == Part).Stuck = false;
+        Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
+
+        Assert.Single(_events, e => e == "dependencies fixture.SLDASM");
+    }
+
+    [Fact]
     public void Dependencies_that_cannot_be_read_limit_the_close_to_the_opened_document()
     {
         LeaveAKilledHiddenOpen();
@@ -166,8 +200,10 @@ public sealed class JournalReplayerTests : IDisposable
             .WithEntry(42, Start, new HiddenOpenEntry("older", Start, @"C:\Work\older.SLDPRT", [User]))
             .WithEntry(42, Start, new HiddenOpenEntry("newer", Start.AddSeconds(1), @"C:\Work\newer.SLDPRT", [User])));
 
-        Assert.Equal(ReplayOutcome.Done, Replayer().Replay(Instance).Outcome);
+        var pass = Replayer().Replay(Instance);
 
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.Empty(pass.Report!); // neither open's document is reported as the other's stray
         Assert.Equal([User], _host.Documents.Select(d => d.Path));
         Assert.Empty(Store.Load()?.EntriesFor(42, Start) ?? []);
         Assert.Equal(["replay.openClosed", "replay.openClosed"], _log.Lines.Where(l => l.StartsWith("replay.openClosed", StringComparison.Ordinal)).Select(l => l.Split(' ')[0]));
