@@ -7,8 +7,10 @@
 .DESCRIPTION
     Each case sets up folders under <ScratchRoot>, runs one helper, and checks the outcome: whether
     it threw, what the folders hold afterwards, and that nothing it did not own was touched. The
-    failure cases hold a file open with no sharing, so a rename fails as it would with a file in
-    use. Exits 1 when any check fails.
+    folder failure cases hold a file open with no sharing, so a rename fails as it would with a
+    file in use; the shim's holds it open sharing reads on purpose, so its hash can still be read
+    and the failure is the rename's. A failed put-back is checked on Restore-Aside directly. Exits 1
+    when any check fails.
 
     <ScratchRoot> is created by the harness and marked with a file of its own; an existing folder
     without that marker is refused, and the folder is deleted when the run ends. Nothing outside it
@@ -119,6 +121,18 @@ try {
     New-Folder (Join-Path $root 'staged4') 'v4' -Owned
     $null = Get-Failure { Install-Folder (Join-Path $root 'staged4') $target }
     Check 'a later swap deletes owned old copies only' ((Get-FolderText $target) -eq 'v4' -and -not (Test-Path (Join-Path $root 'app.old-20000101000000000')) -and (Get-FolderText (Join-Path $root 'app.old-foreign')) -eq 'theirs')
+
+    # A put-back that fails too (here: the old copy is not where it was put): the original error
+    # is what is thrown, saying where the old copy is, with the original as its inner exception.
+    $original = $null
+    try { [System.IO.Directory]::Move((Join-Path $root 'no-such-folder'), (Join-Path $root 'anywhere')) } catch { $original = $_ }
+    $missingAside = Join-Path $root 'app.old-missing'
+    $restoreError = $null
+    try { Restore-Aside $original $missingAside $target 'folder' $false } catch { $restoreError = $_.Exception }
+    Check 'a failed put-back throws' ($null -ne $original -and $null -ne $restoreError)
+    Check '...with the original message' ($null -ne $restoreError -and $restoreError.Message.Contains($original.Exception.Message))
+    Check '...and where the old copy is' ($null -ne $restoreError -and $restoreError.Message.Contains($missingAside))
+    Check '...and the original as its inner exception' ($null -ne $restoreError -and [object]::ReferenceEquals($restoreError.InnerException, $original.Exception))
 
     # ------------------------------------------------------------ Install-Shim
     # Two real executables stand in for two shim builds, so one can run from bin\ as a session's

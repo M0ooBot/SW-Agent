@@ -155,7 +155,8 @@ internal static class Program
 
     /// <summary>
     /// Appends this start's line to the starts file, which the test reads while workers come and go:
-    /// shared for reading and writing, one write per line, retried while another process has it.
+    /// shared for reading, one write per line. Writers take turns: another fake's open fails while
+    /// one holds the file, and is retried.
     /// </summary>
     private static void AppendStart(string path)
     {
@@ -164,7 +165,7 @@ internal static class Program
         {
             try
             {
-                using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete);
                 stream.Write(line);
                 return;
             }

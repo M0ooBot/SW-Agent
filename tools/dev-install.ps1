@@ -419,7 +419,8 @@ $staging = Join-Path $appRoot 'app.staging'
 try {
     Write-Step 'Checking what is in the way'
     # Anything the install would replace that it did not create stops it before any work: the app
-    # folder, the marketplaces, and each distro's launcher.
+    # folder and its staging folder, the marketplaces and their staging folders, and each distro's
+    # launcher.
     $inTheWay = @($appDir, $staging)
     foreach ($side in @('windows', 'wsl')) { $inTheWay += @((Join-Path $pluginRoot $side), (Join-Path $pluginRoot "$side.staging")) }
     foreach ($path in $inTheWay) { Assert-OwnedOrMissing $path }
