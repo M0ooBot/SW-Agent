@@ -12,10 +12,16 @@ using Xunit;
 namespace SwAgent.EndToEnd.Tests.Support;
 
 /// <summary>
-/// The real bridge, started as the dev install would start it (<c>SwAgent.Bridge.exe --instance</c>,
-/// Debug builds only), with the real worker in <c>worker\</c> under it, and one MCP session to it
-/// over its agent pipe, as the shim makes. Stopped by killing the bridge process: its kill-on-close
-/// job then ends the worker (and the worker's compile server).
+/// The real bridge (<c>SwAgent.Bridge.exe</c>, Debug builds only) with the real worker in
+/// <c>worker\</c> under it, and one MCP session to it over its agent pipe, as the shim makes.
+/// <list type="bullet">
+/// <item><c>--instance e2e-…</c>: its own mutex, pipe and data root, beside any installed bridge;</item>
+/// <item><c>--sw-pid &lt;this test process&gt;</c>: the worker attaches only to a SolidWorks with that
+/// process id, which cannot exist, so even a SolidWorks the user starts mid-run is never touched;</item>
+/// <item><c>--test-headless</c>: no tray icon; closing its standard input stops it cleanly (it shuts
+/// its worker down), so a run leaves no stale icon;</item>
+/// <item>it runs in the test process's kill-on-close job (<see cref="TestJob"/>), so none outlives the run.</item>
+/// </list>
 /// </summary>
 internal sealed class RealBridge : IAsyncDisposable
 {
@@ -48,10 +54,16 @@ internal sealed class RealBridge : IAsyncDisposable
 #if !DEBUG
         Assert.Skip("The real bridge takes --instance in Debug builds only (SPEC/01 §2).");
 #endif
+        Assert.SkipWhen(SolidWorksRuns(), "SolidWorks is running: these tests start the real worker and never run beside a SolidWorks (they never touch it).");
+    }
+
+    /// <summary>Whether any SolidWorks process runs now.</summary>
+    public static bool SolidWorksRuns()
+    {
         var running = Process.GetProcessesByName("SLDWORKS");
         foreach (var process in running)
             process.Dispose();
-        Assert.SkipWhen(running.Length > 0, "SolidWorks is running: the real worker would attach to it, so these tests do not run (they never touch SolidWorks).");
+        return running.Length > 0;
     }
 
     /// <summary>Starts the bridge, connects a session and waits until the worker is ready.</summary>
@@ -59,13 +71,14 @@ internal sealed class RealBridge : IAsyncDisposable
     {
         var instance = "e2e-" + Guid.NewGuid().ToString("N")[..10];
         var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
-        var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
-        info.ArgumentList.Add("--instance");
-        info.ArgumentList.Add(instance);
+        var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
+        foreach (var arg in new[] { "--instance", instance, "--sw-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--test-headless" })
+            info.ArgumentList.Add(arg);
         var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {exe}.");
         var bridge = new RealBridge(instance, process);
         try
         {
+            TestJob.Assign(process);
             await bridge.ConnectAsync().ConfigureAwait(false);
             await bridge.WaitUntilReadyAsync().ConfigureAwait(false);
             return bridge;
@@ -90,6 +103,28 @@ internal sealed class RealBridge : IAsyncDisposable
         return (JsonNode.Parse(text)!.AsObject(), result.IsError == true);
     }
 
+    /// <summary>
+    /// Stops the bridge as a user's Quit does: the bridge shuts its worker down and exits. Killed if
+    /// it does not exit within a minute.
+    /// </summary>
+    /// <returns>The bridge's exit code when it exited by itself; null when it had to be killed or had already ended.</returns>
+    public async Task<int?> StopAsync()
+    {
+        if (_process.HasExited)
+            return null;
+        try
+        {
+            _process.StandardInput.Close();
+            await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
+            return _process.ExitCode;
+        }
+        catch (TimeoutException)
+        {
+            _process.Kill(entireProcessTree: true);
+            return null;
+        }
+    }
+
     /// <summary>Kills the bridge process only (not its tree): what its kill-on-close job ends is the point.</summary>
     public async Task KillAsync()
     {
@@ -108,11 +143,11 @@ internal sealed class RealBridge : IAsyncDisposable
         var children = ProcessTree.Descendants(_process.Id);
         try
         {
-            await KillAsync().ConfigureAwait(false);
+            await StopAsync().ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+        catch (InvalidOperationException)
         {
-            // already gone, or will be: the processes below are checked and ended anyway
+            // already gone: the processes below are checked and ended anyway
         }
         foreach (var pid in children)
             ProcessTree.EndIfRunning(pid, TimeSpan.FromSeconds(10));

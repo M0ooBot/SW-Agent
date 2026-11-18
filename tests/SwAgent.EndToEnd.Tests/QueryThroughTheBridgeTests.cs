@@ -3,7 +3,11 @@ using Xunit;
 
 namespace SwAgent.EndToEnd.Tests;
 
-/// <summary>One real bridge and worker shared by the tests of a class (starting them takes seconds).</summary>
+/// <summary>
+/// One real bridge and worker shared by the tests of a class (starting them takes seconds). Each
+/// test asks for it after its own SolidWorks check; a SolidWorks that has appeared since stops the
+/// shared bridge before the test skips.
+/// </summary>
 public sealed class RealBridgeFixture : IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -14,6 +18,13 @@ public sealed class RealBridgeFixture : IAsyncDisposable
         await _gate.WaitAsync(TestContext.Current.CancellationToken);
         try
         {
+            if (RealBridge.SolidWorksRuns())
+            {
+                if (_bridge is not null)
+                    await _bridge.DisposeAsync();
+                _bridge = null;
+                Assert.Skip("SolidWorks started during the run: the shared bridge is stopped and the remaining tests skip.");
+            }
             return _bridge ??= await RealBridge.StartAsync();
         }
         finally
@@ -69,6 +80,18 @@ public sealed class QueryThroughTheBridgeTests(RealBridgeFixture fixture) : ICla
     }
 
     [Fact]
+    public async Task The_worker_is_pinned_to_a_process_that_cannot_be_solidworks()
+    {
+        RealBridge.SkipUnlessSafe();
+        var bridge = await fixture.GetAsync();
+
+        // The worker logs its command line's pin at start; the test process is no SolidWorks.
+        var logs = Directory.GetFiles(bridge.DataRoot.LogsDir, "worker-*.log");
+        var text = string.Concat(logs.Select(ReadShared));
+        Assert.Contains($"swPid={Environment.ProcessId}", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_query_that_reads_solidworks_without_it_is_sw_not_running()
     {
         RealBridge.SkipUnlessSafe();
@@ -109,16 +132,37 @@ public sealed class QueryThroughTheBridgeTests(RealBridgeFixture fixture) : ICla
         var full = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(result["fullResultPath"]!.GetValue<string>(), TestContext.Current.CancellationToken))!.AsArray();
         Assert.Equal(20_000, full.Count);
     }
+
+    // The worker keeps its log open while it runs.
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
 }
 
 /// <summary>
-/// The compile server's place in the process tree (SPEC/01 §8.2): the worker starts it as its own
-/// child, warmed before <c>ready</c>; killing the bridge ends the worker through the bridge's
-/// kill-on-close job, and the compile server with it (it runs in the worker's own kill-on-close
-/// job, nested in the bridge's).
+/// How the bridge and its processes end. The compile server's place in the process tree (SPEC/01
+/// §8.2): the worker starts it as its own child, warmed before <c>ready</c>; killing the bridge ends
+/// the worker through the bridge's kill-on-close job, and the compile server with it (it runs in the
+/// worker's own kill-on-close job, nested in the bridge's). A headless test bridge stops cleanly.
 /// </summary>
-public sealed class CompileServerLifetimeTests
+public sealed class BridgeLifetimeTests
 {
+    [Fact]
+    public async Task A_headless_bridge_stops_cleanly_with_its_worker_when_its_input_closes()
+    {
+        RealBridge.SkipUnlessSafe();
+        await using var bridge = await RealBridge.StartAsync();
+        var below = ProcessTree.Descendants(bridge.Pid);
+        Assert.NotEmpty(below); // the worker and its compile server
+
+        Assert.Equal(0, await bridge.StopAsync());
+
+        Assert.All(below, pid => Assert.True(ProcessTree.EndIfRunning(pid, TimeSpan.FromSeconds(15)), $"process {pid} outlived the bridge's clean stop"));
+    }
+
     [Fact]
     public async Task The_compile_server_is_the_workers_child_and_ends_when_the_bridge_is_killed()
     {

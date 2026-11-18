@@ -7,8 +7,10 @@ namespace SwAgent.Bridge;
 /// The bridge's command line (SPEC/01 §2, §11). Release builds take only <c>--dump-tools &lt;file&gt;</c>
 /// (write the tools/list result and exit, before the mutex, the tray or the worker). Debug builds
 /// also take the test switches, which Release builds refuse: <c>--instance &lt;name&gt;</c> (suffixes the
-/// mutex, the agent pipe and the data root), and, forwarded to the worker, <c>--sw-pid &lt;pid&gt;</c>,
-/// <c>--test-crash-at-start</c>, <c>--test-delay-open &lt;s&gt;</c> and <c>--test-sleep-job</c>.
+/// mutex, the agent pipe and the data root), <c>--test-headless</c> (no tray icon; the bridge quits,
+/// shutting its worker down, when its standard input closes), and, forwarded to the worker,
+/// <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>, <c>--test-delay-open &lt;s&gt;</c> and
+/// <c>--test-sleep-job</c>.
 /// </summary>
 /// <param name="DumpToolsPath">Where <c>--dump-tools</c> writes the tool list; null to run the bridge.</param>
 /// <param name="Instance">The test instance name.</param>
@@ -16,18 +18,20 @@ namespace SwAgent.Bridge;
 /// <param name="TestCrashAtStart">The worker exits at once (restart cap test).</param>
 /// <param name="TestDelayOpen">The worker holds each hidden open this long.</param>
 /// <param name="TestSleepJob">The worker offers <c>test_sleep</c>, and the bridge lists it.</param>
+/// <param name="TestHeadless">No tray icon; the bridge quits (shutting its worker down) when its standard input closes. For tests that start the real bridge, so a run leaves no stale icon.</param>
 internal sealed record BridgeOptions(
     string? DumpToolsPath = null,
     string? Instance = null,
     int? SwPid = null,
     bool TestCrashAtStart = false,
     TimeSpan TestDelayOpen = default,
-    bool TestSleepJob = false)
+    bool TestSleepJob = false,
+    bool TestHeadless = false)
 {
     /// <summary>The usage text.</summary>
     public const string Usage =
         "Usage: SwAgent.Bridge [--dump-tools <file>]\n" +
-        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job]";
+        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job] [--test-headless]";
 
     /// <summary>Whether this build takes the test switches: Debug builds only (SPEC/01 §2).</summary>
 #if DEBUG
@@ -98,6 +102,9 @@ internal sealed record BridgeOptions(
                     break;
                 case "--test-sleep-job":
                     options = options with { TestSleepJob = true };
+                    break;
+                case "--test-headless":
+                    options = options with { TestHeadless = true };
                     break;
                 default:
                     throw new ArgumentException($"Unknown argument '{name}'.");

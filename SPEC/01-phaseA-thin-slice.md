@@ -57,7 +57,9 @@ Tests drive a real SolidWorks on the user's machine, so:
   spikes).
 - **Test switches** exist only in Debug builds and are rejected by Release builds. The bridge takes
   `--instance <name>`, `--sw-pid <pid>` and the `--test-*` switches (`--test-crash-at-start`,
-  `--test-delay-open <s>`, `--test-sleep-job`) and forwards the worker's ones. `--instance` suffixes
+  `--test-delay-open <s>`, `--test-sleep-job`) and forwards the worker's ones; its own
+  `--test-headless` shows no tray icon and quits, shutting the worker down, when its standard input
+  closes (the end-to-end tests). `--instance` suffixes
   the bridge mutex, the agent pipe name and the data root (`SwAgentData-<name>`), so Smoke runs its
   own bridge beside a dev-installed one and never talks to it (names are lower-case letters,
   digits and `-`: the pipe and folder names ignore case but the mutex name does not); the shim's Debug-only
@@ -797,8 +799,11 @@ wait, compile, SolidWorks, serialise and total milliseconds, result characters, 
   in `worker\` under it, and calls `sw_query` over an MCP session: a query that does not touch
   SolidWorks succeeds, one that calls `Kit.Read` gets `sw_not_running`, compile errors and refused
   members come back named, a long list is cut with the whole value in a file; and the compile
-  server is the worker's child and ends when the bridge is killed. It skips when any SolidWorks
-  runs (the worker would attach to it).
+  server is the worker's child and ends when the bridge is killed, and a headless bridge stops
+  cleanly with its worker. Its bridges run with `--test-headless` (no tray icon), with
+  `--sw-pid <the test process>` (the worker can attach to nothing, even a SolidWorks started
+  mid-run) and in a kill-on-close job of the test process. It skips when any SolidWorks runs,
+  checked before each test; the shared bridge is stopped if one has appeared.
 - **`SwAgent.Smoke` (SolidWorks 2026 it starts itself, §2):** builds fixtures through the API (as the
   spike harness, including a heavy part and the older-version part saved by 2024, to check whether
   closing it in 2026 raises GOTCHAS §22's box and that the tray message then says so), then runs every tool through

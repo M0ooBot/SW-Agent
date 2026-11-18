@@ -44,10 +44,19 @@ public sealed class BridgeOptionsTests
             options.WorkerArguments());
     }
 
+    [Fact]
+    public void Headless_is_the_bridges_own_switch_not_the_workers()
+    {
+        var options = BridgeOptions.Parse(["--instance", "e2e-1", "--test-headless"], testSwitchesAllowed: true);
+        Assert.True(options.TestHeadless);
+        Assert.Equal(["--instance", "e2e-1"], options.WorkerArguments());
+    }
+
     [Theory]
     [InlineData("--instance", "smoke")]
     [InlineData("--sw-pid", "1")]
     [InlineData("--test-sleep-job", null)]
+    [InlineData("--test-headless", null)]
     public void A_release_build_refuses_test_switches(string name, string? value)
     {
         string[] args = value is null ? [name] : [name, value];

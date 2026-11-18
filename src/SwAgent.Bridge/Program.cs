@@ -73,7 +73,7 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var pipe = host.Start();
         int exitCode;
-        using (new TrayIcon(host, options.Instance, app.Shutdown))
+        using (options.TestHeadless ? QuitWhenInputCloses(app, log) : new TrayIcon(host, options.Instance, app.Shutdown))
         {
             _ = pipe.ContinueWith(
                 t => app.Dispatcher.BeginInvoke(() =>
@@ -91,5 +91,36 @@ internal static class Program
         Task.Run(async () => await host.DisposeAsync().ConfigureAwait(false)).GetAwaiter().GetResult();
         log.Event("bridge.exit", $"code={exitCode}");
         return exitCode;
+    }
+
+    /// <summary>
+    /// <c>--test-headless</c> (Debug builds): no tray icon; the standard input stands in for the tray's
+    /// Quit, so a test that started the bridge stops it cleanly by closing it.
+    /// </summary>
+    private static IDisposable? QuitWhenInputCloses(Application app, FileBridgeLog log)
+    {
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                using var input = Console.OpenStandardInput();
+                var buffer = new byte[256];
+                while (input.Read(buffer, 0, buffer.Length) > 0)
+                {
+                }
+            }
+            catch (IOException)
+            {
+                // closed: quit as well
+            }
+            log.Event("bridge.quit", "standard input closed (--test-headless)");
+            app.Dispatcher.BeginInvoke(() => app.Shutdown());
+        })
+        {
+            IsBackground = true,
+            Name = "SwAgent headless quit",
+        };
+        reader.Start();
+        return null;
     }
 }
