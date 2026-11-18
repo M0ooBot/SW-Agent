@@ -17,6 +17,8 @@ internal static class KitReader
     private const string FolderType = "FtrFolder";
     private const string FolderEndTag = "___EndTag___";
     private const string InstantExtrudeType = "ICE";
+    private const string OlderBossType = "Boss";
+    private const string BossType = "Extrusion";
     private const int MaxFeatures = 1_000_000;
 
     public static IReadOnlyList<DocInfo> OpenDocuments()
@@ -311,14 +313,17 @@ internal static class KitReader
 
     /// <summary>
     /// The feature's type name: <c>GetTypeName2</c>, except where SolidWorks 2026 answers <c>ICE</c>
-    /// for every cut-extrude and for extrudes after the first, which <c>GetTypeName</c> still tells
-    /// apart as <c>Cut</c> and <c>Extrusion</c> (first Smoke run, 2026-11-18; SW-Macro-Database
-    /// features/02).
+    /// for every cut-extrude and for extrudes after the first. <c>GetTypeName</c> still tells those
+    /// apart, as <c>Cut</c> and <c>Boss</c> (Smoke runs, 2026-11-18; SW-Macro-Database features/02);
+    /// <c>Boss</c> is reported as <c>Extrusion</c>, the name <c>GetTypeName2</c> gives the first
+    /// extrude, so every boss-extrude reads the same.
     /// </summary>
     private static string TypeNameOf(Feature feature)
     {
         var type = feature.GetTypeName2() ?? string.Empty;
-        return type == InstantExtrudeType && feature.GetTypeName() is { Length: > 0 } older ? older : type;
+        if (type != InstantExtrudeType || feature.GetTypeName() is not { Length: > 0 } older)
+            return type;
+        return older == OlderBossType ? BossType : older;
     }
 
     private static bool ClosesFolder(Feature feature, string name, HashSet<string> seen)

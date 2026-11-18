@@ -7,8 +7,9 @@ namespace SwAgent.Host.Tests;
 /// <summary>
 /// <c>Read.FeatureTree</c>'s type names. SolidWorks 2026 answers <c>GetTypeName2</c> with
 /// <c>ICE</c> for every cut-extrude and for extrudes after the first (first Smoke run,
-/// 2026-11-18), where <c>GetTypeName</c> still says <c>Cut</c> or <c>Extrusion</c>; the tree
-/// reports those, so an agent can tell a cut from a boss and a filter for "cut" finds it.
+/// 2026-11-18), where <c>GetTypeName</c> still says <c>Cut</c> or <c>Boss</c>; the tree reports
+/// <c>Cut</c> and <c>Extrusion</c>, so an agent can tell a cut from a boss, every boss reads the
+/// same, and a filter for "cut" finds a cut.
 /// </summary>
 public sealed class KitReaderFeatureTypeTests : IDisposable
 {
@@ -50,7 +51,7 @@ public sealed class KitReaderFeatureTypeTests : IDisposable
         {
             ("Plane1", "RefPlane", "RefPlane"),
             ("Hole", "ICE", "Cut"),
-            ("Boss-Extrude2", "ICE", "Extrusion"),
+            ("Boss-Extrude2", "ICE", "Boss"),
             ("Boss-Extrude1", "Extrusion", "Extrusion"),
         })
         {

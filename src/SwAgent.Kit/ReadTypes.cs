@@ -44,7 +44,7 @@ public sealed record RefInfo(SwPath Path, DocType Type, bool Exists);
 
 /// <summary>A feature in the FeatureManager tree.</summary>
 /// <param name="Name">The feature's name.</param>
-/// <param name="Type">Its type name (<c>GetTypeName2</c>), for example <c>Extrusion</c>, <c>Cut</c> or <c>RefPlane</c>; where SolidWorks answers <c>ICE</c> (cut-extrudes, and extrudes after the first) it is <c>GetTypeName</c>'s <c>Cut</c> or <c>Extrusion</c>.</param>
+/// <param name="Type">Its type name (<c>GetTypeName2</c>), for example <c>Extrusion</c>, <c>Cut</c> or <c>RefPlane</c>; where SolidWorks answers <c>ICE</c> (cut-extrudes, and extrudes after the first) it is <c>Cut</c> or <c>Extrusion</c>, from <c>GetTypeName</c>.</param>
 /// <param name="Suppressed">Whether it is suppressed in the active configuration.</param>
 /// <param name="ErrorCode">Its rebuild error code (<c>GetErrorCode2</c>); 0 when it has none.</param>
 /// <param name="Depth">Its folder depth: 0 at the top level, one more inside each folder.</param>
