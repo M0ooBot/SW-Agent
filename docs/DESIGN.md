@@ -487,15 +487,27 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
 - **Canonical identity** for every comparison (snapshot, slot, gate): full path,
   case-insensitive, with `subst` drives, junctions and mapped drives ↔ UNC resolved. Resolving
   junctions opens handles, which can block for tens of seconds on a share that does not answer,
-  so each file-system probe is limited to 1.5 s; past that the path keeps its normalised form and
-  the share is skipped for a minute. An `SwPath` works out its identity once, on first comparison.
+  so lookups bound each file-system probe to 1.5 s (on one probe thread; the waiting thread does
+  not pump messages). Past that the identity is **incomplete**: drive mappings applied, links not
+  resolved; the share that hung (or, on a drive, the folder that hung) is skipped for a minute.
+  An `SwPath` works out its identity once, on first comparison; its equality never throws.
+- **Lookup identity versus gate identity** (decided 2026-11-18). `SwPath` identity, complete or
+  not, is for lookups and de-duplication only. Any destructive or gated operation (backup,
+  replace, close by path; §12) resolves identity again itself with a full, fresh probe (not the
+  shared skip list) and refuses with a clear error if that probe cannot complete; it never acts on
+  an incomplete identity.
 - **Outputs.** `Kit.Read` data objects and tool results carry paths as the type `SwPath`. The
   serialiser renders an `SwPath` in the caller's style; free strings are never rewritten. For a
   WSL caller only fixed drives become `<automount>/<drive>/…` (WSL automounts fixed drives, not
   mapped network drives); a mapped drive, a UNC share or another distro stays a Windows path.
-- **Names.** Windows drops trailing dots and spaces from a name, so Windows-form inputs are trimmed
-  the same way; a POSIX name ending in a dot or a space cannot be reached from Windows and is
-  refused. UNC server and share names are checked.
+- **Names.** Windows-form inputs are normalised exactly as `GetFullPathName` does: a name that is not
+  the last loses one trailing period if it ends in exactly one (`a.`; not `a..`, `...` or
+  `a `), the last name loses all trailing periods and spaces unless the path ends in a separator.
+  `\\?\` inputs are taken verbatim, and a path whose names that normalisation would change keeps
+  the `\\?\` form in output, so it always names the same file. A POSIX name that the plain Windows
+  form would change (a name ending in a period, the last name ending in a space) is refused; any
+  other POSIX name is kept as it is. UNC server and share names are checked (no `.`, `..` or
+  reserved characters) and otherwise kept.
 - **Snippet and script code.** Path literals inside code are not translated. `Kit` functions accept
   any form above; raw `ISldWorks` calls need Windows paths. The skill says so.
 - **Files on the WSL filesystem.** SolidWorks opening or saving under `\\wsl.localhost\` is
@@ -787,6 +799,12 @@ all or nothing: if any target is stale, the undo route is refused for all of the
 ### 12.3 Stages
 
 All backups are made by the worker inside the change's queue item (§4.1).
+
+**Identity in the gate.** Every stage that acts on a path (preflight's "targets exist", backup,
+replace, close by path, restore) resolves the path's identity itself, with a full, fresh probe
+of the file system, never the lookup identity an `SwPath` carries (§9). If that probe cannot
+complete (a share does not answer), the stage refuses with `preflight_failed` naming the path
+and the share; it never falls back to the path's lexical form.
 
 | Stage | File profile | Document profile | Export profile |
 |---|---|---|---|
