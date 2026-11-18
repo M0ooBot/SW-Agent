@@ -2,7 +2,8 @@
 # SW-Agent's WSL launcher (SPEC/01 §11, DESIGN.md §6.1), installed as ~/.local/bin/sw-agent-shim.
 # The WSL plugin's MCP server runs it; it runs the Windows shim through WSL interop and states the
 # caller: this distro, and its automount root ([automount] root in /etc/wsl.conf, default /mnt).
-# exec, so stdio passes straight through and the shim's exit is the server's exit.
+# exec, so stdio passes straight through and the shim's exit is the server's exit. Arguments given
+# to the launcher follow the caller's (the dev install's test instances add --instance <name>).
 #
 # This is a template. The dev install (and later the installer) writes it with @DATA_ROOT_WSL@
 # replaced by the data root's WSL path (wslpath -u), with each ' in that path written as '\'' (the
@@ -19,4 +20,4 @@ distro=${WSL_DISTRO_NAME:-}
 if [ -z "$distro" ]; then
   distro=$(wslpath -w / 2>/dev/null | sed -n -e 's|^\\\\wsl\.localhost\\\([^\\]*\).*|\1|p' -e 's|^\\\\wsl\$\\\([^\\]*\).*|\1|p' | head -n1)
 fi
-exec '@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root"
+exec '@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root" "$@"

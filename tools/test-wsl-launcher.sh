@@ -43,14 +43,16 @@ hook_template="$here/../src/SwAgent.Shim/wsl/sw-agent-deny-check.sh"
 sed_escaped=$(printf '%s' "$escaped" | sed 's/[\\&|]/\\&/g')
 
 failures=0
-check() { # name, wsl.conf content (printf format; "-" for no file), expected root
+check() { # name, wsl.conf content (printf format; "-" for no file), expected root[, launcher arguments]
   conf="$scratch/wsl.conf"
   rm -f "$conf"
   [ "$2" = "-" ] || printf "$2" > "$conf"
   launcher="$scratch/sw-agent-shim"
   sed -e "s|/etc/wsl.conf|$conf|" -e "s|@DATA_ROOT_WSL@|$sed_escaped|" "$template" > "$launcher"
-  got=$(WSL_DISTRO_NAME="Test Distro" sh "$launcher" | tr '\n' ' ')
-  want="--caller wsl --distro Test Distro --automount $3 "
+  extra=${4:-}
+  # shellcheck disable=SC2086 # $extra is split on purpose: it holds whole words.
+  got=$(WSL_DISTRO_NAME="Test Distro" sh "$launcher" $extra | tr '\n' ' ')
+  want="--caller wsl --distro Test Distro --automount $3 ${extra:+$extra }"
   if [ "$got" = "$want" ]; then
     echo "ok   $1"
   else
@@ -69,6 +71,7 @@ check "key in lower case"            "[AutoMount]\nroot=/c2\n"                  
 check "CRLF config"                  "[automount]\r\nroot=/crlf/\r\n"                 /crlf
 check "last root wins"               "[automount]\nroot=/a\nroot=/b\n"                 /b
 check "root is /"                    "[automount]\nroot = /\n"                         /
+check "launcher arguments follow"    "-"                                              /mnt "--instance smoke"
 
 # The distro when the client gives no WSL_DISTRO_NAME: from wslpath -w /, stubbed here.
 stubs="$scratch/stubs"
