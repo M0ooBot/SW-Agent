@@ -29,8 +29,12 @@ own process; nothing else is ever killed).
 Output: JSON lines on stdout and in <root>\runs\spike07\wsl-<time>.jsonl, and a summary in wsl-<time>-summary.json
 beside it, next to the stand-ins' own logs (bridge-<pid>.jsonl, shim-<tag>.jsonl). The spikes root <root> is
 C:\SwAgentSpikes, or the Windows path in SWAGENT_SPIKES_ROOT (or --spikes-root); it must be the root spike07.ps1
-built and registered the task with, which the preflight checks:
-    SWAGENT_SPIKES_ROOT='C:\SwAgentSpikes7' python3 spikes/Spike07/spike07_wsl.py
+built and registered the task with, which the preflight checks. Set it once for the shell, so the Build, the Register
+and this script all use it (WSLENV passes it on to spike07.ps1 on Windows):
+    export SWAGENT_SPIKES_ROOT='C:\SwAgentSpikes7' WSLENV="${WSLENV:+$WSLENV:}SWAGENT_SPIKES_ROOT"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w spikes/Spike07/spike07.ps1)" -Action Build
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w spikes/Spike07/spike07.ps1)" -Action Register
+    python3 spikes/Spike07/spike07_wsl.py
 """
 
 import argparse

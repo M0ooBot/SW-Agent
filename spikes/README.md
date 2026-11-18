@@ -359,8 +359,11 @@ the WSL terminal. But **registering the scheduled task is a change on your machi
 own removal. From WSL, in the repository:
 
 ```bash
+# Optional: a spikes root other than the default C:\SwAgentSpikes. Build, Register and spike07_wsl.py must all use the
+# same one (the task passes it to the bridge), so set it once for the shell; WSLENV passes it on to Windows:
+# export SWAGENT_SPIKES_ROOT='C:\SwAgentSpikes7' WSLENV="${WSLENV:+$WSLENV:}SWAGENT_SPIKES_ROOT"
 ps="powershell.exe -NoProfile -ExecutionPolicy Bypass -File $(wslpath -w spikes/Spike07/spike07.ps1)"
-$ps -Action Build        # build; copy the bridge and shims to C:\SwAgentSpikes\state\spike07\; try the Native AOT publish
+$ps -Action Build        # build; copy the bridge and shims to <root>\state\spike07\; try the Native AOT publish
 $ps -Action Register     # registers the on-demand task \SwAgentSpike07 (your user, not elevated, no trigger)
 python3 spikes/Spike07/spike07_wsl.py          # the measurements, from WSL (2-4 minutes; about 10 at worst)
 $ps -Action Unregister   # removes \SwAgentSpike07 first, then stops any stand-in bridge (warns if one keeps running)
@@ -372,8 +375,10 @@ stand-in bridge to stop and only warns if one keeps running (it exits by itself 
 `-Action Status` shows the task as registered (its XML) and any running stand-in bridge. The task's settings are in
 `Spike07/SwAgentSpike07.xml` (DESIGN.md §6.4): started on demand only, runs on battery, no time limit, normal
 priority, `IgnoreNew`, your interactive token, not elevated; it starts
-`C:\SwAgentSpikes\state\spike07\bridge\Spike07.Bridge.exe --minutes 10`, which logs how it was started and exits on
-`Spike07.Shim stop-bridge` or after 10 minutes.
+`<root>\state\spike07\bridge\Spike07.Bridge.exe --root "<root>" --minutes 10`, which logs how it was started under
+`<root>` and exits on `Spike07.Shim stop-bridge` or after 10 minutes. `<root>` is the spikes root Register ran with
+(`C:\SwAgentSpikes` by default): Task Scheduler starts the bridge with your user's environment, not the caller's, so
+the root is passed on its command line, and `spike07_wsl.py` refuses a task registered for another root.
 
 **Native AOT needs the MSVC linker, and installing it is your decision.** The spike is about the shim *under Native
 AOT*, and publishing it needs Visual Studio's "Desktop development with C++" workload (or the C++ build tools), which
@@ -397,7 +402,7 @@ holds the shim's stdin and stdout as Claude Code would; then the shell closes st
 watcher (`Spike07.Shim wait-exit`) logs when the Windows shim exits and with which code, and the shim's own log says
 why (stdin EOF, broken stdout, parent exit). A shim still alive after 60 s is recorded as orphaned and then ended with
 `taskkill`, filtered by its PID *and* the image name `Spike07.Shim.exe`, so a reused PID is never killed; if
-tasklist cannot say, nothing is killed and the shim ends itself at its 10-minute lifetime cap. Logs: `C:\SwAgentSpikes\runs\spike07\` (`wsl-<time>.jsonl` and
+tasklist cannot say, nothing is killed and the shim ends itself at its 10-minute lifetime cap. Logs: `<root>\runs\spike07\` (`wsl-<time>.jsonl` and
 `-summary.json`, `shim-<tag>.jsonl`, `bridge-<pid>.jsonl`).
 
 ## FixtureTool
