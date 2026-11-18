@@ -9,6 +9,7 @@ internal static unsafe partial class Native
     public const int STD_INPUT_HANDLE = -10;
     public const int STD_OUTPUT_HANDLE = -11;
     public const int STD_ERROR_HANDLE = -12;
+    public const int ERROR_INVALID_PARAMETER = 87; // OpenProcess: no process has that PID
     public const uint FILE_TYPE_UNKNOWN = 0;
     public const uint FILE_TYPE_DISK = 1;
     public const uint FILE_TYPE_CHAR = 2;

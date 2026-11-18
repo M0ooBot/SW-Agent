@@ -67,8 +67,11 @@ public static class ProcessFacts
         nint h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid.Value);
         if (h == 0)
         {
-            result.Add(("alive", false));
-            result.Add(("openError", Marshal.GetLastPInvokeError()));
+            // Only ERROR_INVALID_PARAMETER means there is no such process. Anything else (ERROR_ACCESS_DENIED for the
+            // Task Scheduler service that starts the bridge) says nothing about whether the parent is alive.
+            int error = Marshal.GetLastPInvokeError();
+            result.Add(("alive", error == ERROR_INVALID_PARAMETER ? false : null));
+            result.Add(("openError", error));
             return result;
         }
         try

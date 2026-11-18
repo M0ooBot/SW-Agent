@@ -201,6 +201,10 @@ internal static class TaskSchedulerCom
         }
     }
 
+    /// <summary>SCHED_S_TASK_HAS_NOT_RUN: the success code (not an error) get_LastRunTime and get_LastTaskResult return
+    /// for a task that has never run.</summary>
+    private const int SchedSTaskHasNotRun = 0x00041303;
+
     private static void ReadTask(SpikeLog log, IRegisteredTask task, bool includeXml)
     {
         int nameHr = task.get_Path(out string? path);
@@ -214,8 +218,11 @@ internal static class TaskSchedulerCom
             ("path", nameHr == 0 ? path : Hex(nameHr)),
             ("state", stateHr == 0 ? StateName(state) : Hex(stateHr)),
             ("enabled", enabledHr == 0 ? enabled != 0 : (object)Hex(enabledHr)),
-            ("lastRunTime", lastRunHr == 0 && lastRun > 0 ? DateTime.FromOADate(lastRun) : (object?)(lastRunHr == 0 ? "never" : Hex(lastRunHr))),
-            ("lastTaskResult", resultHr == 0 ? Hex(lastResult) : "unreadable " + Hex(resultHr)),
+            ("lastRunTime", lastRunHr == SchedSTaskHasNotRun ? "never"
+                : lastRunHr < 0 ? Hex(lastRunHr)
+                : lastRun > 0 ? DateTime.FromOADate(lastRun) : "never"),
+            ("lastTaskResult", resultHr == SchedSTaskHasNotRun ? "never run"
+                : resultHr < 0 ? "unreadable " + Hex(resultHr) : Hex(lastResult)),
             ("xml", includeXml ? (xmlHr == 0 ? xml : Hex(xmlHr)) : null));
     }
 
