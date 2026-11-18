@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Knowledge;
 
@@ -39,14 +40,20 @@ internal sealed class KnowledgeTools
 
     private readonly KnowledgePackage _package;
     private readonly KnowledgeIndex _index;
+    private readonly IPathSystem? _drives;
 
     /// <summary>Tools over a package and its index.</summary>
     /// <param name="package">The package.</param>
     /// <param name="index">Its index.</param>
-    public KnowledgeTools(KnowledgePackage package, KnowledgeIndex index)
+    /// <param name="drives">
+    /// Mapped-drive answers for rendering paths for WSL callers (<see cref="PathTranslator.ToCaller"/>);
+    /// null treats every drive as fixed.
+    /// </param>
+    public KnowledgeTools(KnowledgePackage package, KnowledgeIndex index, IPathSystem? drives = null)
     {
         _package = package ?? throw new ArgumentNullException(nameof(package));
         _index = index ?? throw new ArgumentNullException(nameof(index));
+        _drives = drives;
     }
 
     /// <summary>The package version the tools answer from.</summary>
@@ -80,24 +87,45 @@ internal sealed class KnowledgeTools
         return ToolResult.List(summary, SearchColumns, rows);
     }
 
-    /// <summary><c>db_entry(id)</c>: the whole entry file (a schema-1 package has no C# recipes).</summary>
+    /// <summary>
+    /// <c>db_entry(id)</c>: the whole entry file (a schema-1 package has no C# recipes). Past the
+    /// result cap the markdown is cut at a heading or paragraph boundary (<see cref="ResultText"/>),
+    /// with <c>truncated: true</c> and <c>fullResultPath</c>, the entry's file in the package
+    /// rendered for the caller (SPEC/01 §7.1).
+    /// </summary>
     /// <param name="id">An entry id from <c>db_search</c>.</param>
-    /// <returns>The entry's id, title, status, verified_on, path, the note, and its markdown.</returns>
-    public ToolResult DbEntry(string? id)
+    /// <param name="caller">Who asks, for rendering <c>fullResultPath</c>.</param>
+    /// <returns>The entry's id, title, status, verified_on, path, the note, its markdown, and the cut fields when cut.</returns>
+    public ToolResult DbEntry(string? id, CallerInfo caller)
     {
+        ArgumentNullException.ThrowIfNull(caller);
         if (string.IsNullOrWhiteSpace(id))
             return Invalid("id is required: an entry id from db_search.");
         if (_package.FindEntry(id.Trim()) is not { } entry)
             return ToolResult.Failure(ErrorCode.NotFound, $"No entry has the id '{id.Trim()}'. db_search finds entry ids.");
-        return ToolResult.Success(
-            $"Entry {entry.Id}: {entry.Title} ({entry.Status}); {NoRecipeNote}.",
-            ("id", entry.Id),
-            ("title", entry.Title),
-            ("status", entry.Status),
-            ("verified_on", entry.VerifiedOn),
-            ("path", entry.Path),
-            ("note", NoRecipeNote),
-            ("markdown", entry.Markdown));
+
+        var fullPath = PathTranslator.ToCaller(_package.EntryFilePath(entry), caller, _drives);
+        return ResultText.Fit(entry.Markdown, (markdown, truncated) =>
+        {
+            var summary = $"Entry {entry.Id}: {entry.Title} ({entry.Status}); {NoRecipeNote}.";
+            List<(string, JsonNode?)> fields =
+            [
+                ("id", entry.Id),
+                ("title", entry.Title),
+                ("status", entry.Status),
+                ("verified_on", entry.VerifiedOn),
+                ("path", entry.Path),
+                ("note", NoRecipeNote),
+                ("markdown", markdown),
+            ];
+            if (truncated)
+            {
+                summary += string.Create(CultureInfo.InvariantCulture, $" Cut to {markdown.Length} of {entry.Markdown.Length} characters; the whole entry is at fullResultPath.");
+                fields.Add(("truncated", true));
+                fields.Add(("fullResultPath", fullPath));
+            }
+            return ToolResult.Success(summary, fields);
+        }).Result;
     }
 
     /// <summary><c>scripts_list()</c>: the packaged scripts.</summary>

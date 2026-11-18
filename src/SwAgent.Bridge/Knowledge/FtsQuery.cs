@@ -6,8 +6,8 @@ namespace SwAgent.Bridge.Knowledge;
 /// <summary>
 /// Builds an FTS5 MATCH expression from an agent's free text (SPEC/01 §9): the text is split into
 /// tokens the way SQLite's <c>unicode61</c> tokenizer splits it (letters, digits and private-use
-/// characters make tokens; everything else, <c>_</c> and <c>.</c> included, separates them); each
-/// token is wrapped in double quotes, with any quote inside doubled, and given a trailing <c>*</c>;
+/// characters make tokens; everything else, <c>_</c> and <c>.</c> included, separates them); a token
+/// that repeats an earlier one (ignoring case) is dropped; each token is wrapped in double quotes, with any quote inside doubled, and given a trailing <c>*</c>;
 /// the tokens are joined with <c> OR </c>. Quoting keeps <c>AND</c>, <c>OR</c>, <c>NOT</c> and
 /// <c>NEAR</c> plain words. Case and diacritics are left alone: FTS5 folds both when it tokenizes
 /// the quoted strings.
@@ -19,7 +19,7 @@ internal static class FtsQuery
     /// <returns>The expression, such as <c>"get"* OR "title"*</c>, or null.</returns>
     public static string? Build(string text)
     {
-        var tokens = Tokenize(text);
+        var tokens = Tokenize(text).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         return tokens.Count == 0 ? null : string.Join(" OR ", tokens.Select(Quote));
     }
 

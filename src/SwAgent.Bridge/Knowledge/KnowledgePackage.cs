@@ -104,6 +104,12 @@ internal sealed class KnowledgePackage
     /// <returns>The entry, or null.</returns>
     public KnowledgeEntry? FindEntry(string id) => _entriesById.GetValueOrDefault(id);
 
+    /// <summary>The full path of an entry's file in the package.</summary>
+    /// <param name="entry">One of <see cref="Entries"/>.</param>
+    /// <returns>The file path.</returns>
+    public string EntryFilePath(KnowledgeEntry entry) =>
+        System.IO.Path.Combine(Root, SkillFolder.Replace('/', System.IO.Path.DirectorySeparatorChar), entry.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+
     /// <summary>Reads a package folder.</summary>
     /// <param name="root">The extracted package (the folder holding <c>package.json</c>).</param>
     /// <returns>The package.</returns>

@@ -62,8 +62,8 @@ internal sealed class KnowledgeIndex : IDisposable
         path = System.IO.Path.GetFullPath(path);
         if (IsCurrent(path, package))
             return new KnowledgeIndex(path);
-        Build(path, package);
-        return new KnowledgeIndex(path) { Built = true };
+        var built = Build(path, package);
+        return new KnowledgeIndex(path) { Built = built };
     }
 
     /// <summary>The best-ranked entry ids for a MATCH expression (<see cref="FtsQuery.Build"/>).</summary>
@@ -140,10 +140,13 @@ internal sealed class KnowledgeIndex : IDisposable
         return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static void Build(string path, KnowledgePackage package)
+    /// <summary>Builds the index into a temporary file and moves it into place.</summary>
+    /// <returns>True when this call's file is the index; false when the move failed but a current index was already there (built by another process).</returns>
+    private static bool Build(string path, KnowledgePackage package)
     {
         var folder = System.IO.Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(folder);
+        SweepTemporaryFiles(folder, System.IO.Path.GetFileName(path));
         var temp = System.IO.Path.Combine(folder, $"{System.IO.Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
         try
         {
@@ -164,11 +167,36 @@ internal sealed class KnowledgeIndex : IDisposable
                 Execute(connection, $"PRAGMA user_version = {FormatVersion}");
                 transaction.Commit();
             }
-            File.Move(temp, path, overwrite: true);
+            try
+            {
+                File.Move(temp, path, overwrite: true);
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && IsCurrent(path, package))
+            {
+                // The index is open or being replaced elsewhere, and what is there is current: use it.
+                return false;
+            }
+            return true;
         }
         finally
         {
             File.Delete(temp);
+        }
+    }
+
+    /// <summary>Deletes temporary files an interrupted build of this index left behind; one still in use is left alone.</summary>
+    private static void SweepTemporaryFiles(string folder, string indexFileName)
+    {
+        foreach (var stale in Directory.EnumerateFiles(folder, indexFileName + ".*.tmp"))
+        {
+            try
+            {
+                File.Delete(stale);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // In use by a build still running; it deletes its own file.
+            }
         }
     }
 

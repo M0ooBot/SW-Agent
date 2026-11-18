@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Knowledge;
 
@@ -20,6 +21,7 @@ internal sealed class KnowledgeService : IDisposable
     private readonly Lock _gate = new();
     private readonly string _packageDir;
     private readonly string _indexPath;
+    private readonly IPathSystem? _drives;
     private KnowledgeTools? _tools;
     private KnowledgeIndex? _index;
     private bool _disposed;
@@ -27,10 +29,12 @@ internal sealed class KnowledgeService : IDisposable
     /// <summary>The knowledge tools for one package version under a data root.</summary>
     /// <param name="dataRoot">The data root.</param>
     /// <param name="packageVersion">The package version, such as <see cref="KnowledgePin.PackageVersion"/>.</param>
-    public KnowledgeService(DataRoot dataRoot, string packageVersion)
+    /// <param name="drives">Mapped-drive answers for paths rendered for WSL callers; null treats every drive as fixed.</param>
+    public KnowledgeService(DataRoot dataRoot, string packageVersion, IPathSystem? drives)
     {
         ArgumentNullException.ThrowIfNull(dataRoot);
         PackageVersion = packageVersion;
+        _drives = drives;
         _packageDir = dataRoot.SkillsVersionDir(packageVersion);
         _indexPath = dataRoot.IndexPath(packageVersion);
     }
@@ -51,7 +55,8 @@ internal sealed class KnowledgeService : IDisposable
     /// <summary>The service for the package pinned in <c>knowledge.pin</c>.</summary>
     /// <param name="dataRoot">The data root.</param>
     /// <returns>The service.</returns>
-    public static KnowledgeService ForPinnedPackage(DataRoot dataRoot) => new(dataRoot, KnowledgePin.PackageVersion);
+    public static KnowledgeService ForPinnedPackage(DataRoot dataRoot) =>
+        new(dataRoot, KnowledgePin.PackageVersion, new WindowsPathSystem());
 
     /// <summary>Loads the package and opens its index, building the index when it is missing. Idempotent.</summary>
     /// <param name="problem">Why the package could not be loaded, for the agent and the tray.</param>
@@ -66,7 +71,7 @@ internal sealed class KnowledgeService : IDisposable
     public ToolResult DbSearch(string? query, int k = KnowledgeTools.DefaultK) => Run(t => t.DbSearch(query, k));
 
     /// <inheritdoc cref="KnowledgeTools.DbEntry"/>
-    public ToolResult DbEntry(string? id) => Run(t => t.DbEntry(id));
+    public ToolResult DbEntry(string? id, CallerInfo caller) => Run(t => t.DbEntry(id, caller));
 
     /// <inheritdoc cref="KnowledgeTools.ScriptsList"/>
     public ToolResult ScriptsList() => Run(t => t.ScriptsList());
@@ -115,8 +120,13 @@ internal sealed class KnowledgeService : IDisposable
         try
         {
             var package = KnowledgePackage.Load(_packageDir);
+            if (!string.Equals(package.Version, PackageVersion, StringComparison.Ordinal))
+            {
+                problem = $"The knowledge package at {_packageDir} is version {package.Version} (its package.json), not {PackageVersion} as this bridge expects (knowledge.pin). Run tools/dev-install.ps1 on Windows to install the right package, then restart SW-Agent.";
+                return null;
+            }
             _index = KnowledgeIndex.OpenOrBuild(_indexPath, package);
-            return _tools = new KnowledgeTools(package, _index);
+            return _tools = new KnowledgeTools(package, _index, _drives);
         }
         catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)
         {

@@ -34,6 +34,10 @@ public sealed class FtsQueryTests
     }
 
     [Fact]
+    public void Repeated_tokens_are_dropped_ignoring_case() =>
+        Assert.Equal("\"Title\"* OR \"get\"* OR \"the\"*", FtsQuery.Build("Title get the title TITLE the"));
+
+    [Fact]
     public void A_quote_inside_a_token_is_doubled() =>
         Assert.Equal("\"a\"\"b\"*", FtsQuery.Quote("a\"b"));
 

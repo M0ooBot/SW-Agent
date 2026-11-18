@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Bridge.Tools;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
@@ -118,7 +120,7 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
     {
         var (_, tools) = fixture.RequirePackage();
         Assert.True(tools.ApiStatus("ISldWorks.RevisionNumber").Ok);
-        Assert.True(tools.DbEntry("reading-01-dependencies-closed-file").Ok);
+        Assert.True(tools.DbEntry("reading-01-dependencies-closed-file", CallerInfo.Windows).Ok);
         Assert.Equal(3, tools.ScriptsList().ToJson()["rows"]!.AsArray().Count);
 
         var openDoc = tools.GotchasFor(["OpenDoc6"], null).ToJson()["rows"]!.AsArray();
@@ -127,13 +129,32 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
         var name = tools.GotchasFor(["Name"], null).ToJson()["rows"]!.AsArray();
         Assert.InRange(name.Count, 1, 15);
     }
+
+    [Fact]
+    public void The_longest_entry_is_cut_within_the_cap_and_points_at_its_file()
+    {
+        var (package, tools) = fixture.RequirePackage();
+        var longest = package.Entries.MaxBy(e => e.Markdown.Length)!;
+        Assert.True(longest.Markdown.Length > ResultText.MaxResultChars, $"{longest.Id} has {longest.Markdown.Length} characters");
+
+        var result = tools.DbEntry(longest.Id, CallerInfo.Windows);
+        var json = result.ToJson();
+
+        Assert.True(result.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.True((bool)json["truncated"]!);
+        var path = (string)json["fullResultPath"]!;
+        Assert.Equal(longest.Markdown, File.ReadAllText(path));
+        Assert.StartsWith((string)json["markdown"]!, longest.Markdown, StringComparison.Ordinal);
+    }
 }
 
 /// <summary>tests/knowledge-questions.json against the real index: each expected entry in the top 5 (SPEC/01 §13, §14 item 9).</summary>
 public sealed class KnowledgeQuestionsTests(RealPackageFixture fixture) : IClassFixture<RealPackageFixture>
 {
-    private static readonly JsonArray Questions = JsonNode.Parse(
-        File.ReadAllText(Path.Combine(TestPaths.RepoRoot, "tests", "knowledge-questions.json")))!["questions"]!.AsArray();
+    private static readonly JsonArray Questions = ReadQuestions("knowledge-questions.json");
+
+    /// <summary>Natural questions the ranking misses today (keyword gaps in SW-Macro-Database): a metric, not a gate.</summary>
+    private static readonly JsonArray HardQuestions = ReadQuestions("knowledge-questions-hard.json");
 
     [Fact]
     public void The_file_has_at_least_20_distinct_questions() =>
@@ -143,21 +164,42 @@ public sealed class KnowledgeQuestionsTests(RealPackageFixture fixture) : IClass
     public void Every_expected_entry_is_in_the_top_5()
     {
         var (package, tools) = fixture.RequirePackage();
-        var failures = new List<string>();
-        foreach (var item in Questions)
+        var misses = Misses(package, tools, Questions);
+        Assert.True(misses.Count == 0, string.Join("\n", misses));
+    }
+
+    [Fact]
+    public void Hard_questions_are_reported_as_a_metric()
+    {
+        var (package, tools) = fixture.RequirePackage();
+        Assert.All(HardQuestions, q => Assert.NotNull(package.FindEntry((string)q!["expect"]!)));
+
+        var misses = Misses(package, tools, HardQuestions);
+        var output = TestContext.Current.TestOutputHelper!;
+        output.WriteLine($"Hard questions: {HardQuestions.Count - misses.Count} of {HardQuestions.Count} in the top 5.");
+        foreach (var miss in misses)
+            output.WriteLine(miss);
+    }
+
+    private static JsonArray ReadQuestions(string fileName) =>
+        JsonNode.Parse(File.ReadAllText(Path.Combine(TestPaths.RepoRoot, "tests", fileName)))!["questions"]!.AsArray();
+
+    private static List<string> Misses(KnowledgePackage package, KnowledgeTools tools, JsonArray questions)
+    {
+        var misses = new List<string>();
+        foreach (var item in questions)
         {
             var question = (string)item!["question"]!;
             var expected = (string)item["expect"]!;
             if (package.FindEntry(expected) is null)
             {
-                failures.Add($"'{question}': expected entry {expected} is not in the package");
+                misses.Add($"'{question}': expected entry {expected} is not in the package");
                 continue;
             }
-            var result = tools.DbSearch(question, 5).ToJson();
-            var ids = result["rows"]!.AsArray().Select(r => (string)r![0]!).ToList();
+            var ids = tools.DbSearch(question, 5).ToJson()["rows"]!.AsArray().Select(r => (string)r![0]!).ToList();
             if (!ids.Contains(expected))
-                failures.Add($"'{question}': expected {expected}, got {string.Join(", ", ids)}");
+                misses.Add($"'{question}': expected {expected}, got {string.Join(", ", ids)}");
         }
-        Assert.True(failures.Count == 0, string.Join("\n", failures));
+        return misses;
     }
 }

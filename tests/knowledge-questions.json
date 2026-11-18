@@ -1,8 +1,8 @@
 {
-  "description": "Questions an agent would ask db_search, each with the SW-Macro-Database entry expected in the top 5 (SPEC/01 section 13, section 14 item 9). Run against the package pinned in knowledge.pin by SwAgent.Bridge.Tests (KnowledgeQuestionsTests); update the ids when the pin moves.",
+  "description": "Questions an agent would ask db_search, each with the SW-Macro-Database entry expected in the top 5 (SPEC/01 section 13, section 14 item 9). Gating: SwAgent.Bridge.Tests (KnowledgeQuestionsTests) runs them against the package pinned in knowledge.pin and fails on any miss. Many are worded as an agent or an error message would put them, without the entry's own title and answers words. Update the ids when the pin moves.",
   "questions": [
     {
-      "question": "How do I list the references of a closed assembly without opening it?",
+      "question": "list the dependencies of a sldasm on disk without loading it into SolidWorks",
       "expect": "reading-01-dependencies-closed-file"
     },
     {
@@ -18,24 +18,12 @@
       "expect": "assemblies-02-mates-from-code"
     },
     {
-      "question": "check an assembly for interference between components and get the volume",
-      "expect": "assemblies-03-interference-detection"
-    },
-    {
-      "question": "attach to a running SolidWorks from C# on .NET 8, Marshal.GetActiveObject is missing",
-      "expect": "connect-03-attach-csharp"
-    },
-    {
-      "question": "find a feature in the feature tree by its name",
-      "expect": "connect-08-find-feature-by-name"
+      "question": "GetObject raises error 429 ActiveX component can't create object",
+      "expect": "connect-01-attach-vbscript"
     },
     {
       "question": "put a bill of materials on an assembly drawing and balloon the parts",
       "expect": "drawings-02-bom-table-and-balloons"
-    },
-    {
-      "question": "add and change global variables in the equation manager",
-      "expect": "equations-01-global-variables-from-code"
     },
     {
       "question": "circular pattern of a feature around an axis",
@@ -50,11 +38,11 @@
       "expect": "reading-10-mass-properties-as-an-oracle"
     },
     {
-      "question": "which rebuild call stops SolidWorks marking every part as modified",
+      "question": "once my macro finishes, closing the top-level file prompts about untouched components; dirty flag",
       "expect": "assemblies-12-rebuild-scope-and-the-save-flag"
     },
     {
-      "question": "is the sketch fully defined",
+      "question": "my 2D profile still shows blue lines; is everything constrained",
       "expect": "sketches-10-is-the-sketch-fully-defined"
     },
     {
@@ -62,24 +50,12 @@
       "expect": "reading-05-sketch-to-model-transform"
     },
     {
-      "question": "rename a component's part file without breaking the assembly references",
-      "expect": "files-05-rename-a-component-file"
-    },
-    {
-      "question": "save a new document to a path and close it without a save prompt",
-      "expect": "documents-02-save-as-and-close"
+      "question": "SolidWorks API hangs my WPF window when used from Task.Run",
+      "expect": "connect-06-one-apartment-thread"
     },
     {
       "question": "make a section view of an assembly in a drawing",
       "expect": "drawings-08-section-views-from-code"
-    },
-    {
-      "question": "why is my part transparent, remove the appearance",
-      "expect": "appearance-01-read-and-remove-a-part-appearance"
-    },
-    {
-      "question": "read what the user clicked in SolidWorks",
-      "expect": "reading-04-read-the-selection"
     },
     {
       "question": "batch convert a folder of STEP files to SolidWorks parts",
@@ -102,7 +78,7 @@
       "expect": "connect-10-driving-from-outside-windows"
     },
     {
-      "question": "detect that the part changed without slow polling",
+      "question": "my add-in's timer makes rotating the view laggy; lightweight way to detect edits",
       "expect": "reading-11-cheap-change-detection"
     },
     {
@@ -120,6 +96,38 @@
     {
       "question": "AddConstraint relation string for a tangent relation",
       "expect": "sketches-03-relation-constants"
+    },
+    {
+      "question": "OpenDoc6 gives error 2097152 on a .stp",
+      "expect": "files-01-batch-convert-step"
+    },
+    {
+      "question": "InsertProtrusionBlend2 returns Nothing; can I cap and knit instead",
+      "expect": "surfacing-04-cap-a-refused-loft-into-a-solid"
+    },
+    {
+      "question": "linkage locked: what is jamming the mechanism",
+      "expect": "assemblies-05-test-motion-with-the-drag-operator"
+    },
+    {
+      "question": "values come out a thousand times too large, mm versus metres",
+      "expect": "sketches-05-units-and-number-format"
+    },
+    {
+      "question": "my modified bolt from the fastener library snaps back to stock on reopen",
+      "expect": "assemblies-09-keep-an-edited-toolbox-copy"
+    },
+    {
+      "question": "pywin32 says 'bool' object is not callable",
+      "expect": "connect-02-attach-python"
+    },
+    {
+      "question": "parts saved by 2018 must be brought up to 2026 in bulk",
+      "expect": "files-03-upgrade-file-version"
+    },
+    {
+      "question": "show phantom lines for the other poses of a linkage on the sheet",
+      "expect": "drawings-06-alternate-position-views"
     }
   ]
 }

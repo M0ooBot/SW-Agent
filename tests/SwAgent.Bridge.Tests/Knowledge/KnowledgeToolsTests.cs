@@ -3,6 +3,7 @@ using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
@@ -18,7 +19,7 @@ public sealed class KnowledgeToolsTests : IDisposable
     {
         _dataRoot = new DataRoot(_temp.Path);
         TempFolder.Copy(TestPaths.FixturePackage, _dataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
-        _service = new KnowledgeService(_dataRoot, TestPaths.FixtureVersion);
+        _service = new KnowledgeService(_dataRoot, TestPaths.FixtureVersion, drives: null);
     }
 
     public void Dispose()
@@ -97,7 +98,7 @@ public sealed class KnowledgeToolsTests : IDisposable
     [Fact]
     public void Db_entry_returns_the_whole_entry_file_marked_as_having_no_csharp_recipe()
     {
-        var result = Ok(_service.DbEntry("files-01-convert-step"));
+        var result = Ok(_service.DbEntry("files-01-convert-step", CallerInfo.Windows));
         var file = File.ReadAllText(Path.Combine(_dataRoot.SkillsVersionDir(TestPaths.FixtureVersion), "skills", "sw-macro-database", "entries", "files", "01-convert-step.md"));
 
         Assert.Equal(file, (string?)result["markdown"]);
@@ -108,17 +109,63 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.True(result.ContainsKey("verified_on"));
         Assert.Null(result["verified_on"]);
         Assert.Contains(KnowledgeTools.NoRecipeNote, (string?)result["summary"], StringComparison.Ordinal);
+        Assert.False(result.ContainsKey("truncated"));
+        Assert.False(result.ContainsKey("fullResultPath"));
+    }
+
+    [Fact]
+    public void Db_entry_past_the_cap_is_cut_at_a_heading_and_points_at_the_whole_file()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        var dir = root.SkillsVersionDir(TestPaths.FixtureVersion);
+        TempFolder.Copy(TestPaths.FixturePackage, dir);
+        var file = Path.Combine(dir, "skills", "sw-macro-database", "entries", "features", "01-fillet.md");
+        var sections = Enumerable.Range(1, 40).Select(i => $"## Section {i}\n\n" + string.Concat(Enumerable.Repeat("A \"quoted\" line of text.\n", 30)) + "\n");
+        File.AppendAllText(file, string.Concat(sections));
+        var whole = File.ReadAllText(file);
+        Assert.True(whole.Length > ResultText.MaxResultChars);
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        var wsl = service.DbEntry("features-01-fillet", CallerInfo.Wsl("Ubuntu"));
+        var json = Ok(wsl);
+
+        Assert.True(wsl.ToJsonString().Length <= ResultText.MaxResultChars);
+        var markdown = (string)json["markdown"]!;
+        Assert.StartsWith(markdown, whole, StringComparison.Ordinal);
+        Assert.StartsWith("## Section ", whole[markdown.Length..], StringComparison.Ordinal);
+        Assert.True((bool)json["truncated"]!);
+        Assert.Equal(PathTranslator.ToCaller(file, CallerInfo.Wsl("Ubuntu")), (string?)json["fullResultPath"]);
+        Assert.StartsWith("/mnt/", (string?)json["fullResultPath"], StringComparison.Ordinal);
+        Assert.Contains("fullResultPath", (string?)json["summary"], StringComparison.Ordinal);
+
+        Assert.Equal(file, (string?)Ok(service.DbEntry("features-01-fillet", CallerInfo.Windows))["fullResultPath"]);
+    }
+
+    [Fact]
+    public void A_package_of_another_version_is_reported()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        var dir = root.SkillsVersionDir(TestPaths.FixtureVersion);
+        TempFolder.Copy(TestPaths.FixturePackage, dir);
+        File.WriteAllText(Path.Combine(dir, "package.json"), "{\"schema\": 1, \"version\": \"0.0.0+other\"}");
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        var error = Error(service.DbSearch("title"), ErrorCode.NotFound);
+        Assert.Contains("is version 0.0.0+other", (string?)error["message"], StringComparison.Ordinal);
+        Assert.Contains("not " + TestPaths.FixtureVersion, (string?)error["message"], StringComparison.Ordinal);
     }
 
     [Fact]
     public void Db_entry_ids_ignore_case_and_surrounding_space() =>
-        Assert.Equal("reading-01-read-the-title", (string?)Ok(_service.DbEntry(" READING-01-read-the-title "))["id"]);
+        Assert.Equal("reading-01-read-the-title", (string?)Ok(_service.DbEntry(" READING-01-read-the-title ", CallerInfo.Windows))["id"]);
 
     [Fact]
     public void Db_entry_of_an_unknown_id_is_not_found()
     {
-        Error(_service.DbEntry("no-such-entry"), ErrorCode.NotFound);
-        Error(_service.DbEntry(" "), ErrorCode.InvalidArgument);
+        Error(_service.DbEntry("no-such-entry", CallerInfo.Windows), ErrorCode.NotFound);
+        Error(_service.DbEntry(" ", CallerInfo.Windows), ErrorCode.InvalidArgument);
     }
 
     [Fact]
@@ -210,7 +257,7 @@ public sealed class KnowledgeToolsTests : IDisposable
     {
         using var temp = new TempFolder();
         var root = new DataRoot(temp.Path);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion);
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
 
         var error = Error(service.DbSearch("title"), ErrorCode.NotFound);
         Assert.Contains(root.SkillsVersionDir(TestPaths.FixtureVersion), (string?)error["message"], StringComparison.Ordinal);
@@ -230,7 +277,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         var dir = root.SkillsVersionDir(TestPaths.FixtureVersion);
         TempFolder.Copy(TestPaths.FixturePackage, dir);
         File.WriteAllText(Path.Combine(dir, "skills", "sw-macro-database", "manifest.json"), "{\"entries\": [{\"id\": 3}]}");
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion);
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
 
         var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
         Assert.Contains("manifest.json entry 1: 'id' must be a string", (string?)error["message"], StringComparison.Ordinal);
@@ -251,6 +298,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.False(result.Ok, json.ToJsonString());
         Assert.Equal(code, result.Error);
         Assert.False((bool)json["ok"]!);
+        Assert.StartsWith(code.ToWire() + ": ", (string?)json["summary"], StringComparison.Ordinal);
         var error = json["error"]!.AsObject();
         Assert.Equal(code.ToWire(), (string?)error["code"]);
         Assert.False(string.IsNullOrWhiteSpace((string?)error["message"]));

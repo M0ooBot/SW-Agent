@@ -107,6 +107,39 @@ public sealed class KnowledgeIndexTests : IDisposable
         Assert.Equal(["reading-01-read-the-title"], index.SearchEntries(FtsQuery.Build("GetTitle")!, 5));
     }
 
+    [Fact]
+    public void Temporary_files_of_an_interrupted_build_are_swept()
+    {
+        var folder = Path.GetDirectoryName(_indexPath)!;
+        Directory.CreateDirectory(folder);
+        var stale = Path.Combine(folder, Path.GetFileName(_indexPath) + ".0123456789abcdef0123456789abcdef.tmp");
+        var other = Path.Combine(folder, "another-version.db.0123456789abcdef0123456789abcdef.tmp");
+        File.WriteAllText(stale, "left by a killed bridge");
+        File.WriteAllText(other, "not this index's");
+
+        using (KnowledgeIndex.OpenOrBuild(_indexPath, _package))
+        {
+        }
+
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(other));
+    }
+
+    [Fact]
+    public void An_index_file_that_cannot_be_replaced_or_read_is_an_error_and_leaves_no_temporary_file()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_indexPath)!);
+        File.WriteAllText(_indexPath, "not a database");
+
+        using (new FileStream(_indexPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var error = Assert.ThrowsAny<Exception>(() => KnowledgeIndex.OpenOrBuild(_indexPath, _package));
+            Assert.True(error is IOException or UnauthorizedAccessException, error.ToString());
+        }
+
+        Assert.Equal([_indexPath], Directory.GetFiles(Path.GetDirectoryName(_indexPath)!));
+    }
+
     private static SqliteConnection Open(string path, SqliteOpenMode mode = SqliteOpenMode.ReadOnly)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false }.ToString());
