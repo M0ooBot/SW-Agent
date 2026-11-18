@@ -291,19 +291,6 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_recycle_request_replaces_the_worker_once_its_job_is_done()
-    {
-        var supervisor = Start(false);
-        await Ready();
-        var first = supervisor.Snapshot().WorkerPid;
-        var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"recycle"}"""));
-        Assert.Equal(ErrorCode.CompileError, job.Result!.Error);
-        await FakeWorkers.Until(() => Starts == 2 && supervisor.Snapshot().State == BridgeState.Ready, Wait, "the replacement");
-        Assert.NotEqual(first, supervisor.Snapshot().WorkerPid);
-        Assert.True(_log.Has("worker.recycle"));
-    }
-
-    [Fact]
     public async Task Stop_asks_the_worker_to_shut_down()
     {
         var supervisor = Start(false);

@@ -25,9 +25,6 @@ internal enum BridgeState
     /// <summary>The restart cap was reached; tray Retry starts again.</summary>
     StartFailed,
 
-    /// <summary>The worker is being replaced at its own request (SPEC/01 §8.2).</summary>
-    Replacing,
-
     /// <summary>The bridge is quitting.</summary>
     Stopping,
 }
@@ -46,7 +43,6 @@ internal static class BridgeStates
         BridgeState.WaitingForSolidWorks => "waiting_for_solidworks",
         BridgeState.LeftOpen => "left_open",
         BridgeState.StartFailed => "start_failed",
-        BridgeState.Replacing => "replacing",
         BridgeState.Stopping => "stopping",
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
     };
@@ -62,7 +58,6 @@ internal static class BridgeStates
         BridgeState.WaitingForSolidWorks => "waiting for SolidWorks to respond; a SolidWorks dialog may be waiting: answer No",
         BridgeState.LeftOpen => "SolidWorks was left with documents open or settings changed; restart SolidWorks",
         BridgeState.StartFailed => "worker failed to start",
-        BridgeState.Replacing => "the SolidWorks worker is being replaced",
         BridgeState.Stopping => "SW-Agent is shutting down",
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
     };
@@ -71,5 +66,5 @@ internal static class BridgeStates
     /// <param name="state">The state.</param>
     /// <returns>True for the states a worker leaves by itself within seconds; waiting for SolidWorks can last 30 minutes, so it answers at once.</returns>
     public static bool IsWaitable(this BridgeState state) =>
-        state is BridgeState.Starting or BridgeState.Ready or BridgeState.Recovering or BridgeState.Replacing;
+        state is BridgeState.Starting or BridgeState.Ready or BridgeState.Recovering;
 }

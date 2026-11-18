@@ -69,7 +69,7 @@ internal sealed record SupervisorSnapshot(
 /// kill-on-close job with its private pipe, waits for <c>ready</c> (60 s, not counting recovery
 /// <c>waiting</c> and <c>replaying</c>), mirrors its <c>state</c>, <c>status</c> and <c>recovery</c>
 /// messages, restarts it when it ends (restart cap: 2 s, 10 s, 30 s, then <c>start_failed</c> until
-/// tray Retry), replaces it when it asks to be recycled, and stops it when the bridge quits. It is the
+/// tray Retry), replaces it on tray Retry in <c>left_open</c>, and stops it when the bridge quits. It is the
 /// scheduler's <see cref="IWorkerPort"/>. Worker kills are behind <see cref="KillGate"/>.
 /// </summary>
 internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
@@ -98,8 +98,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private StateMessage? _connection;
     private StatusMessage? _status;
     private JobId? _jobInFlight;
-    private bool _recycleRequested;
-    private string? _recycleReason;
     private bool _leftOpen;
     private (int Pid, DateTimeOffset Start)? _leftOpenInstance;
 
@@ -335,8 +333,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _startClock = new StartClock(_time.GetUtcNow());
             _jobInFlight = null;
-            _recycleRequested = false;
-            _recycleReason = null;
             _kitVersion = null;
             _readyConnectionState = null;
             _connection = null;
@@ -426,13 +422,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     if (outcome is not null)
                         return outcome;
                 }
-                if (TryRecycleNow(out var recycleReason))
-                {
-                    RaiseChanged();
-                    _log.Event("worker.recycle", recycleReason);
-                    await StopWorkerAsync(worker, "replaced at its own request: " + recycleReason).ConfigureAwait(false);
-                    return new Outcome(OutcomeKind.Replaced);
-                }
             }
 
             if (_stop.IsCancellationRequested)
@@ -484,7 +473,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 return await EndedAsync(worker, WorkerEndKind.DeadlineKill, $"killed: job {command.JobId} passed its deadline").ConfigureAwait(false);
 
             default:
-                return null; // Wake: re-evaluate the ready clock and a pending recycle
+                return null; // Wake: re-evaluate the ready clock
         }
     }
 
@@ -623,19 +612,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (noticeCleared)
                     RaiseChanged(); // the tray drops the "past its deadline" notice
                 ResultReceived?.Invoke(result);
-                _commands.Writer.TryWrite(Command.Wake); // a pending recycle can go ahead now
-                break;
-
-            case RecycleMessage recycle:
-                lock (_gate)
-                {
-                    _recycleRequested = true;
-                    _recycleReason = recycle.Reason;
-                }
-                _log.Event("worker.recycleRequested", recycle.Reason);
-                RaiseChanged();
-                RaiseAvailability();
-                _commands.Writer.TryWrite(Command.Wake);
                 break;
 
             default:
@@ -697,30 +673,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         return true;
     }
 
-    private bool TryRecycleNow(out string reason)
-    {
-        lock (_gate)
-        {
-            reason = _recycleReason ?? "requested";
-            if (!_recycleRequested || _jobInFlight is not null)
-                return false;
-            SetStateLocked(BridgeState.Replacing);
-            return true;
-        }
-    }
-
-    // Holds _gate. The state the outside sees: left_open and a pending recycle hold over a ready worker.
-    private BridgeState EffectiveStateLocked()
-    {
-        if (_state == BridgeState.Ready)
-        {
-            if (_leftOpen)
-                return BridgeState.LeftOpen;
-            if (_recycleRequested)
-                return BridgeState.Replacing;
-        }
-        return _state;
-    }
+    // Holds _gate. The state the outside sees: left_open holds over a ready worker.
+    private BridgeState EffectiveStateLocked() =>
+        _state == BridgeState.Ready && _leftOpen ? BridgeState.LeftOpen : _state;
 
     private void SetState(BridgeState state, bool keepProblem = true)
     {

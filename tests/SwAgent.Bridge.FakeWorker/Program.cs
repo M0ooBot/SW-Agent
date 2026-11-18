@@ -25,7 +25,7 @@ namespace SwAgent.FakeWorker;
 /// Jobs: <c>test_sleep {seconds}</c> sleeps; <c>sw_feature_tree {file}</c> returns rows (<c>file</c>
 /// containing "big": 2,000 long rows, uncut); <c>sw_references {file}</c> opens for the ms in the file
 /// name (<c>open-&lt;ms&gt;</c>) with opening-document phases; queries run <c>code</c>: <c>hang</c>,
-/// <c>sleep:&lt;ms&gt;</c>, <c>crash</c>, <c>overflow</c> (exits 0xC00000FD), <c>recycle</c>, else
+/// <c>sleep:&lt;ms&gt;</c>, <c>crash</c>, <c>overflow</c> (exits 0xC00000FD), else
 /// <c>[1,2,3]</c>.
 /// </summary>
 internal static class Program
@@ -230,9 +230,6 @@ internal static class Program
             case "overflow":
                 Environment.Exit(unchecked((int)0xC00000FD));
                 return null!;
-            case "recycle":
-                Send(new RecycleMessage("a query compilation ignored its budget (fake)"));
-                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.CompileError, "The compilation took too long."), JobTiming.Zero);
             default:
                 if (code.StartsWith("sleep:", StringComparison.Ordinal))
                     Sleep(int.Parse(code[6..], CultureInfo.InvariantCulture), cancel);
