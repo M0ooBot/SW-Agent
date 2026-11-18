@@ -36,7 +36,8 @@ internal sealed record DocFacts(
 /// <item>D: with only the assembly open, <c>ReloadOrReplace</c> the part read-only, replace its file, reload it writable;
 /// then the same with <c>SetReadOnlyState</c> as the toggle.</item>
 /// </list>
-/// Safety: every file written or deleted is under this run's fixtures folder (checked before each, <see cref="RequireOwn"/>);
+/// Safety: every file written or deleted is under this run's own fixtures folder, <c>fixtures\&lt;run&gt;\</c> (checked
+/// before each, <see cref="RequireOwn"/>);
 /// every save, SaveAs, reload and close goes through <see cref="OwnOnly"/>, so nothing is acted on while a document the
 /// spike did not make is open. Model files are only ever written by SolidWorks or copied whole.
 /// </summary>
@@ -525,19 +526,23 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     private static bool IsModelFile(string path) =>
         Path.GetExtension(path).ToUpperInvariant() is ".SLDPRT" or ".SLDASM" or ".SLDDRW";
 
-    /// <summary>Refuses any file outside the spike's own fixtures: the spike writes and deletes nothing else.</summary>
-    private static void RequireOwn(string path)
+    /// <summary>Refuses any file outside this run's own fixtures folder (<c>fixtures\&lt;run&gt;\</c>, made fresh by this run),
+    /// not merely under the fixtures root: the spike writes and deletes nothing else.</summary>
+    private void RequireOwn(string path)
     {
-        if (!OwnDocuments.IsOwnPath(path)) throw new InvalidOperationException($"{path} is not under the spike's fixtures; refusing to write it.");
+        string full = Path.GetFullPath(path);
+        string run = Path.GetFullPath(Fx.Folder).TrimEnd('\\') + "\\";
+        if (!full.StartsWith(run, StringComparison.OrdinalIgnoreCase) || !OwnDocuments.IsOwnPath(full))
+            throw new InvalidOperationException($"{path} is not under this run's fixtures folder {run}; refusing to write it.");
     }
 
-    private static void Copy(string from, string to, bool overwrite)
+    private void Copy(string from, string to, bool overwrite)
     {
         RequireOwn(to);
         File.Copy(from, to, overwrite);
     }
 
-    private static void Delete(string path)
+    private void Delete(string path)
     {
         RequireOwn(path);
         File.Delete(path);

@@ -225,8 +225,10 @@ before every scenario so each starts with an empty undo list:
 - **U**: update stamp, feature count and save flag before and after each edit: 12 made by the API (nothing, rename,
   custom property, suppress, unsuppress, depth without rebuild, `EditRebuild3`, `ForceRebuild3`, a sketch, select a
   plane, clear the selection, rotate the view), then 10 made by you (`U.edit`, each with `by`: `api` or `user`).
-- **T**: recordings open on the part and part-b at once, each renamed; each undone, first without activating it, then
-  (if that did not revert it) after `ActivateDoc3`.
+- **T**: twice, on a freshly opened pair (part, then part-b, so part-b is active) with recordings open on both at once:
+  undo the part (not active), then, in the second pair, undo part-b (active); without activating it first, then (if
+  that did not change it) after `ActivateDoc3`. Every undo reads both documents before and after, so the log says which
+  one it actually changed (`T.result`: `targetChanged`, `otherChanged`).
 - **S**: a recorded rename, then `EditRebuild3`, `ForceRebuild3`, a switch to a new configuration and back, or a save
   (the last; it writes the test part), then undo (`S.result`).
 
@@ -252,8 +254,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike
 
 Options: `--steps A,B,C,D` (default all), `--call-timeout-minutes M` (default 5). Log on the console and in
 `C:\SwAgentSpikes\runs\<run>\spike03.jsonl`; summary `spike03-summary.json`. Every file it writes or deletes is
-under `C:\SwAgentSpikes\fixtures\<run>\` (checked before each): its `earlier\` (whole-file copies of the test files,
-made while nothing is open), `backup\` (the SaveAs copies) and `replace\` (a changed part, for D) subfolders.
+under this run's own folder `C:\SwAgentSpikes\fixtures\<run>\` (checked before each; anything else, other runs'
+fixtures included, is refused): its `earlier\` (whole-file copies of the test files, made while nothing is open),
+`backup\` (the SaveAs copies) and `replace\` (a changed part, for D) subfolders. **Deviation from SPEC/00**, which names
+`C:\SwAgentSpikes\backup\` for the SaveAs copies: the spikes root may hold only `state`, `runs`, `fixtures` and `src`
+(see the safety rules), so they go to `fixtures\<run>\backup\` instead.
 
 - **A**: dirties the part (a custom property and the first extrude's depth), the assembly (a custom property, and one on
   `part-b` through it), the drawing, and a new untitled part, then `SaveAs3(..., Copy | Silent)` each into `backup\`;
@@ -328,7 +333,10 @@ own SolidWorks:
   SolidWorks main window and keys while it has the focus; pointer moves, key releases, modifiers and Alt+Tab, Alt+Esc,
   Ctrl+Esc and the Windows key always pass. `hook-process`: every window of that SolidWorks, its dialogs included.
 
-**The way out, always:** **Ctrl+Alt+Break** (or Ctrl+Alt+Pause) ends a hold-off at once. It also ends by itself after
+**The way out, always:** **Ctrl+Alt+Break** (or Ctrl+Alt+Pause) ends a hold-off at once. (If Windows will not register
+that combination for a window hold-off, because another program holds it, the terminal says so before the countdown:
+that hold-off then ends only with the countdown. The hooks see the key themselves. A worker that is not per-monitor DPI
+aware refuses the window mechanisms, and the terminal says it skips them.) It also ends by itself after
 its time (the worker never holds longer than 60 s, whatever it is asked), when the spike tells it, when the spike
 ends or is killed (the worker is in its kill-on-close job, and Windows removes a dead process's hooks and windows),
 and on Ctrl+C. If the worker reports it could not remove its hook or window, the spike kills it, and if even that does
@@ -339,7 +347,7 @@ not clear it, prints a **WARNING** with the PID and stops.
 | Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
 | Introduction | **you** | Bring the spike's SolidWorks up; open your other app beside it; Enter. | 1–2 min |
 | A, per mechanism (2 by default) | **you** | Enter: the hold-off goes on for **30 s**, counted down here. Click and type in SolidWorks; click and type in your other app; at **10 s** the spike's box **"SW-Agent spike: do not answer (except now: ...)"** appears in SolidWorks: try to click OK on it; at **25 s** (the terminal says) press **Ctrl+Alt+Break**. If the box is still up afterwards, click OK on it (or the spike closes it). Then four one-line questions. | 3–4 min each |
-| B, per mechanism | **you** | Enter: the hold-off goes on, and **5 s** later the worker is killed. Try SolidWorks: does it take input at once? One question. | 1–2 min each |
+| B, per mechanism | **you** | Enter: the hold-off goes on (asked for the worker's 60 s cap, so it is surely still on), and **5 s** later the worker is killed (`holdOffActiveAtKill` records that it was). Try SolidWorks: does it take input at once? One question. | 1–2 min each |
 | C | **you** | CommandInProgress = true and nothing else while you click, rename a feature, sketch a line, Ctrl+B and **Ctrl+S** (saving the test part is fine); Enter; it is set back. Then a worker sets it and is killed; the terminal says what it reads; you try again; it is set back. | 5–8 min |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
 
