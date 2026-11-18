@@ -254,7 +254,7 @@ changes, and keeps emitting a manifest that v1 readers understand until step 7.
 | 7 | Manifest schema 2, `search.sql`, `lookup.py`, `kit.version` (v0 `Kit`) and `minKit`, package schema 2 and the asset rename (workflow, `render_index`, `release_notes` included); skills rewritten. Release **v2.0.0**. | Phase C |
 | 8 | The wrapper template, `tools/compile_recipes` and the `compile` job (`workflow_dispatch` until §20 Q2 is settled; passes with zero recipes). | Phase D |
 | 9 | Port `split-configurations` and `upgrade-file-version` to `Kit.Docs`; set `openTargets` where safe. | Phase E2 |
-| 10 | Sidecar C# recipes, each with a passing `smoke` record on SolidWorks 2024, for the entries behind the first `Kit` functions (`Docs`, `Batch`, `Features`, `Select`, `Prefs`). | Phases D–E1 |
+| 10 | Sidecar C# recipes, each with a passing `smoke` record on SolidWorks 2026 (and 2024 before SW-Agent's Phase G), for the entries behind the first `Kit` functions (`Docs`, `Batch`, `Features`, `Select`, `Prefs`). | Phases D–E1 |
 
 After step 10, C# recipes arrive on demand: SW-Agent's monitor flags and, later, the contribution
 loop.

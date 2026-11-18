@@ -1150,7 +1150,7 @@ database blocks Phase A or B.
 | 6 | Package v2.0.0: manifest schema 2, `search.sql` (table and ranking query), `lookup.py`, `minKit`, asset `sw-macro-database-<version>.zip` (workflow included), rewritten skills. | §10–11; step 7 | Phase C |
 | 7 | C# recipes and scripts compile with the shared wrapper template against a **pinned `Kit` reference-assembly version** and the SolidWorks 2024 interop; a required CI check once §20 Q2 is settled, a developer-machine run until then. | §9; step 8 | Phase D |
 | 8 | `split-configurations` and `upgrade-file-version` ported to `Kit.Docs`. | §8; step 9 | Phase E2 |
-| 9 | C# recipes, with passing SolidWorks 2024 `smoke` evidence, for the entries behind the first `Kit` functions. | step 10 | Phases D–E1 |
+| 9 | C# recipes, with passing SolidWorks 2026 `smoke` evidence, for the entries behind the first `Kit` functions. | step 10 | Phases D–E1 |
 | 10 | The manifest is the one source of truth for C# status; this repo's CI checks `Kit`'s `[Entry]` ids against the pinned database tag. | (this repo, against v2.0.0) | Phase D |
 
 Phase A publishes a v0 `Kit` reference assembly (`ScriptContext` and the `Kit.Read` surface built
@@ -1224,8 +1224,10 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
 
 Each phase gets its own spec under `SPEC/` with the detail; this section fixes the order, the
 scope and the acceptance tests. Each phase ends runnable. Acceptance runs on copies of real files,
-on **SolidWorks 2024** for now (the oldest supported version and the build target); newer
-versions join the test matrix once teammates' versions are known (§20).
+on **SolidWorks 2026** (34.0, `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\`), the version the
+author works in and where most database evidence comes from. The build target and minimum stay
+**2024** (its interop; newer members late-bound, §3), so 2024 joins the test matrix before the
+team release (Phase G); other versions join once teammates' versions are known (§20).
 
 ### Phase 0 — spikes
 
@@ -1300,7 +1302,7 @@ a schema-1 package built from a pinned commit (today's format), and Phase C inst
 
 Acceptance:
 - Claude Code from WSL **and** Windows-native lists and calls every Phase A tool; each tool has a
-  test against SolidWorks 2024 (`db_entry`, `api_status`, `gotchas_for`, `scripts_list` and
+  test against SolidWorks 2026 (`db_entry`, `api_status`, `gotchas_for`, `scripts_list` and
   `kit_help` included).
 - The §11.1 example runs. Every excluded construct is rejected by name in tests. `while(true){}`
   ends at the deadline and the next query runs; a second session is unaffected. `sw_cancel` on a
@@ -1314,7 +1316,7 @@ Acceptance:
 - With no bridge running, a session starts, lists the tools and gets `bridge_unavailable`.
 - A fixed set of test questions each finds its entry in the top 5 of `db_search`.
 - Memory is flat over 1,000 distinct queries. `Read` of a `.sldprt` is denied. Every path form of
-  §9 round-trips in tests. With two SolidWorks 2024 sessions, the ordering of §7.2 picks the right
+  §9 round-trips in tests. With two SolidWorks 2026 sessions, the ordering of §7.2 picks the right
   one.
 
 ### Phase B — robust core
@@ -1357,7 +1359,7 @@ runs.
 
 Stamp and snapshot (§8.2), the SW File Manager mutex shipped in both apps, `Kit.Select`, `Kit.Read`
 breadth, `sw_run_snippet` and `sw_run_script` with the `read-only` effect (§12.1), the first C#
-ports behind `Kit.Docs` and `Kit.Features`, and `SwAgent.Smoke` running recipes on SolidWorks 2024
+ports behind `Kit.Docs` and `Kit.Features`, and `SwAgent.Smoke` running recipes on SolidWorks 2026
 and writing evidence records in the database's format.
 
 Acceptance: bridge and SW File Manager doing hidden opens at once never show a window. A read never
@@ -1418,7 +1420,8 @@ sides. A bridge update that changes the skill reaches a new session on both side
 
 Velopack installer and auto-update, signing, public release feed, bundled package, uninstall.
 
-Acceptance: install on a clean machine with nothing else installed works. An update with a session
+Acceptance: the Phase A–F acceptance suites also pass on SolidWorks 2024 (the minimum and build
+target). install on a clean machine with nothing else installed works. An update with a session
 open does not drop it and waits while the write slot is held. Reinstall and uninstall leave the
 data root intact; uninstall removes the Run entry and the task, and points to **Remove agent
 setup**, which removes the plugin on each side.
@@ -1440,7 +1443,8 @@ file name from the user's machine in it.
 
 ## 20. Open questions
 
-1. **Team SolidWorks versions.** Testing runs on SolidWorks 2024 for now; which newer versions
+1. **Team SolidWorks versions.** Testing runs on SolidWorks 2026 for now, with 2024 (the minimum)
+   added before Phase G; which other versions
    teammates run decides what joins the test matrix.
 2. **CI access to the interop DLLs — settle before Phase A.** Both this repo's CI and the database's
    need them. SW File Manager references them by `HintPath` into the SolidWorks install's

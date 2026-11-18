@@ -15,9 +15,10 @@ the product, deleted or frozen once the phase that needed it has shipped.
 
 ## Machine and prerequisites
 
-- The development machine: Windows with SolidWorks **2024 SP5 (32.5.0)** installed in
-  `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\`. 2025 (33.3, `SOLIDWORKS`) and 2026 (34.0,
-  `SOLIDWORKS (3)`) are also installed.
+- The development machine: Windows with SolidWorks **2026 (34.0.0)** installed in
+  `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\`, the **test target**. 2024 SP5 (32.5,
+  `SOLIDWORKS (2)`) and 2025 (33.3, `SOLIDWORKS`) are also installed; 2024 is used only to make
+  older-version fixtures.
 - **The harness never closes, attaches to or touches a SolidWorks it did not start.** If any
   SolidWorks is already running, it stops and asks the user to close it themselves (or to confirm
   that the spike may run beside it, touching only its own instance by PID).
@@ -32,11 +33,12 @@ the product, deleted or frozen once the phase that needed it has shipped.
 One small class library every spike references (`net10.0-windows`, x64, `Nullable` on):
 
 - **Interop references:** `SolidWorks.Interop.sldworks.dll` and `SolidWorks.Interop.swconst.dll` from
-  `…\SOLIDWORKS (2)\api\redist\`, `EmbedInteropTypes = false` (as SW File Manager's csproj).
-- **`SwSession.Start2024()`:** launches `SLDWORKS.exe` from the 2024 folder minimized and without
+  `…\SOLIDWORKS (2)\api\redist\` (the 2024 interop, the product's build target; it drives 2026 the
+  same way), `EmbedInteropTypes = false` (as SW File Manager's csproj).
+- **`SwSession.Start(version = 2026)`:** launches `SLDWORKS.exe` from that version's folder minimized and without
   activation (`STARTUPINFO` `SW_SHOWMINNOACTIVE`; whether SolidWorks honours it needs
   verification), and waits up to 3 minutes for its `SolidWorks_PID_<pid>` moniker in the Running
-  Object Table and a `RevisionNumber` starting `32.`. On timeout it reports any window SolidWorks
+  Object Table and a `RevisionNumber` with the expected major (`34.` for 2026). On timeout it reports any window SolidWorks
   shows (licence, first-run, recovery) by title and stops; it never answers one. Returns the PID.
   `SwSession.Attach(pid)` attaches by moniker (no ProgID), and refuses a PID it did not start.
   `SwSession.Stop()` closes only that instance.
@@ -46,10 +48,11 @@ One small class library every spike references (`net10.0-windows`, x64, `Nullabl
   `MessagePending` with timestamps.
 - **`ChildProcess`:** runs a second spike executable as the "worker" so a spike can kill it with
   `Process.Kill(entireProcessTree: true)` at a chosen moment, and talks to it over stdin/stdout lines.
-- **`Fixtures.Create(folder)`:** builds test models **through the API**, with the 2024 install's
+- **`Fixtures.Create(folder)`:** builds test models **through the API**, with the test instance's
   templates named explicitly (GOTCHAS §25): a part with ten features, an assembly of three of those
   parts (one in-context), a drawing of the assembly, and a **heavy part** whose open or rebuild takes
-  several seconds (a pattern of thousands of instances), calibrated per run. Fixtures go under
+  several seconds (a pattern of thousands of instances), calibrated per run, and an **older-version part** saved by 2024 (in a separate, announced 2024
+  session) to see whether closing it in 2026 raises GOTCHAS §22's box. Fixtures go under
   `C:\SwAgentSpikes\fixtures\<run>\`, made fresh per run. Model files are never edited by generic
   tools; spike 3's file copies only move whole files as a backup or restore would.
 - **`Dialogs.Raise(app, text)`:** `ISldWorks.SendMsgToUser2` from the worker child, which blocks that
@@ -179,7 +182,7 @@ holds `DocumentVisible(false)` for 30 s while **(user)** opens a different fixtu
 Open in the test instance and (b) by double-clicking it in Explorer. For (b), record which
 SolidWorks PID received the file (with three versions installed the launcher may route it to
 another version or start a new instance); a run that missed the test instance is discarded and
-repeated after the user sets the file association to 2024 for the run.
+repeated after the user sets the file association to 2026 for the run.
 
 Decision: whether open-use-close needs extra guards; the shortest safe visibility window; input for
 the later cache (§8.3).
@@ -249,7 +252,7 @@ The same PR edits `DESIGN.md` where the finding forces it.
 
 1. Spike 1's finding exists, and `DESIGN.md` §7.3–§7.5 and Phase A state its outcome, before Phase A
    code that kills workers or replays the journal is merged (the rest of Phase A may merge before).
-2. Every spike's finding answers every question listed for it, with evidence from SolidWorks 2024.
+2. Every spike's finding answers every question listed for it, with evidence from SolidWorks 2026.
 3. Every fallback taken is reflected in `DESIGN.md`, and §20's open questions are updated.
 4. Every run was announced to the user first, touched only the instance it started, and closed
    that instance at the end; no user document or SolidWorks session was touched.

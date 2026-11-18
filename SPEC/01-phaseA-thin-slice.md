@@ -1,6 +1,6 @@
 # 01 — Phase A: thin slice
 
-Deliverable: agents in Claude Code (WSL and Windows-native) query a running SolidWorks 2024 through
+Deliverable: agents in Claude Code (WSL and Windows-native) query a running SolidWorks 2026 through
 `sw_query` and a few read tools, and look things up in SW-Macro-Database, through a tray bridge and
 a worker process. Read-only: nothing in Phase A writes a model file.
 
@@ -23,8 +23,10 @@ monitor, WezTerm profile, tray agent setup (F); installer, signing (G).
 
 - **.NET 10 SDK** on Windows (`winget install Microsoft.DotNet.SDK.10`); today only 8.0.425 is there.
 - **Claude Code on Windows** (native) as well as in WSL, for acceptance 1.
-- **SolidWorks 2024 SP5** (`C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (2)\`, revision 32.5.0) for
-  every SolidWorks test. 2025 and 2026 are installed too.
+- **SolidWorks 2026** (`C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS (3)\`, revision 34.0.0) for
+  every SolidWorks test. 2024 SP5 (32.5, `SOLIDWORKS (2)`) is the build target: the product compiles
+  against its interop, which drives 2026 the same way, and 2024 is tested before Phase G (D§19).
+  2025 is installed too.
 - **Interop DLLs for the build (D§20 Q2), settled as the first task of Phase A.** Preferred: if
   SolidWorks' API redistribution terms allow it (needs verification: read the terms that ship with
   the API SDK), commit `SolidWorks.Interop.sldworks.dll` and `SolidWorks.Interop.swconst.dll` from
@@ -38,9 +40,9 @@ monitor, WezTerm profile, tray agent setup (F); installer, signing (G).
 Tests drive a real SolidWorks on the user's machine, so:
 
 - **No test ever closes, attaches to or touches a SolidWorks it did not start.** `SwAgent.Smoke`
-  launches its own 2024 instance (minimized, without activation) and passes its PID to the worker
+  launches its own 2026 instance (minimized, without activation) and passes its PID to the worker
   with the test-only `--sw-pid <pid>` switch, which overrides D§7.2's ordering. Without that switch
-  the worker attaches by the ordering, which in a dev session may be the user's own 2024.
+  the worker attaches by the ordering, which in a dev session may be the user's own 2026.
 - If a SolidWorks the test did not start is running, `SwAgent.Smoke` says so and asks before going
   on; it never closes it.
 - Every Smoke run that shows windows or dialogs is announced to the user first (the same rule as the
@@ -63,7 +65,7 @@ src/SwAgent.Kit/               Kit.Read, its record types, SwPath, CallerContext
 src/SwAgent.Host/              the worker: STA runner, connection, HiddenDoc, query compiler, journal; implements IKitRuntime
 src/SwAgent.Bridge/            WPF tray app: pipe server, MCP sessions, jobs, worker lifecycle, knowledge tools
 src/SwAgent.Shim/              Native AOT console (net10.0, win-x64); no interop, no WPF
-src/SwAgent.Smoke/             tests and measurements against a SolidWorks 2024 it starts itself
+src/SwAgent.Smoke/             tests and measurements against a SolidWorks 2026 it starts itself
 tests/SwAgent.Core.Tests/      unit tests (xUnit), no SolidWorks
 tests/SwAgent.Host.Tests/      unit tests of the query analyzer and compiler, no SolidWorks
 plugin/                        Claude Code plugin source (§10)
@@ -445,10 +447,9 @@ wait, compile, SolidWorks, serialise and total milliseconds, result characters, 
   `extern` local function, a lambda calling a disallowed member); compilation cache and unloading; FTS query building (`OR`, quotes, empty, underscores);
   ledger and gotcha parsing against the pinned package (escaped pipes, multi-member cells, the
   `On` column, CRLF).
-- **`SwAgent.Smoke` (SolidWorks 2024 it starts itself, §2):** builds fixtures through the API (as the
-  spike harness, including a heavy part; no older-version fixture can be made, since 2024 is the
-  oldest SolidWorks installed, so whether closing such a file raises GOTCHAS §22's box on 2024 stays
-  "needs verification"), then runs every tool through
+- **`SwAgent.Smoke` (SolidWorks 2026 it starts itself, §2):** builds fixtures through the API (as the
+  spike harness, including a heavy part and the older-version part saved by 2024, to check whether
+  closing it in 2026 raises GOTCHAS §22's box and that the tray message then says so), then runs every tool through
   a real bridge and shim, and the kill, cap, recovery and replay cases. `--acceptance` runs §14 in
   order and prints a pass/fail table.
 - **Questions file** `tests/knowledge-questions.json`: at least 20 questions an agent would ask, each
@@ -462,7 +463,7 @@ wait, compile, SolidWorks, serialise and total milliseconds, result characters, 
 From D§19 Phase A, with how each is checked:
 
 1. Claude Code from WSL **and** Windows-native lists and calls every Phase A tool (`claude -p` runs).
-2. Each tool has a passing `SwAgent.Smoke` test against SolidWorks 2024.
+2. Each tool has a passing `SwAgent.Smoke` test against SolidWorks 2026.
 3. The D§11.1 example runs; every rejected construct is rejected by name (unit tests).
    `while(true){}` ends at its deadline and the next query runs; a second session is unaffected
    (§5.3). `sw_cancel` on a running query stops it.
@@ -482,7 +483,7 @@ From D§19 Phase A, with how each is checked:
 11. `Read`, `Edit` and `Write` of `part.sldprt` and `PART.SLDPRT` are denied by the hook, on both
     sides.
 12. Every path form of D§9 round-trips (unit tests).
-13. With two SolidWorks 2024 instances started by the test, and **no other SolidWorks running** (the
+13. With two SolidWorks 2026 instances started by the test, and **no other SolidWorks running** (the
     test refuses otherwise, since it runs without `--sw-pid`), the D§7.2 ordering picks the one with
     an active document.
 14. The public releases-only repo exists, and the v0 `Kit` reference assembly (`Kit.Read`, its
