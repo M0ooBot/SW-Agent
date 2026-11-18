@@ -73,6 +73,8 @@ src/SwAgent.Smoke/             tests and measurements against a SolidWorks 2026 
 tests/SwAgent.Core.Tests/      unit tests (xUnit), no SolidWorks
 tests/SwAgent.Host.Tests/      unit tests of the query analyzer and compiler, no SolidWorks
 tests/SwAgent.Bridge.Tests/    unit tests of the bridge's own logic (knowledge tools and index, tool results), no SolidWorks
+tests/SwAgent.Shim.Tests/      unit tests of the shim, and process tests of the Debug shim against a fake bridge pipe
+src/Shared/mcp-tools.json      the tool definitions: the shim embeds them; the bridge's tools/list must equal them (§11)
 tests/knowledge-questions*.json  the db_search questions (§13): the gating set and the "hard" metric set
 plugin/                        Claude Code plugin source (§10)
 tools/dev-install.ps1          the dev install script (§10)
@@ -474,10 +476,21 @@ extension with a case-insensitive pattern.
   - `tools/list` → the embedded list (below);
   - `tools/call` → a `CallToolResult` with `isError: true` and text
     `{"ok":false,"summary":"…","error":{"code":"bridge_unavailable","message":"…"}}`.
-- **Embedded tool list:** the bridge has `--dump-tools <file>`, which writes its `tools/list` result
-  and exits before taking the mutex or starting the tray or worker;
-  the build runs it and embeds the file in the shim as a resource, so the list cannot drift. (Build
-  order: bridge before shim.)
+- **Embedded tool list:** `src/Shared/mcp-tools.json`, a `tools/list` result, is the single source
+  of truth for the tool definitions; the shim embeds it as a resource. The bridge has
+  `--dump-tools <file>`, which writes its `tools/list` result and exits before taking the mutex or
+  starting the tray or worker; `SwAgent.Bridge.Tests` runs it and fails on any difference from the
+  shared file, so the list cannot drift (the comparison is skipped until build step 5 adds the
+  switch). The `sw_query` description in the dump is the fixed text, not one built from an
+  installed `SwAgent.Kit.xml`. (Build step 6 chose this over the shim build running the bridge:
+  no build-order dependency and no WPF exe run at build time.)
+- **MCP protocol versions** the no-bridge `initialize` accepts: those the pinned SDK accepts through
+  the `initialize` handshake (SDK 2.4.0: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25; newest
+  2025-11-25). The SDK's 2026-07-28 revision has no `initialize`; its `server/discover` gets -32601.
+- **Hand-written server, not the SDK:** the SDK's Core package is Native AOT compatible
+  (`IsAotCompatible`), but the no-bridge mode serves one fixed list and one fixed answer, so the
+  shim implements those four methods on `JsonDocument`/`Utf8JsonWriter` and stays free of the
+  SDK's hosting, logging and AI-abstraction dependencies.
 - **WSL launcher** `~/.local/bin/sw-agent-shim`, written by the dev install script:
 
   ```sh
@@ -486,9 +499,14 @@ extension with a case-insensitive pattern.
     /^[[:space:]]*\[/ { sec = tolower($0); next }
     sec ~ /\[automount\]/ && $1 ~ /^[[:space:]]*root[[:space:]]*$/ {
       v = $2; sub(/[[:space:]]*#.*/, "", v); gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); print v }' /etc/wsl.conf 2>/dev/null | tail -n1)
-  root=${root:-/mnt}; root=${root%/}
-  exec "<data root WSL path>/bin/SwAgent.Shim.exe" --caller wsl --distro "$WSL_DISTRO_NAME" --automount "$root"
+  root=${root:-/mnt}; root=${root%/}; root=${root:-/}
+  exec '<data root WSL path>/bin/SwAgent.Shim.exe' --caller wsl --distro "$WSL_DISTRO_NAME" --automount "$root"
   ```
+
+  The template is `src/SwAgent.Shim/wsl/sw-agent-shim.sh` (published beside the shim), with
+  `@DATA_ROOT_WSL@` for the path; the path is single-quoted, so the install script writes each `'`
+  in it as `'\''`, and writes the file LF, without a BOM. `root=${root:-/}` keeps an automount
+  root of `/` (which `${root%/}` empties). `tools/test-wsl-launcher.sh` checks it (CI runs it).
 
 ## 12. Timing log
 
