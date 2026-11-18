@@ -8,6 +8,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Sta;
 
 namespace SwAgent.Smoke;
@@ -256,8 +257,58 @@ internal static class WorkerSmoke
         var exitCode = await worker.ShutdownAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         checks.Check("shutdown: the worker exits with 0", exitCode == 0, exitCode is null ? "killed after 30 s" : $"exit code {exitCode}");
 
+        await ReplayScopeAgainstSolidWorksAsync(sw, fixtures, checks, baseline).ConfigureAwait(false);
         await KillInsideAHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, baseline).ConfigureAwait(false);
         await ReplayHoldsWhileADialogIsUpAsync(sw, fixtures, workerExe, checks, journal, baseline).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What replay's scope rests on (SPEC/01 §6), against Smoke's own SolidWorks, with no worker:
+    /// (a) the paths <c>GetDocumentDependencies2</c> gives for the fixture assembly, without and with
+    /// the search rules, are in the form replay compares them in (the open documents' <c>GetPathName</c>,
+    /// ignoring case), read through the worker's own <see cref="SldWorksHiddenDocHost"/>; (b)
+    /// <c>QuitDoc</c> on a part an open assembly references leaves it open (replay closes newest first
+    /// and relies on a held part staying until its assembly is gone). Smoke opens the assembly visibly
+    /// and closes it and the part after.
+    /// </summary>
+    private static async Task ReplayScopeAgainstSolidWorksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, Checks checks, SessionSnapshot baseline)
+    {
+        var found = await sw.RunAsync(app =>
+        {
+            static string Flat(object? value) => value is object[] items ? string.Join(" | ", items.Select(i => i?.ToString() ?? "null")) : value?.ToString() ?? "null";
+            var raw = Flat(app.GetDocumentDependencies2(fixtures.Assembly, true, false, false));
+            var searched = Flat(app.GetDocumentDependencies2(fixtures.Assembly, true, true, false));
+            var host = new SldWorksHiddenDocHost(app);
+            var dependencies = host.Dependencies(fixtures.Assembly);
+
+            int errors = 0, warnings = 0;
+            var doc = app.OpenDoc6(fixtures.Assembly, 2, 0, string.Empty, ref errors, ref warnings);
+            if (doc is null)
+                return (raw, searched, dependencies, Listed: (IReadOnlyList<OpenDocument>)[], PartLoaded: false, PartAfterQuit: false, Problem: $"OpenDoc6 failed: errors {errors}, warnings {warnings}");
+            Marshal.ReleaseComObject(doc);
+            var listed = host.OpenDocuments();
+            var partLoaded = listed.Any(d => string.Equals(d.Path, fixtures.Part, StringComparison.OrdinalIgnoreCase));
+            app.QuitDoc(fixtures.Part); // what replay does to a part whose assembly is still open
+            var partAfterQuit = host.OpenDocuments().Any(d => string.Equals(d.Path, fixtures.Part, StringComparison.OrdinalIgnoreCase));
+            app.QuitDoc(fixtures.Assembly);
+            app.QuitDoc(fixtures.Part);
+            return (raw, searched, dependencies, Listed: listed, PartLoaded: partLoaded, PartAfterQuit: partAfterQuit, Problem: (string?)null);
+        }).ConfigureAwait(false);
+
+        checks.Note("GetDocumentDependencies2 of the fixture assembly", $"without search rules: {found.raw}; with them: {found.searched}; open documents' GetPathName: {string.Join(", ", found.Listed.Select(d => $"{d.Path} (visible={d.Visible})"))}");
+        if (found.Problem is { } problem)
+        {
+            checks.Fail("Smoke opened the assembly visibly (replay's scope checks)", problem);
+            return;
+        }
+        var loadedPaths = found.Listed.Select(d => d.Path).Where(p => p.Length > 0 && !string.Equals(p, fixtures.Assembly, StringComparison.OrdinalIgnoreCase)).ToList();
+        checks.Check("replay's scope of the assembly is its part, in the form replay compares (GetPathName, ignoring case)",
+            found.dependencies.Count > 0 && found.dependencies.All(p => loadedPaths.Contains(p, StringComparer.OrdinalIgnoreCase)) && loadedPaths.All(p => found.dependencies.Contains(p, StringComparer.OrdinalIgnoreCase)),
+            $"scope {string.Join(", ", found.dependencies)}; loaded with the assembly {string.Join(", ", loadedPaths)}");
+        checks.Check("the part is loaded with the assembly", found.PartLoaded, fixtures.Part);
+        checks.Check("QuitDoc on the part while its assembly is open leaves it open", found.PartLoaded && found.PartAfterQuit, found.PartAfterQuit ? "still open" : "closed");
+        var now = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
+        checks.Check("after the scope checks: the session as before", now.SameAs(baseline), $"before {baseline}; after {now}");
     }
 
     /// <summary>
