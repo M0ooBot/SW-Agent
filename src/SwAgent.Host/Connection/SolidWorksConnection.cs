@@ -119,23 +119,39 @@ internal sealed class SolidWorksConnection : IDisposable
         }
 
         _lastReason = null;
+
+        // The watch starts before anything is announced, so an exit is never missed; an exit seen
+        // before Attached is announced is reported right after it, so the bridge sees the two in order.
+        var exitedEarly = false;
+        var announced = false;
+        var watch = _watchExit(found, () =>
+        {
+            lock (_gate)
+            {
+                if (!announced)
+                {
+                    exitedEarly = true;
+                    return;
+                }
+            }
+            ReportLost(found, "its process exited");
+        });
         lock (_gate)
         {
             _instance = found;
+            _exitWatch = watch;
             _state = ConnectionState.Attached;
         }
         _log.Event("attach.done", $"pid={found.Pid} started={found.Started:O} revision={found.Revision}");
         Raise(Message(ConnectionState.Attached, found));
-        var watch = _watchExit(found, () => ReportLost(found, "its process exited"));
+        bool lostMeanwhile;
         lock (_gate)
         {
-            if (ReferenceEquals(_instance, found))
-            {
-                _exitWatch = watch;
-                watch = null;
-            }
+            announced = true;
+            lostMeanwhile = exitedEarly;
         }
-        watch?.Dispose(); // already lost while the watch started
+        if (lostMeanwhile)
+            ReportLost(found, "its process exited while it was being attached");
         return true;
     }
 
@@ -257,7 +273,19 @@ internal sealed class SolidWorksConnection : IDisposable
         Raise(Message(ConnectionState.NoSolidWorks, null));
     }
 
-    private void Raise(StateMessage message) => StateChanged?.Invoke(message);
+    private void Raise(StateMessage message)
+    {
+        try
+        {
+            StateChanged?.Invoke(message);
+        }
+#pragma warning disable CA1031 // A listener's failure must not leave the state machine half-way through a change.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("state.listenerFailed", $"{message.State}: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
 
     private void RequireSta()
     {

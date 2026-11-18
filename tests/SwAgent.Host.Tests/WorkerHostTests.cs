@@ -97,6 +97,22 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_next_job_sent_on_reading_a_result_is_never_refused_as_busy()
+    {
+        await StartAsync();
+        await ReceiveAsync();
+
+        for (var i = 0; i < 25; i++)
+        {
+            var run = Tool("echo");
+            await SendAsync(run);
+            var (_, result) = await ResultOfAsync(run.JobId);
+            Assert.True(result.Ok, $"job {i}: {result.Error?.Code} {result.Error?.Message}");
+        }
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task Without_solidworks_a_read_tool_is_sw_not_running()
     {
         await StartAsync();

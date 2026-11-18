@@ -139,13 +139,22 @@ internal sealed class WorkerHost(WorkerServices services)
 
     private void OnStateChanged(StateMessage message)
     {
-        lock (_gate)
+        try
         {
-            if (_ready)
-                Post(message);
+            lock (_gate)
+            {
+                if (_ready)
+                    Post(message);
+            }
+            if (message.State == ConnectionState.Attached && services.Connection.Instance is { } instance && services.Sta.IsCurrentThread)
+                services.Journals.For(instance); // opened at attach, so entries an earlier worker left are logged at once
         }
-        if (message.State == ConnectionState.Attached && services.Connection.Instance is { } instance && services.Sta.IsCurrentThread)
-            services.Journals.For(instance); // opened at attach, so entries an earlier worker left are logged at once
+#pragma warning disable CA1031 // A failure here (an unreadable journal folder) must not undo the attach; the next job meets it again.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            services.Log.Event("state.handlerFailed", $"{message.State}: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private async Task<int> ReadLoopAsync(FramedChannel channel, CancellationToken stop)
@@ -228,12 +237,14 @@ internal sealed class WorkerHost(WorkerServices services)
             result = ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, $"The worker failed running the job: {ex.GetType().Name}: {ex.Message}"), JobTiming.Zero);
         }
 
-        Post(result);
+        // Free the slot before the result goes out: a bridge that sends the next job as soon as it
+        // reads this result must not be told the worker is still busy.
         lock (_gate)
         {
             if (ReferenceEquals(_active, job))
                 _active = null;
         }
+        Post(result);
         job.Cancel.Dispose();
         await SendStatusAsync().ConfigureAwait(false);
     }

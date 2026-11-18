@@ -122,6 +122,39 @@ public sealed class SolidWorksConnectionTests : IDisposable
     }
 
     [Fact]
+    public async Task An_exit_seen_while_attaching_is_reported_after_attached()
+    {
+        // The watch starts before Attached is announced and sees the process already gone.
+        var states = new List<ConnectionState>();
+        using var connection = new SolidWorksConnection(_sta, _finder, null, _log, (_, onExit) =>
+        {
+            onExit();
+            return null;
+        });
+        connection.StateChanged += m => states.Add(m.State);
+        _finder.Next(FakeFinder.Instance());
+
+        await _sta.RunAsync(connection.TryAttach).WaitAsync(Generous, Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal([ConnectionState.Attached, ConnectionState.Lost, ConnectionState.NoSolidWorks], states);
+        Assert.Equal(ConnectionState.NoSolidWorks, connection.State);
+    }
+
+    [Fact]
+    public async Task A_failing_listener_does_not_stop_the_attach_or_its_watch()
+    {
+        _connection.StateChanged += _ => throw new InvalidOperationException("listener bug");
+        _finder.Next(FakeFinder.Instance());
+
+        Assert.True(await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct));
+
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+        Assert.Single(_watches); // the watch started before any listener ran
+        Assert.True(_log.Has("state.listenerFailed"));
+    }
+
+    [Fact]
     public void Attaching_off_the_sta_thread_is_refused() =>
         Assert.Throws<InvalidOperationException>(() => _connection.TryAttach());
 
