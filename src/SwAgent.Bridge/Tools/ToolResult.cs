@@ -7,7 +7,8 @@ namespace SwAgent.Bridge.Tools;
 
 /// <summary>
 /// A tool's result in the DESIGN.md §10.1 shape: a JSON object with <c>ok</c> and a one-line
-/// <c>summary</c> followed by the tool's fields, or <c>ok:false</c> with <c>error {code, message}</c>.
+/// <c>summary</c> followed by the tool's fields, or <c>ok:false</c>, a one-line <c>summary</c> and
+/// <c>error {code, message}</c>.
 /// A list is <c>{columns, rows}</c> at the top level of the result (<see cref="List"/>), so the
 /// bridge's generic 20,000-character cut can drop rows from any list result. Immutable: the JSON is
 /// copied out by <see cref="ToJson"/>.
@@ -52,6 +53,8 @@ internal sealed class ToolResult
     public static ToolResult Success(string summary, params IEnumerable<(string Name, JsonNode? Value)> fields)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(summary);
+        if (summary.AsSpan().IndexOfAny('\r', '\n') >= 0)
+            throw new ArgumentException("A summary is one line.", nameof(summary));
         var body = new JsonObject { ["ok"] = true, ["summary"] = summary };
         foreach (var (name, value) in fields)
         {
@@ -87,16 +90,30 @@ internal sealed class ToolResult
         return Success(summary, [.. fields, ("columns", columnArray), ("rows", rowArray)]);
     }
 
-    /// <summary>A failure: <c>{ok: false, error: {code, message}}</c>.</summary>
+    /// <summary>A failure: <c>{ok: false, summary, error: {code, message}}</c>.</summary>
     /// <param name="code">The DESIGN.md §10.5 code.</param>
     /// <param name="message">What went wrong and what to do, for the agent.</param>
+    /// <param name="summary">One line; by default the code and the message's first line.</param>
     /// <returns>The result.</returns>
-    public static ToolResult Failure(ErrorCode code, string message)
+    public static ToolResult Failure(ErrorCode code, string message, string? summary = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        if (summary is null)
+        {
+            var firstLine = message.AsSpan().Trim();
+            var lineEnd = firstLine.IndexOfAny('\r', '\n');
+            if (lineEnd >= 0)
+                firstLine = firstLine[..lineEnd].TrimEnd();
+            summary = $"{code.ToWire()}: {firstLine}";
+        }
+        else if (string.IsNullOrWhiteSpace(summary) || summary.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            throw new ArgumentException("A summary is one non-empty line.", nameof(summary));
+        }
         var body = new JsonObject
         {
             ["ok"] = false,
+            ["summary"] = summary,
             ["error"] = new JsonObject { ["code"] = code.ToWire(), ["message"] = message },
         };
         return new ToolResult(body, code);

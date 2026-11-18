@@ -34,12 +34,27 @@ public sealed class ToolResultTests
         Assert.Throws<ArgumentException>(() => ToolResult.Success("x", (name, 1)));
 
     [Fact]
-    public void A_failure_carries_the_wire_code_and_message()
+    public void A_failure_carries_a_summary_the_wire_code_and_the_message()
     {
         var result = ToolResult.Failure(ErrorCode.NotFound, "No such entry.");
         Assert.False(result.Ok);
         Assert.Equal(ErrorCode.NotFound, result.Error);
-        Assert.Equal("""{"ok":false,"error":{"code":"not_found","message":"No such entry."}}""", result.ToJsonString());
+        Assert.Equal("""{"ok":false,"summary":"not_found: No such entry.","error":{"code":"not_found","message":"No such entry."}}""", result.ToJsonString());
+    }
+
+    [Fact]
+    public void A_failure_summary_is_the_first_line_of_the_message_unless_given() =>
+        Assert.Equal("invalid_argument: First line.", (string?)ToolResult.Failure(ErrorCode.InvalidArgument, "First line.\r\nSecond line.").ToJson()["summary"]);
+
+    [Fact]
+    public void A_given_failure_summary_is_used() =>
+        Assert.Equal("Nothing found.", (string?)ToolResult.Failure(ErrorCode.NotFound, "Long message.", "Nothing found.").ToJson()["summary"]);
+
+    [Fact]
+    public void A_summary_is_one_line()
+    {
+        Assert.Throws<ArgumentException>(() => ToolResult.Success("two\nlines"));
+        Assert.Throws<ArgumentException>(() => ToolResult.Failure(ErrorCode.NotFound, "m", "two\nlines"));
     }
 
     [Fact]

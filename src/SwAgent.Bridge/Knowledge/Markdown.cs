@@ -14,6 +14,25 @@ internal static class Markdown
     public static string NormaliseNewlines(string text) =>
         text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 
+    /// <summary>Whether a line is an ATX heading: up to three spaces, one to six <c>#</c>, then a space or the line end.</summary>
+    /// <param name="line">One line, without its line end.</param>
+    /// <returns>True for a heading line.</returns>
+    public static bool IsHeading(string line)
+    {
+        var i = 0;
+        while (i < line.Length && i < 4 && line[i] == ' ')
+            i++;
+        if (i > 3)
+            return false;
+        var hashes = 0;
+        while (i < line.Length && line[i] == '#')
+        {
+            hashes++;
+            i++;
+        }
+        return hashes is >= 1 and <= 6 && (i == line.Length || line[i] is ' ' or '\t');
+    }
+
     /// <summary>
     /// The fence of a line that opens or closes a fenced code block (three or more backticks or
     /// tildes after at most three spaces), or null.
