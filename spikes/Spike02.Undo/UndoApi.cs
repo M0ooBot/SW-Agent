@@ -44,14 +44,27 @@ internal static partial class UndoApi
     {
         ArgumentNullException.ThrowIfNull(com);
         if (com is not IDispatchInfo dispatch) return new { label, error = "the object does not expose IDispatch" };
-        int hr = dispatch.GetTypeInfo(0, 0, out var info);
-        if (hr != 0 || info is null) return new { label, error = $"GetTypeInfo returned 0x{hr:X8}" };
+        int countHr = dispatch.GetTypeInfoCount(out uint count);
+        // Locale neutral first, then US English, the user's and the system's default: an implementation may refuse
+        // some of them (the first real run saw 0x8002802B and 0x8002000B with locale 0 alone).
+        var tries = new List<string>();
+        ITypeInfo? info = null;
+        foreach (uint lcid in new uint[] { 0, 0x0409, 0x0400, 0x0800 })
+        {
+            int hr = dispatch.GetTypeInfo(0, lcid, out info);
+            tries.Add($"lcid 0x{lcid:X4}: 0x{hr:X8}");
+            if (hr == 0 && info is not null) break;
+            Snap.Release(info);
+            info = null;
+        }
+        if (info is null)
+            return new { label, error = $"GetTypeInfoCount returned 0x{countHr:X8} (count {count}); GetTypeInfo: {string.Join("; ", tries)}" };
         var members = new List<string>();
         var interfaces = new List<string>();
         try { Walk(info, members, interfaces); }
         finally { Snap.Release(info); }
         var distinct = members.Distinct(StringComparer.Ordinal).ToList();
-        return new { label, interfaces, memberCount = distinct.Count, matching = distinct.Where(m => Pattern().IsMatch(m)).ToList() };
+        return new { label, typeInfoCount = count, tries, interfaces, memberCount = distinct.Count, matching = distinct.Where(m => Pattern().IsMatch(m)).ToList() };
     }
 
     private static void Walk(ITypeInfo info, List<string> members, List<string> interfaces)
