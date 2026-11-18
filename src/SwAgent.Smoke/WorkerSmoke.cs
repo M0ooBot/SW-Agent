@@ -125,7 +125,7 @@ internal static class WorkerSmoke
         {
             var now = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
             checks.Check($"{after}: no hidden document left, DocumentVisible as before", now.SameAs(baseline), $"before {baseline}; after {now}");
-            var entries = journal.Load()?.Entries ?? [];
+            var entries = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
             checks.Check($"{after}: journal empty", entries.Count == 0, $"{entries.Count} entries");
         }
 

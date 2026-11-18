@@ -22,7 +22,7 @@ internal sealed class JournalProvider(DataRoot dataRoot, IWorkerLog log, TimePro
         ArgumentNullException.ThrowIfNull(instance);
         if (_journal is null || !ReferenceEquals(_instance, instance))
         {
-            _journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, log, time);
+            _journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, isRunning: null, log, time);
             _instance = instance;
         }
         return _journal;

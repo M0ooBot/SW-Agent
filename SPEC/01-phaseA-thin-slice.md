@@ -205,8 +205,8 @@ Knowledge tools answer in every state.
 ## 6. Journal (Phase A subset)
 
 `<data root>\journal.json`, written by the worker only, before each state change, by writing a
-temporary file and replacing. Keyed by SolidWorks PID and start time; entries for another instance
-are dropped.
+temporary file and replacing. Entries are kept per SolidWorks instance (PID and start time), so
+two instances' entries coexist; entries of an instance that no longer runs are dropped (D§7.5).
 
 | Entry | Written before | Replay |
 |---|---|---|
