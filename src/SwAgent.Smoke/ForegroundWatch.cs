@@ -61,7 +61,7 @@ internal sealed partial class ForegroundWatch : IDisposable
         return $"{name} (PID {owner}) \"{Text(window, GetWindowText)}\"";
     }
 
-    /// <summary>The windows of SolidWorks seen in the foreground, in the order first seen.</summary>
+    /// <summary>The windows of SolidWorks seen in the foreground, one per window class, in the order first seen.</summary>
     public IReadOnlyList<ForegroundSighting> Windows
     {
         get
@@ -99,7 +99,7 @@ internal sealed partial class ForegroundWatch : IDisposable
             if (sighting is null)
                 return;
             _held++;
-            if (!_windows.Exists(w => w.Title == sighting.Title && w.ClassName == sighting.ClassName))
+            if (!_windows.Exists(w => w.ClassName == sighting.ClassName)) // the frame's title changes with every document
                 _windows.Add(sighting);
         }
     }
