@@ -33,7 +33,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             FixtureSet? fx = null;
             if (o.Steps.Overlaps([1, 2, 3]))
             {
-                fx = await Fixtures.Create(Sw, SpikePaths.FixturesFolder(runId), log, new FixtureOptions { HeavyTargetSeconds = o.HeavyTargetSeconds });
+                fx = await Fixtures.Create(Sw, SpikePaths.FixturesFolder(runId), log, new FixtureOptions { HeavyTargetSeconds = o.HeavyTargetSeconds }, ct);
                 _summary["fixtures"] = JsonLog.ToNode(fx);
                 await Restart("a fresh instance for the measurements, holding nothing from the fixture build");
             }

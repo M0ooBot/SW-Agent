@@ -41,6 +41,13 @@ if (mode == "older-part" && version != SwVersion.Sw2024)
     return 2;
 }
 
+try { _ = SpikePaths.Root; }
+catch (InvalidOperationException ex)
+{
+    await Console.Error.WriteLineAsync(ex.Message);
+    return 2;
+}
+
 string runId = SpikePaths.NewRunId(mode == "create" ? "fixtures" : "older-part");
 output ??= SpikePaths.FixturesFolder(runId);
 using var log = new JsonLog("fixture-tool").To(Console.Out).ToFile(Path.Combine(SpikePaths.RunFolder(runId), "fixtures.jsonl"));

@@ -25,6 +25,13 @@ catch (Exception ex) when (ex is ArgumentException or FormatException)
 try { Console.OutputEncoding = new UTF8Encoding(false); }
 catch (IOException) { /* no console: output is redirected and already a byte stream */ }
 
+try { _ = SpikePaths.Root; }
+catch (InvalidOperationException ex)
+{
+    await Console.Error.WriteLineAsync(ex.Message);
+    return 2;
+}
+
 string runId = SpikePaths.NewRunId("spike01");
 string runDir = SpikePaths.RunFolder(runId);
 using var log = new JsonLog("parent").To(Console.Out).ToFile(Path.Combine(runDir, "spike01.jsonl"));
@@ -33,7 +40,8 @@ Console.CancelKeyPress += (_, e) =>
 {
     if (cts.IsCancellationRequested)
     {
-        // A second Ctrl+C ends the process at once; the SolidWorks it started may be left running (said below).
+        // A second Ctrl+C ends the process at once, printing nothing more; the SolidWorks it started may be left
+        // running (README: its PID is in the log and in state\owned).
         log.Event("run.abortedByUser");
         return;
     }

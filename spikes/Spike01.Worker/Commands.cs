@@ -32,7 +32,6 @@ internal sealed class Commands(SwSession session, JsonLog log)
         {
             "open" => await _sta.Run(() => Open(id, Str(args, "path"), Bool(args, "hidden"))),
             "rebuild" => await _sta.Run(() => Rebuild(id, Str(args, "title"))),
-            "close" => await _sta.Run(() => Close(Str(args, "title"))),
             "calibrate" => await Calibrate(id, Str(args, "path"), Int(args, "runs", 10)),
             "hold" => await _sta.Run(() => Hold(Str(args, "path"), Int(args, "features", 5))),
             "release-all" => await ReleaseAll(),
