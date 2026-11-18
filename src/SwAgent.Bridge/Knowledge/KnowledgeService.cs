@@ -1,0 +1,127 @@
+using System.IO;
+using Microsoft.Data.Sqlite;
+using SwAgent.Bridge.Tools;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+
+namespace SwAgent.Bridge.Knowledge;
+
+/// <summary>
+/// The bridge's knowledge tools over the installed package (SPEC/01 §9): the package is
+/// <c>&lt;data root&gt;\skills\&lt;version&gt;\</c> and its index <c>&lt;data root&gt;\index\&lt;version&gt;.db</c>,
+/// built if missing. Loaded on first use (the bridge calls <see cref="TryLoad"/> at start, off the UI
+/// thread, so the first call does not pay for an index build); while the package is missing or
+/// unreadable every tool answers <c>not_found</c> saying so, and the next call tries again, so a
+/// package installed while the bridge runs is picked up. Knowledge tools answer in every worker
+/// state (SPEC/01 §5.4): nothing here touches the worker. Thread-safe.
+/// </summary>
+internal sealed class KnowledgeService : IDisposable
+{
+    private readonly Lock _gate = new();
+    private readonly string _packageDir;
+    private readonly string _indexPath;
+    private KnowledgeTools? _tools;
+    private KnowledgeIndex? _index;
+    private bool _disposed;
+
+    /// <summary>The knowledge tools for one package version under a data root.</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <param name="packageVersion">The package version, such as <see cref="KnowledgePin.PackageVersion"/>.</param>
+    public KnowledgeService(DataRoot dataRoot, string packageVersion)
+    {
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        PackageVersion = packageVersion;
+        _packageDir = dataRoot.SkillsVersionDir(packageVersion);
+        _indexPath = dataRoot.IndexPath(packageVersion);
+    }
+
+    /// <summary>The package version this service reads.</summary>
+    public string PackageVersion { get; }
+
+    /// <summary>Whether the package is loaded and its index open.</summary>
+    public bool IsLoaded
+    {
+        get
+        {
+            lock (_gate)
+                return _tools is not null;
+        }
+    }
+
+    /// <summary>The service for the package pinned in <c>knowledge.pin</c>.</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <returns>The service.</returns>
+    public static KnowledgeService ForPinnedPackage(DataRoot dataRoot) => new(dataRoot, KnowledgePin.PackageVersion);
+
+    /// <summary>Loads the package and opens its index, building the index when it is missing. Idempotent.</summary>
+    /// <param name="problem">Why the package could not be loaded, for the agent and the tray.</param>
+    /// <returns>Whether the tools are ready.</returns>
+    public bool TryLoad(out string? problem)
+    {
+        lock (_gate)
+            return LoadLocked(out problem) is not null;
+    }
+
+    /// <inheritdoc cref="KnowledgeTools.DbSearch"/>
+    public ToolResult DbSearch(string? query, int k = KnowledgeTools.DefaultK) => Run(t => t.DbSearch(query, k));
+
+    /// <inheritdoc cref="KnowledgeTools.DbEntry"/>
+    public ToolResult DbEntry(string? id) => Run(t => t.DbEntry(id));
+
+    /// <inheritdoc cref="KnowledgeTools.ScriptsList"/>
+    public ToolResult ScriptsList() => Run(t => t.ScriptsList());
+
+    /// <inheritdoc cref="KnowledgeTools.ApiStatus"/>
+    public ToolResult ApiStatus(string? member) => Run(t => t.ApiStatus(member));
+
+    /// <inheritdoc cref="KnowledgeTools.GotchasFor"/>
+    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic) => Run(t => t.GotchasFor(members, topic));
+
+    /// <summary>Closes the index's pooled connections.</summary>
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            _tools = null;
+            _index?.Dispose();
+            _index = null;
+        }
+    }
+
+    private ToolResult Run(Func<KnowledgeTools, ToolResult> call)
+    {
+        KnowledgeTools? tools;
+        string? problem;
+        lock (_gate)
+            tools = LoadLocked(out problem);
+        return tools is null ? ToolResult.Failure(ErrorCode.NotFound, problem!) : call(tools);
+    }
+
+    /// <summary>The loaded tools, loading them first if needed; null with the reason when they cannot be loaded. Holds <see cref="_gate"/>.</summary>
+    private KnowledgeTools? LoadLocked(out string? problem)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        problem = null;
+        if (_tools is not null)
+            return _tools;
+        if (!File.Exists(Path.Combine(_packageDir, "package.json")))
+        {
+            problem = $"The knowledge package {PackageVersion} is not installed (expected at {_packageDir}). Run tools/dev-install.ps1 on Windows, then restart SW-Agent.";
+            return null;
+        }
+        try
+        {
+            var package = KnowledgePackage.Load(_packageDir);
+            _index = KnowledgeIndex.OpenOrBuild(_indexPath, package);
+            return _tools = new KnowledgeTools(package, _index);
+        }
+        catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)
+        {
+            problem = $"The knowledge package {PackageVersion} at {_packageDir} cannot be used: {ex.Message}";
+            return null;
+        }
+    }
+}

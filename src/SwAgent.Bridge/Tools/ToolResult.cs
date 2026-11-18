@@ -1,0 +1,104 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Core.Errors;
+
+namespace SwAgent.Bridge.Tools;
+
+/// <summary>
+/// A tool's result in the DESIGN.md §10.1 shape: a JSON object with <c>ok</c> and a one-line
+/// <c>summary</c> followed by the tool's fields, or <c>ok:false</c> with <c>error {code, message}</c>.
+/// A list is <c>{columns, rows}</c> at the top level of the result (<see cref="List"/>), so the
+/// bridge's generic 20,000-character cut can drop rows from any list result. Immutable: the JSON is
+/// copied out by <see cref="ToJson"/>.
+/// </summary>
+internal sealed class ToolResult
+{
+    private static readonly JsonSerializerOptions WireOptions = new()
+    {
+        // Results go to an MCP client, never into HTML: keep non-ASCII text and <, >, &, ' as they are.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private readonly JsonObject _body;
+
+    private ToolResult(JsonObject body, ErrorCode? error)
+    {
+        _body = body;
+        Error = error;
+    }
+
+    /// <summary>Whether the call succeeded.</summary>
+    public bool Ok => Error is null;
+
+    /// <summary>The error code of a failed call; null on success.</summary>
+    public ErrorCode? Error { get; }
+
+    /// <summary>A copy of the result object.</summary>
+    /// <returns>The JSON object.</returns>
+    public JsonObject ToJson() => (JsonObject)_body.DeepClone();
+
+    /// <summary>The result as compact JSON text.</summary>
+    /// <returns>The JSON text.</returns>
+    public string ToJsonString() => _body.ToJsonString(WireOptions);
+
+    /// <inheritdoc/>
+    public override string ToString() => ToJsonString();
+
+    /// <summary>A success: <c>{ok: true, summary, …fields}</c>.</summary>
+    /// <param name="summary">One line saying what the result holds.</param>
+    /// <param name="fields">The tool's fields, in order, as (name, value); names must not be <c>ok</c>, <c>summary</c> or <c>error</c>.</param>
+    /// <returns>The result.</returns>
+    public static ToolResult Success(string summary, params IEnumerable<(string Name, JsonNode? Value)> fields)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(summary);
+        var body = new JsonObject { ["ok"] = true, ["summary"] = summary };
+        foreach (var (name, value) in fields)
+        {
+            if (name is "ok" or "summary" or "error")
+                throw new ArgumentException($"'{name}' is reserved in a tool result.", nameof(fields));
+            body.Add(name, value);
+        }
+        return new ToolResult(body, null);
+    }
+
+    /// <summary>A list result: <c>{ok: true, summary, …fields, columns, rows}</c>.</summary>
+    /// <param name="summary">One line saying what the list holds.</param>
+    /// <param name="columns">The column names.</param>
+    /// <param name="rows">The rows; each has one value per column.</param>
+    /// <param name="fields">Fields to place before the columns, as (name, value).</param>
+    /// <returns>The result.</returns>
+    public static ToolResult List(
+        string summary,
+        IReadOnlyList<string> columns,
+        IEnumerable<JsonNode?[]> rows,
+        params IEnumerable<(string Name, JsonNode? Value)> fields)
+    {
+        ArgumentNullException.ThrowIfNull(columns);
+        ArgumentNullException.ThrowIfNull(rows);
+        var rowArray = new JsonArray();
+        foreach (var row in rows)
+        {
+            if (row.Length != columns.Count)
+                throw new ArgumentException($"A row has {row.Length} values for {columns.Count} columns.", nameof(rows));
+            rowArray.Add(new JsonArray(row));
+        }
+        var columnArray = new JsonArray([.. columns.Select(c => (JsonNode?)JsonValue.Create(c))]);
+        return Success(summary, [.. fields, ("columns", columnArray), ("rows", rowArray)]);
+    }
+
+    /// <summary>A failure: <c>{ok: false, error: {code, message}}</c>.</summary>
+    /// <param name="code">The DESIGN.md §10.5 code.</param>
+    /// <param name="message">What went wrong and what to do, for the agent.</param>
+    /// <returns>The result.</returns>
+    public static ToolResult Failure(ErrorCode code, string message)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        var body = new JsonObject
+        {
+            ["ok"] = false,
+            ["error"] = new JsonObject { ["code"] = code.ToWire(), ["message"] = message },
+        };
+        return new ToolResult(body, code);
+    }
+}

@@ -15,4 +15,31 @@
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The knowledge index (SPEC/01 §9); its bundled SQLite includes FTS5. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwAgent.Bridge.Tests" />
+  </ItemGroup>
+
+  <!--
+    The SW-Macro-Database commit Phase A uses (knowledge.pin, SPEC/01 §3, §9), compiled in so the
+    bridge knows which package folder to open (KnowledgePin). Read at evaluation time, so a changed
+    pin changes the generated assembly info and the bridge recompiles.
+  -->
+  <PropertyGroup>
+    <SwAgentKnowledgePinFile>$(RepoRoot)knowledge.pin</SwAgentKnowledgePinFile>
+    <SwAgentKnowledgePin Condition="Exists('$(SwAgentKnowledgePinFile)')">$([System.IO.File]::ReadAllText('$(SwAgentKnowledgePinFile)').Trim())</SwAgentKnowledgePin>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="SwAgent.KnowledgePin" Value="$(SwAgentKnowledgePin)" />
+  </ItemGroup>
+  <Target Name="SwAgentCheckKnowledgePin" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(SwAgentKnowledgePinFile)')" Text="knowledge.pin is missing at '$(SwAgentKnowledgePinFile)' (SPEC/01 section 3)." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(SwAgentKnowledgePin)', '^[0-9a-f]{40}$'))"
+           Text="knowledge.pin must hold one line with a 40-hex-digit commit id (got '$(SwAgentKnowledgePin)')." />
+  </Target>
 </Project>
