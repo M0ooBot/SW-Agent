@@ -34,7 +34,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$programArgs = @($args)
+# Invoked with "& run.ps1 ..." from a PowerShell prompt, "--steps 4,5" arrives as an array (4, 5): join it back
+# with commas, as typed. Through -File (from PowerShell, cmd or WSL) it arrives as the string "4,5" already. Everything else is passed as its string, quoting kept.
+$programArgs = @(foreach ($a in $args) {
+    if ($a -is [System.Array]) { (@($a) | ForEach-Object { "$_" }) -join ',' } else { "$a" }
+})
 $source = Split-Path -Parent $PSCommandPath
 
 $root = if ($env:SWAGENT_SPIKES_ROOT) { $env:SWAGENT_SPIKES_ROOT } else { 'C:\SwAgentSpikes' }
