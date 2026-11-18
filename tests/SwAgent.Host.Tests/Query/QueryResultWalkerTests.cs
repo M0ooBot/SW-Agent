@@ -201,6 +201,21 @@ public sealed class QueryResultWalkerTests
     }
 
     [Fact]
+    public void Kit_types_other_than_the_read_records_are_refused()
+    {
+        var ex = Assert.Throws<QueryValueException>(() => Walk(new { Caller = CallerContext.Windows }));
+        Assert.Contains("value.Caller is a SwAgent.CallerContext", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Cancellation_is_seen_at_the_first_value()
+    {
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => Walk(1, cancel: cancel.Token));
+    }
+
+    [Fact]
     public void Cancellation_stops_the_walk()
     {
         using var cancel = new CancellationTokenSource();

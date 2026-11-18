@@ -46,13 +46,13 @@ internal sealed record QueryResultLimits(int MaxDepth = 32, long MaxCharacters =
 /// Turns a query's value into JSON (SPEC/01 §7.1, §8.2 'Run'; DESIGN.md §10.1, §11.1). It runs on
 /// the STA thread inside <see cref="CompiledQuery.Execute{T}"/>'s materialisation, with the job's
 /// Kit runtime installed, so lazy sequences that call <c>Kit.Read</c> while being enumerated still
-/// find it, and inside the job's deadline (the cancellation is checked as it goes).
+/// find it, and inside the job's deadline (the cancellation is checked at every value).
 /// <list type="bullet">
 /// <item><c>null</c>, <see cref="bool"/>, numbers (NaN and infinities as the strings <c>"NaN"</c>, <c>"Infinity"</c>, <c>"-Infinity"</c>), <see cref="string"/>, <see cref="char"/>: as JSON;</item>
 /// <item>enums: their name (<c>"Assembly"</c>); <see cref="SwPath"/>: rendered for the caller (<c>/mnt/c/…</c> for WSL); <see cref="Index"/>, <see cref="Range"/>: as C# writes them; a regex <see cref="Capture"/> (a match or group): its text;</item>
 /// <item>dictionaries: an object, keys as text, in the dictionary's order; when a key is not a scalar or two keys read the same, an array of <c>{"Key", "Value"}</c> objects instead;</item>
 /// <item>a grouping (<c>GroupBy</c>, <c>ToLookup</c>): <c>{"Key", "Items"}</c>; tuples: arrays, in element order; other sequences (not strings): arrays, materialised here;</item>
-/// <item>anonymous types, Kit's records (<see cref="DocInfo"/>, …) and <see cref="KeyValuePair{TKey, TValue}"/>: objects with their properties in declaration order, under their C# names;</item>
+/// <item>anonymous types, the records <c>Kit.Read</c> returns (<see cref="DocInfo"/>, …) and <see cref="KeyValuePair{TKey, TValue}"/>: objects with their properties in declaration order, under their C# names;</item>
 /// <item>anything else (a delegate, an exception, a <see cref="Regex"/>, a plain <see cref="object"/>, …): a <see cref="QueryValueException"/> naming the type and where it is.</item>
 /// </list>
 /// The walk is depth-capped (<see cref="QueryResultLimits.MaxDepth"/>, so it cannot overflow the
@@ -62,7 +62,8 @@ internal sealed record QueryResultLimits(int MaxDepth = 32, long MaxCharacters =
 /// </summary>
 internal sealed class QueryResultWalker
 {
-    private const int CancelCheckInterval = 256;
+    /// <summary>The records <c>Kit.Read</c> returns (SPEC/01 §8.1).</summary>
+    private static readonly HashSet<Type> KitRecords = [typeof(DocInfo), typeof(RefInfo), typeof(FeatureInfo), typeof(PropInfo), typeof(ConfigInfo)];
 
     private readonly CallerContext _caller;
     private readonly CancellationToken _cancel;
@@ -71,7 +72,6 @@ internal sealed class QueryResultWalker
     private readonly List<object> _path = []; // int (an index) or string (a property or key), for messages
     private readonly Dictionary<Type, TypeShape> _shapes = []; // this walk's only
     private long _characters;
-    private int _nodes;
 
     private QueryResultWalker(CallerContext caller, QueryResultLimits limits, CancellationToken cancel)
     {
@@ -96,8 +96,7 @@ internal sealed class QueryResultWalker
 
     private JsonNode? Walk(object? value, int depth)
     {
-        if (++_nodes % CancelCheckInterval == 0)
-            _cancel.ThrowIfCancellationRequested();
+        _cancel.ThrowIfCancellationRequested();
 
         if (Scalar(value) is { } scalar)
             return scalar.Node;
@@ -401,10 +400,14 @@ internal sealed class QueryResultWalker
         return shape;
     }
 
-    /// <summary>Anonymous types, Kit's own public records and <see cref="KeyValuePair{TKey, TValue}"/>: plain data whose properties are its content.</summary>
+    /// <summary>
+    /// Anonymous types, the records <c>Kit.Read</c> returns, and <see cref="KeyValuePair{TKey, TValue}"/>:
+    /// plain data whose properties are its content. An explicit set: a Kit type added later is
+    /// refused until it is listed here.
+    /// </summary>
     private static bool IsPlainData(Type type) =>
         IsAnonymous(type)
-        || (type.Assembly == typeof(Kit).Assembly && type.IsPublic && !type.IsAbstract)
+        || KitRecords.Contains(type)
         || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>));
 
     private static bool IsAnonymous(Type type) =>
