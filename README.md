@@ -21,6 +21,18 @@ dotnet build SwAgent.CI.slnf             # what CI builds: no interop
 dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj
 ```
 
+## Development install
+
+On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker and shim, builds the
+knowledge package, and registers the Claude Code plugin on Windows and in the default WSL distro.
+It does not start SW-Agent (that attaches it to a running SolidWorks); it starts at the next logon,
+or pass `-Start`.
+
+```
+tools\dev-install.ps1 -Python python   # -Python: the knowledge build's Python, if there is no py launcher
+tools\test-deny-hook.ps1               # the installed deny hooks refuse SolidWorks files on both sides
+```
+
 ## What it will do
 
 - **Own the SolidWorks connection.** All COM calls run on one dedicated STA thread, in a worker
