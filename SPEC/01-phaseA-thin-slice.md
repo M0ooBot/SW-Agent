@@ -421,7 +421,7 @@ public sealed class ScriptContext { /* full D§11.2 surface; Phase A ships it fo
 .claude-plugin/marketplace.json   {"name":"sw-agent-local","owner":{"name":"SW-Agent"},"plugins":[{"name":"sw-agent","source":"./sw-agent"}]}
 sw-agent/.claude-plugin/plugin.json   {"name":"sw-agent","version":"<bridge version>"}
 sw-agent/.mcp.json                server key "swagent": the shim with --caller windows, or sh -c 'exec "$HOME/.local/bin/sw-agent-shim"'
-sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|Write" → the deny check:
+sw-agent/hooks/hooks.json         PreToolUse, matcher "Read|Edit|MultiEdit|Write|NotebookEdit" → the deny check:
                                   Windows build: "<data root>\\bin\\SwAgent.Shim.exe --deny-check";
                                   WSL build: "sh ${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh"
 sw-agent/hooks/deny-check.sh      WSL build only
@@ -430,10 +430,16 @@ sw-agent/skills/sw-agent/SKILL.md stub: start with sw_status; sw_query for reads
 
 (Exact schemas follow the Claude Code plugin documentation at build time.)
 
-**Deny check:** reads the hook's JSON on stdin, takes `tool_input.file_path` (and `path`), and
-denies when it ends in `.sldprt`, `.sldasm` or `.slddrw` **ignoring case**: it prints
+**Deny check:** reads the hook's JSON on stdin, takes `tool_input.file_path` (Read, Write, Edit,
+MultiEdit), `notebook_path` (NotebookEdit) and `path`, and
+denies when one names a `.sldprt`, `.sldasm` or `.slddrw` file **ignoring case**: it prints
 `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}`
 and exits 0. Windows build: the shim's `--deny-check` mode (the one mode that needs no `--caller`).
+It reads the input as a stream with no size limit, keeping only those fields; judges a path as
+Windows opens it (`Path.GetFullPath` unless `\\?\`, a stream suffix such as `::$DATA` dropped,
+`/mnt/<d>/…` and `/<d>/…` also as `<D>:\…`, and for a file that exists its long name, so an 8.3
+alias, and a link's final target); and **fails closed**: when it cannot decide for a file tool (or a
+tool it cannot name) it exits 2 with the reason on stderr, which blocks the call.
 WSL build: a POSIX `sh` script that extracts the path with `sed` (no `jq` dependency) and matches the
 extension with a case-insensitive pattern.
 
@@ -471,8 +477,11 @@ extension with a case-insensitive pattern.
   (newline-delimited JSON-RPC 2.0):
   - `initialize`: `protocolVersion` = the client's requested version if it is one the bridge
     supports (a list compiled in), else the newest one; `capabilities`: `{"tools":{}}` only;
-    `serverInfo`; `instructions`: "SW-Agent is not running. Start it, then /mcp → reconnect.";
-  - `ping` → `{}`; notifications are ignored; unknown methods → error -32601;
+    `serverInfo`; `instructions`: "SW-Agent is not running. Start it, then /mcp → reconnect." (when
+    the bridge refused the session or could not be reached, the instructions name that reason
+    instead, as the tool results do);
+  - `ping` → `{}`; notifications are ignored; unknown methods → error -32601; JSON-RPC batches
+    only when 2025-03-26 (the one version that has them) was negotiated, else -32600;
   - `tools/list` → the embedded list (below);
   - `tools/call` → a `CallToolResult` with `isError: true` and text
     `{"ok":false,"summary":"…","error":{"code":"bridge_unavailable","message":"…"}}`.
@@ -500,7 +509,9 @@ extension with a case-insensitive pattern.
     sec ~ /\[automount\]/ && $1 ~ /^[[:space:]]*root[[:space:]]*$/ {
       v = $2; sub(/[[:space:]]*#.*/, "", v); gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); print v }' /etc/wsl.conf 2>/dev/null | tail -n1)
   root=${root:-/mnt}; root=${root%/}; root=${root:-/}
-  exec '<data root WSL path>/bin/SwAgent.Shim.exe' --caller wsl --distro "$WSL_DISTRO_NAME" --automount "$root"
+  distro=${WSL_DISTRO_NAME:-}
+  [ -n "$distro" ] || distro=$(wslpath -w / | sed -n …)   # \\wsl.localhost\<distro>\ or \\wsl$\<distro>\
+  exec '<data root WSL path>/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root"
   ```
 
   The template is `src/SwAgent.Shim/wsl/sw-agent-shim.sh` (published beside the shim), with
