@@ -46,6 +46,16 @@ jobs:
       - name: Bridge unit tests
         run: dotnet test --project tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Release --no-build
 
+
       # The shim ships as Native AOT; publishing proves the AOT build still links.
       - name: Publish shim (Native AOT)
         run: dotnet publish src/SwAgent.Shim/SwAgent.Shim.csproj -c Release -o artifacts/shim
+
+  wsl-launcher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: WSL launcher template
+        run: sh tools/test-wsl-launcher.sh
