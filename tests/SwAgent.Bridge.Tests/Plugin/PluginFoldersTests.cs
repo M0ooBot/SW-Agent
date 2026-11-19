@@ -4,10 +4,10 @@ using Xunit;
 namespace SwAgent.Bridge.Tests.Plugin;
 
 /// <summary>
-/// The plugin folders' ownership and swap (SPEC/03 §13.1, §15), the cases tools/test-dev-install.ps1
-/// checks for the dev install's <c>Install-Folder</c>: refusal of an unowned folder, the put-back when
-/// the new folder cannot be renamed in (a file held open in it), nothing changed when the old one
-/// cannot be renamed aside, and old copies.
+/// The plugin folders' ownership and the file and folder operations of a generation (SPEC/03 §13.1,
+/// §15): taking over only a missing or empty side, replacing a file whole or not at all (retried while
+/// a reader holds it), and removing a folder only when nothing holds a handle in it, so a failed delete
+/// never leaves a half folder in use.
 /// </summary>
 public sealed class PluginFoldersTests : IDisposable
 {
@@ -18,133 +18,105 @@ public sealed class PluginFoldersTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     [Fact]
-    public void An_unowned_folder_is_refused_and_an_owned_or_missing_one_accepted()
+    public void A_missing_or_empty_folder_is_taken_over_and_one_with_content_or_a_file_refused()
     {
-        var foreign = Folder("foreign", "theirs", owned: false);
-        var owned = Folder("owned", "ours", owned: true);
+        var missing = Path.Combine(_temp.Path, "missing");
+        var empty = Directory.CreateDirectory(Path.Combine(_temp.Path, "empty")).FullName;
+        var foreign = Directory.CreateDirectory(Path.Combine(_temp.Path, "foreign")).FullName;
+        File.WriteAllText(Path.Combine(foreign, "theirs.txt"), "theirs");
+        var file = Path.Combine(_temp.Path, "file");
+        File.WriteAllText(file, "a file");
 
-        Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.AssertOwnedOrMissing(foreign));
-        Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.CreateOwned(foreign));
-        PluginFolders.AssertOwnedOrMissing(owned);
-        PluginFolders.AssertOwnedOrMissing(Path.Combine(_temp.Path, "missing"));
-        Assert.Equal("theirs", Content(foreign));
+        PluginFolders.EnsureOwned(missing);
+        PluginFolders.EnsureOwned(empty);
+        PluginFolders.EnsureOwned(missing);
 
-        PluginFolders.CreateOwned(owned);
-        Assert.Equal([PluginFolders.MarkerFileName], Directory.GetFiles(owned).Select(Path.GetFileName));
+        Assert.True(PluginFolders.IsOwned(missing));
+        Assert.True(PluginFolders.IsOwned(empty));
+        Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.EnsureOwned(foreign));
+        Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.EnsureOwned(file));
+        Assert.Equal(["theirs.txt"], Directory.EnumerateFileSystemEntries(foreign).Select(Path.GetFileName));
+        Assert.Equal("a file", File.ReadAllText(file));
     }
 
     [Fact]
-    public void A_swap_refuses_an_unowned_target_and_changes_nothing()
+    public void A_file_is_replaced_whole_and_a_held_one_is_left_as_it_was()
     {
-        var foreign = Folder("app", "theirs", owned: false);
-        var staged = Folder("staged", "new", owned: true);
+        var path = Path.Combine(_temp.Path, "marketplace.json");
+        PluginFolders.ReplaceFile(path, "one\r\n", FastRetry);
+        Assert.Equal("one\n", File.ReadAllText(path));
 
-        Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.Swap(staged, foreign, FastRetry));
+        // Read without delete sharing, as a reader may: the replace is refused until it lets go.
+        Exception? refused;
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            refused = Record.Exception(() => PluginFolders.ReplaceFile(path, "two\n", FastRetry));
 
-        Assert.Equal("theirs", Content(foreign));
-        Assert.Equal("new", Content(staged));
+        Assert.True(refused is IOException or UnauthorizedAccessException, refused?.ToString());
+
+        Assert.Equal("one\n", File.ReadAllText(path));
+        Assert.False(File.Exists(path + ".new"));
+        PluginFolders.ReplaceFile(path, "two\n", FastRetry);
+        Assert.Equal("two\n", File.ReadAllText(path));
     }
 
     [Fact]
-    public void A_first_swap_moves_the_folder_in_and_a_second_replaces_it()
+    public async Task A_replace_held_briefly_succeeds_on_a_retry()
     {
-        var target = Path.Combine(_temp.Path, "app");
-
-        PluginFolders.Swap(Folder("staged1", "v1", owned: true), target, FastRetry);
-        Assert.Equal("v1", Content(target));
-        PluginFolders.Swap(Folder("staged2", "v2", owned: true), target, FastRetry);
-
-        Assert.Equal("v2", Content(target));
-        Assert.Equal(["app"], Directory.GetDirectories(_temp.Path).Select(Path.GetFileName));
-    }
-
-    [Fact]
-    public void When_the_new_folder_cannot_be_renamed_in_the_old_one_is_put_back()
-    {
-        var target = Path.Combine(_temp.Path, "app");
-        PluginFolders.Swap(Folder("staged1", "v1", owned: true), target, FastRetry);
-        var staged = Folder("staged2", "v2", owned: true);
-
-        // A file held open with no sharing: its folder cannot be renamed until it is released.
-        using (new FileStream(Path.Combine(staged, "content.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.ThrowsAny<IOException>(() => PluginFolders.Swap(staged, target, FastRetry));
-
-        Assert.Equal("v1", Content(target));
-        Assert.True(PluginFolders.IsOwned(target));
-        Assert.Equal("v2", Content(staged));
-        Assert.Empty(Directory.GetDirectories(_temp.Path, "app.old-*"));
-
-        // Released, the same swap succeeds.
-        PluginFolders.Swap(staged, target, FastRetry);
-        Assert.Equal("v2", Content(target));
-        Assert.Empty(Directory.GetDirectories(_temp.Path, "app.old-*"));
-    }
-
-    [Fact]
-    public void When_the_old_folder_cannot_be_renamed_aside_nothing_changes()
-    {
-        var target = Path.Combine(_temp.Path, "app");
-        PluginFolders.Swap(Folder("staged1", "v1", owned: true), target, FastRetry);
-        var staged = Folder("staged2", "v2", owned: true);
-
-        using (new FileStream(Path.Combine(target, "content.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.ThrowsAny<IOException>(() => PluginFolders.Swap(staged, target, FastRetry));
-
-        Assert.Equal("v1", Content(target));
-        Assert.Equal("v2", Content(staged));
-        Assert.Empty(Directory.GetDirectories(_temp.Path, "app.old-*"));
-    }
-
-    [Fact]
-    public async Task A_rename_held_briefly_succeeds_on_a_retry()
-    {
-        var target = Path.Combine(_temp.Path, "app");
-        PluginFolders.Swap(Folder("staged1", "v1", owned: true), target, FastRetry);
-        var staged = Folder("staged2", "v2", owned: true);
-        var held = new FileStream(Path.Combine(staged, "content.txt"), FileMode.Open, FileAccess.Read, FileShare.None);
+        var path = Path.Combine(_temp.Path, "marketplace.json");
+        PluginFolders.ReplaceFile(path, "one\n", FastRetry);
+        var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         // Released after about two of the ten 500 ms retries, as antivirus lets a fresh file go.
         var release = Task.Delay(TimeSpan.FromMilliseconds(800), TestContext.Current.CancellationToken).ContinueWith(_ => held.Dispose(), TaskScheduler.Default);
         try
         {
-            PluginFolders.Swap(staged, target);
+            PluginFolders.ReplaceFile(path, "two\n", PluginFolders.RetryDelay);
         }
         finally
         {
             await release;
         }
 
-        Assert.Equal("v2", Content(target));
+        Assert.Equal("two\n", File.ReadAllText(path));
     }
 
     [Fact]
-    public void A_swap_deletes_owned_old_copies_only()
+    public void A_folder_in_use_is_not_removed_and_stays_whole()
     {
-        var target = Path.Combine(_temp.Path, "app");
-        PluginFolders.Swap(Folder("staged1", "v1", owned: true), target, FastRetry);
-        Folder("app.old-20000101000000000", "stale", owned: true);
-        var foreign = Folder("app.old-foreign", "theirs", owned: false);
+        var folder = Folder("sw-agent-1");
+        var held = Path.Combine(folder, "skills", "SKILL.md");
 
-        PluginFolders.Swap(Folder("staged2", "v2", owned: true), target, FastRetry);
+        // Even a handle that allows delete keeps the folder from being renamed out of the way.
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            Assert.False(PluginFolders.TryRemove(folder));
 
-        Assert.Equal("v2", Content(target));
-        Assert.Equal(["app.old-foreign"], Directory.GetDirectories(_temp.Path, "app.old-*").Select(Path.GetFileName));
-        Assert.Equal("theirs", Content(foreign));
+        Assert.True(File.Exists(held));
+        Assert.True(File.Exists(Path.Combine(folder, "other.txt")));
+        Assert.Empty(Directory.GetDirectories(_temp.Path, "*.deleting"));
+
+        Assert.True(PluginFolders.TryRemove(folder));
+        Assert.False(Directory.Exists(folder));
+        Assert.Empty(Directory.GetDirectories(_temp.Path));
+        Assert.True(PluginFolders.TryRemove(folder));
     }
 
-    private string Folder(string name, string content, bool owned)
+    [Fact]
+    public void Unfinished_deletes_are_swept()
+    {
+        Folder("sw-agent-2.deleting");
+        Folder("sw-agent-3.2.deleting");
+        var kept = Folder("sw-agent-4");
+
+        PluginFolders.SweepDeleting(_temp.Path);
+
+        Assert.Equal([kept], Directory.GetDirectories(_temp.Path));
+    }
+
+    private string Folder(string name)
     {
         var path = Path.Combine(_temp.Path, name);
-        if (owned)
-            PluginFolders.CreateOwned(path);
-        else
-            Directory.CreateDirectory(path);
-        File.WriteAllText(Path.Combine(path, "content.txt"), content);
+        Directory.CreateDirectory(Path.Combine(path, "skills"));
+        File.WriteAllText(Path.Combine(path, "skills", "SKILL.md"), "skill");
+        File.WriteAllText(Path.Combine(path, "other.txt"), "other");
         return path;
-    }
-
-    private static string Content(string folder)
-    {
-        var file = Path.Combine(folder, "content.txt");
-        return File.Exists(file) ? File.ReadAllText(file) : "<missing>";
     }
 }

@@ -35,7 +35,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void Deny_hook_matches_exactly_the_file_tools(string side, bool instance)
     {
-        var group = Assert.Single(ReadJson(side, instance, "sw-agent", "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        var group = Assert.Single(ReadJson(_generated.Plugin(side, instance), "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
         var matcher = group.GetProperty("matcher").GetString()!;
         // Letters and '|' only: Claude Code reads it as a list of exact tool names, not a regular expression.
         Assert.Matches("^[A-Za-z|]+$", matcher);
@@ -46,7 +46,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void Deny_hook_runs_the_check_in_exec_form_without_on_failure(string side, bool instance)
     {
-        var group = Assert.Single(ReadJson(side, instance, "sw-agent", "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        var group = Assert.Single(ReadJson(_generated.Plugin(side, instance), "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
         var hook = Assert.Single(group.GetProperty("hooks").EnumerateArray());
         Assert.Equal("command", hook.GetProperty("type").GetString());
         Assert.Equal(30, hook.GetProperty("timeout").GetInt32());
@@ -62,7 +62,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
         {
             Assert.Equal("sh", hook.GetProperty("command").GetString());
             Assert.Equal(["${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh"], args);
-            var script = File.ReadAllBytes(Path.Combine(_generated.Side(side, instance), "sw-agent", "hooks", "deny-check.sh"));
+            var script = File.ReadAllBytes(Path.Combine(_generated.Plugin(side, instance), "hooks", "deny-check.sh"));
             Assert.DoesNotContain((byte)'\r', script);
             Assert.False(script.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]));
             var shim = Generated.WslRoot(instance).Replace("'", "'\\''", StringComparison.Ordinal) + "/bin/SwAgent.Shim.exe";
@@ -74,7 +74,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void Mcp_server_is_swagent_stating_its_caller(string side, bool instance)
     {
-        var servers = ReadJson(side, instance, "sw-agent", ".mcp.json").GetProperty("mcpServers");
+        var servers = ReadJson(_generated.Plugin(side, instance), ".mcp.json").GetProperty("mcpServers");
         var server = Assert.Single(servers.EnumerateObject());
         Assert.Equal("swagent", server.Name);
         var args = server.Value.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToArray();
@@ -96,12 +96,12 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void Plugin_and_marketplace_names_make_the_tool_prefix(string side, bool instance)
     {
-        Assert.Equal("sw-agent", ReadJson(side, instance, "sw-agent", ".claude-plugin", "plugin.json").GetProperty("name").GetString());
-        var marketplace = ReadJson(side, instance, ".claude-plugin", "marketplace.json");
+        Assert.Equal("sw-agent", ReadJson(_generated.Plugin(side, instance), ".claude-plugin", "plugin.json").GetProperty("name").GetString());
+        var marketplace = ReadJson(_generated.Side(side, instance), ".claude-plugin", "marketplace.json");
         Assert.Equal(instance ? "sw-agent-local-" + Generated.Instance : "sw-agent-local", marketplace.GetProperty("name").GetString());
         var entry = Assert.Single(marketplace.GetProperty("plugins").EnumerateArray());
         Assert.Equal("sw-agent", entry.GetProperty("name").GetString());
-        Assert.Equal("./sw-agent", entry.GetProperty("source").GetString());
+        Assert.Equal("./" + Path.GetFileName(_generated.Plugin(side, instance)), entry.GetProperty("source").GetString());
         Assert.Contains("mcp__plugin_sw-agent_swagent__", Skill(side, instance), StringComparison.Ordinal);
     }
 
@@ -109,7 +109,7 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     [MemberData(nameof(Sides))]
     public void The_three_skill_folders_are_present(string side, bool instance)
     {
-        var skills = Path.Combine(_generated.Side(side, instance), "sw-agent", "skills");
+        var skills = Path.Combine(_generated.Plugin(side, instance), "skills");
 
         Assert.Equal(["sw-agent", "sw-macro-contribute", "sw-macro-database"], Directory.GetDirectories(skills).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         foreach (var name in new[] { "sw-agent", "sw-macro-contribute", "sw-macro-database" })
@@ -157,11 +157,11 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
     }
 
     private string Skill(string side, bool instance) =>
-        File.ReadAllText(Path.Combine(_generated.Side(side, instance), "sw-agent", "skills", "sw-agent", "SKILL.md"));
+        File.ReadAllText(Path.Combine(_generated.Plugin(side, instance), "skills", "sw-agent", "SKILL.md"));
 
-    private JsonElement ReadJson(string side, bool instance, params string[] parts)
+    private static JsonElement ReadJson(string dir, params string[] parts)
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine([_generated.Side(side, instance), .. parts])));
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine([dir, .. parts])));
         return document.RootElement.Clone();
     }
 
@@ -187,6 +187,8 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
         public DataRoot Root(bool instance) => (instance ? _test : _product).DataRoot;
 
         public string Side(string side, bool instance) => (instance ? _test : _product).Side(side);
+
+        public string Plugin(string side, bool instance) => (instance ? _test : _product).Plugin(side);
 
         public static string WslRoot(bool instance) => instance ? "/mnt/c/Users/test/AppData/Local/SwAgentData-" + Instance : PluginScratch.WslDataRoot;
 

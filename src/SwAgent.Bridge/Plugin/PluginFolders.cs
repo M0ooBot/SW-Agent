@@ -4,13 +4,12 @@ using System.IO;
 namespace SwAgent.Bridge.Plugin;
 
 /// <summary>
-/// The plugin folders' ownership and their swap (SPEC/03 §13.1, §15; SPEC/01 §10). A folder SW-Agent
-/// creates carries the marker file <see cref="MarkerFileName"/>, the one the dev install has always
-/// written, so either may replace a folder the other made; a folder in the way without it is never
-/// replaced or deleted. A side is swapped in by directory renames only: the old folder is renamed
-/// aside, the new one renamed in, the old one deleted; when the rename in fails, the old folder is
-/// put back, so the side is never half written. Every rename is retried (antivirus and the indexer
-/// hold fresh files briefly).
+/// The plugin side folders' ownership and the file and folder operations of a generation (SPEC/03 §13.1,
+/// §15; SPEC/01 §10). A side folder SW-Agent creates carries the marker file <see cref="MarkerFileName"/>,
+/// the one the dev install has always written, so either may write into a side the other made; a side
+/// in the way without it is never written to. The side folder itself is never renamed or deleted, so
+/// its marker cannot be lost to a failed delete (C3a review R1): only generation folders inside it, and
+/// the marketplace file, change.
 /// </summary>
 internal static class PluginFolders
 {
@@ -18,149 +17,128 @@ internal static class PluginFolders
     public const string MarkerFileName = ".sw-agent-dev-install";
 
     /// <summary>The marker's text. Only its presence counts.</summary>
-    public const string MarkerText = "Created by SW-Agent (its plugin generator or tools/dev-install.ps1), which may replace or delete this folder.\n";
+    public const string MarkerText = "Created by SW-Agent (its plugin generator or tools/dev-install.ps1), which may replace or delete what is in this folder.\n";
 
-    /// <summary>How many times a failed rename is retried (SPEC/03 §13.1).</summary>
-    public const int RenameRetries = 10;
+    /// <summary>How many times a failed file replace is retried (SPEC/03 §13.1).</summary>
+    public const int Retries = 10;
 
-    /// <summary>The wait between rename attempts (SPEC/03 §13.1).</summary>
-    public static readonly TimeSpan RenameRetryDelay = TimeSpan.FromMilliseconds(500);
+    /// <summary>The wait between attempts (SPEC/03 §13.1).</summary>
+    public static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(500);
 
     /// <summary>Whether <paramref name="path"/> is a folder carrying the marker.</summary>
     /// <param name="path">The folder.</param>
     /// <returns>True when it is owned.</returns>
     public static bool IsOwned(string path) => File.Exists(Path.Combine(path, MarkerFileName));
 
-    /// <summary>Throws when <paramref name="path"/> exists and is not an owned folder.</summary>
+    /// <summary>
+    /// Makes sure <paramref name="path"/> is an owned folder: a missing one is created with the marker; an
+    /// existing empty one is taken over (it holds nothing of anyone's, and is what a run stopped between
+    /// creating the folder and writing the marker leaves).
+    /// </summary>
     /// <param name="path">The folder.</param>
-    /// <exception cref="PluginFolderNotOwnedException">It exists without the marker.</exception>
-    public static void AssertOwnedOrMissing(string path)
+    /// <exception cref="PluginFolderNotOwnedException">It exists, is not empty and has no marker, or is a file.</exception>
+    public static void EnsureOwned(string path)
     {
-        if ((Directory.Exists(path) || File.Exists(path)) && !IsOwned(path))
+        if (IsOwned(path))
+            return;
+        if (File.Exists(path) || (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any()))
             throw new PluginFolderNotOwnedException(path);
-    }
-
-    /// <summary>A fresh, empty, owned folder (an owned leftover of the same name is deleted first).</summary>
-    /// <param name="path">The folder.</param>
-    /// <exception cref="PluginFolderNotOwnedException">It exists without the marker.</exception>
-    public static void CreateOwned(string path)
-    {
-        AssertOwnedOrMissing(path);
-        if (Directory.Exists(path))
-            Directory.Delete(path, recursive: true);
         Directory.CreateDirectory(path);
-        PluginText.WriteFile(Path.Combine(path, MarkerFileName), MarkerText);
+        ReplaceFile(Path.Combine(path, MarkerFileName), MarkerText, RetryDelay);
     }
 
     /// <summary>
-    /// Moves the finished folder <paramref name="staged"/> to <paramref name="target"/> by renames: the
-    /// old target is renamed aside to <c>&lt;target&gt;.old-&lt;UTC time&gt;</c>, the staged folder renamed in, and
-    /// the old one deleted (with any owned <c>.old-*</c> leftovers of earlier swaps; one still in use stays
-    /// for a later swap). When the staged folder cannot be renamed in, the old one is put back and the
-    /// rename's error is thrown; when the put-back fails too, the error says where the old folder is.
-    /// The staged folder is left where it is on failure.
+    /// Writes <paramref name="path"/> whole or not at all: the text goes to <c>&lt;path&gt;.new</c>, which then
+    /// replaces the file in one rename (MoveFileEx with replace-existing). A replace refused because a
+    /// reader holds the file is retried <see cref="Retries"/> times, <paramref name="retryDelay"/> apart.
     /// </summary>
-    /// <param name="staged">The new folder, owned.</param>
-    /// <param name="target">The folder to replace; missing or owned.</param>
-    /// <param name="retryDelay">The wait between rename attempts; <see cref="RenameRetryDelay"/> when null.</param>
-    /// <exception cref="PluginFolderNotOwnedException">The target exists without the marker; nothing changed.</exception>
-    /// <exception cref="IOException">A rename failed after its retries (see above for what was put back).</exception>
-    /// <exception cref="UnauthorizedAccessException">A rename was refused after its retries.</exception>
-    public static void Swap(string staged, string target, TimeSpan? retryDelay = null)
+    /// <param name="path">The file.</param>
+    /// <param name="text">Its new text, written as UTF-8 without a byte-order mark with LF line ends.</param>
+    /// <param name="retryDelay">The wait between attempts.</param>
+    /// <exception cref="IOException">The file could not be replaced; it is as it was.</exception>
+    /// <exception cref="UnauthorizedAccessException">The file could not be replaced; it is as it was.</exception>
+    public static void ReplaceFile(string path, string text, TimeSpan retryDelay)
     {
-        var delay = retryDelay ?? RenameRetryDelay;
-        AssertOwnedOrMissing(target);
-        string? aside = null;
-        if (Directory.Exists(target))
-        {
-            aside = AsideName(target);
-            Rename(target, aside, delay);
-        }
+        var incoming = path + ".new";
+        PluginText.WriteFile(incoming, text);
         try
         {
-            Rename(staged, target, delay);
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(incoming, path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (attempt < Retries && ex is IOException or UnauthorizedAccessException)
+                {
+                    Thread.Sleep(retryDelay);
+                }
+            }
         }
-        catch (Exception original) when (aside is not null && original is IOException or UnauthorizedAccessException)
+        catch
         {
-            try
-            {
-                Rename(aside, target, delay);
-            }
-            catch (Exception putBack) when (putBack is IOException or UnauthorizedAccessException)
-            {
-                throw new IOException(
-                    $"{original.Message} Putting the old folder back failed too ({putBack.Message}): it is at {aside}; rename it to {target}.", original);
-            }
+            TryDeleteFile(incoming);
             throw;
         }
-        RemoveOldCopies(target);
     }
 
-    /// <summary>Deletes the owned leftovers <c>&lt;target&gt;.old-*</c> of earlier swaps; one that cannot be deleted yet stays.</summary>
-    /// <param name="target">The swapped folder.</param>
-    public static void RemoveOldCopies(string target)
-    {
-        var parent = Path.GetDirectoryName(target)!;
-        if (!Directory.Exists(parent))
-            return;
-        foreach (var old in Directory.EnumerateDirectories(parent, Path.GetFileName(target) + ".old-*"))
-        {
-            if (!IsOwned(old))
-                continue;
-            try
-            {
-                Directory.Delete(old, recursive: true);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Still in use (a file held open in it): a later swap deletes it.
-            }
-        }
-    }
-
-    /// <summary>Deletes an owned folder if it exists, ignoring a failure (a later run deletes it).</summary>
+    /// <summary>
+    /// Deletes a folder SW-Agent made inside an owned side, unless it is in use: it is first renamed to
+    /// <c>&lt;name&gt;.deleting</c>, which fails, changing nothing, while any handle below it is open (a session
+    /// reading it); the renamed folder is then deleted, and one that cannot be deleted whole stays for
+    /// <see cref="SweepDeleting"/>.
+    /// </summary>
     /// <param name="path">The folder.</param>
-    public static void TryDeleteOwned(string path)
+    /// <returns>True when it is gone or renamed out of the way; false when it is in use.</returns>
+    public static bool TryRemove(string path)
     {
-        if (!Directory.Exists(path) || !IsOwned(path))
-            return;
+        if (!Directory.Exists(path))
+            return true;
+        var doomed = path + ".deleting";
+        for (var n = 2; Directory.Exists(doomed) || File.Exists(doomed); n++)
+            doomed = $"{path}.{n.ToString(CultureInfo.InvariantCulture)}.deleting";
         try
         {
-            Directory.Delete(path, recursive: true);
+            Directory.Move(path, doomed);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Left for the next generation, which empties it first.
+            return false;
         }
+        TryDelete(doomed);
+        return true;
     }
 
-    /// <summary>
-    /// Renames a folder, retrying a failure <see cref="RenameRetries"/> times, <paramref name="delay"/>
-    /// apart. A missing source is not retried.
-    /// </summary>
-    private static void Rename(string from, string to, TimeSpan delay)
+    /// <summary>Deletes the <c>*.deleting</c> folders an earlier <see cref="TryRemove"/> could not finish.</summary>
+    /// <param name="sideDir">The owned side folder.</param>
+    public static void SweepDeleting(string sideDir)
     {
-        for (var attempt = 0; ; attempt++)
+        foreach (var doomed in Directory.EnumerateDirectories(sideDir, "*.deleting"))
+            TryDelete(doomed);
+    }
+
+    private static void TryDelete(string folder)
+    {
+        try
         {
-            try
-            {
-                Directory.Move(from, to);
-                return;
-            }
-            catch (Exception ex) when (attempt < RenameRetries && ex is IOException or UnauthorizedAccessException
-                                       && ex is not DirectoryNotFoundException && Directory.Exists(from))
-            {
-                Thread.Sleep(delay);
-            }
+            Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Still held: the next generation sweeps it.
         }
     }
 
-    private static string AsideName(string target)
+    private static void TryDeleteFile(string file)
     {
-        var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
-        var aside = $"{target}.old-{stamp}";
-        for (var n = 2; Directory.Exists(aside) || File.Exists(aside); n++)
-            aside = $"{target}.old-{stamp}-{n.ToString(CultureInfo.InvariantCulture)}";
-        return aside;
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A stray .new file: written over by the next replace.
+        }
     }
 }

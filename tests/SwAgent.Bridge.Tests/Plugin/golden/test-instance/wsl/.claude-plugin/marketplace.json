@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "sw-agent",
-      "source": "./sw-agent",
+      "source": "./sw-agent-1",
       "description": "Query a running SolidWorks and SW-Macro-Database through the SW-Agent bridge."
     }
   ]

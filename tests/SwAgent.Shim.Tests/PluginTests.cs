@@ -22,7 +22,7 @@ public sealed class PluginTests
     [MemberData(nameof(Sides))]
     public void Deny_hook_matches_exactly_the_tools_the_check_reads(string side)
     {
-        using var hooks = JsonDocument.Parse(File.ReadAllText(Path.Combine(GoldenDir, side, "sw-agent", "hooks", "hooks.json")));
+        using var hooks = JsonDocument.Parse(File.ReadAllText(Path.Combine(GoldenDir, side, "sw-agent-1", "hooks", "hooks.json")));
         var group = Assert.Single(hooks.RootElement.GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
         var matcher = group.GetProperty("matcher").GetString()!;
         // Letters and '|' only: Claude Code reads it as a list of exact tool names, not a regular expression.

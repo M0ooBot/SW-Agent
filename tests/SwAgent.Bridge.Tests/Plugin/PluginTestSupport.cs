@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Plugin;
 using SwAgent.Core;
@@ -25,8 +27,12 @@ internal sealed class PluginScratch : IDisposable
         DataRoot = new DataRoot(Path.Combine(_temp.Path, "SwAgentData" + InstanceName.Suffix(instance)), instance);
         Directory.CreateDirectory(DataRoot.Root);
         Log = new Support.MemoryLog();
-        Generator = new PluginGenerator(PluginGenerator.ThisBridgeSources, BridgeVersion, Log, TimeSpan.FromMilliseconds(1));
+        Clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        Generator = new PluginGenerator(PluginGenerator.ThisBridgeSources, BridgeVersion, Log, TimeSpan.FromMilliseconds(1), Clock);
     }
+
+    /// <summary>The clock older generations are aged by (starting at the real time, as the folders' creation times).</summary>
+    public FakeTimeProvider Clock { get; }
 
     public DataRoot DataRoot { get; }
 
@@ -37,6 +43,10 @@ internal sealed class PluginScratch : IDisposable
     public string Temp => _temp.Path;
 
     public string Side(string side) => Path.Combine(DataRoot.PluginDir, side);
+
+    /// <summary>The generation folder the side's marketplace names (the plugin's folder).</summary>
+    public string Plugin(string side) =>
+        PluginGenerator.CurrentGenerationFolder(Side(side)) ?? throw new InvalidOperationException($"{Side(side)} names no generation.");
 
     /// <summary>Writes <c>plugin\generate.json</c>.</summary>
     public void WriteSides(bool windows = true, string? wslDataRoot = WslDataRoot)
@@ -72,15 +82,16 @@ internal sealed class PluginScratch : IDisposable
 /// The golden outputs under tests/SwAgent.Bridge.Tests/Plugin/golden/ (SPEC/03 §15): SW-Agent's own
 /// files of a generated side, byte for byte, with the data root written <c>&lt;DATA_ROOT&gt;</c>. The
 /// package's skill folders are not in them (they are checked as copies of the package). With
-/// <c>SWAGENT_UPDATE_GOLDEN=1</c> a test rewrites its golden folder instead of comparing.
+/// <c>SWAGENT_UPDATE_GOLDEN=1</c> a test rewrites its golden folder and then fails, saying where the files
+/// went, so the switch can never make a run pass. On the Windows build mirror they land in the mirror:
+/// copy <c>golden/</c> back to the worktree before the next rsync deletes them.
 /// </summary>
-internal static class Golden
+internal static partial class Golden
 {
     public static string Root => Path.Combine(TestPaths.RepoRoot, "tests", "SwAgent.Bridge.Tests", "Plugin", "golden");
 
     /// <summary>Whether a generated file is SW-Agent's own (not copied from the package).</summary>
-    public static bool IsOwnFile(string relative) =>
-        !PluginGenerator.PackageSkillFolders.Any(folder => relative.StartsWith("sw-agent/" + folder, StringComparison.Ordinal));
+    public static bool IsOwnFile(string relative) => !PackageSkillFile().IsMatch(relative);
 
     /// <summary>SW-Agent's own files of a generated side, by path with <c>/</c>.</summary>
     public static SortedDictionary<string, byte[]> OwnFiles(string sideDir, DataRoot dataRoot)
@@ -95,23 +106,38 @@ internal static class Golden
         return files;
     }
 
-    /// <summary>Compares a generated side with its golden folder, or rewrites the folder under <c>SWAGENT_UPDATE_GOLDEN=1</c>.</summary>
-    public static void Check(string name, string sideDir, DataRoot dataRoot)
+    /// <summary>
+    /// Compares generated sides with their golden folders; under <c>SWAGENT_UPDATE_GOLDEN=1</c> rewrites
+    /// every one of them, then fails naming where they went.
+    /// </summary>
+    public static void Check(DataRoot dataRoot, params (string Name, string SideDir)[] sides)
     {
-        var actual = OwnFiles(sideDir, dataRoot);
-        var goldenDir = Path.Combine(Root, name);
-        if (Environment.GetEnvironmentVariable("SWAGENT_UPDATE_GOLDEN") == "1")
+        if (Environment.GetEnvironmentVariable("SWAGENT_UPDATE_GOLDEN") != "1")
         {
+            foreach (var (name, sideDir) in sides)
+                Compare(name, sideDir, dataRoot);
+            return;
+        }
+        Assert.True(Environment.GetEnvironmentVariable("CI") is null, "SWAGENT_UPDATE_GOLDEN is refused under CI.");
+        foreach (var (name, sideDir) in sides)
+        {
+            var goldenDir = Path.Combine(Root, name);
             if (Directory.Exists(goldenDir))
                 Directory.Delete(goldenDir, recursive: true);
-            foreach (var (path, bytes) in actual)
+            foreach (var (path, bytes) in OwnFiles(sideDir, dataRoot))
             {
                 var full = Path.Combine(goldenDir, path.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(full)!);
                 File.WriteAllBytes(full, bytes);
             }
-            return;
         }
+        Assert.Fail($"Golden output rewritten under {Root} ({string.Join(", ", sides.Select(s => s.Name))}) because SWAGENT_UPDATE_GOLDEN=1: review the diff, copy golden/ to the worktree if this is a build mirror, and run again without the switch.");
+    }
+
+    private static void Compare(string name, string sideDir, DataRoot dataRoot)
+    {
+        var actual = OwnFiles(sideDir, dataRoot);
+        var goldenDir = Path.Combine(Root, name);
         Assert.True(Directory.Exists(goldenDir), $"No golden output at {goldenDir} (SWAGENT_UPDATE_GOLDEN=1 writes it).");
         var golden = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(goldenDir, "*", SearchOption.AllDirectories))
@@ -120,6 +146,10 @@ internal static class Golden
         foreach (var (path, bytes) in golden)
             Assert.True(bytes.AsSpan().SequenceEqual(actual[path]), $"{name}/{path} differs from its golden file:\n{Encoding.UTF8.GetString(actual[path])}");
     }
+
+    /// <summary>A file copied from the package: under a generation folder's skills/sw-macro-database/ or skills/sw-macro-contribute/.</summary>
+    [GeneratedRegex("^sw-agent(-[0-9]+)?/skills/(sw-macro-database|sw-macro-contribute)/", RegexOptions.CultureInvariant)]
+    private static partial Regex PackageSkillFile();
 
     /// <summary>The data root as JSON writes it (backslashes doubled) becomes <c>&lt;DATA_ROOT&gt;</c>.</summary>
     private static byte[] Normalise(byte[] bytes, DataRoot dataRoot)

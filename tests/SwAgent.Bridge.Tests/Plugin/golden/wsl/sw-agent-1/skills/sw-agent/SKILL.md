@@ -5,8 +5,9 @@ description: How to work with SolidWorks through the SW-Agent tools (sw_*, db_*,
 
 # SW-Agent
 
-SW-Agent's bridge owns the connection to SolidWorks and, in this version, only reads from it. Its
-tools are `mcp__plugin_sw-agent_swagent__<tool>`. Knowledge package: SW-Macro-Database 2.0.0.
+SW-Agent's bridge owns the connection to SolidWorks. Its tools read models and look things up in
+SW-Macro-Database; none of them changes a model. They are `mcp__plugin_sw-agent_swagent__<tool>`.
+Knowledge package: SW-Macro-Database 2.0.0.
 
 - **Start with `sw_status`.** It answers at once: whether SolidWorks is attached, its version, the
   active and open documents, and whether a call is running.
@@ -30,7 +31,8 @@ others, by API member or by topic.
   working on the listed majors (32 = SolidWorks 2024, 34 = 2026); the C# recipe has its own status;
   an entry with no recipe needs translating, and the translation is unverified until it runs.
 - **Prefer a dedicated tool**, `sw_feature_tree` or `sw_references`, then `sw_query` for every
-  other read. `scripts_list` lists the database's prebuilt scripts; SW-Agent cannot run them yet.
+  other read. `scripts_list` lists the database's prebuilt scripts and their status; no SW-Agent tool
+  runs them.
 - **`sw_query` code reads through `Kit.Read`:** `OpenDocuments()`, `References(path)`,
   `FeatureTree(path, filter)`, `Properties(path, configuration)`, `Configurations(path)`. `kit_help`
   documents them and their result types.

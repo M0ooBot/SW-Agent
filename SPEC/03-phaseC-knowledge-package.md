@@ -703,14 +703,31 @@ regenerate it. The dev install calls the same code (§16).
 - **Version:** `plugin.json` `version` = `<major.minor.patch>+<bridge commit, 7 hex>.k<package version>`,
   for example `0.1.0+8de34d4.k2.0.0` (one `+`, valid SemVer; R12-21); `PluginTests` runs `claude plugin
   validate` on the output where `claude` is present.
-- **Atomic:** each side is generated into `plugin\<side>.staging\`, then swapped in by directory renames
-  (§13.1's retries; old renamed aside, new renamed in, old deleted; put back when the rename in fails).
-  The folder keeps A§10's ownership marker `.sw-agent-dev-install`; the bridge refuses to replace a side
-  whose folder exists without it (logged, one balloon).
+- **Atomic, by generation folders** (C3a review R2; experiment in
+  `docs/reviews/2026-11-19-c3a-source-switch-experiment.md`: Claude Code reads a local marketplace's plugin
+  from the folder its `source` names, and follows a changed `source` with no update command). A side,
+  `plugin\<side>\`, holds `.claude-plugin\marketplace.json` and the plugin in a generation folder
+  `sw-agent-<n>\`, which the marketplace's one plugin entry names as its `source` (`./sw-agent-<n>`).
+  Each regeneration writes a **new** folder `sw-agent-<n+1>\` (never renamed), then replaces
+  `marketplace.json` in one rename (written to `marketplace.json.new`, then moved over it with
+  replace-existing; §13.1's retries while a reader holds it), then writes the stamp the same way. A
+  failure before the switch deletes the new folder and leaves the side on its old generation. Older
+  generations are deleted when due, each only if it is not in use (renamed to `<name>.deleting` first,
+  which fails while a handle is open below it; then deleted; a `.deleting` left behind is swept by the
+  next generation): one numbered above the generation the marketplace named before (a build stopped
+  before its switch) at once; any other once the generation after it has existed for 7 days, since a
+  running session reads its skills, and in WSL its deny hook, from the folder it started with. The
+  legacy `sw-agent\` folder of a dev-install generation counts as generation 0. A generation is never
+  renamed except to delete it, which an open handle in it prevents, and the side folder itself is never
+  renamed or deleted. It keeps A§10's
+  ownership marker `.sw-agent-dev-install`; the bridge refuses a side whose folder exists, is not empty
+  and has no marker (logged, one balloon); an empty one is taken over.
 - **When:** after every install and rollback; at start, and every hour while it is stale, when
-  `plugin\<side>\.sw-agent-generated.json` (`{bridge, package, generator}`) differs from the running
-  bridge, the current package or the generator's format number (R12-15); never when `generate.json` is
-  missing (no dev install has run).
+  `plugin\<side>\.sw-agent-generated.json` (`{bridge, package, packageSha256, generator}`) differs
+  from the running bridge, the current package (its version and its `package.json` SHA-256, so a
+  same-version package with other content counts, C3a review R3) or the generator's format number
+  (R12-15), or when the marketplace does not name an existing generation folder; never when
+  `generate.json` is missing (no dev install has run).
 - Registration (`claude plugin marketplace add`, `install`) is **not** the bridge's: it stays in the dev
   install, and in tray agent setup in Phase F. A local-marketplace plugin loads in place (A§10), so a
   regeneration reaches the next session with no command.
