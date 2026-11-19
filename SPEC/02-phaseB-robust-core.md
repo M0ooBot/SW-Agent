@@ -601,8 +601,8 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
 ### 11.4 `tools.json` (D§5, D§6.3)
 
 At start the bridge writes `<data root>\tools.json` (temp file and move): `{"schema": 1, "bridge":
-"<version>", "writtenAt": "…", "serverInfo": {…}, "instructions": "…", "tools": <the tools/list result the bridge
-serves>}` (no capabilities: the shim's are a constant, §10.2), i.e. the catalog from `src/Shared/mcp-tools.json` as the
+"<version>", "writtenAt": "…", "serverInfo": {…}, "instructions": "…", "tools": <the whole tools/list result object the
+bridge serves, `{"tools": [...]}`>}` (no capabilities: the shim's are a constant, §10.2), i.e. the catalog from `src/Shared/mcp-tools.json` as the
 bridge serves it (A§11; the Debug-only test tools never appear in it). The shim validates the schema
 number and the shape before using it (else the built-in list, logged). The bridge's
 `--write-tools-json <file>` (beside `--dump-tools`, before the mutex, the tray or the worker) writes
