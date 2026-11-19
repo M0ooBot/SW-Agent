@@ -26,6 +26,7 @@ public sealed class StartPolicyTests
         Assert.Equal(TimeSpan.FromSeconds(30), t.StartWindow);
         Assert.Equal(TimeSpan.FromSeconds(2), t.DisabledRetry);
         Assert.Equal(TimeSpan.FromSeconds(30), t.NotOwnedRetry);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), t.RunningRetry);
     }
 
     [Fact]
@@ -79,6 +80,23 @@ public sealed class StartPolicyTests
         policy.Triggered(TriggerOutcome.Started, T0 + TimeSpan.FromSeconds(4));
         Assert.False(policy.Updating);
         Assert.Equal(TimeSpan.FromSeconds(30), policy.Interval);
+    }
+
+    [Fact]
+    public void A_task_running_already_is_looked_at_again_soon_without_touching_the_interval()
+    {
+        var policy = Policy();
+        policy.Triggered(TriggerOutcome.Started, T0);
+        policy.Reached();
+        policy.Dropped(T0 + TimeSpan.FromMinutes(1));
+        // A killed bridge Task Scheduler has not seen end yet: Run would be ignored.
+        policy.Triggered(TriggerOutcome.Running, T0 + TimeSpan.FromMinutes(1));
+        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromMinutes(2)));
+        Assert.False(policy.ShouldTrigger(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(400)));
+        Assert.True(policy.ShouldTrigger(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(500)));
+        policy.Triggered(TriggerOutcome.Started, T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(500));
+        Assert.Equal(TimeSpan.FromSeconds(30), policy.Interval);
+        Assert.Equal(BridgeUnavailable.StartingTimedOut(), policy.Answer(T0 + TimeSpan.FromMinutes(2)));
     }
 
     [Fact]

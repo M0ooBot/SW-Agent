@@ -163,17 +163,33 @@ internal sealed class TestTask : IAsyncDisposable
         finally
         {
             Delete(Name);
+            // A trigger that raced the end of the test (a shim's, just before it closed) may still bring a bridge up.
+            var clock = Stopwatch.StartNew();
+            while (clock.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                if (BridgeRuns)
+                    await StopBridgeAsync().ConfigureAwait(false);
+                await Task.Delay(100).ConfigureAwait(false);
+            }
             await DeleteDataRootAsync().ConfigureAwait(false);
         }
     }
 
-    /// <summary>Stops the bridge through its quit event, waiting for its mutex to go; kills it if it does not stop.</summary>
+    /// <summary>
+    /// Stops the bridge through its quit event, waiting for its mutex to go; kills it (by the task's <c>EnginePID</c>)
+    /// if it does not stop. A bridge the task is starting right now is waited for first.
+    /// </summary>
     public async Task StopBridgeAsync()
     {
+        var starting = Stopwatch.StartNew();
+        while (!BridgeRuns && SafeBridgePid() is not null && starting.Elapsed < TimeSpan.FromSeconds(30))
+            await Task.Delay(100).ConfigureAwait(false);
         if (!BridgeRuns)
             return;
-        var pid = BridgePid();
-        SetQuitEvent();
+        var pid = SafeBridgePid();
+        var opened = Stopwatch.StartNew();
+        while (!SetQuitEvent() && opened.Elapsed < TimeSpan.FromSeconds(10))
+            await Task.Delay(100).ConfigureAwait(false); // the mutex comes before the event
         var clock = Stopwatch.StartNew();
         while (BridgeRuns && clock.Elapsed < TimeSpan.FromSeconds(60))
             await Task.Delay(100).ConfigureAwait(false);
@@ -181,6 +197,18 @@ internal sealed class TestTask : IAsyncDisposable
         {
             using var process = Process.GetProcessById(stuck);
             process.Kill(entireProcessTree: true);
+        }
+    }
+
+    private int? SafeBridgePid()
+    {
+        try
+        {
+            return BridgePid();
+        }
+        catch (COMException)
+        {
+            return null; // the task is gone
         }
     }
 

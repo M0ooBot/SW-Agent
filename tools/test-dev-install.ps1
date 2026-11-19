@@ -1,8 +1,10 @@
 <#
 .SYNOPSIS
-    Checks the dev install's safety logic (tools/lib/install.ps1 and tools/lib/process.ps1) in a
-    scratch folder: ownership refusals, the folder swap and its put-back, the shim's rename-swap,
-    idempotent re-runs, argument quoting, the JSON writer and the WSL template fill.
+    Checks the dev install's safety logic (tools/lib/install.ps1, tools/lib/process.ps1 and
+    tools/lib/task.ps1) in a scratch folder: ownership refusals, the folder swap and its put-back, the
+    shim's rename-swap, idempotent re-runs, argument quoting, the JSON writer, the WSL template fill, the
+    scheduled task's XML (filled in and checked against the fields SPEC/02 section 11.1 fixes, never
+    registered) with the test-task argument guard, and the quit-event path with a stand-in process.
 
 .DESCRIPTION
     Each case sets up folders under <ScratchRoot>, runs one helper, and checks the outcome: whether
@@ -27,6 +29,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'lib\process.ps1')
 . (Join-Path $PSScriptRoot 'lib\install.ps1')
+. (Join-Path $PSScriptRoot 'lib\task.ps1')
 
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScratchRoot).TrimEnd('\', '/')
 $ownMarker = Join-Path $root '.swagent-test-dev-install-harness'
@@ -239,6 +242,98 @@ public static string[] Split(string cmdLine) {
     Write-TextFile $out "a`r`nb`n"
     $bytes = [System.IO.File]::ReadAllBytes($out)
     Check 'Write-TextFile writes LF without a BOM' (($bytes -join ',') -eq '97,10,98,10')
+
+    # ------------------------------------------------------------ scheduled task XML (never registered)
+    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Check 'task name: product' ((Get-BridgeTaskName $sid '') -ceq "SwAgent-Bridge-$sid")
+    Check 'task name: test instance' ((Get-BridgeTaskName $sid 'e2e-1') -ceq "SwAgent-Bridge-$sid-e2e-1")
+    Check 'quit event name' ((Get-BridgeQuitEventName $sid 'e2e-1') -ceq "Local\SwAgent.Bridge.Quit.$sid-e2e-1")
+    Check 'mutex name' ((Get-BridgeMutexName $sid '') -ceq "Local\SwAgent.Bridge.$sid")
+
+    $productArgs = Get-BridgeTaskArguments '' $null
+    Check 'the product task runs --started-by-task' ((@($productArgs) -join ' ') -ceq '--started-by-task')
+    Check 'the product task takes no -TaskArguments' ($null -ne (Get-Failure { Get-BridgeTaskArguments '' @('--sw-pid', '1') }))
+    Check 'a test task without --sw-pid or an allow list is refused' ($null -ne (Get-Failure { Get-BridgeTaskArguments 'e2e-1' @('--test-sleep-job') }))
+    Check 'a test task with no arguments is refused' ($null -ne (Get-Failure { Get-BridgeTaskArguments 'e2e-1' @() }))
+    foreach ($guard in @(@('--sw-pid', '42'), @('--test-allow', '42@1'), @('--test-allow-none'))) {
+        $testArgs = Get-BridgeTaskArguments 'e2e-1' $guard
+        Check "a test task with $($guard[0]) is accepted" ((@($testArgs) -join ' ') -ceq ((@('--instance', 'e2e-1', '--test-headless') + $guard) -join ' '))
+    }
+
+    $exe = "C:\Users\O'Brien & Co\AppData\Local\SwAgent-e2e-1\app\SwAgent.Bridge.exe"
+    $xmlText = New-BridgeTaskXml -TaskName (Get-BridgeTaskName $sid 'e2e-1') -Sid $sid -BridgeExe $exe -Arguments @('--instance', 'e2e-1', '--test-headless', '--sw-pid', '42', '--note', 'a "b" <c>') -Description 'test & <check>'
+    $xml = [xml] $xmlText
+    $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+    $ns.AddNamespace('t', 'http://schemas.microsoft.com/windows/2004/02/mit/task')
+    function Get-TaskField([string] $Path) { $node = $xml.SelectSingleNode($Path, $ns); if ($node) { $node.InnerText } else { '<missing>' } }
+    Check 'task XML: no placeholder left' (-not ($xmlText -match '\{\{'))
+    Check 'task XML: URI at the root folder' ((Get-TaskField '/t:Task/t:RegistrationInfo/t:URI') -ceq "\SwAgent-Bridge-$sid-e2e-1")
+    Check 'task XML: the description, escaped' ((Get-TaskField '/t:Task/t:RegistrationInfo/t:Description') -ceq 'test & <check>')
+    Check 'task XML: the user SID' ((Get-TaskField '/t:Task/t:Principals/t:Principal/t:UserId') -ceq $sid)
+    Check 'task XML: interactive token' ((Get-TaskField '/t:Task/t:Principals/t:Principal/t:LogonType') -ceq 'InteractiveToken')
+    Check 'task XML: not elevated' ((Get-TaskField '/t:Task/t:Principals/t:Principal/t:RunLevel') -ceq 'LeastPrivilege')
+    Check 'task XML: no trigger' ($xml.SelectSingleNode('/t:Task/t:Triggers', $ns).ChildNodes.Count -eq 0)
+    Check 'task XML: IgnoreNew' ((Get-TaskField '/t:Task/t:Settings/t:MultipleInstancesPolicy') -ceq 'IgnoreNew')
+    Check 'task XML: starts on battery' ((Get-TaskField '/t:Task/t:Settings/t:DisallowStartIfOnBatteries') -ceq 'false')
+    Check 'task XML: keeps running on battery' ((Get-TaskField '/t:Task/t:Settings/t:StopIfGoingOnBatteries') -ceq 'false')
+    Check 'task XML: no time limit' ((Get-TaskField '/t:Task/t:Settings/t:ExecutionTimeLimit') -ceq 'PT0S')
+    Check 'task XML: normal priority (5)' ((Get-TaskField '/t:Task/t:Settings/t:Priority') -ceq '5')
+    Check 'task XML: enabled' ((Get-TaskField '/t:Task/t:Settings/t:Enabled') -ceq 'true')
+    Check 'task XML: the bridge exe' ((Get-TaskField '/t:Task/t:Actions/t:Exec/t:Command') -ceq $exe)
+    Check 'task XML: its folder as the working directory' ((Get-TaskField '/t:Task/t:Actions/t:Exec/t:WorkingDirectory') -ceq (Split-Path -Parent $exe))
+    $argLine = Get-TaskField '/t:Task/t:Actions/t:Exec/t:Arguments'
+    $argv = [SwAgentTest.Native]::Split('prog.exe ' + $argLine)
+    Check 'task XML: the arguments round-trip' ((($argv | Select-Object -Skip 1) -join '|') -ceq '--instance|e2e-1|--test-headless|--sw-pid|42|--note|a "b" <c>') "argv: $($argv -join ' | ')"
+    Check 'task XML: one Exec action' ($xml.SelectNodes('/t:Task/t:Actions/t:Exec', $ns).Count -eq 1)
+
+    # ------------------------------------------------------------ quit event (a stand-in bridge)
+    # A stand-in holds the bridge's mutex and waits on its quit event, as the bridge does, or ignores it.
+    $instance = 'devinstall-test-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $eventName = Get-BridgeQuitEventName $sid $instance
+    $mutexName = Get-BridgeMutexName $sid $instance
+    # Mode: 'listens' (quits when the event is set), 'ignores' (has the event, never quits: a call held by a dialog),
+    # 'none' (no event: a Phase A bridge).
+    function Start-StandIn([string] $Mode) {
+        $ready = Join-Path $root ("ready-" + [Guid]::NewGuid().ToString('N'))
+        $script = @"
+`$m = New-Object System.Threading.Mutex(`$true, '$mutexName')
+`$e = if ('$Mode' -ne 'none') { New-Object System.Threading.EventWaitHandle(`$false, 'AutoReset', '$eventName') } else { `$null }
+[System.IO.File]::WriteAllText('$ready', 'ready')
+if ('$Mode' -eq 'listens') { [void] `$e.WaitOne(60000) } else { Start-Sleep -Seconds 60 }
+`$m.ReleaseMutex()
+"@
+        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $script -WindowStyle Hidden -PassThru
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $ready) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        $process
+    }
+
+    Check 'quit event: no bridge is not running' ((Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 5) -eq 'not-running')
+    $standIn = Start-StandIn 'listens'
+    try {
+        Check 'quit event: the stand-in holds the mutex' (Test-NamedMutex $mutexName)
+        $outcome = Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 20
+        Check 'quit event: a listening bridge is stopped' ($outcome -eq 'stopped') "outcome: $outcome"
+        Check '...and has exited' ($standIn.WaitForExit(10000))
+    }
+    finally { if (-not $standIn.HasExited) { $standIn.Kill() } }
+
+    $standIn = Start-StandIn 'none'
+    try {
+        Check 'quit event: a bridge without the event (Phase A) is reported' ((Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 5) -eq 'no-event')
+    }
+    finally { if (-not $standIn.HasExited) { $standIn.Kill() } }
+
+    # A bridge that has the event but does not quit in time (a SolidWorks dialog holding a call): the install stops with that reason.
+    $standIn = Start-StandIn 'ignores'
+    try {
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $failure = Get-Failure { Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 2 }
+        Check 'quit event: a bridge that does not quit in time fails the install' ($null -ne $failure)
+        Check '...after the timeout' ($clock.Elapsed.TotalSeconds -ge 2 -and $clock.Elapsed.TotalSeconds -lt 10) "$($clock.Elapsed)"
+        Check '...naming a SolidWorks dialog as the likely reason' ($null -ne $failure -and $failure.Contains('dialog')) $failure
+    }
+    finally { if (-not $standIn.HasExited) { $standIn.Kill() } }
 }
 finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

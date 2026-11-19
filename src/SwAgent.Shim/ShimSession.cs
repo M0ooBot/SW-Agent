@@ -68,6 +68,7 @@ internal sealed class ShimSession : IDisposable
     private int _connects;
     private string? _lastHold;
     private bool _missingLogged;
+    private TriggerOutcome? _lastTriggerOutcome;
     private volatile bool _looked; // the watcher has looked at the pipe (and triggered, if due) once
 
     /// <summary>A session over the client's stdio.</summary>
@@ -466,10 +467,13 @@ internal sealed class ShimSession : IDisposable
                 _log.WriteLine($"SwAgent.Shim: SW-Agent's scheduled task is missing ({detail}); it cannot be started from here. Watching for it.");
             _missingLogged = true;
         }
-        else if (outcome != TriggerOutcome.Disabled || !_policy.Updating)
+        else if (outcome != _lastTriggerOutcome || outcome == TriggerOutcome.Started)
         {
-            _log.WriteLine($"SwAgent.Shim: started SW-Agent's scheduled task: {outcome} ({detail}).");
+            _log.WriteLine(outcome == TriggerOutcome.Started
+                ? $"SwAgent.Shim: started SW-Agent's scheduled task: {outcome} ({detail})."
+                : $"SwAgent.Shim: SW-Agent's scheduled task was not run: {outcome} ({detail}).");
         }
+        _lastTriggerOutcome = outcome;
         return outcome == TriggerOutcome.Started;
     }
 

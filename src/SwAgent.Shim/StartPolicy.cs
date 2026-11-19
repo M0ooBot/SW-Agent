@@ -32,6 +32,9 @@ internal sealed record ShimTimings
     /// <summary>How often a disabled task is tried again (an update is under way).</summary>
     public TimeSpan DisabledRetry { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>How soon a task found running (with no pipe) is looked at again.</summary>
+    public TimeSpan RunningRetry { get; init; } = TimeSpan.FromMilliseconds(500);
+
     /// <summary>How often a pipe owned by another user or elevation is tried again.</summary>
     public TimeSpan NotOwnedRetry { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -52,6 +55,9 @@ internal sealed record StartHold(BridgeUnavailable Answer, string What);
 /// <item><c>quit-by-user.json</c> present: never (the user quit from the tray);</item>
 /// <item><c>start-failed.json</c> under 10 minutes old: never; its reason is the answer;</item>
 /// <item>the task disabled (an update is swapping files): no fallback, tried again every 2 s, "being updated";</item>
+/// <item>the task running already with no pipe (a bridge coming up, or a killed one Task Scheduler has not seen end):
+/// nothing is run (<c>IgnoreNew</c> would ignore it), a start counts as under way, and it is looked at again in
+/// 500 ms, without touching the interval;</item>
 /// <item>otherwise at most once per interval, the interval starting at 30 s and doubling up to 10 minutes each
 /// time a trigger brought no pipe (reset when a bridge is reached).</item>
 /// </list>
@@ -125,7 +131,13 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
         {
             if (_lastTrigger is not { } last)
                 return true;
-            return now - last >= (_lastOutcome == TriggerOutcome.Disabled ? timings.DisabledRetry : _interval);
+            var wait = _lastOutcome switch
+            {
+                TriggerOutcome.Disabled => timings.DisabledRetry,
+                TriggerOutcome.Running => timings.RunningRetry,
+                _ => _interval,
+            };
+            return now - last >= wait;
         }
     }
 
@@ -148,13 +160,19 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
     private void Record(TriggerOutcome outcome, DateTimeOffset now)
     {
         _triggering = false;
-        if (outcome != TriggerOutcome.Disabled && _lastOutcome != TriggerOutcome.Disabled && _triggeredSinceReached)
+        if (outcome is TriggerOutcome.Disabled or TriggerOutcome.Running)
+        {
+            // Nothing was run: the interval stays as it is, and the next look comes soon.
+            _lastTrigger = now;
+            _lastOutcome = outcome;
+            return;
+        }
+        if (_triggeredSinceReached)
         {
             // The previous trigger brought no pipe (else the bridge would have been reached and this reset).
             _interval = _interval * 2 > timings.TriggerIntervalMax ? timings.TriggerIntervalMax : _interval * 2;
         }
-        if (outcome != TriggerOutcome.Disabled)
-            _triggeredSinceReached = true;
+        _triggeredSinceReached = true;
         _lastTrigger = now;
         _lastOutcome = outcome;
     }
@@ -189,7 +207,7 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
             return false;
         lock (_gate)
         {
-            if (_triggering || _lastOutcome == TriggerOutcome.Disabled)
+            if (_triggering || _lastOutcome is TriggerOutcome.Disabled or TriggerOutcome.Running)
                 return true;
             if (_lastTrigger is { } last && _lastOutcome == TriggerOutcome.Started && now - last < timings.StartWindow)
                 return true;

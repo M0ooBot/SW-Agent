@@ -111,6 +111,12 @@ internal enum ComRunOutcome
     /// <summary>The task is disabled (<c>SCHED_E_TASK_DISABLED</c>, or <c>Enabled</c> false).</summary>
     Disabled,
 
+    /// <summary>
+    /// The task is running already: a bridge it started is coming up, or one that was killed has not been seen to
+    /// end yet. <c>Run</c> would be ignored (<c>IgnoreNew</c>), so it is not called.
+    /// </summary>
+    Running,
+
     /// <summary>Anything else failed; the detached <c>schtasks /run</c> is tried instead.</summary>
     Failed,
 }
@@ -123,6 +129,9 @@ internal static class TaskSchedulerCom
 {
     /// <summary>SCHED_E_TASK_DISABLED.</summary>
     public const int SchedETaskDisabled = unchecked((int)0x80041326);
+
+    /// <summary>TASK_STATE_RUNNING.</summary>
+    public const int TaskStateRunning = 4;
 
     /// <summary>HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND): no such task.</summary>
     public const int HrFileNotFound = unchecked((int)0x80070002);
@@ -197,6 +206,8 @@ internal static class TaskSchedulerCom
                 return (ComRunOutcome.Failed, "GetTask " + ShimNative.Hex(hr));
             if (task.GetEnabled(out var enabled) == 0 && enabled == 0)
                 return (ComRunOutcome.Disabled, "the task is disabled");
+            if (task.GetState(out var state) == 0 && state == TaskStateRunning)
+                return (ComRunOutcome.Running, "the task is running already");
             hr = task.Run(default, out var running);
             if (running != 0)
                 Marshal.Release(running);

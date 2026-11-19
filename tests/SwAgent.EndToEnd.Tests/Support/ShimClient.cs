@@ -59,7 +59,8 @@ internal sealed class ShimClient : IAsyncDisposable
     /// <summary>Starts the shim for a test instance.</summary>
     public static ShimClient Start(string instance)
     {
-        var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Shim.exe");
+        // SWAGENT_E2E_SHIM runs the same tests against another shim build, such as a Debug Native AOT publish.
+        var exe = Environment.GetEnvironmentVariable("SWAGENT_E2E_SHIM") is { Length: > 0 } other ? other : Path.Combine(AppContext.BaseDirectory, "SwAgent.Shim.exe");
         var start = new ProcessStartInfo(exe)
         {
             UseShellExecute = false,

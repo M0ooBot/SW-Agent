@@ -15,6 +15,9 @@ internal enum TriggerOutcome
     /// <summary>The task is disabled: a dev install or an update is swapping files.</summary>
     Disabled,
 
+    /// <summary>The task runs already (a bridge coming up, or a killed one not yet seen to end): nothing was run; look again soon.</summary>
+    Running,
+
     /// <summary>Neither COM nor <c>schtasks</c> could be started.</summary>
     Failed,
 }
@@ -48,6 +51,8 @@ internal sealed class ScheduledTaskTrigger(string taskName) : ITaskTrigger
                 return (TriggerOutcome.Missing, "COM: " + detail);
             case ComRunOutcome.Disabled:
                 return (TriggerOutcome.Disabled, "COM: " + detail);
+            case ComRunOutcome.Running:
+                return (TriggerOutcome.Running, "COM: " + detail);
             default:
                 var started = StartSchtasks(taskName, out var why);
                 return started

@@ -17,18 +17,28 @@
          self-contained single-file ReadyToRun executable instead, which runs the same code but
          starts slower (the deny hook starts it on every Read, Edit, Write and Grep), with a
          warning; -RequireAot makes that an error.
-    2. If SW-Agent is running, asks you to quit it from its tray icon and waits (the bridge has no
-       remote quit yet). Fails, having changed nothing, if anything still runs from the app folder.
-       (Before any of this, the install checks that nothing in its way is someone else's: the app
-       folder and its staging folder, the marketplaces and theirs, and each distro's launcher.)
+    2. Disables this instance's scheduled task (SPEC/02 section 15), so a session's shim cannot start
+       the old bridge during the swap (its shims answer "being updated"); the task is enabled again in a
+       finally, whatever happens after. If SW-Agent is running, sets its quit event and waits for it to
+       quit (-QuitTimeoutSeconds; a SolidWorks dialog holding a call is the likely reason when it does
+       not); only a bridge that does not listen for the event (Phase A) is asked to be quit from its tray
+       icon. Fails, having changed nothing, if anything still runs from the app folder. (Before any of
+       this, the install checks that nothing in its way is someone else's: the app folder and its staging
+       folder, the marketplaces and theirs, and each distro's launcher.)
     3. Creates the data root %LOCALAPPDATA%\SwAgentData\ (DESIGN.md section 5) and swaps the
        published app into %LOCALAPPDATA%\SwAgent\app\ (the old one is renamed aside, then
        deleted). Installs the shim as <data root>\bin\SwAgent.Shim.exe by rename-swap: a copy in
-       use by a running session is renamed aside and deleted by a later run.
+       use by a running session is renamed aside and deleted by a later run. Writes a first
+       <data root>\tools.json with the new bridge's --write-tools-json, so a shim answers with the new
+       tool list before the bridge ever ran, and registers the scheduled task
+       SwAgent-Bridge-<SID>[-<instance>] from tools\lib\bridge-task.xml (enabled; the product's runs the
+       bridge with --started-by-task). When a bridge was running before the install, the new one is
+       started through the task (Start-ScheduledTask); quit-by-user.json is left alone.
     4. Builds and extracts the knowledge package pinned in knowledge.pin with
        tools\build-knowledge-package.ps1 (SPEC/01 section 9).
     5. Registers the HKCU Run entry "SwAgent", so the bridge starts at logon. It does not start
-       the bridge unless -Start is given: a starting bridge attaches to a running SolidWorks.
+       the bridge unless -Start is given or one was running before: a starting bridge attaches to a
+       running SolidWorks.
     6. Generates the two local plugin marketplaces <data root>\plugin\windows\ and
        <data root>\plugin\wsl\ from plugin\, fills the WSL templates (launcher and deny hook) with
        the data root's WSL path, installs the launcher as ~/.local/bin/sw-agent-shim in each
@@ -46,7 +56,9 @@
     that instance's bridge (--instance), marketplace sw-agent-local-<name>, launcher
     sw-agent-shim-<name>, and no Run entry. They register the plugin only into the scratch
     Claude Code configurations given with -ClaudeConfigDir and -WslClaudeConfigDir, never into
-    the real ones.
+    the real ones. Their task, SwAgent-Bridge-<SID>-<name>, runs the Debug bridge with
+    --instance <name> --test-headless and -TaskArguments, which must name --sw-pid, --test-allow or
+    --test-allow-none (the install refuses a test task that could attach to any SolidWorks).
 
 .PARAMETER Instance
     A test instance name (1-32 lower-case letters, digits or '-').
@@ -81,16 +93,31 @@
     CLAUDE_CONFIG_DIR for the claude commands in WSL, as a Linux path.
 
 .PARAMETER Start
-    Start the bridge, detached, once installed. It attaches to a running SolidWorks.
+    Start the bridge once installed (through its task; detached when -SkipTask). It attaches to a
+    running SolidWorks.
 
 .PARAMETER QuitTimeoutSeconds
-    How long to wait for a running SW-Agent to be quit from its tray icon.
+    How long to wait for a running SW-Agent to quit after its quit event (or, for a Phase A bridge,
+    to be quit from its tray icon). Default 60.
+
+.PARAMETER SkipTask
+    Do not register the scheduled task, and do not disable it around the swap.
+
+.PARAMETER RemoveTask
+    Only remove this instance's scheduled task, then exit (tests' cleanup). Nothing else is done.
+
+.PARAMETER TaskArguments
+    A test instance's own bridge switches for its task, after --instance <name> --test-headless;
+    they must contain --sw-pid, --test-allow or --test-allow-none.
 
 .EXAMPLE
     tools\dev-install.ps1 -Python python
 
 .EXAMPLE
-    tools\dev-install.ps1 -Instance try1 -ClaudeConfigDir C:\SwAgentBuild\claude-try1 -WslClaudeConfigDir /tmp/claude-try1
+    tools\dev-install.ps1 -Instance try1 -TaskArguments '--sw-pid','4242' -ClaudeConfigDir C:\SwAgentBuild\claude-try1 -WslClaudeConfigDir /tmp/claude-try1
+
+.EXAMPLE
+    tools\dev-install.ps1 -Instance try1 -RemoveTask
 #>
 [CmdletBinding()]
 param(
@@ -105,7 +132,10 @@ param(
     [string] $ClaudeConfigDir,
     [string] $WslClaudeConfigDir,
     [switch] $Start,
-    [ValidateRange(0, 3600)] [int] $QuitTimeoutSeconds = 300
+    [ValidateRange(0, 3600)] [int] $QuitTimeoutSeconds = 60,
+    [switch] $SkipTask,
+    [switch] $RemoveTask,
+    [string[]] $TaskArguments
 )
 
 Set-StrictMode -Version Latest
@@ -138,6 +168,27 @@ $script:warnings = New-Object System.Collections.Generic.List[string]
 $script:summary = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot 'lib\process.ps1')
 . (Join-Path $PSScriptRoot 'lib\install.ps1')
+. (Join-Path $PSScriptRoot 'lib\task.ps1')
+$userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$taskName = Get-BridgeTaskName $userSid $Instance
+
+# -RemoveTask: only this instance's task goes (tests' cleanup); nothing is built or installed.
+if ($RemoveTask) {
+    if (Unregister-BridgeTask $taskName) { Write-Note "Removed the scheduled task $taskName." }
+    else { Write-Note "No scheduled task $taskName; nothing to remove." }
+    return
+}
+# Decided before any work: a test task must be limited to SolidWorks the test owns (SPEC/02 section 2).
+$taskArgs = $null
+if ($SkipTask) {
+    if ($TaskArguments) { throw '-TaskArguments needs the task: drop -SkipTask, or the arguments.' }
+}
+else {
+    if ($Instance -and -not $TaskArguments) {
+        throw "A test instance's task needs -TaskArguments naming --sw-pid, --test-allow or --test-allow-none (or give -SkipTask)."
+    }
+    $taskArgs = Get-BridgeTaskArguments $Instance $TaskArguments
+}
 
 # ---------------------------------------------------------------- helpers
 
@@ -184,20 +235,7 @@ function Find-WindowsClaude {
 
 # ---------------------------------------------------------------- the running bridge
 
-function Test-BridgeRunning {
-    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $mutex = $null
-    try {
-        if ([System.Threading.Mutex]::TryOpenExisting("Local\SwAgent.Bridge.$sid$suffix", [ref] $mutex)) {
-            $mutex.Dispose()
-            return $true
-        }
-    }
-    catch [System.UnauthorizedAccessException] {
-        return $true  # it exists
-    }
-    $false
-}
+function Test-BridgeRunning { Test-NamedMutex (Get-BridgeMutexName $userSid $Instance) }
 
 function Get-AppProcesses {
     $prefix = $appDir.TrimEnd('\') + '\'
@@ -207,9 +245,12 @@ function Get-AppProcesses {
 }
 
 function Wait-BridgeQuit {
-    if (Test-BridgeRunning) {
+    $stopped = Stop-BridgeByEvent -EventName (Get-BridgeQuitEventName $userSid $Instance) -MutexName (Get-BridgeMutexName $userSid $Instance) -TimeoutSeconds $QuitTimeoutSeconds
+    if ($stopped -eq 'stopped') { Write-Note 'SW-Agent quit through its quit event.' }
+    elseif ($stopped -eq 'no-event') {
+        # A bridge that does not listen for the event (Phase A): only its user can quit it.
         Write-Host ''
-        Write-Host "SW-Agent$suffix is running. Quit it from its tray icon (right-click, Quit); waiting up to $QuitTimeoutSeconds s..." -ForegroundColor Yellow
+        Write-Host "SW-Agent$suffix is running and does not take a quit event (an older build). Quit it from its tray icon (right-click, Quit); waiting up to $QuitTimeoutSeconds s..." -ForegroundColor Yellow
         $deadline = [DateTime]::UtcNow.AddSeconds($QuitTimeoutSeconds)
         while ((Test-BridgeRunning) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 500 }
         if (Test-BridgeRunning) { throw "SW-Agent$suffix is still running; nothing was installed. Quit it from its tray icon and run the install again." }
@@ -416,6 +457,9 @@ if ($Instance -and $distros.Count -gt 0 -and -not $WslClaudeConfigDir) {
 }
 
 $staging = Join-Path $appRoot 'app.staging'
+$bridgeWasRunning = $false
+$taskWasDisabled = $false
+$taskRegistered = $false
 try {
     Write-Step 'Checking what is in the way'
     # Anything the install would replace that it did not create stops it before any work: the app
@@ -448,6 +492,12 @@ try {
     Write-Note "Bridge version $bridgeVersion; shim $($shim.Mode)."
 
     Write-Step 'Stopping SW-Agent'
+    $bridgeWasRunning = Test-BridgeRunning
+    if (-not $SkipTask) {
+        # So no session's shim starts the old bridge while its files are swapped (SPEC/02 section 15).
+        $taskWasDisabled = Disable-BridgeTask $taskName
+        if ($taskWasDisabled) { Write-Note "Disabled the scheduled task $taskName for the swap." }
+    }
     Wait-BridgeQuit
 
     Write-Step 'Installing the app and the shim'
@@ -461,8 +511,32 @@ try {
     Copy-Item -LiteralPath (Join-Path $shim.Dir 'wsl\sw-agent-deny-check.sh') -Destination $denyTemplate -Force
     $script:summary.Add("app: $appDir (bridge $bridgeVersion; worker in worker\)")
     $script:summary.Add("shim: $shimPath ($($shim.Mode))")
+
+    # A first tools.json, so a shim answers with this build's tool list before the bridge ever ran (SPEC/02 section 11.4).
+    $bridgeExe = Join-Path $appDir 'SwAgent.Bridge.exe'
+    $toolsJson = Join-Path $dataRoot 'tools.json'
+    $written = Invoke-Process -FilePath $bridgeExe -Arguments @('--write-tools-json', $toolsJson)
+    if ($written.ExitCode -ne 0) { throw "SwAgent.Bridge.exe --write-tools-json failed (exit $($written.ExitCode)): $(Format-ProcessOutput $written)" }
+    Write-Note "Wrote $toolsJson."
+
+    if ($SkipTask) {
+        Write-Note 'No scheduled task (-SkipTask).'
+    }
+    else {
+        $description = if ($Instance) { "Starts SW-Agent test instance '$Instance' on demand (dev install; remove with tools\dev-install.ps1 -Instance $Instance -RemoveTask)." }
+                       else { 'Starts SW-Agent on demand when an agent session needs it (dev install).' }
+        Register-BridgeTask $taskName (New-BridgeTaskXml -TaskName $taskName -Sid $userSid -BridgeExe $bridgeExe -Arguments $taskArgs -Description $description)
+        $taskRegistered = $true
+        Write-Note "Registered the scheduled task $taskName (enabled): $bridgeExe $($taskArgs -join ' ')"
+        $script:summary.Add("scheduled task: $taskName")
+    }
 }
 finally {
+    # The task is enabled again whatever happened (a registration above already left it enabled).
+    if ($taskWasDisabled -and -not $taskRegistered) {
+        Enable-BridgeTask $taskName
+        Write-Note "Enabled the scheduled task $taskName again."
+    }
     # The staging folder never outlives a run, whether it ends here or fails.
     if ((Test-Path -LiteralPath $staging) -and (Test-OwnedFolder $staging)) { Remove-Item -LiteralPath $staging -Recurse -Force }
 }
@@ -478,7 +552,6 @@ if ($Python) { $knowledgeArgs.Python = $Python }
 $script:summary.Add("knowledge package: $(Join-Path $dataRoot 'skills')")
 
 Write-Step 'Starting SW-Agent at logon'
-$bridgeExe = Join-Path $appDir 'SwAgent.Bridge.exe'
 if ($Instance) {
     Write-Note 'Test instance: no Run entry.'
 }
@@ -543,18 +616,27 @@ foreach ($distro in $distros) {
     Register-Plugin @{ Name = $distro; Distro = $distro; Prefix = $prefix; Dir = "$root/plugin/wsl" }
 }
 
-if ($Start) {
+$started = $false
+if ($Start -or ($bridgeWasRunning -and $taskRegistered)) {
     Write-Step 'Starting SW-Agent'
-    # Start-Process: detached, with no inherited console or handles (SPEC/01 section 10).
-    $startArgs = @{ FilePath = $bridgeExe; WorkingDirectory = $appDir }
-    if ($Instance) { $startArgs.ArgumentList = @('--instance', $Instance) }
-    Start-Process @startArgs
-    Write-Note "Started $bridgeExe."
+    if ($taskRegistered) {
+        # Through the task, as a shim's trigger does: the bridge runs outside this console's job.
+        Start-ScheduledTask -TaskPath '\' -TaskName $taskName
+        Write-Note "Started $taskName$(if ($bridgeWasRunning -and -not $Start) { ' (a bridge was running before the install)' })."
+    }
+    else {
+        # Start-Process: detached, with no inherited console or handles (SPEC/01 section 10).
+        $startArgs = @{ FilePath = $bridgeExe; WorkingDirectory = $appDir }
+        if ($Instance) { $startArgs.ArgumentList = @('--instance', $Instance) }
+        Start-Process @startArgs
+        Write-Note "Started $bridgeExe."
+    }
+    $started = $true
 }
 
 Write-Step 'Done'
 foreach ($line in $script:summary) { Write-Note $line }
-if (-not $Start) {
+if (-not $started) {
     $startHint = if ($Instance) { "& '$bridgeExe' --instance $Instance" } else { "& '$bridgeExe' (or sign out and in)" }
     Write-Note "SW-Agent was not started. Starting it attaches it to a running SolidWorks: $startHint"
 }

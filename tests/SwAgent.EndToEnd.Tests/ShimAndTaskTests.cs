@@ -35,7 +35,7 @@ public sealed class ShimAndTaskTests
         Assert.True(init["capabilities"]!["tools"]!["listChanged"]!.GetValue<bool>());
 
         var (status, isError) = await shim.CallAsync("sw_status", timeout: BridgeStart);
-        Assert.False(isError, status.ToJsonString());
+        Assert.False(isError, status.ToJsonString() + "\n" + shim.Stderr);
         Assert.NotNull(status["versions"]?["bridge"]); // answered by the bridge, not by the shim
         Assert.True(task.BridgeRuns);
         Assert.Contains("started SW-Agent's scheduled task: Started", shim.Stderr, StringComparison.Ordinal);
@@ -68,7 +68,7 @@ public sealed class ShimAndTaskTests
 
         // The shim's trigger brings the bridge back; the same session goes on, with no new shim.
         var (again, isError) = await shim.CallAsync("sw_status", timeout: BridgeStart);
-        Assert.False(isError, again.ToJsonString());
+        Assert.False(isError, again.ToJsonString() + "\n" + shim.Stderr);
         Assert.NotNull(again["versions"]?["bridge"]);
         Assert.NotEqual(killed, task.BridgePid());
         await shim.WaitForAsync(_ => shim.Notifications.Count(n => n == "notifications/tools/list_changed") > changedBefore, TimeSpan.FromSeconds(10), "a second list_changed");
@@ -128,7 +128,7 @@ public sealed class ShimAndTaskTests
         // The shim tries a disabled task every 2 s; the bridge then takes a moment to take its mutex.
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(4), $"the bridge started {clock.Elapsed} after the task was enabled");
         var (again, againError) = await shim.CallAsync("sw_status", timeout: BridgeStart);
-        Assert.False(againError, again.ToJsonString());
+        Assert.False(againError, again.ToJsonString() + "\n" + shim.Stderr);
     }
 
     [Fact]
