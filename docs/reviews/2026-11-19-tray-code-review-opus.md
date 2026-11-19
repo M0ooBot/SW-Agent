@@ -69,3 +69,53 @@ Builder deviations:
 
 - All findings fixed before merge (8: keep the reflection, fail-soft; 5: re-check after 30 s and re-add once; 7: the live test opt-in through SWAGENT_TRAY_LIVE=1).
 - User decisions the same day: fix the tooltip (instance name kept, SPEC/02 §14); the tray status line also shows an elevation mismatch; a proper icon (proposals on a Design canvas); persistent toast notifications go to Phase F.
+
+## Verification of the fix pass (5b686a8)
+
+**Verdict: merge.** The four findings below are all minor or nits and can go in a follow-up.
+
+I rebuilt and tested on Windows with the default `check.cmd`. The build and all six test projects passed, with exit 0.
+
+**Fixes verified:**
+- **Merge:** the branch merges into `origin/main` with no conflicts (`merge-tree` is clean).
+- **Review finding 1:** `Announce` is resolved as asked, and the only `ShowBalloonTip` is inside `Balloon`.
+- **Review finding 2:** `HeldCallTests.cs` is identical to main.
+- **Review finding 3:** the tooltip keeps the instance name, and the test asserts `"SW-Agent (traytest): "`.
+- **Review finding 4:** every error in the shown-check is caught and logged, including inside the 30 s timer's callback.
+- **Review finding 5:** the timer runs on the UI dispatcher, is stopped in `Dispose`, and only one later check is ever scheduled.
+- **Review finding 11:** the identity is read once.
+- **Review finding 7:** the default run creates no tray icon. No `NotifyIconSettings` record appeared for my build folder.
+- **Icon:**
+  - Running `tools/make-bridge-icon.ps1` again produces a .ico byte-identical to the committed `SwAgent.ico`.
+  - `ApplicationIcon` and the embedded resource are wired, and `*.ico` is marked binary.
+  - I ran a small program that does what the bridge does at start (`new Application`, then read the small icon size). The process becomes system-DPI-aware, so `SystemInformation.SmallIconSize` scales with display scaling and the 20/24 px frames will be used.
+- **dev-install:** it only adds a line to the summary and writes no Windows setting. Windows' own records show the product icon under its first tooltip, "SW-Agent", so the name in that line is right.
+- **Release:** nothing in the fix is Debug-only.
+
+**Findings**
+
+1. **Minor: the last log line can be wrong when there is no taskbar yet** (`src/SwAgent.Bridge/Tray/TrayShownCheck.cs:62-68`).
+   - **Problem:** if Explorer is still not up 30 s after the bridge starts (slow logon, or Explorer restarting), the check adds the icon again for nothing. It then logs "SW-Agent runs on without its tray icon".
+   - **Evidence:** WinForms adds the icon itself when the taskbar appears (its `TaskbarCreated` handling resets `_added` and adds again). So the icon shows up while the log says it never will. This is the same kind of wrong log line as review finding 5, just less often.
+   - **Fix:** pass in `BridgeNative.HasNotificationArea` as a check.
+     - On `Absent` with no taskbar, log "no taskbar yet; Windows adds the icon when it starts" and skip `AddAgain`.
+     - Keep the re-add only for "taskbar present, icon absent".
+     - Add a test case for this.
+
+2. **Minor: a new test asserts a status line that is wrong** (`tests/SwAgent.Bridge.Tests/Tray/TrayStatusLineTests.cs:74-75`).
+   - **Problem:** the "mixed" case has two SolidWorks running (one at another elevation, one not registered), and the test asserts the menu says "Ready; no SolidWorks running". `sw_status` lists both.
+   - **Evidence:** the wording comes from older code, but this test now locks it in. That is the same pattern as review finding 3.
+   - **Fix:** when the instances report has entries and none is reachable, say so (for example "2 SolidWorks running, none reachable yet"). Otherwise drop the assertion and log a to-do.
+
+3. **Nit: the elevation line loses its instruction when it is shortened** (`src/SwAgent.Bridge/Tray/TrayIcon.cs:255-256`, text in `src/SwAgent.Bridge/Worker/ElevationNotes.cs`).
+   - **Problem:** with two PIDs the line is 121 characters, but the menu shows at most 120 (`Fit(line, 120)`), so it ends "…restart SolidWorks normall…". The tooltip has the same problem: "SW-Agent: " plus 121 is 131 characters, over its 127 limit. With one PID, a test instance's tooltip is cut too.
+   - **Evidence:** the two-PID test checks the line before it is shortened, so it doesn't catch this.
+   - **Fix:** put the instruction first ("Restart SolidWorks normally: PID 6161, 6262 runs at a different elevation…") or shorten the text. Test the text after shortening.
+
+4. **Nit: we still don't know which path the live test took on CI** (`tests/SwAgent.Bridge.Tests/Tray/TrayIconTests.cs:34-44`).
+   - **Problem:** CI passed, but the test has two paths (notification area present, or none), and nothing records which one ran. The fixer's report says the same.
+   - **Fix:** have the test report the path it took (for example with `TestContext.Current.SendDiagnosticMessage`), or have `ci.yml` set the expected path and assert it.
+
+The handle-leak test change is sound: a leak would grow every round, so judging on the smallest of three rounds still catches it, and the fixer showed it fails when a leak is injected. I deleted my mirror (`C:\SwAgentBuild\review-phaseB-tray`) and the DPI test program folder. `C:\SwAgentBuild\review-phaseB-b6` is left over from an earlier review, not mine; I left it alone. I didn't touch SolidWorks or the Phase C folders.
+
+Coordinator: merged; the four minor findings go to HANDOFF's follow-ups.
