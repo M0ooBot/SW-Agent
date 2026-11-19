@@ -88,3 +88,46 @@ I deleted the repro copy (`C:\SwAgentBuild\review-phaseB-b3-repro`). I did not e
 
 - 1–11 fixed before merge; 1 with a sequence number on `selection` echoed in `selectionResult` (SPEC/02 §4.1).
 - 12: decided and written into SPEC/02 §16 (calls during a recycle may get `sw_busy` "restarting"; calls after ready succeed); B3 deviations recorded in §5.1.
+
+## Verification of the fix pass (8b4a3ad)
+
+**Verdict: merge.** All eleven fixes are correct and each has a test. I found one minor issue the fixes introduced; it can be fixed before the merge or right after.
+
+On Windows the full `check.cmd` passed: the build and all six test projects exited 0, with 0 warnings. That build is Debug only. I found no Release exposure of Debug-only code: the new `--fake-*` switches are only in the FakeWorker, the allow list still comes only from the bridge's test options, and the tray's pending note is product UI. I found no new deadlock: `BridgeSlots._gate` is taken before `InstanceSlot._gate`, and no path takes them the other way round. `OnStatus` reads `Supervisor.Snapshot()` before taking the lock, and `Scheduler.IsIdle` only takes the scheduler's own lock.
+
+## Findings
+
+1. **Minor: an answer that arrives before older ones still shifts them, so pairing is not order-free as §4.1 now says.**
+   - **Where:** `src/SwAgent.Bridge/Worker/WorkerSupervisor.cs`, `OnSelectionResult` (the `RemoveWhere(seq => seq <= selected.Seq)` and `TakeSelectionWaitersLocked(selected.Seq)` lines), together with `src/SwAgent.Host/WorkerHost.cs:716-720`.
+   - **Problem:** the bridge reads an answer for seq N as also answering every older seq still waiting (the "a missing answer is made good by the next" rule). That only holds if the worker answers in seq order. It does not always: a worker with test features off refuses an allow list at once, ahead of selections still being applied.
+   - **Evidence:** the new Host test `Each_selection_is_answered_under_its_own_seq_whatever_the_order` sends 7, 8 and 9 and gets the answers in the order 9 (refused), 7, 8. When the bridge reads 9's refusal first:
+     - it removes 7 and 8 from `_unanswered`;
+     - their waiters get 9's "allow list is Debug only" refusal;
+     - `PinAsync` reverts the pin and `settings.json` is written with the old pin, although the worker goes on to apply 8;
+     - the real answers for 7 and 8 are then logged as strays.
+
+     SPEC/02 §4.1 row `selection` says answers are "paired by number, never by order". This can only happen when a Debug bridge with an allow list drives a worker that has test features off, so it is low impact.
+   - **Fix:** either one would do:
+     - **Worker side:** have the Host queue the allow-list refusal in `_selectionsPending` as an entry that is already refused, so answers always go out in seq order.
+     - **Bridge side:** let a refused answer close only its own seq, and let only an applied answer close older seqs.
+
+     Add a bridge-side test for an answer that arrives before older ones.
+
+## Checked and found sound
+
+- **Seq pairing (1):** strays with an unknown seq are ignored, and a missing answer is made good by the next. The command-line seq is the launch version, and the "replaced" answers carry their own seqs.
+- **Smoke (2):** the comparison is now `"attached"`.
+- **Stop during a recycle (3):** `_stopRequested` is checked at the top of the loop before every launch, and the loop still logs `worker.supervisorStopped` on the way out.
+- **One recycle at a time (4):** each Recycle is tagged with its worker. A stale tag is dropped and its callers are answered at the next worker's ready. A stale read can reset `_recycleQueued` while a valid Recycle is still queued, but the worker tag makes the duplicate harmless.
+- **Settings (5):** `DirectoryNotFoundException` is caught before `IOException`, so a file that vanishes mid-read counts as missing.
+- **Exclusions (6):** they are applied under the `BridgeSlots` lock, and the send that follows reads the slot's current list.
+- **Inflight folder (7):** `DirectoryNotFoundException` is caught before `IOException`, so a missing folder is nothing to delete.
+- **Recycle by threshold (8):** it now runs once per worker and is given up after one recycle that did not help.
+- **status.json (9):** `_writing` is reset in a `finally`. One small leftover: after a view throws, nothing is rescheduled, so the file waits for the next `Changed()`. That is acceptable.
+- **start_failed (10):** waiting selections are answered when start_failed is entered, and a change made during it is answered at once. The choice still reaches the next start on its command line.
+- **Missing tests (11):** all are present.
+- **Marker delete moved before ready:** no job can be sent before ready, so this is safe.
+
+I did not edit the worktree. The build copy at `C:\SwAgentBuild\review-phaseB-b3` is still there.
+
+Coordinator: merged; the minor seq-order finding is fixed in B4 (bridge side: a refused answer closes only its own seq).
