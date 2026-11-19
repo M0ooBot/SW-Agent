@@ -79,7 +79,7 @@ public sealed class HeldCallTests
         Assert.Equal("modal_dialog", status["connection"]!.GetValue<string>());
         Assert.Equal("Rebuild errors occurred.", status["dialog"]!["text"]!.GetValue<string>());
         Assert.StartsWith("SolidWorks dialog waiting: “SOLIDWORKS”", status["summary"]!.GetValue<string>(), StringComparison.Ordinal);
-        await Until(() => File.Exists(bridge.DataRoot.StatusJsonPath) && File.ReadAllText(bridge.DataRoot.StatusJsonPath).Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
+        await Until(() => StatusJson(bridge.DataRoot.StatusJsonPath) is { } json && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
         Assert.Equal("SolidWorks dialog waiting: “SOLIDWORKS”", TrayIcon.StatusLine(slot.Supervisor.Snapshot()));
         Assert.True(bridge.Log.Has("job.heldByDialog"));
 
@@ -235,7 +235,7 @@ public sealed class HeldCallTests
             Assert.Null(snapshot.UserDialog);
             Assert.Equal("SW-Agent will stop its call when you answer “SOLIDWORKS” in SolidWorks", TrayIcon.StatusLine(snapshot));
             Assert.False(TrayIcon.StopNowEnabled(snapshot, quitting: false));
-            await Until(() => File.Exists(bridge.DataRoot.StatusJsonPath) && File.ReadAllText(bridge.DataRoot.StatusJsonPath) is { } json
+            await Until(() => StatusJson(bridge.DataRoot.StatusJsonPath) is { } json
                 && json.Contains("\"modal_dialog\"", StringComparison.Ordinal) && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
             Assert.True(bridge.Log.Has("worker.stopCancelsJob"));
             Assert.True(bridge.Log.Has("worker.shutdownWaitsForDialog"));
@@ -469,5 +469,18 @@ public sealed class HeldCallTests
         public IReadOnlyList<float> Values => [.. _seen.Select(s => s.Value)];
 
         public void Report(ProgressNotificationValue value) => _seen.Enqueue((value.Progress, value.Message));
+    }
+
+    // status.json's text, or null while it is missing or being replaced (the bridge moves a new file over it).
+    private static string? StatusJson(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 }
