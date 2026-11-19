@@ -99,7 +99,7 @@ internal static class JobResults
                 $"{Capitalised(job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
                 "which restores SolidWorks first. Check sw_status before retrying; a query that loops needs fixing.");
         }
-        if (end.Kind == WorkerEndKind.StoppedFromTray || job.CancelReason == CancelReason.Tray)
+        if (end.Kind == WorkerEndKind.StoppedFromTray)
         {
             return ToolResult.Failure(ErrorCode.Cancelled,
                 "The call was stopped from the tray (Stop now): SW-Agent stopped the worker and is starting a new one, which restores SolidWorks first. Check sw_status before retrying.");
