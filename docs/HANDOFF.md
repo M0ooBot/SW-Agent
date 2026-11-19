@@ -11,8 +11,15 @@ style to follow). Check `git log` for anything newer than this note.
 - **Phase A (thin slice): done** and verified on real SolidWorks 2026: Smoke worker 47/47, query
   41/41; acceptance 3, 5 and 15 pass. Local test counts at the end: Core 393, Host 591, Bridge 256
   (+7 skipped), Shim 205 (+2 skipped), EndToEnd 10. CI green on GitHub (incl. the Native AOT shim).
-- **Next: Phase B — robust core** (DESIGN §19 "Phase B"). Order after that: C (knowledge
-  package), D (shared state), E1, E2, F, G. No `SPEC/02` exists yet.
+- **Engineering Harness (2026-11-19):** SW-Agent is the core CAD server of the
+  [Engineering-Harness](https://github.com/MoZ200701/Engineering-Harness) stack. Folded into DESIGN
+  (§1 "In the Engineering Harness", §4.1 instance slots, §19 Phase E3, §20 item 7); handoff branch
+  `spec/sim-server-handoff` merged. Order: B → C → D → E1 → E2 → **E3 (clients and the study
+  instance)** → F → G. Claude only for now (nothing Codex-specific).
+- **Phase B — robust core: `SPEC/02-phaseB-robust-core.md` written and reviewed twice**
+  (`docs/reviews/2026-11-19-r10…`, `r11…`, decisions at the end of each). Being built overnight
+  2026-11-19 in batches B1–B5 (§18); see `git log` and branches `phaseB-b*` for progress. Decisions
+  marked "to confirm" with the user: tray Quit kept through a quit-by-user marker (§11.3, D§6.4).
 
 ## The next job
 
