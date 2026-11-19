@@ -1,8 +1,10 @@
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using Xunit;
 
 namespace SwAgent.Host.Tests;
 
-/// <summary>The worker's command line (SPEC/01 §2): test switches in Debug builds only.</summary>
+/// <summary>The worker's command line (SPEC/01 §2, SPEC/02 §4.1): test switches in Debug builds only; <c>--slot</c> required.</summary>
 public sealed class WorkerOptionsTests
 {
     private const string Pipe = "SwAgent-worker-0123456789abcdef0123456789abcdef";
@@ -10,7 +12,7 @@ public sealed class WorkerOptionsTests
     [Fact]
     public void The_pipe_alone_is_a_release_command_line()
     {
-        var options = WorkerOptions.Parse(["--pipe", Pipe], testSwitchesAllowed: false);
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user"], testSwitchesAllowed: false);
         Assert.Equal(new WorkerOptions(Pipe), options);
     }
 
@@ -19,9 +21,9 @@ public sealed class WorkerOptionsTests
     [InlineData(true)]
     public void Every_build_takes_recovering_from_the_bridge(bool testSwitchesAllowed)
     {
-        var options = WorkerOptions.Parse(["--pipe", Pipe, "--recovering"], testSwitchesAllowed);
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--recovering"], testSwitchesAllowed);
         Assert.Equal(new WorkerOptions(Pipe, Recovering: true), options);
-        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering"], testSwitchesAllowed));
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--recovering", "--recovering"], testSwitchesAllowed));
     }
 
     [Theory]
@@ -33,19 +35,19 @@ public sealed class WorkerOptionsTests
         var text = SwAgent.Core.Ipc.Endpoints.FormatInstance(4242, started);
         Assert.Equal("4242@" + started.UtcTicks, text);
 
-        var options = WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering-instance", text], testSwitchesAllowed);
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--recovering", "--recovering-instance", text], testSwitchesAllowed);
 
         Assert.Equal(new WorkerOptions(Pipe, Recovering: true, RecoveringInstance: (4242, started)), options);
-        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering-instance", text], testSwitchesAllowed)); // only with --recovering
-        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering-instance", "4242"], testSwitchesAllowed));
-        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--recovering", "--recovering-instance", "-1@5"], testSwitchesAllowed));
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--recovering-instance", text], testSwitchesAllowed)); // only with --recovering
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--recovering", "--recovering-instance", "4242"], testSwitchesAllowed));
+        Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--recovering", "--recovering-instance", "-1@5"], testSwitchesAllowed));
     }
 
     [Fact]
     public void Debug_builds_take_the_test_switches()
     {
         var options = WorkerOptions.Parse(
-            ["--pipe", Pipe, "--instance", "smoke", "--sw-pid", "4242", "--test-crash-at-start", "--test-delay-open", "2.5", "--test-sleep-job"],
+            ["--pipe", Pipe, "--slot", "user", "--instance", "smoke", "--sw-pid", "4242", "--test-crash-at-start", "--test-delay-open", "2.5", "--test-sleep-job"],
             testSwitchesAllowed: true);
         Assert.Equal(new WorkerOptions(Pipe, "smoke", 4242, true, TimeSpan.FromSeconds(2.5), true), options);
     }
@@ -58,7 +60,7 @@ public sealed class WorkerOptionsTests
     [InlineData("--test-sleep-job", null)]
     public void Release_builds_refuse_every_test_switch(string name, string? value)
     {
-        string[] args = value is null ? ["--pipe", Pipe, name] : ["--pipe", Pipe, name, value];
+        string[] args = value is null ? ["--pipe", Pipe, "--slot", "user", name] : ["--pipe", Pipe, "--slot", "user", name, value];
         var ex = Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(args, testSwitchesAllowed: false));
         Assert.Contains("Release", ex.Message, StringComparison.Ordinal);
     }
@@ -68,16 +70,52 @@ public sealed class WorkerOptionsTests
     [InlineData("--pipe")]
     [InlineData("--pipe", "other-pipe")]
     [InlineData("--pipe", "SwAgent-worker-")]
-    [InlineData("--pipe", "SwAgent-worker-xyz")]
-    [InlineData("--pipe", Pipe, "--pipe", Pipe)]
-    [InlineData("--pipe", Pipe, "--sw-pid", "0")]
-    [InlineData("--pipe", Pipe, "--sw-pid", "abc")]
-    [InlineData("--pipe", Pipe, "--instance", "Smoke")]
-    [InlineData("--pipe", Pipe, "--test-delay-open", "0")]
-    [InlineData("--pipe", Pipe, "--sw-pid", "--test-sleep-job")]
-    [InlineData("--pipe", Pipe, "--verbose")]
+    [InlineData("--pipe", "SwAgent-worker-xyz", "--slot", "user")]
+    [InlineData("--pipe", Pipe)]
+    [InlineData("--pipe", Pipe, "--slot")]
+    [InlineData("--pipe", Pipe, "--slot", "study")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--slot", "user")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--selection", "{}")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--selection", "not json")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--selection", """{"excluded":[{"pid":0,"start":"2026-11-18T08:00:00+00:00"}]}""")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--pipe", Pipe)]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--sw-pid", "0")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--sw-pid", "abc")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--instance", "Smoke")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--test-delay-open", "0")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--sw-pid", "--test-sleep-job")]
+    [InlineData("--pipe", Pipe, "--slot", "user", "--verbose")]
     public void Bad_command_lines_are_refused(params string[] args) =>
         Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(args, testSwitchesAllowed: true));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Every_build_takes_its_slot_and_a_selection_without_an_allow_list(bool testSwitchesAllowed)
+    {
+        var start = new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+        var selection = new SelectionMessage([new InstanceRef(11, start)], new InstanceRef(10, start));
+
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--selection", selection.ToCommandLine()], testSwitchesAllowed);
+
+        Assert.Equal(SlotId.User, options.Slot);
+        Assert.Equal(new InstanceRef(10, start), options.Selection.Pinned);
+        Assert.Equal([new InstanceRef(11, start)], options.Selection.Excluded);
+        Assert.Null(options.Selection.AllowedOnly);
+        Assert.Same(SelectionMessage.None, WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user"], testSwitchesAllowed).Selection);
+    }
+
+    [Fact]
+    public void Test_slots_and_allow_lists_are_debug_only()
+    {
+        var allowNone = new SelectionMessage([], AllowedOnly: []).ToCommandLine();
+        Assert.Contains("Debug", Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--slot", "user", "--selection", allowNone], testSwitchesAllowed: false)).Message, StringComparison.Ordinal);
+        Assert.Contains("Debug", Assert.Throws<ArgumentException>(() => WorkerOptions.Parse(["--pipe", Pipe, "--slot", "test-1"], testSwitchesAllowed: false)).Message, StringComparison.Ordinal);
+
+        var options = WorkerOptions.Parse(["--pipe", Pipe, "--slot", "test-1", "--selection", allowNone], testSwitchesAllowed: true);
+        Assert.Equal(SlotId.Test(1), options.Slot);
+        Assert.Empty(options.Selection.AllowedOnly!);
+    }
 
     [Fact]
     public void This_build_takes_test_switches_only_in_debug()

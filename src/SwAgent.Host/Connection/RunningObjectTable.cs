@@ -8,8 +8,10 @@ namespace SwAgent.Host.Connection;
 /// The Running Object Table, read for SolidWorks' monikers only (DESIGN.md §7.2): no ProgID, no
 /// "first match", no launch. Ported from SW File Manager's <c>ComActivation</c>, with an
 /// enumerate-all read (ranking needs every instance) and a bind of exactly one process's moniker.
-/// Only matching monikers are ever bound, so unrelated entries are never materialised. Call on the
-/// STA thread.
+/// Only matching monikers are ever bound, so unrelated entries are never materialised.
+/// <see cref="SolidWorksEntries"/> reads display names only and may be called on any thread (the
+/// instances scan calls it on its own MTA thread); <see cref="TryBind"/> is called on the STA thread
+/// only, since the object it binds belongs to the calling apartment.
 /// </summary>
 internal static class RunningObjectTable
 {

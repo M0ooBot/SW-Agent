@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Pipes;
 using System.Text.Json;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
@@ -8,7 +9,8 @@ using SwAgent.Core.Jobs;
 namespace SwAgent.FakeWorker;
 
 /// <summary>
-/// The fake worker. Takes <c>--pipe &lt;name&gt;</c> as the real one does, ignores the forwarded test
+/// The fake worker. Takes <c>--pipe &lt;name&gt;</c> and <c>--slot &lt;id&gt;</c> as the real one does (without
+/// <c>--slot</c>, or with one that is not a slot, it exits 2 as the real one does), ignores the forwarded test
 /// switches (except <c>--test-crash-at-start</c>, which exits 70 as the real worker does), and these:
 /// <list type="bullet">
 /// <item><c>--fake-starts &lt;file&gt;</c>: append a line per start, its pid and, when the bridge passed
@@ -28,6 +30,9 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-exit-after-ready &lt;ms&gt;</c>: exit with code 9 that long after ready (an idle crash).</item>
 /// <item><c>--fake-no-connect</c>: never connect to the pipe; sleep until killed.</item>
 /// </list>
+/// Like the real worker it sends Phase B's messages (SPEC/02 §4.1), which the bridge must take without
+/// breaking: an <c>instances</c> report after ready, and while a job runs a <c>heartbeat</c> every 100 ms
+/// and a <c>progress</c> line.
 /// Jobs: <c>test_sleep {seconds}</c> sleeps; <c>sw_feature_tree {file}</c> returns rows (<c>file</c>
 /// containing "big": 2,000 long rows, uncut); <c>sw_references {file}</c> opens for the ms in the file
 /// name (<c>open-&lt;ms&gt;</c>) with opening-document phases; queries run <c>code</c>: <c>hang</c>,
@@ -59,6 +64,7 @@ internal static class Program
         var recovering = false;
         string? recoveringInstance = null;
         string? afterReady = null;
+        string? slot = null;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -78,7 +84,8 @@ internal static class Program
                 case "--recovering": recovering = true; break;
                 case "--recovering-instance": recoveringInstance = args[++i]; break;
                 case "--fake-after-ready": afterReady = args[++i]; break;
-                case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
+                case "--slot": slot = args[++i]; break;
+                case "--instance" or "--sw-pid" or "--test-delay-open" or "--selection": i++; break;
                 default: break;
             }
         }
@@ -92,7 +99,7 @@ internal static class Program
             AppendStart(starts, recovering, recoveringInstance);
         if (exit is { } code)
             return code;
-        if (pipe is null)
+        if (pipe is null || !SlotId.TryParse(slot, out _))
             return 2;
         if (noConnect)
         {
@@ -115,6 +122,11 @@ internal static class Program
                 Send(new StateMessage(ConnectionState.Attached, pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.0.0"));
                 Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default")));
             }
+            Send(new InstancesMessage(
+                attached is { } shown ? [new InstanceInfo(shown, InRot: true, Usable: true, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026")] : [],
+                DateTimeOffset.UtcNow));
+            // The bridge sends no selection yet (B3); a worker's answer to one must still be read without harm.
+            Send(new SelectionResultMessage(true, Attached: attached is { } on ? new InstanceRef(on, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero)) : null));
             if (afterReady is not null)
             {
                 _ = Task.Run(() =>
@@ -221,6 +233,14 @@ internal static class Program
     private static void RunJob(RunMessage run, CancellationToken cancel)
     {
         Send(new PhaseMessage(run.JobId, JobPhase.Running));
+        Send(new ProgressMessage(run.JobId, "fake worker: running"));
+        using var done = new CancellationTokenSource();
+        var heartbeat = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+            while (await timer.WaitForNextTickAsync(done.Token).ConfigureAwait(false))
+                Send(new HeartbeatMessage(run.JobId, DateTimeOffset.UtcNow.AddSeconds(-3)));
+        }, CancellationToken.None);
         ResultMessage result;
         try
         {
@@ -229,6 +249,15 @@ internal static class Program
         catch (OperationCanceledException)
         {
             result = ResultMessage.Failure(run.JobId, new JobError(ErrorCode.Cancelled, "The job was cancelled."), new JobTiming(0, 1, 0, 1));
+        }
+        done.Cancel();
+        try
+        {
+            heartbeat.Wait(CancellationToken.None);
+        }
+        catch (AggregateException ex) when (ex.InnerExceptions.All(e => e is OperationCanceledException))
+        {
+            // the heartbeat stopped with the job
         }
         lock (Gate)
             _job = null;

@@ -7,9 +7,9 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
-using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Sta;
+using SwAgent.Win32.Windows;
 
 namespace SwAgent.Smoke;
 
@@ -54,7 +54,9 @@ internal sealed record SessionSnapshot(IReadOnlyList<string> Documents, IReadOnl
 /// <c>SwAgent.Smoke worker</c>: the worker (build step 3) against a SolidWorks 2026 Smoke starts
 /// itself (SPEC/01 §2, §13): attach by <c>--sw-pid</c>, the read tools on closed and open
 /// documents, a read of a closed file leaving no hidden document and DocumentVisible as it was
-/// (§14 item 4), the journal empty after each job, WSL path forms, the status message, shutdown.
+/// (§14 item 4), the journal empty after each job, WSL path forms, the status message, the worker's
+/// Phase B parts (the instances report, the heartbeat behind a dialog, a test job; SPEC/02 §4.2,
+/// §9.1, §7.3), shutdown.
 /// Never run without the user's consent: it shows SolidWorks windows.
 /// </summary>
 internal static class WorkerSmoke
@@ -152,7 +154,7 @@ internal static class WorkerSmoke
 
     private static async Task RunChecksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks)
     {
-        var journal = new JournalStore(DataRoot.ForCurrentUser(Instance).JournalPath);
+        var journal = new JournalStore(DataRoot.ForCurrentUser(Instance).JournalPath(SlotId.User));
         var baseline = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
         Say($"baseline: {baseline}");
 
@@ -254,12 +256,70 @@ internal static class WorkerSmoke
             return true;
         }).ConfigureAwait(false);
 
+        await PhaseBWorkerAsync(sw, worker, checks, journal).ConfigureAwait(false);
+
         var exitCode = await worker.ShutdownAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         checks.Check("shutdown: the worker exits with 0", exitCode == 0, exitCode is null ? "killed after 30 s" : $"exit code {exitCode}");
 
         await ReplayScopeAgainstSolidWorksAsync(sw, fixtures, checks, baseline).ConfigureAwait(false);
         await KillInsideAHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, baseline).ConfigureAwait(false);
         await ReplayHoldsWhileADialogIsUpAsync(sw, fixtures, workerExe, checks, journal, baseline).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The worker's Phase B parts against Smoke's own SolidWorks (SPEC/02 §4.2, §9.1, §7.3), through the
+    /// worker alone (batch B1; the bridge's use of them is later batches'): the <c>instances</c> report
+    /// lists Smoke's SolidWorks as usable, read without a bind; a <c>messageBox</c> test job's
+    /// <c>SendMsgToUser2</c> call is held behind its box and the heartbeat says so (<c>inComCallSince</c>,
+    /// spike 1's signal through the STA thread's message-only window), until Smoke answers its own box; a
+    /// <c>setCommandInProgress</c> test job leaves the journal empty.
+    /// </summary>
+    private static async Task PhaseBWorkerAsync(OwnSolidWorks sw, WorkerDriver worker, Checks checks, JournalStore journal)
+    {
+        var instances = await worker.MessageAsync<InstancesMessage>(m => m.List.Any(i => i.Pid == sw.Pid), TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        var own = instances.List.Single(i => i.Pid == sw.Pid);
+        checks.Check("instances: Smoke's SolidWorks is listed, in the Running Object Table, usable, with its start time and version",
+            own.InRot && own.Usable && own.Start == sw.Started && own.ExeVersion?.StartsWith("34.", StringComparison.Ordinal) == true,
+            $"{own}");
+
+        var dialogs = new Win32DialogDetector();
+        if (dialogs.FindModal(sw.Pid) is { } before)
+        {
+            checks.Fail("no dialog is up before the messageBox test job", $"'{before.Name}' is up");
+            return;
+        }
+        var job = await worker.SendTestJobAsync("messageBox", new { text = "SW-Agent Smoke: the worker's call waits behind this box; Smoke answers it itself." }).ConfigureAwait(false);
+        SolidWorksDialog? dialog = null;
+        for (var waited = TimeSpan.Zero; dialog is null && waited < TimeSpan.FromSeconds(30); waited += TimeSpan.FromMilliseconds(100))
+        {
+            await Task.Delay(100).ConfigureAwait(false);
+            dialog = dialogs.FindModal(sw.Pid);
+        }
+        checks.Check("the messageBox test job's box is up", dialog is not null, dialog is null ? dialogs.Describe(sw.Pid) : $"'{dialog.Name}'");
+        if (dialog is null)
+            return;
+
+        // Only heartbeats sent once the box is up count: those received before it was seen are passed
+        // over, and so is the next one, which may have been on its way already. Every later one is held.
+        var skipped = worker.SkipReceived();
+        await worker.MessageAsync<HeartbeatMessage>(h => h.JobId == job, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        var beats = new List<HeartbeatMessage>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromSeconds(4))
+            beats.Add(await worker.MessageAsync<HeartbeatMessage>(h => h.JobId == job, TimeSpan.FromSeconds(5)).ConfigureAwait(false));
+        var held = beats.Where(h => h.InComCallSince is not null).ToList();
+        checks.Check("every heartbeat sent while the call waits behind the box carries inComCallSince",
+            beats.Count >= 3 && held.Count == beats.Count && held.All(h => h.InComCallSince <= DateTimeOffset.UtcNow),
+            $"{beats.Count} heartbeats in {clock.Elapsed.TotalSeconds:0.0} s after the box was seen ({skipped} earlier messages passed over), {held.Count} held; since {string.Join(", ", held.Select(h => h.InComCallSince!.Value.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)))}");
+
+        var answered = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        var (result, _) = await worker.ResultAsync(job, JobTimeout).ConfigureAwait(false);
+        checks.Check("Smoke answered the box and the test job finished ok", answered && result.Ok, result.Ok ? result.Value!.Value.GetProperty("summary").GetString() ?? "" : $"{result.Error!.Code.ToWire()}: {result.Error.Message}");
+
+        var (command, _) = await worker.ResultAsync(await worker.SendTestJobAsync("setCommandInProgress", new { holdMs = 200 }).ConfigureAwait(false), JobTimeout).ConfigureAwait(false);
+        var left = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
+        checks.Check("a setCommandInProgress test job sets it back and leaves the journal empty", command.Ok && left.Count == 0,
+            command.Ok ? $"{command.Value!.Value.GetProperty("summary").GetString()}; {left.Count} entries" : $"{command.Error!.Code.ToWire()}: {command.Error.Message}");
     }
 
     /// <summary>

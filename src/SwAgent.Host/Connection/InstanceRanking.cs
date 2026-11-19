@@ -11,6 +11,14 @@ namespace SwAgent.Host.Connection;
 /// <param name="StillStarting">Whether it answered but says its start-up has not completed (<c>StartupProcessCompleted</c> false).</param>
 internal sealed record InstanceCandidate(int Pid, string? Revision, bool HasActiveDocument, DateTimeOffset? Started, string? Problem = null, bool StillStarting = false);
 
+/// <summary>Which Running Object Table entries the attach may bind (SPEC/02 §9.2, §3.3, §2), decided before anything is bound.</summary>
+/// <param name="Pids">The process ids whose monikers may be bound and probed.</param>
+/// <param name="PinnedPid">The one process the choice is pinned to (<c>--sw-pid</c>, a recovering wait, or the tray's pin), or null to rank.</param>
+/// <param name="PinnedBy">What pinned it, for the reason text: <c>--sw-pid</c> or <c>the tray</c>.</param>
+/// <param name="WaitingReason">When nothing may be bound because a pin waits for its instance: why (the attach then binds nothing and does not fall back).</param>
+/// <param name="Note">Something to log about the choice (a pin whose process has gone, or one outside the allow list), or null.</param>
+internal sealed record BindPlan(IReadOnlyList<int> Pids, int? PinnedPid, string PinnedBy, string? WaitingReason = null, string? Note = null);
+
 /// <summary>The instance chosen, or why none was.</summary>
 /// <param name="Chosen">The instance to attach to, or null.</param>
 /// <param name="Reason">How it was chosen, or why none was (for the log and the state).</param>
@@ -32,20 +40,78 @@ internal static class InstanceRanking
     /// <summary>The oldest SolidWorks major the worker attaches to: 32, SolidWorks 2024.</summary>
     public const int MinimumMajor = 32;
 
+    /// <summary>The label of a pin given by <c>--sw-pid</c> (Debug builds), which wins over the tray's.</summary>
+    public const string BySwPid = "--sw-pid";
+
+    /// <summary>The label of the tray's pin (SPEC/02 §9.2).</summary>
+    public const string ByTray = "the tray";
+
+    /// <summary>
+    /// Which monikers the attach may bind, before any is bound (SPEC/02 §9.2, §3.3, §2): never another
+    /// slot's instance, never one outside a Debug allow list. <paramref name="onlyPid"/> (<c>--sw-pid</c>,
+    /// or the SolidWorks a recovering worker waits for) wins over the tray's pin. A tray pin binds only
+    /// its own process (by id and start time): while that process has no moniker yet the attach waits
+    /// for it and does not fall back to another; a pin whose process no longer runs is ignored (the
+    /// bridge clears it), and so is one the allow list leaves out.
+    /// </summary>
+    /// <param name="entries">The SolidWorks monikers in the Running Object Table, with their processes' start times (null when unreadable).</param>
+    /// <param name="selection">The slot's instance choice.</param>
+    /// <param name="onlyPid">The only process id allowed, or null.</param>
+    /// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell).</param>
+    /// <returns>What to bind.</returns>
+    public static BindPlan ToBind(
+        IReadOnlyList<(int Pid, DateTimeOffset? Start)> entries,
+        InstanceSelection selection,
+        int? onlyPid,
+        Func<int, DateTimeOffset, bool?> isRunning)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(selection);
+        ArgumentNullException.ThrowIfNull(isRunning);
+        var admitted = entries.Where(e => selection.Admits(e.Pid, e.Start)).ToList();
+        var left = entries.Count - admitted.Count;
+        var leftNote = left == 0 ? null : $"{left} SolidWorks left out by the slot's selection ({selection})";
+        if (onlyPid is { } only)
+            return new BindPlan([.. admitted.Where(e => e.Pid == only).Select(e => e.Pid)], only, BySwPid, Note: leftNote);
+
+        if (selection.Pinned is { } pin)
+        {
+            if (isRunning(pin.Pid, pin.Start) == false)
+                return new BindPlan([.. admitted.Select(e => e.Pid)], null, ByTray, Note: $"the pinned SolidWorks (PID {pin.Pid}) no longer runs: ranking as usual");
+            if (!selection.Admits(pin.Pid, pin.Start))
+                return new BindPlan([.. admitted.Select(e => e.Pid)], null, ByTray, Note: $"the pinned SolidWorks (PID {pin.Pid}) is not allowed by the slot's selection: ranking as usual");
+            var pinned = admitted.Where(e => e.Pid == pin.Pid && e.Start == pin.Start).Select(e => e.Pid).ToList();
+            return pinned.Count > 0
+                ? new BindPlan(pinned, pin.Pid, ByTray)
+                : new BindPlan([], pin.Pid, ByTray, WaitingFor(pin.Pid, "has no moniker in the Running Object Table yet"));
+        }
+        return new BindPlan([.. admitted.Select(e => e.Pid)], null, ByTray, Note: leftNote);
+    }
+
+    /// <summary>The reason a pinned instance is waited for.</summary>
+    /// <param name="pid">Its process id.</param>
+    /// <param name="why">Why it is not usable yet.</param>
+    /// <returns>The reason (<c>sw_status</c>'s <c>waitingFor</c>, SPEC/02 §9.2).</returns>
+    public static string WaitingFor(int pid, string why) => $"waiting for the pinned SolidWorks (PID {pid}) to finish starting: it {why}";
+
     /// <summary>Picks the instance to attach to.</summary>
     /// <param name="candidates">Every instance probed.</param>
     /// <param name="pinnedPid">The only process id allowed, or null to rank.</param>
+    /// <param name="pinnedBy">What pinned it: <see cref="BySwPid"/> or <see cref="ByTray"/>.</param>
     /// <returns>The choice and its reason.</returns>
-    public static InstanceChoice Choose(IReadOnlyCollection<InstanceCandidate> candidates, int? pinnedPid = null)
+    public static InstanceChoice Choose(IReadOnlyCollection<InstanceCandidate> candidates, int? pinnedPid = null, string pinnedBy = BySwPid)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         if (pinnedPid is { } pin)
         {
             var pinned = candidates.FirstOrDefault(c => c.Pid == pin);
+            var tray = pinnedBy == ByTray;
             if (pinned is null)
-                return new(null, $"SolidWorks PID {pin} (--sw-pid) is not in the Running Object Table");
+                return new(null, tray ? WaitingFor(pin, "has no moniker in the Running Object Table yet") : $"SolidWorks PID {pin} ({pinnedBy}) is not in the Running Object Table");
             var why = Unusable(pinned);
-            return why is null ? new(pinned, $"PID {pin} pinned by --sw-pid") : new(null, $"SolidWorks PID {pin} (--sw-pid) {why}");
+            if (why is null)
+                return new(pinned, $"PID {pin} pinned by {pinnedBy}");
+            return new(null, tray ? WaitingFor(pin, why) : $"SolidWorks PID {pin} ({pinnedBy}) {why}");
         }
 
         if (candidates.Count == 0)

@@ -22,7 +22,7 @@ public sealed class QuitReportTests : IDisposable
     [Fact]
     public void Visibility_left_off_and_hidden_documents_in_a_running_solidworks_are_reported_and_shown_once()
     {
-        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+        new JournalStore(Root.JournalPath(SlotId.User)).Save(JournalDocument.Empty
             .WithEntry(42, Started, new DocumentVisibleEntry("v2", Started, 2, true))
             .WithEntry(42, Started, new HiddenOpenEntry("open", Started, @"C:\Work\fixture.SLDASM", [])));
 
@@ -45,7 +45,7 @@ public sealed class QuitReportTests : IDisposable
     {
         Assert.Null(QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true));
 
-        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+        new JournalStore(Root.JournalPath(SlotId.User)).Save(JournalDocument.Empty
             .WithEntry(42, Started, new DocumentVisibleEntry("v1", Started, 1, true)));
         Assert.Null(QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => false));
         Assert.False(File.Exists(QuitReport.PathIn(Root)));
@@ -55,7 +55,7 @@ public sealed class QuitReportTests : IDisposable
     [Fact]
     public void The_report_stays_until_the_log_has_it()
     {
-        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+        new JournalStore(Root.JournalPath(SlotId.User)).Save(JournalDocument.Empty
             .WithEntry(42, Started, new DocumentVisibleEntry("v1", Started, 1, true)));
         var written = QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true);
 
@@ -72,7 +72,7 @@ public sealed class QuitReportTests : IDisposable
     [Fact]
     public void A_report_logged_but_not_removable_is_still_shown_from_the_log()
     {
-        new JournalStore(Root.JournalPath).Save(JournalDocument.Empty
+        new JournalStore(Root.JournalPath(SlotId.User)).Save(JournalDocument.Empty
             .WithEntry(42, Started, new DocumentVisibleEntry("v1", Started, 1, true)));
         var written = QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true);
 

@@ -40,7 +40,10 @@ internal interface IJournalReplayer
 }
 
 /// <summary>
-/// The journal's replay for one attached SolidWorks (SPEC/01 §6): first every <c>DocumentVisible</c>
+/// The journal's replay for one attached SolidWorks (SPEC/01 §6, SPEC/02 §7.2), in this order:
+/// <c>commandInProgress</c>, <c>preference</c> (set, then read back: a value that does not take stays in
+/// the journal), <c>graphics</c> (on a document still open; a closed one needs nothing), each with the
+/// oldest entry's old value when several cover the same setting; then every <c>DocumentVisible</c>
 /// default left off is set back to its old value (every type is tried; a failure for one never
 /// stops the others), then each <c>hiddenOpen</c> entry, newest first, is replayed by
 /// <see cref="HiddenDoc{TDoc}.Replay"/>: only that open's own documents (the file it opened and its
@@ -57,12 +60,17 @@ internal interface IJournalReplayer
 /// <param name="log">The worker log.</param>
 /// <param name="time">The clock.</param>
 /// <param name="maxEntryAge">How old a hidden open's entry may be and still be swept; 24 hours when null.</param>
+/// <param name="settingsFor">
+/// The settings calls for an instance (<c>commandInProgress</c>, <c>preference</c> and <c>graphics</c>
+/// entries); null when there are none, and such entries then stay in the journal.
+/// </param>
 internal sealed class JournalReplayer<TDoc>(
     InstanceStateProvider states,
     Func<AttachedInstance, IHiddenDocHost<TDoc>> hostFor,
     IWorkerLog log,
     TimeProvider time,
-    TimeSpan? maxEntryAge = null) : IJournalReplayer
+    TimeSpan? maxEntryAge = null,
+    Func<AttachedInstance, ISolidWorksSettings>? settingsFor = null) : IJournalReplayer
     where TDoc : class
 {
     /// <summary>How old a hidden open's entry may be and still be swept (SPEC/01 §6).</summary>
@@ -82,6 +90,9 @@ internal sealed class JournalReplayer<TDoc>(
     {
         ArgumentNullException.ThrowIfNull(instance);
         var state = states.For(instance);
+        var settingsLeft = new List<string>();
+        if (ReplaySettings(instance, state.Journal, settingsLeft) is { } lost)
+            return lost;
         var host = hostFor(instance);
 
         if (state.Unrestored.Any && RestoreVisibility(instance, state, host) == OutstandingVisibility.SolidWorksLost)
@@ -147,14 +158,101 @@ internal sealed class JournalReplayer<TDoc>(
         }
 
         var visibilityOff = state.Unrestored.Entries.Select(e => e.Type).ToList();
-        if (stillOpen.Count == 0 && visibilityOff.Count == 0)
+        if (stillOpen.Count == 0 && visibilityOff.Count == 0 && settingsLeft.Count == 0)
             return new ReplayPass(ReplayOutcome.Done, "every journal entry for this SolidWorks is undone", report);
-        var left = new List<string>(2);
+        var left = new List<string>(settingsLeft);
         if (stillOpen.Count > 0)
             left.Add("still open hidden: " + string.Join(", ", stillOpen));
         if (visibilityOff.Count > 0)
             left.Add("DocumentVisible still off for types " + string.Join(", ", visibilityOff));
         return new ReplayPass(ReplayOutcome.Incomplete, string.Join("; ", left), report);
+    }
+
+    /// <summary>
+    /// The settings entries, in replay order (SPEC/02 §7.2): <c>commandInProgress</c>, <c>preference</c>,
+    /// <c>graphics</c>. Several entries for one setting (nested changes) are set back to the oldest
+    /// one's old value, which is what the user had. What could not be set back stays in the journal and
+    /// is added to <paramref name="left"/>.
+    /// </summary>
+    /// <returns>A pass that ends the replay (SolidWorks went away), or null to go on.</returns>
+    private ReplayPass? ReplaySettings(AttachedInstance instance, WorkerJournal journal, List<string> left)
+    {
+        var entries = journal.Entries;
+        var commands = entries.OfType<CommandInProgressEntry>().ToList();
+        var preferences = entries.OfType<PreferenceEntry>().GroupBy(e => (e.ValueType, e.Preference)).ToList();
+        var graphics = entries.OfType<GraphicsEntry>().GroupBy(e => (e.Doc, e.Target)).ToList();
+        if (commands.Count == 0 && preferences.Count == 0 && graphics.Count == 0)
+            return null;
+        if (settingsFor is null)
+        {
+            left.Add("settings entries this replay cannot set back (no settings host)");
+            return null;
+        }
+        var settings = settingsFor(instance);
+
+        if (commands.Count > 0 && Step(left, "CommandInProgress", () =>
+            {
+                settings.CommandInProgress = commands[0].Old;
+                journal.Remove([.. commands.Select(e => e.Id)]);
+                log.Event("replay.commandInProgress", $"set back to {commands[0].Old}");
+            }))
+            return Lost("CommandInProgress was being set back");
+
+        foreach (var group in preferences)
+        {
+            var oldest = group.First();
+            if (Step(left, $"user preference {oldest.Preference}", () =>
+                {
+                    settings.SetPreference(oldest.ValueType, oldest.Preference, oldest.Old);
+                    var now = settings.GetPreference(oldest.ValueType, oldest.Preference);
+                    if (!PreferenceEntry.SameValue(oldest.ValueType, now, oldest.Old))
+                    {
+                        log.Event("replay.preferenceNotTaken", $"{oldest.ValueType} preference {oldest.Preference} reads {now.GetRawText()} after it was set back to {oldest.Old.GetRawText()}; kept in the journal");
+                        left.Add($"user preference {oldest.Preference} reads {now.GetRawText()}, not {oldest.Old.GetRawText()}");
+                        return;
+                    }
+                    journal.Remove([.. group.Select(e => e.Id)]);
+                    log.Event("replay.preference", $"{oldest.ValueType} preference {oldest.Preference} set back to {oldest.Old.GetRawText()}");
+                }))
+                return Lost($"user preference {oldest.Preference} was being set back");
+        }
+
+        foreach (var group in graphics)
+        {
+            var oldest = group.First();
+            if (Step(left, $"{oldest.Target} updates of '{oldest.Doc}'", () =>
+                {
+                    var open = settings.SetGraphics(oldest.Doc, oldest.Target, oldest.Old);
+                    journal.Remove([.. group.Select(e => e.Id)]);
+                    log.Event("replay.graphics", open
+                        ? $"{oldest.Target} of '{oldest.Doc}' set back to [{string.Join(", ", oldest.Old)}]"
+                        : $"'{oldest.Doc}' is no longer open: its {oldest.Target} setting went with it");
+                }))
+                return Lost($"the {oldest.Target} setting of '{oldest.Doc}' was being set back");
+        }
+        return null;
+
+        ReplayPass Lost(string what) => new(ReplayOutcome.SolidWorksLost, $"SolidWorks went away while {what}");
+    }
+
+    // One settings step: true when SolidWorks went away; any other failure leaves its entries and is noted.
+    private bool Step(List<string> left, string what, Action step)
+    {
+        try
+        {
+            step();
+            return false;
+        }
+        catch (Exception ex) when (ComErrors.IsDisconnect(ex))
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            log.Event("replay.failed", $"{what}: {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+            left.Add($"{what} not set back ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
     }
 
     // The open's own documents: what it opened and that file's dependencies, the recorded paths and the

@@ -21,6 +21,11 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
 [JsonDerivedType(typeof(ResultMessage), "result")]
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
+[JsonDerivedType(typeof(HeartbeatMessage), "heartbeat")]
+[JsonDerivedType(typeof(ProgressMessage), "progress")]
+[JsonDerivedType(typeof(InstancesMessage), "instances")]
+[JsonDerivedType(typeof(SelectionMessage), "selection")]
+[JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
 public abstract record IpcMessage
 {
     /// <summary>Checks what JSON cannot: defined enum values, fields that belong together.</summary>
@@ -70,12 +75,16 @@ public sealed record StateMessage(
 /// <param name="OpenDocuments">How many documents are open.</param>
 /// <param name="AsOf">When this was read.</param>
 /// <param name="ActiveDocument">The active document, or null when none.</param>
-public sealed record StatusMessage(int OpenDocuments, DateTimeOffset AsOf, ActiveDocumentInfo? ActiveDocument = null) : IpcMessage
+/// <param name="PrivateBytes">The worker process's private bytes, a recycle input (SPEC/02 §8).</param>
+/// <param name="ScriptsLoaded">How many packaged scripts or snippets the worker has loaded since it started, a recycle input (0 until they exist).</param>
+public sealed record StatusMessage(int OpenDocuments, DateTimeOffset AsOf, ActiveDocumentInfo? ActiveDocument = null, long PrivateBytes = 0, int ScriptsLoaded = 0) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Require(OpenDocuments >= 0, "status: openDocuments is negative.");
+        Wire.Require(PrivateBytes >= 0, "status: privateBytes is negative.");
+        Wire.Require(ScriptsLoaded >= 0, "status: scriptsLoaded is negative.");
         if (ActiveDocument is not null)
         {
             Wire.Require(ActiveDocument.Path is not null, "status: activeDocument.path is missing.");
@@ -143,6 +152,8 @@ public sealed record RunMessage(
             Wire.Require(!string.IsNullOrWhiteSpace(Tool), "run: a tool job names its tool.");
         else
             Wire.Require(Tool is null, "run: only a tool job names a tool.");
+        if (Kind == JobKind.Test)
+            Wire.Require(Payload.TryGetProperty("what", out var what) && what.ValueKind == JsonValueKind.String, "run: a test job's payload names what it runs (what).");
     }
 }
 
@@ -252,6 +263,175 @@ public sealed record JobTiming(long CompileMs, long RunMs, long SerialiseMs, lon
 /// <summary>Bridge → worker: close what it opened, restore journaled state, exit.</summary>
 public sealed record ShutdownMessage : IpcMessage;
 
+/// <summary>
+/// Worker → bridge: every second while a job runs, from the worker's heartbeat thread (SPEC/02 §4.2,
+/// DESIGN.md §4.1). The bridge holds a job's deadline while its call waits behind a SolidWorks dialog.
+/// </summary>
+/// <param name="JobId">The running job.</param>
+/// <param name="InComCallSince">
+/// When the STA thread's outgoing COM call began, while COM's message filter saw that call wait within
+/// the last 2 s (<c>MessagePending</c> or <c>RetryRejectedCall</c>); null when no call is waiting.
+/// </param>
+public sealed record HeartbeatMessage(JobId JobId, DateTimeOffset? InComCallSince = null) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate() => Wire.Assigned(JobId, "heartbeat");
+}
+
+/// <summary>
+/// Worker → bridge: a line for the running job's caller (SPEC/02 §4.1). In Phase B only the worker's own
+/// stage notes (a long document open); <c>ctx.Log</c> lines arrive with scripts.
+/// </summary>
+/// <param name="JobId">The running job.</param>
+/// <param name="Line">The line, one line of text.</param>
+public sealed record ProgressMessage(JobId JobId, string Line) : IpcMessage
+{
+    /// <summary>The longest line sent, in characters.</summary>
+    public const int MaxLine = 500;
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "progress");
+        Wire.Require(!string.IsNullOrWhiteSpace(Line), "progress: line is empty.");
+        Wire.Require(Line.Length <= MaxLine, $"progress: line is longer than {MaxLine} characters.");
+        Wire.Require(Line.AsSpan().IndexOfAny('\r', '\n') < 0, "progress: line holds a line break.");
+    }
+}
+
+/// <summary>
+/// Worker → bridge: the SolidWorks processes the worker can see (SPEC/02 §9.1), read without any COM
+/// call to SolidWorks; sent when the list changes, at most every 2 s. With a Debug allow list, only the
+/// listed instances.
+/// </summary>
+/// <param name="List">The processes, by process id.</param>
+/// <param name="AsOf">When the scan ran.</param>
+public sealed record InstancesMessage(IReadOnlyList<InstanceInfo> List, DateTimeOffset AsOf) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Require(List is not null, "instances: list is missing.");
+        foreach (var item in List!)
+        {
+            Wire.Require(item is not null, "instances: an item is null.");
+            Wire.Require(item!.Pid > 0, "instances: pid must be positive.");
+            Wire.Require(item.Usable == (item.Reason is null), "instances: an unusable instance says why, a usable one does not.");
+            Wire.Require(item.Certain is null || item.Reason is not null, "instances: certain goes with a reason.");
+        }
+        Wire.Require(List.Select(i => i.Pid).Distinct().Count() == List.Count, "instances: a pid is listed twice.");
+    }
+}
+
+/// <summary>One SolidWorks process in an <see cref="InstancesMessage"/>; a fact the worker could not read is absent.</summary>
+/// <param name="Pid">The process id.</param>
+/// <param name="InRot">Whether its <c>SolidWorks_PID_&lt;pid&gt;</c> moniker is in the Running Object Table the worker sees (read by name, never bound).</param>
+/// <param name="Usable">Whether the worker could attach to it now.</param>
+/// <param name="Start">Its start time.</param>
+/// <param name="ExeVersion">Its executable's file version; the major is the revision major (34 for SolidWorks 2026).</param>
+/// <param name="Revision">Its <c>RevisionNumber</c>, as the worker's attach last read it (only for an instance it has bound).</param>
+/// <param name="StartupDone">Its <c>StartupProcessCompleted</c>, as the worker's attach last read it.</param>
+/// <param name="Reason">
+/// Why it is not usable: <c>elevation-mismatch</c> or <c>not-registered</c> (SPEC/02 §9.3), <c>still starting</c>,
+/// <c>older than 2024</c>, <c>used by another slot</c>, or what the attach found.
+/// </param>
+/// <param name="Certain">With <c>elevation-mismatch</c> or <c>not-registered</c>: whether its elevation was read (false: inferred from a refused token).</param>
+/// <param name="Title">Its main window's caption.</param>
+public sealed record InstanceInfo(
+    int Pid,
+    bool InRot,
+    bool Usable,
+    DateTimeOffset? Start = null,
+    string? ExeVersion = null,
+    string? Revision = null,
+    bool? StartupDone = null,
+    string? Reason = null,
+    bool? Certain = null,
+    string? Title = null);
+
+/// <summary>A SolidWorks process named by its id and start time (a reused id is not it).</summary>
+/// <param name="Pid">The process id.</param>
+/// <param name="Start">The process start time.</param>
+public sealed record InstanceRef(int Pid, DateTimeOffset Start);
+
+/// <summary>
+/// Bridge → worker: a change of the slot's instance choice (SPEC/02 §3.3, §9.2), applied between jobs.
+/// The choice at start is the same object on the worker's command line (<c>--selection</c>, see
+/// <see cref="ToCommandLine"/>), applied before its first ranking, bind or replay.
+/// </summary>
+/// <param name="Excluded">Instances other slots own: never ranked, never bound.</param>
+/// <param name="Pinned">The instance the user pinned from the tray, or null for automatic ranking.</param>
+/// <param name="AllowedOnly">
+/// Debug builds only (SPEC/02 §2): the only instances the worker may see, rank or bind; null for no
+/// limit, empty for nothing at all. A Release worker refuses a selection that has one.
+/// </param>
+public sealed record SelectionMessage(IReadOnlyList<InstanceRef> Excluded, InstanceRef? Pinned = null, IReadOnlyList<InstanceRef>? AllowedOnly = null) : IpcMessage
+{
+    /// <summary>No pin, no exclusions, no limit: the worker ranks every SolidWorks it sees.</summary>
+    public static SelectionMessage None { get; } = new([]);
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Require(Excluded is not null, "selection: excluded is missing (an empty list when there are none).");
+        foreach (var instance in (Pinned is null ? [] : new[] { Pinned }).Concat(Excluded!).Concat(AllowedOnly ?? []))
+            Wire.Require(instance is not null && instance.Pid > 0, "selection: an instance needs a positive pid.");
+        Wire.Require(Pinned is null || !Excluded!.Contains(Pinned), "selection: the pinned instance is excluded.");
+    }
+
+    /// <summary>The value of the worker's <c>--selection</c> argument: this object as JSON, without the message type.</summary>
+    /// <returns>The JSON text.</returns>
+    /// <exception cref="IpcProtocolException">The selection is not valid.</exception>
+    public string ToCommandLine()
+    {
+        Validate();
+        return JsonSerializer.Serialize(this, IpcJsonContext.Default.SelectionMessage);
+    }
+
+    /// <summary>Reads the worker's <c>--selection</c> argument.</summary>
+    /// <param name="json">The JSON text.</param>
+    /// <returns>The selection.</returns>
+    /// <exception cref="IpcProtocolException">The text is not a valid selection.</exception>
+    public static SelectionMessage FromCommandLine(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        SelectionMessage? selection;
+        try
+        {
+            selection = JsonSerializer.Deserialize(json, IpcJsonContext.Default.SelectionMessage);
+        }
+        catch (JsonException ex)
+        {
+            throw new IpcProtocolException($"Invalid selection: {ex.Message}", ex);
+        }
+        if (selection is null)
+            throw new IpcProtocolException("The selection was JSON null.");
+        selection.Validate();
+        return selection;
+    }
+}
+
+/// <summary>
+/// Worker → bridge: the outcome of a `selection` change (SPEC/02 §4.1, §9.2), sent once for each
+/// `selection` message, once it has been applied or refused. Refused while the attached instance still
+/// has journal entries after its replay (left open, or a dialog held the replay past its wait): the
+/// worker then keeps the choice it had. A selection a newer one replaced before it was applied is
+/// answered as not applied, the newer one with the outcome.
+/// </summary>
+/// <param name="Applied">Whether the worker now works by the new choice.</param>
+/// <param name="Reason">Why it was not applied; absent when it was.</param>
+/// <param name="Attached">The SolidWorks the worker is attached to afterwards, or absent when none.</param>
+public sealed record SelectionResultMessage(bool Applied, string? Reason = null, InstanceRef? Attached = null) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Require(Applied == (Reason is null), "selectionResult: a refused selection says why, an applied one does not.");
+        Wire.Require(Reason is null || !string.IsNullOrWhiteSpace(Reason), "selectionResult: reason is empty.");
+        Wire.Require(Attached is null || Attached.Pid > 0, "selectionResult: attached needs a positive pid.");
+    }
+}
+
 /// <summary>The worker's SolidWorks connection state (DESIGN.md §7.1; Phase A subset).</summary>
 [JsonConverter(typeof(StrictStringEnumConverter<ConnectionState>))]
 public enum ConnectionState
@@ -298,6 +478,13 @@ public enum JobKind
     /// <summary>An <c>sw_query</c>.</summary>
     [JsonStringEnumMemberName("query")]
     Query,
+
+    /// <summary>
+    /// A Debug-only test job (SPEC/02 §7.3): the payload is <c>{what, args}</c>; a Release worker answers
+    /// <c>invalid_argument</c>.
+    /// </summary>
+    [JsonStringEnumMemberName("test")]
+    Test,
 }
 
 /// <summary>A job's phase, for deadline accounting.</summary>

@@ -59,6 +59,27 @@ public sealed class JournalTests : IDisposable
     }
 
     [Fact]
+    public void A_section_records_its_solidworks_major_and_a_phase_a_section_without_one_still_reads()
+    {
+        var store = new JournalStore(JournalPath);
+        store.Save(JournalDocument.Empty
+            .WithEntry(1, Start, new DocumentVisibleEntry("a", Start, 1, false), swMajor: 34)
+            .WithEntry(1, Start, new DocumentVisibleEntry("b", Start, 2, false)));
+        var json = JsonNode.Parse(File.ReadAllText(JournalPath))!;
+        Assert.Equal(34, (int)json["instances"]![0]!["swMajor"]!);
+        Assert.Equal(34, store.Load()!.Find(1, Start)!.SwMajor);
+
+        // Phase A wrote no major: it reads as unknown, is written without one, and gets one with its next entry.
+        File.WriteAllText(JournalPath, """{"version":2,"instances":[{"swPid":7,"swStart":"2026-11-18T07:59:01+00:00","entries":[{"kind":"documentVisible","id":"v","at":"2026-11-18T07:59:01+00:00","type":1,"old":true}]}]}""");
+        var phaseA = store.Load()!;
+        Assert.Null(Assert.Single(phaseA.Instances).SwMajor);
+        store.Save(phaseA);
+        Assert.Null(JsonNode.Parse(File.ReadAllText(JournalPath))!["instances"]![0]!["swMajor"]);
+        var started = phaseA.Instances[0].SwStart;
+        Assert.Equal(32, phaseA.WithEntry(7, started, new DocumentVisibleEntry("w", started, 2, true), swMajor: 32).Find(7, started)!.SwMajor);
+    }
+
+    [Fact]
     public void Save_replaces_the_previous_journal()
     {
         var store = new JournalStore(JournalPath);

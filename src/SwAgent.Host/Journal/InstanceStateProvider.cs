@@ -21,12 +21,17 @@ internal sealed record InstanceState(WorkerJournal Journal, LeftoverDocuments Le
 /// <param name="log">The worker log.</param>
 /// <param name="time">The clock.</param>
 /// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell); null asks Windows.</param>
+/// <param name="slot">The slot whose journal file is used (SPEC/02 §7.1); <see cref="SlotId.User"/> when null.</param>
 internal sealed class InstanceStateProvider(
     DataRoot dataRoot,
     IWorkerLog log,
     TimeProvider time,
-    Func<int, DateTimeOffset, bool?>? isRunning = null)
+    Func<int, DateTimeOffset, bool?>? isRunning = null,
+    SlotId? slot = null)
 {
+    /// <summary>The slot's journal file.</summary>
+    public string JournalPath { get; } = dataRoot.JournalPath(slot ?? SlotId.User);
+
     private readonly HashSet<(int Pid, DateTimeOffset Start)> _unknownReported = [];
     private (int Pid, DateTimeOffset Start)? _key;
     private InstanceState? _state;
@@ -40,7 +45,8 @@ internal sealed class InstanceStateProvider(
         var key = (instance.Pid, instance.Started);
         if (_state is null || _key != key)
         {
-            var journal = WorkerJournal.Open(new JournalStore(dataRoot.JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported);
+            var major = InstanceRanking.ParseRevision(instance.Revision) is [var m, ..] ? m : (int?)null;
+            var journal = WorkerJournal.Open(new JournalStore(JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported, major);
             // Visibility an earlier worker set off and did not set back is outstanding: the replay at
             // attach gives it back and, failing that, the next hidden read (SPEC/01 §6).
             var unrestored = new UnrestoredVisibility();

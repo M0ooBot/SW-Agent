@@ -34,7 +34,7 @@ public sealed class JournalReplayerTests : IDisposable
         _host.AddUserDocument(new FakeDoc(User) { Dirty = true });
     }
 
-    private JournalStore Store => new(new DataRoot(_root).JournalPath);
+    private JournalStore Store => new(new DataRoot(_root).JournalPath(SlotId.User));
 
     [Fact]
     public void What_a_hidden_open_killed_inside_left_is_undone_and_the_journal_emptied()

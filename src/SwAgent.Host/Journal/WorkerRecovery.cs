@@ -46,7 +46,7 @@ internal sealed record RecoveryLimits
 /// the hold does not count against the 60 s but against the 30 minutes recovery waits in all. Waiting
 /// past the 30 minutes, or replay past its 60 s, ends <c>left_open</c>; the worker then reports ready
 /// and the bridge refuses SolidWorks calls until another SolidWorks attaches, Retry, or a later replay
-/// (<see cref="ReplayAttachedAsync"/>, when the attach that did not answer in time finally does)
+/// (<see cref="ReplayAttachedAsync(AttachedInstance, CancellationToken)"/>, when the attach that did not answer in time finally does)
 /// reports <c>done</c>.</para>
 /// </summary>
 /// <param name="services">The worker's services: the STA thread, the connection, the data root, the Running Object Table, the dialog check, the bounds, the log and the clock.</param>
@@ -57,6 +57,13 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     private readonly WorkerServices _services = services;
     private readonly RecoveryLimits _limits = services.RecoveryLimits;
     private readonly List<string> _report = [];
+    private const int AttachQueued = 0;
+    private const int AttachRunning = 1;
+    private const int AttachGivenUp = 2;
+
+    /// <summary>How long a bind still under way when recovery's wait runs out may take to end before it counts as not answering.</summary>
+    private static readonly TimeSpan LateAttachGrace = TimeSpan.FromSeconds(1);
+
     private TimeSpan _waited;
     private TimeSpan _replayed;
     private bool _announced;
@@ -119,11 +126,20 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     /// <param name="cancellationToken">The worker is stopping.</param>
     /// <returns>A task that ends with the replay.</returns>
     /// <exception cref="OperationCanceledException">The worker is stopping.</exception>
-    public async Task ReplayAttachedAsync(AttachedInstance instance, CancellationToken cancellationToken)
+    public Task ReplayAttachedAsync(AttachedInstance instance, CancellationToken cancellationToken) =>
+        ReplayAttachedAsync(instance, "attached after ready has journal entries", cancellationToken);
+
+    /// <summary>As <see cref="ReplayAttachedAsync(AttachedInstance, CancellationToken)"/>, saying why it replays now (a selection that lets the instance go, SPEC/02 §9.2).</summary>
+    /// <param name="instance">The attached instance.</param>
+    /// <param name="why">Why its entries are replayed now, for the log.</param>
+    /// <param name="cancellationToken">The worker is stopping.</param>
+    /// <returns>A task that ends with the replay.</returns>
+    /// <exception cref="OperationCanceledException">The worker is stopping.</exception>
+    public async Task ReplayAttachedAsync(AttachedInstance instance, string why, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(instance);
         _announced = true;
-        _services.Log.Event("recovery.lateAttach", $"SolidWorks PID {instance.Pid} attached after ready has journal entries: replaying them now");
+        _services.Log.Event("recovery.lateAttach", $"SolidWorks PID {instance.Pid} {why}: replaying them now");
         if (await ReplayAsync(instance, cancellationToken).ConfigureAwait(false))
             Done();
     }
@@ -159,7 +175,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         JournalDocument? journal;
         try
         {
-            journal = new JournalStore(_services.DataRoot.JournalPath).Load();
+            journal = new JournalStore(_services.States.JournalPath).Load();
         }
         catch (IOException ex)
         {
@@ -178,7 +194,11 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         return found;
     }
 
-    /// <summary>The SolidWorks in the Running Object Table (only <c>--sw-pid</c>'s when pinned), with their start times; nothing is bound.</summary>
+    /// <summary>
+    /// The SolidWorks in the Running Object Table (only <c>--sw-pid</c>'s when pinned), with their start
+    /// times, that the slot's selection admits (never another slot's, never one outside a Debug allow
+    /// list, SPEC/02 §3.3, §2); nothing is bound.
+    /// </summary>
     private async Task<List<(int Pid, DateTimeOffset Start)>> RunningSolidWorksAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<int> pids;
@@ -196,7 +216,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         {
             if (_services.PinnedPid is { } pinned && pid != pinned)
                 continue;
-            if (_services.StartTimeOf(pid) is { } start)
+            if (_services.StartTimeOf(pid) is { } start && _services.Selection.Current.Admits(pid, start))
                 running.Add((pid, start));
         }
         return running;
@@ -245,10 +265,28 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             int? only = stillRunning.Count > 0 ? stillRunning[0].Pid : null;
             var started = _services.Time.GetTimestamp();
             var attached = false;
+            var turn = AttachQueued;
+            var attach = _services.Sta.RunAsync(() => Interlocked.CompareExchange(ref turn, AttachRunning, AttachQueued) == AttachQueued && _services.Connection.TryAttach(only));
             try
             {
-                attached = await _services.Sta.RunAsync(() => _services.Connection.TryAttach(only))
-                    .WaitAsync(Remaining(_limits.WaitLimit, _waited), _services.Time, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    attached = await attach.WaitAsync(Remaining(_limits.WaitLimit, _waited), _services.Time, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException) when (Interlocked.CompareExchange(ref turn, AttachGivenUp, AttachQueued) == AttachRunning)
+                {
+                    // The wait ran out while the bind was under way: one that ends within moments is taken
+                    // as any other (an attach elsewhere is let go below); one that does not, did not answer.
+                    attached = await attach.WaitAsync(LateAttachGrace, _services.Time, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (TimeoutException) when (Volatile.Read(ref turn) == AttachGivenUp)
+            {
+                // The wait ran out before the attach had its turn on the STA: nothing was asked of
+                // SolidWorks, and the attach is not made (the recovery that asked for it is over).
+                _waited = _limits.WaitLimit;
+                LeftOpen(string.Create(CultureInfo.InvariantCulture, $"{(only is { } pid ? $"SolidWorks PID {pid} still runs but" : "no SolidWorks")} could not be attached within {_limits.WaitLimit.TotalMinutes:0.#} minutes"));
+                return false;
             }
             catch (TimeoutException)
             {

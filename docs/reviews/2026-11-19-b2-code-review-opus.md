@@ -70,3 +70,45 @@ The two reproductions are in the scratch copy: `/mnt/c/SwAgentBuild/review-phase
 - Findings 1–11, 13 and 14 fixed on the branch before merge (14: the shared atomic-write helper; the single "start under way until T" if it makes 1, 2 and 6 simpler).
 - 12: the `claude -p` and `RegisterApplicationRestart` checks belong to B5 (with the user for the restart check if it needs a crash on screen).
 - SPEC/02 §11.4 wording updated: `tools` holds the whole `tools/list` result.
+
+## Verification of the fix pass (7d32d3e)
+
+**Verdict: merge.** All of the review's fixes (1–11, 13, 14a and 14b) are correct and complete, and a test covers each one. I found no new races, deadlocks, lost or duplicated messages, or Debug-only code leaking into Release. What's left is one nit and some open items for you.
+
+**Test runs on Windows (worktree at 7d32d3e, copied to `C:\SwAgentBuild\review-phaseB-b2`)**
+- **`check.cmd`, Debug:** build exit 0, and all five test projects exit 0. That includes Host, so the intermittent recovery test passed on this run.
+- **Release, rebuilt from scratch (`SwAgent.CI.slnf`):** 0 warnings. Bridge Release had 294 tests, 0 failed. Shim Release had 287 tests, 0 failed, 4 skipped.
+- **Release `SwAgent.Bridge.dll`:** it contains neither `ServeTestCommandAsync` nor `NewTestCommands`, so the fix for 13 holds in the shipped build.
+- **Shim Debug suite:** I ran it three more times; it passed every time.
+
+**What I checked in the code**
+- **Queue (1, 4):** every change to `_queue` happens under `_gate`. The background loop that answers waiting calls, the connect and a failed connect each take items out under that lock, so no call can be both answered locally and sent to the bridge.
+- **Order (4):** a call sent while the shim is starting to connect cannot land between the state change and the flush. The state becomes Connecting under the lock, so the call is queued and goes out in the client's order.
+- **Deadlines (1):** each call keeps its own deadline through failed connects. One that runs out during a connect is answered right then.
+- **Wake-ups (2):** a signal sent just before the loop starts waiting is not lost, because the semaphore keeps the pulse. A hold appearing while the shim is connecting is acted on when that connect fails.
+- **`resumed` (3) and shutdown (9):** both are correct.
+- **"Task found running" cap (6):** it resets when the trigger reports anything else.
+- **Bridge start (5, 7):** the quit event's handle is released before the mutex. A failure to create the event writes `start-failed.json`.
+- **Dev install (5, 8):** `Stop-BridgeByEvent` stops waiting at once if the mutex goes away, and the `finally` enables the task again when it exists and is disabled.
+
+**Findings**
+
+1. **Nit: the background loop can wait forever by mistake.** `src/SwAgent.Shim/ShimSession.cs:395-397`.
+   - **Problem:** `Timeout.InfiniteTimeSpan` (−1 ms) means both "no deadline left" and a real wait. If `deadline - now` comes out at exactly −1 ms, the loop waits with no time limit.
+   - **Effect:** the call is then answered only at the next signal. With no bridge that comes within about 2 s; while connecting, it comes when the connect ends.
+   - **Evidence:** this is from reading the code, not run. The odds are tiny (one 100 ns window per loop).
+   - **Fix:** branch on `next is null` for the endless wait, and otherwise wait `Max(deadline - now, 0)`.
+
+2. **Gap: SPEC/02 §10.3 is not updated.** Four behaviours are new or changed and need writing up in the spec:
+   - the 30 s cap on a task found already running;
+   - dropping a waiting call when its `notifications/cancelled` arrives;
+   - answering waiting calls early once no start is under way;
+   - "before the first look" counting as a start under way.
+
+   The fixer left this to you.
+
+3. **Gap: review finding 12 is still open.** Neither manual check has been run: the `claude -p` check from §16 and the by-hand `RegisterApplicationRestart` check. Either run them before merging or record them as B5 work.
+
+4. **Flaky test outside B2.** `WorkerRecoveryTests.An_attach_elsewhere_that_never_reaches_the_awaited_solidworks_ends_left_open_not_done` passed in my run, but the fixer saw it fail twice. Their diagnosis looks plausible: the attach that `WaitAsync` gave up on keeps running on the STA thread. AGENTS.md asks for flaky tests to be fixed, so this should be tracked against B1's recovery code rather than left alone.
+
+Coordinator: nit 1 fixed at merge; 2 written into SPEC/02 §10.3; 3 is B5 work; 4 checked after merging main (B1 fixed a recovery-attach race).

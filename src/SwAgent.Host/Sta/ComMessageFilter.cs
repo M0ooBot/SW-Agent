@@ -9,7 +9,9 @@ namespace SwAgent.Host.Sta;
 /// busy or showing a dialog), <c>RetryRejectedCall</c> retries it with a growing delay until
 /// <see cref="RetryWindow"/> has passed since the call started, then cancels it: the call then fails
 /// with <c>RPC_E_CALL_REJECTED</c>, which the job reports as <c>sw_rejected</c>. Incoming calls are
-/// accepted and pending messages get COM's default handling.
+/// accepted and pending messages get COM's default handling, after <c>MessagePending</c> has fed the
+/// <see cref="Heartbeat"/> (SPEC/02 §4.2): it records the waiting call and takes the heartbeat's own
+/// message out of the queue. <c>RetryRejectedCall</c> records the call too.
 /// </summary>
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
@@ -35,12 +37,17 @@ internal sealed class ComMessageFilter : IOleMessageFilter
 
     /// <summary>Creates the filter.</summary>
     /// <param name="retryWindow">How long to retry a rejected call; <see cref="DefaultRetryWindow"/> when null.</param>
-    public ComMessageFilter(TimeSpan? retryWindow = null)
+    /// <param name="heartbeat">The heartbeat signal the filter feeds; a new one on the system clock when null.</param>
+    public ComMessageFilter(TimeSpan? retryWindow = null, HeartbeatSignal? heartbeat = null)
     {
         var window = retryWindow ?? DefaultRetryWindow;
         ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.Zero, nameof(retryWindow));
         RetryWindow = window;
+        Heartbeat = heartbeat ?? new HeartbeatSignal();
     }
+
+    /// <summary>The heartbeat signal (SPEC/02 §4.2); its window is the STA thread's message-only window.</summary>
+    public HeartbeatSignal Heartbeat { get; }
 
     /// <summary>How long a rejected call is retried before it is cancelled.</summary>
     public TimeSpan RetryWindow { get; }
@@ -73,11 +80,16 @@ internal sealed class ComMessageFilter : IOleMessageFilter
     /// <inheritdoc/>
     public int RetryRejectedCall(nint taskCallee, int tickCount, int rejectType)
     {
+        Heartbeat.OnRetryRejected(tickCount);
         var delay = RetryDelay(tickCount, (int)Math.Min(int.MaxValue, RetryWindow.TotalMilliseconds));
         Interlocked.Increment(ref delay == CancelCall ? ref _cancelled : ref _retries);
         return delay;
     }
 
     /// <inheritdoc/>
-    public int MessagePending(nint taskCallee, int tickCount, int pendingType) => PendingMsgWaitDefProcess;
+    public int MessagePending(nint taskCallee, int tickCount, int pendingType)
+    {
+        Heartbeat.OnMessagePending(tickCount);
+        return PendingMsgWaitDefProcess;
+    }
 }

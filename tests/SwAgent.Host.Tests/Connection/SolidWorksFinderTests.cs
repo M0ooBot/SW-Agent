@@ -1,4 +1,5 @@
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -61,6 +62,75 @@ public sealed class SolidWorksFinderTests
     }
 
     [Fact]
+    public void The_selection_at_start_keeps_another_slots_instance_from_being_bound()
+    {
+        var source = new FakeSource(1, 2);
+        var selection = new SelectionState(new InstanceSelection(new SelectionMessage([new InstanceRef(1, FakeSource.StartOf(1))])));
+        source.Active.Add(1); // it would rank first
+
+        var (found, _) = Finder(source, selection).Find(null);
+
+        Assert.Equal(2, found?.Pid);
+        Assert.Equal([2], source.Bound);
+    }
+
+    [Fact]
+    public void A_changed_selection_holds_from_the_next_find()
+    {
+        var source = new FakeSource(1, 2);
+        source.Active.Add(1);
+        var selection = new SelectionState();
+        var finder = Finder(source, selection);
+
+        var (ranked, _) = finder.Find(null);
+        Assert.Equal(1, ranked?.Pid);
+        Assert.Equal([1, 2], source.Bound);
+        Assert.Single(source.Released); // the one not chosen
+
+        selection.Set(new InstanceSelection(new SelectionMessage([], new InstanceRef(2, FakeSource.StartOf(2)))));
+        source.Bound.Clear();
+        var (pinned, reason) = finder.Find(null);
+        Assert.Equal(2, pinned?.Pid);
+        Assert.Equal([2], source.Bound); // the pin binds only its own process
+        Assert.Contains("the tray", reason, StringComparison.Ordinal);
+
+        selection.Set(new InstanceSelection(new SelectionMessage([new InstanceRef(1, FakeSource.StartOf(1)), new InstanceRef(2, FakeSource.StartOf(2))])));
+        source.Bound.Clear();
+        Assert.Null(finder.Find(null).Instance);
+        Assert.Empty(source.Bound);
+    }
+
+    [Fact]
+    public void The_attached_instance_is_asked_through_its_own_object_and_handed_back_when_it_ranks_first()
+    {
+        var source = new FakeSource(1, 2);
+        source.Active.Add(1);
+        var current = new AttachedInstance(1, FakeSource.StartOf(1), "34.0.0", new object());
+
+        var (found, _) = Finder(source, new SelectionState()).Find(null, current);
+
+        Assert.Same(current, found);
+        Assert.Equal([1], source.AskedAttached);
+        Assert.Equal([2], source.Bound); // its moniker is never bound a second time
+        Assert.DoesNotContain(current.App, source.Released);
+        Assert.Single(source.Released);
+    }
+
+    [Fact]
+    public void The_attached_instance_is_never_released_when_another_ranks_first()
+    {
+        var source = new FakeSource(1, 2);
+        source.Active.Add(2);
+        var current = new AttachedInstance(1, FakeSource.StartOf(1), "34.0.0", new object());
+
+        var (found, _) = Finder(source, new SelectionState()).Find(null, current);
+
+        Assert.Equal(2, found?.Pid);
+        Assert.NotSame(current, found);
+        Assert.Empty(source.Released);
+    }
+
+    [Fact]
     public void An_instance_answering_as_another_process_is_asked_nothing_more()
     {
         var app = StandIn.Create<ISldWorks>(("GetProcessID", _ => 8));
@@ -69,5 +139,42 @@ public sealed class SolidWorksFinderTests
 
         Assert.Null(handed);
         Assert.Contains("answers as PID 8", candidate.Problem, StringComparison.Ordinal);
+    }
+
+    private static SolidWorksFinder Finder(FakeSource source, SelectionState selection) =>
+        new(new TestLog(), selection, isRunning: (_, _) => true, source: source);
+
+    /// <summary>A Running Object Table of stand-ins: records what is bound, asked and released.</summary>
+    private sealed class FakeSource(params int[] pids) : ISolidWorksSource
+    {
+        public List<int> Bound { get; } = [];
+
+        public List<int> AskedAttached { get; } = [];
+
+        public List<object> Released { get; } = [];
+
+        public HashSet<int> Active { get; } = [];
+
+        public static DateTimeOffset StartOf(int pid) => Started.AddMinutes(pid);
+
+        public IReadOnlyList<RunningObjectTable.Entry> Entries() => [.. pids.Select(p => new RunningObjectTable.Entry(p, $"SolidWorks_PID_{p}"))];
+
+        public DateTimeOffset? StartTimeOf(int pid) => StartOf(pid);
+
+        public (InstanceCandidate Candidate, object? App) Probe(RunningObjectTable.Entry entry)
+        {
+            Bound.Add(entry.Pid);
+            return (Candidate(entry.Pid), new object());
+        }
+
+        public InstanceCandidate ProbeAttached(AttachedInstance instance)
+        {
+            AskedAttached.Add(instance.Pid);
+            return Candidate(instance.Pid);
+        }
+
+        public void Release(object app) => Released.Add(app);
+
+        private InstanceCandidate Candidate(int pid) => new(pid, "34.0.0", Active.Contains(pid), StartOf(pid));
     }
 }

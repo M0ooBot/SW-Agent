@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Processes;
 using SwAgent.Core.Ipc;
@@ -10,6 +11,7 @@ using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
 using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
+using SwAgent.Win32.Windows;
 
 namespace SwAgent.Host;
 
@@ -88,6 +90,30 @@ internal sealed record WorkerServices(
     /// (the warm-up goes on; the first query then waits for it).
     /// </summary>
     public TimeSpan WarmWait { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The instance slot the worker serves (<c>--slot</c>, SPEC/02 §4.1).</summary>
+    public SlotId Slot { get; init; } = SlotId.User;
+
+    /// <summary>The slot's instance choice: the command line's at start, then each <c>selection</c> message's (SPEC/02 §9).</summary>
+    public SelectionState Selection { get; init; } = new();
+
+    /// <summary>What the attach last read of each SolidWorks it bound, for the instances scan.</summary>
+    public ProbeFacts Probes { get; init; } = new();
+
+    /// <summary>Where the instances scan reads its facts (SPEC/02 §9.1); null runs no scan (tests).</summary>
+    public InstanceScanSources? Scan { get; init; }
+
+    /// <summary>How often the instances scan runs.</summary>
+    public TimeSpan ScanInterval { get; init; } = InstanceScanner.DefaultInterval;
+
+    /// <summary>How often a heartbeat is sent while a job runs (SPEC/02 §4.2).</summary>
+    public TimeSpan HeartbeatInterval { get; init; } = JobHeartbeat.DefaultInterval;
+
+    /// <summary>
+    /// Debug builds: the worker serves test jobs (<c>run {kind: "test"}</c>, SPEC/02 §7.3) and takes an
+    /// allow list in a <c>selection</c> (SPEC/02 §2). A Release worker refuses both.
+    /// </summary>
+    public bool TestFeaturesAllowed { get; init; }
 }
 
 /// <summary>
@@ -114,6 +140,12 @@ internal sealed class WorkerHost
     private ActiveJob? _active;
     private Task _laterRecovery = Task.CompletedTask;
     private CancellationToken _stopping;
+    private JobHeartbeat? _heartbeat;
+    private int _selectionsPending;
+    private bool _selectionApplying;
+    private Task _selectionApply = Task.CompletedTask;
+    private TaskCompletionSource _selectionDecided = Decided();
+    private InstanceSelection _appliedSelection = InstanceSelection.None;
 
     /// <summary>Creates the worker side of the pipe.</summary>
     /// <param name="services">What the worker is made of.</param>
@@ -121,7 +153,8 @@ internal sealed class WorkerHost
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
-        _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App), services.Log, services.Time);
+        _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
+            services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }
 
     /// <summary>Serves the bridge on <paramref name="pipe"/> until shutdown or the pipe closes.</summary>
@@ -137,6 +170,13 @@ internal sealed class WorkerHost
         var writer = WriteLoopAsync(channel, stop);
 
         _stopping = stop.Token;
+        using var heartbeat = new JobHeartbeat(_services.Sta.Filter.Heartbeat, Post, _services.Time, _services.HeartbeatInterval);
+        _heartbeat = heartbeat;
+        _appliedSelection = _services.Selection.Current;
+        using var scanner = _services.Scan is { } sources
+            ? new InstanceScanner(sources, _services.Selection, _services.Probes, Post, log, _services.Time, _services.ScanInterval)
+            : null;
+        log.Event("worker.selection", $"slot={_services.Slot} {_services.Selection.Current}");
         _services.Connection.StateChanged += OnStateChanged;
         try
         {
@@ -166,6 +206,7 @@ internal sealed class WorkerHost
             }
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
+            scanner?.Start();
             var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
 
@@ -174,9 +215,10 @@ internal sealed class WorkerHost
             await StopJobAsync().ConfigureAwait(false);
             await stop.CancelAsync().ConfigureAwait(false);
             await Task.WhenAll(attachLoop, statusLoop).ConfigureAwait(false);
-            Task later;
+            Task later, selecting;
             lock (_gate)
-                later = _laterRecovery;
+                (later, selecting) = (_laterRecovery, _selectionApply);
+            await ObserveAsync(selecting, "a selection change").ConfigureAwait(false);
             await ObserveAsync(later, "a later replay").ConfigureAwait(false);
             await DetachAsync().ConfigureAwait(false);
             _outbox.Writer.TryComplete();
@@ -263,6 +305,10 @@ internal sealed class WorkerHost
             if (state.State != ConnectionState.NoSolidWorks)
                 Post(state);
             _ready = true;
+
+            // A selection that came before ready (the start already ranked and bound by it) is checked
+            // now against what the start attached to; in the same lock, so none is missed.
+            StartSelectionApplyLocked();
         }
         _services.Log.Event("worker.ready", $"kit={_services.KitVersion}");
     }
@@ -317,25 +363,31 @@ internal sealed class WorkerHost
                 _services.Log.Event("attach.replayRunning", $"SolidWorks PID {instance.Pid}: a replay is already running");
                 return;
             }
-            var recovery = new WorkerRecovery(_services, _replayer, Post);
-            _laterRecovery = Task.Run(async () =>
-            {
-                try
-                {
-                    await recovery.ReplayAttachedAsync(instance, _stopping).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    _services.Log.Event("recovery.stopped", $"SolidWorks PID {instance.Pid}: the worker is stopping");
-                }
-#pragma warning disable CA1031 // A replay that fails is logged; the entries stay for the next attach or read.
-                catch (Exception ex)
-#pragma warning restore CA1031
-                {
-                    _services.Log.Event("recovery.failed", $"SolidWorks PID {instance.Pid}: {ex.GetType().Name}: {ex.Message}");
-                }
-            }, CancellationToken.None);
+            _laterRecovery = RecoverLaterAsync(instance, "attached after ready has journal entries");
         }
+    }
+
+    // A replay after ready, through recovery (the dialog hold, the bounds, the stages reported); never throws.
+    private Task RecoverLaterAsync(AttachedInstance instance, string why)
+    {
+        var recovery = new WorkerRecovery(_services, _replayer, Post);
+        return Task.Run(async () =>
+        {
+            try
+            {
+                await recovery.ReplayAttachedAsync(instance, why, _stopping).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _services.Log.Event("recovery.stopped", $"SolidWorks PID {instance.Pid}: the worker is stopping");
+            }
+#pragma warning disable CA1031 // A replay that fails is logged; the entries stay for the next attach or read.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _services.Log.Event("recovery.failed", $"SolidWorks PID {instance.Pid}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }, CancellationToken.None);
     }
 
     private async Task<int> ReadLoopAsync(FramedChannel channel, CancellationToken stop)
@@ -373,6 +425,9 @@ internal sealed class WorkerHost
                 case CancelMessage cancel:
                     CancelJob(cancel.JobId);
                     break;
+                case SelectionMessage selection:
+                    OnSelection(selection);
+                    break;
                 case ShutdownMessage:
                     _services.Log.Event("worker.shutdown", "asked by the bridge");
                     return ExitCodes.Ok;
@@ -407,26 +462,27 @@ internal sealed class WorkerHost
                 Post(ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, $"The worker is running another job ({busy.Id}); jobs go to it one at a time."), JobTiming.Zero));
                 return;
             }
+            // A selection still to apply goes first (between jobs, SPEC/02 §9.2): the job waits until it is
+            // decided, which is never longer than a switch; one that turns into a replay refuses the job.
+            StartSelectionApplyLocked();
+            var selecting = _selectionApplying ? _selectionDecided.Task : Task.CompletedTask;
+            if (!selecting.IsCompleted)
+                _services.Log.Event("job.waitsForSelection", $"{run.JobId}: a selection is being applied first");
             var cancel = new CancellationTokenSource();
             var job = new ActiveJob(run.JobId, cancel);
             _active = job;
-            job.Task = RunJobAsync(run, job);
+            _heartbeat?.Start(run.JobId);
+            job.Task = RunJobAsync(run, job, selecting);
         }
     }
 
-    private async Task RunJobAsync(RunMessage run, ActiveJob job)
+    private async Task RunJobAsync(RunMessage run, ActiveJob job, Task selecting)
     {
         await Task.Yield(); // off the read loop
         ResultMessage result;
         try
         {
-            var runner = new JobRunner(new JobRunnerServices(
-                _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
-            {
-                Queries = _services.Queries,
-                ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
-            });
-            result = await runner.RunAsync(run, job.Cancel.Token).ConfigureAwait(false);
+            result = await AfterSelectionAsync(run, job, selecting).ConfigureAwait(false) ?? await RunJobCoreAsync(run, job).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // A job failing outside its own code is still the job's result; the worker goes on.
         catch (Exception ex)
@@ -443,9 +499,51 @@ internal sealed class WorkerHost
             if (ReferenceEquals(_active, job))
                 _active = null;
         }
+        _heartbeat?.Stop(run.JobId); // no heartbeat follows the result
         Post(result);
+
+        // A selection that came while the job ran is applied now, after its result.
+        lock (_gate)
+            StartSelectionApplyLocked();
         job.Cancel.Dispose();
         await SendStatusAsync().ConfigureAwait(false);
+    }
+
+    // Waits for a selection being applied until it is decided; the job's own cancel ends the wait. Null to
+    // run the job; else its result: cancelled, or refused when the apply turned into a replay (a replay
+    // can hold for a dialog for half an hour, and its left_open end must not be followed by this job).
+    private async Task<ResultMessage?> AfterSelectionAsync(RunMessage run, ActiveJob job, Task selecting)
+    {
+        if (!selecting.IsCompleted)
+        {
+            try
+            {
+                await selecting.WaitAsync(job.Cancel.Token).ConfigureAwait(false); // the task itself never fails
+            }
+            catch (OperationCanceledException) when (job.Cancel.IsCancellationRequested)
+            {
+                _services.Log.Event("job.cancelled", $"{run.JobId}: cancelled while a selection was being applied");
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.Cancelled, "The call was cancelled before it ran (the worker was applying an instance selection)."), JobTiming.Zero);
+            }
+        }
+        if (ReplayRunning())
+        {
+            _services.Log.Event("job.refused", $"{run.JobId}: a replay is running");
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), JobTiming.Zero);
+        }
+        return null;
+    }
+
+    private Task<ResultMessage> RunJobCoreAsync(RunMessage run, ActiveJob job)
+    {
+        var runner = new JobRunner(new JobRunnerServices(
+            _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
+        {
+            Queries = _services.Queries,
+            ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
+            TestJobsAllowed = _services.TestFeaturesAllowed,
+        });
+        return runner.RunAsync(run, job.Cancel.Token);
     }
 
     private void CancelJob(Core.Jobs.JobId id)
@@ -511,7 +609,7 @@ internal sealed class WorkerHost
         {
             var status = await _services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false);
             if (ReferenceEquals(_services.Connection.Instance, instance))
-                Post(status);
+                Post(status with { PrivateBytes = PrivateBytes(), ScriptsLoaded = 0 }); // no packaged scripts before Phase C
         }
 #pragma warning disable CA1031 // Status is best effort: a failed read is logged and the next one tried.
         catch (Exception ex)
@@ -566,7 +664,212 @@ internal sealed class WorkerHost
         }
     }
 
-    private void Post(IpcMessage message) => _outbox.Writer.TryWrite(message);
+    private void Post(IpcMessage message)
+    {
+        if (message is PhaseMessage phase)
+            _heartbeat?.OnPhase(phase);
+        _outbox.Writer.TryWrite(message);
+    }
+
+    // The worker's private bytes (SPEC/02 §8's recycle input), read fresh.
+    private static long PrivateBytes()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        return self.PrivateMemorySize64;
+    }
+
+    /// <summary>
+    /// A change of the slot's instance choice (SPEC/02 §3.3, §9.2): kept at once (the next attach ranks
+    /// by it), and applied to the attached instance between jobs: after the running job's result and
+    /// after any replay at a later attach. A job sent while it is being applied waits until it is
+    /// decided (and can be cancelled meanwhile); when it turns into a replay the job is refused as
+    /// during any replay. Each <c>selection</c> gets one <c>selectionResult</c>. A Release worker
+    /// refuses an allow list.
+    /// </summary>
+    private void OnSelection(SelectionMessage message)
+    {
+        if (message.AllowedOnly is not null && !_services.TestFeaturesAllowed)
+        {
+            _services.Log.Event("selection.refused", "an allow list (allowedOnly) is accepted by Debug builds only; the selection is ignored");
+            Post(new SelectionResultMessage(false, "An allow list (allowedOnly) is accepted by Debug builds only."));
+            return;
+        }
+        var next = new InstanceSelection(message);
+        _services.Selection.Set(next);
+        _services.Log.Event("selection.changed", next.ToString());
+        lock (_gate)
+        {
+            _selectionsPending++;
+            if (_ready)
+                StartSelectionApplyLocked(); // before ready, SendReady starts it
+        }
+    }
+
+    // Under _gate: starts applying the selections not yet answered, unless a job runs (its end starts
+    // it), one is already being applied, or there is none.
+    private void StartSelectionApplyLocked()
+    {
+        if (_selectionsPending == 0 || _selectionApplying || _active is not null)
+            return;
+        _selectionApplying = true;
+        _selectionDecided = Decided();
+        _selectionApply = Task.Run(ApplySelectionsAsync, CancellationToken.None);
+    }
+
+    private static TaskCompletionSource Decided() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // Applies the latest choice for every selection not yet answered, one at a time; never throws. Selections
+    // a newer one replaced before they were applied are answered as such, the newest with the outcome.
+    // Each round completes its "decided" signal when it is answered or turns into a replay: a job sent
+    // meanwhile waits for that, never for the replay (AfterSelectionAsync refuses it then).
+    private async Task ApplySelectionsAsync()
+    {
+        for (var first = true; ; first = false)
+        {
+            int answering;
+            TaskCompletionSource decided;
+            lock (_gate)
+            {
+                // A job sent after this apply began waits for this round; it runs before any later selection.
+                if (_selectionsPending == 0 || (!first && _active is not null) || _stopping.IsCancellationRequested)
+                {
+                    _selectionApplying = false;
+                    _selectionDecided.TrySetResult();
+                    return;
+                }
+                answering = _selectionsPending;
+                _selectionsPending = 0;
+                if (_selectionDecided.Task.IsCompleted)
+                    _selectionDecided = Decided();
+                decided = _selectionDecided;
+            }
+            var previous = _appliedSelection;
+            var next = _services.Selection.Current;
+            SelectionResultMessage outcome;
+            try
+            {
+                outcome = await ApplySelectionAsync(previous, next, decided).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                lock (_gate)
+                    _selectionApplying = false;
+                decided.TrySetResult();
+                return; // stopping
+            }
+#pragma warning disable CA1031 // A switch that fails is answered as not applied; the old choice stays.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _services.Log.Event("selection.failed", $"{ex.GetType().Name}: {ex.Message}");
+                outcome = Refused(previous, next, $"The worker failed applying the selection: {ex.GetType().Name}: {ex.Message}");
+            }
+            for (var i = 1; i < answering; i++)
+                Post(new SelectionResultMessage(false, "A newer selection replaced it before it was applied."));
+            Post(outcome);
+            decided.TrySetResult();
+        }
+    }
+
+    // One selection: the attached instance is let go when the new choice asks it, after its journal
+    // entries are replayed through recovery (the dialog hold, the bounds, the stages reported); the
+    // switch is decided once that replay ends, and refused while entries remain.
+    // A job waiting for this selection is let go (and refused) as soon as a replay must run first.
+    private async Task<SelectionResultMessage> ApplySelectionAsync(InstanceSelection previous, InstanceSelection next, TaskCompletionSource decided)
+    {
+        while (true)
+        {
+            Task later;
+            lock (_gate)
+                later = _laterRecovery;
+            if (!later.IsCompleted)
+                decided.TrySetResult();
+            await later.WaitAsync(_stopping).ConfigureAwait(false); // a replay at a later attach ends first
+            var (answer, instance, why) = await _services.Sta.RunAsync(() => DecideSelection(previous, next)).ConfigureAwait(false);
+            if (answer is not null)
+                return answer;
+
+            Task replay;
+            lock (_gate)
+            {
+                if (!_laterRecovery.IsCompleted)
+                    continue; // an attach started a replay meanwhile: wait for it, then decide again
+                replay = _laterRecovery = RecoverLaterAsync(instance!, $"has journal entries and the slot's selection lets it go ({why})");
+                decided.TrySetResult();
+            }
+            _services.Log.Event("selection.replay", $"SolidWorks PID {instance!.Pid} has journal entries: replayed through recovery before the switch");
+            await replay.WaitAsync(_stopping).ConfigureAwait(false);
+            return await _services.Sta.RunAsync(() => SwitchAfterReplay(instance, why!, previous, next)).ConfigureAwait(false);
+        }
+    }
+
+    // On the STA thread: the answer when the selection is settled here, or the instance whose entries
+    // must be replayed first and why it is let go.
+    private (SelectionResultMessage? Answer, AttachedInstance? Instance, string? Why) DecideSelection(InstanceSelection previous, InstanceSelection next)
+    {
+        if (_services.Connection.Instance is not { } instance)
+        {
+            _services.Connection.TryAttach();
+            return (Applied(next), null, null);
+        }
+        if (SwitchReason(instance, previous, next) is not { } why)
+            return (Applied(next), null, null);
+        if (_replayer.HasEntries(instance))
+            return (null, instance, why);
+        _services.Connection.Reattach(why);
+        return (Applied(next), null, null);
+    }
+
+    // On the STA thread, once the replay before a switch has ended.
+    private SelectionResultMessage SwitchAfterReplay(AttachedInstance instance, string why, InstanceSelection previous, InstanceSelection next)
+    {
+        if (!ReferenceEquals(_services.Connection.Instance, instance))
+        {
+            // It went away meanwhile: nothing is left open in it, and the attach works by the new choice.
+            _services.Connection.TryAttach();
+            return Applied(next);
+        }
+        if (_replayer.HasEntries(instance))
+        {
+            return Refused(previous, next,
+                $"SolidWorks PID {instance.Pid} still has journal entries its replay could not undo (left open, or a dialog held the replay past its wait); they belong to it, so the worker stays attached to it.");
+        }
+        _services.Connection.Reattach(why);
+        return Applied(next);
+    }
+
+    private SelectionResultMessage Applied(InstanceSelection next)
+    {
+        _appliedSelection = next;
+        _services.Log.Event("selection.applied", $"attached to {(_services.Connection.Instance is { } now ? $"SolidWorks PID {now.Pid}" : "no SolidWorks")}");
+        return new SelectionResultMessage(true, Attached: AttachedRef());
+    }
+
+    // Refused: the worker keeps the pin and allow list it had (the tray keeps its own, §9.2), unless a newer
+    // choice came meanwhile; the new exclusions stay (they are other slots' instances, §3.3).
+    private SelectionResultMessage Refused(InstanceSelection previous, InstanceSelection next, string reason)
+    {
+        var restored = _services.Selection.Restore(next, previous);
+        _services.Log.Event("selection.switchRefused", $"{reason}{(restored ? " The previous pin and allow list are kept; the new exclusions stay." : "")}");
+        return new SelectionResultMessage(false, reason, AttachedRef());
+    }
+
+    private InstanceRef? AttachedRef() =>
+        _services.Connection.Instance is { } instance ? new InstanceRef(instance.Pid, instance.Started) : null;
+
+    // Why the attached instance must be let go under the new choice, or null to stay.
+    private string? SwitchReason(AttachedInstance instance, InstanceSelection previous, InstanceSelection next)
+    {
+        if (!next.Admits(instance.Pid, instance.Started))
+            return "the slot's selection no longer admits it (another slot owns it, or the allow list leaves it out)";
+        if (_services.PinnedPid is not null)
+            return null; // --sw-pid wins over a pin
+        if (next.Pinned is { } pin && (pin.Pid != instance.Pid || pin.Start != instance.Started) && _services.IsRunning(pin.Pid, pin.Start) != false)
+            return $"pinned to SolidWorks PID {pin.Pid}";
+        if (next.Pinned is null && previous.Pinned is not null)
+            return "the pin was cleared: ranking again";
+        return null;
+    }
 
     private sealed class ActiveJob(Core.Jobs.JobId id, CancellationTokenSource cancel)
     {

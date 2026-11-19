@@ -3,14 +3,19 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using SwAgent.Bridge.Pipes;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge.Worker;
 
-/// <summary>How to start a worker: its executable and the arguments it gets besides <c>--pipe</c>.</summary>
+/// <summary>How to start a worker: its executable and the arguments it gets besides <c>--pipe</c> and <c>--slot</c>.</summary>
 /// <param name="ExePath">The worker executable (<c>worker\SwAgent.Host.exe</c> under the bridge's folder; a fake in the same place in tests).</param>
 /// <param name="Arguments">More arguments: the forwarded test switches.</param>
-internal sealed record WorkerLaunch(string ExePath, IReadOnlyList<string> Arguments);
+internal sealed record WorkerLaunch(string ExePath, IReadOnlyList<string> Arguments)
+{
+    /// <summary>The instance slot the worker serves (<c>--slot</c>, SPEC/02 §4.1); only <see cref="SlotId.User"/> until the bridge has slots (batch B3).</summary>
+    public SlotId Slot { get; init; } = SlotId.User;
+}
 
 /// <summary>
 /// One worker process and its private pipe (SPEC/01 §5.1): the bridge creates
@@ -73,6 +78,8 @@ internal sealed class WorkerProcess : IAsyncDisposable
         };
         info.ArgumentList.Add("--pipe");
         info.ArgumentList.Add(name);
+        info.ArgumentList.Add(WorkerSwitches.Slot);
+        info.ArgumentList.Add(launch.Slot.Value ?? throw new ArgumentException("The launch names no slot.", nameof(launch)));
         if (recovering)
         {
             info.ArgumentList.Add(Endpoints.WorkerRecoveringSwitch);

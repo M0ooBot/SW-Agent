@@ -303,7 +303,7 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 | `hiddenOpen {path, at, openBefore[]}` | (A§6) | (A§6) |
 | `graphics {doc, target, old}`, `target` one of `view` (`IModelView.EnableGraphicsUpdate`, for **every** model view of the document: one entry per document, old value per view in order), `featureTree` (`IFeatureManager.EnableFeatureTree`), `featureTreeWindow` (`IFeatureManager.EnableFeatureTreeWindow`) | turning that setting off on a document | set the old value(s) on that document if it is still open (found by path, or title for an unsaved one); a closed document needs nothing |
 | `commandInProgress {old}` | setting `ISldWorks.CommandInProgress` | set the old value (spike 6: a killed setter's `true` can stay up to 33 s) |
-| `preference {valueType: "toggle" \| "integer" \| "double" \| "string", preference, old}` (user preferences; the JSON names avoid the entry's own `kind` discriminator) | changing one (`SetUserPreferenceToggle` / `IntegerValue` / `DoubleValue` / `StringValue`) | set the old value and read it back; a value that does not take ends `left_open` like a failed close. **A preference entry outlives its instance** (decided 2026-11-19, B1 review #9): user preferences belong to the Windows user, not to one SolidWorks, so when its instance is gone the entry is kept and replayed at the slot's next attach, on whichever instance that is |
+| `preference {valueType: "toggle" \| "integer" \| "double" \| "string", preference, old}` (user preferences; the JSON names avoid the entry's own `kind` discriminator) | changing one (`SetUserPreferenceToggle` / `IntegerValue` / `DoubleValue` / `StringValue`) | set the old value and read it back; a value that does not take ends `left_open` like a failed close. **A preference entry outlives its instance** (decided 2026-11-19, B1 review #9): user preferences belong to the Windows user, not to one SolidWorks, so when its instance is gone the entry is kept and replayed at the slot's next attach to a SolidWorks **of the same major version** (each major keeps its own preferences, `HKCU\Software\SolidWorks\SOLIDWORKS <year>`; the journal records each instance's major); entries for another major wait for one |
 
 - Each entry is removed when the worker sets the state back normally **and has read the value back** (a set-back that does not take keeps the entry). Replay order:
   `commandInProgress`, `preference`, `graphics`, `documentVisible`, then the `hiddenOpen` sweep (A§6),
@@ -496,7 +496,12 @@ So that one path runs in every session, not only after a drop (review r10 #25):
   start will come, answered at once (§10.4); when a start is under way (a trigger in the last 30 s, a
   reconnect after a drop, an update), the call **waits for the connection up to 20 s** and is then
   relayed as it is (no check against the shim's catalog: Debug tools such as `test_job` are not in it);
-  else, and after the 20 s, `bridge_unavailable`.
+  else, and after the 20 s, `bridge_unavailable`. Each waiting call keeps its own deadline (also through
+  failed connects); waiting calls and lines buffered while connecting form **one ordered queue**,
+  relayed in the client's order at connect; a waiting call is answered early as soon as nothing is under
+  way any more (quit-by-user appears, a hello is refused, the task is found missing); a
+  `notifications/cancelled` for a queued call drops both. A task that reports *Running* with no pipe
+  counts as a start under way for at most 30 s, then the normal interval applies (as built in B2).
 - **Hello, protocol 2** (`resumed: true` after a drop, §10.5). A **refused** hello (protocol, A§11) is
   not retried: *no bridge* with that reason for the rest of the session. A pipe owned by another user or
   elevation (A's `PipeNotOwned`) is retried every 30 s.
