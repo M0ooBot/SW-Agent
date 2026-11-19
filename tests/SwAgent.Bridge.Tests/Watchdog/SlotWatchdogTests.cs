@@ -80,6 +80,45 @@ public sealed class SlotWatchdogTests
     }
 
     [Fact]
+    public void The_hung_test_looks_at_the_frame_not_at_the_right_click_menu_above_it()
+    {
+        // SolidWorks' right-click menu is an unowned, shown, topmost window of its own (spike 4): first in Z order, owning
+        // nothing, on a thread that answers. The frame owns its panes.
+        using var watchdog = Watchdog();
+        var frame = FakeWindows.FrameOf(Pid);
+        _windows.Set(
+        [
+            new(0x9100, Pid, 0, 0x9100, true, true, false, "Afx:0000000140000000:20803"),
+            new(0x9000, Pid, frame, frame, true, true, false, "swDockingPaneMiniWnd"),
+            new(frame, Pid, 0, frame, true, true, false, "Afx:0000000140000000:8"),
+        ]);
+        _windows.Hang(Pid, true);
+        Assert.True(watchdog.Poll().Hung);
+        Assert.Equal(frame, SlotWatchdog.MainFrame(_windows.TopLevel(), Pid, null));
+    }
+
+    [Fact]
+    public void While_a_dialog_is_up_the_frame_is_the_root_of_its_owner_chain()
+    {
+        var frame = FakeWindows.FrameOf(Pid);
+        // A box over a pane: its chain names the frame, though a helper window that owns more comes first.
+        IReadOnlyList<SwAgent.Win32.Windows.TopWindow> windows =
+        [
+            new(0x9001, Pid, 0x9000, frame, true, true, false, "#32770"),
+            new(0x9100, Pid, 0, 0x9100, true, true, false, "Helper"),
+            new(0x9101, Pid, 0x9100, 0x9100, false, false, false, "IME"),
+            new(0x9102, Pid, 0x9100, 0x9100, false, false, false, "MSCTFIME UI"),
+            new(0x9000, Pid, frame, frame, true, false, false, "Pane"),
+            new(frame, Pid, 0, frame, true, true, false, "SWFrame"),
+        ];
+        var box = SwAgent.Win32.Windows.DialogRule.FindHold(windows, Pid);
+        Assert.Equal(0x9001, box?.Hwnd);
+        Assert.Equal(frame, SlotWatchdog.MainFrame(windows, Pid, box));
+        Assert.Equal(0x9100, SlotWatchdog.MainFrame(windows, Pid, null)); // without the chain, the owner count decides
+        Assert.Equal(0, SlotWatchdog.MainFrame([], Pid, null));
+    }
+
+    [Fact]
     public void Nothing_is_watched_without_a_target_or_when_its_process_is_gone()
     {
         using var watchdog = Watchdog();

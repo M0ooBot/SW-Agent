@@ -27,6 +27,10 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
+/// <item><c>--fake-shutdown-job-wait &lt;ms&gt;</c>: as the real worker (<c>WorkerHost.ShutdownJobWait</c>), a shutdown or a
+/// closed pipe cancels the running job and waits for it at most this long, then the worker exits 0 by itself, with the
+/// job or without it (with <c>--fake-ignore-cancel</c>, a job stuck in a call: it is left behind).</item>
+/// <item><c>--fake-heartbeats &lt;n&gt;</c>: each job sends only its first n heartbeats (a worker whose heartbeats stop).</item>
 /// <item><c>--fake-exit-after-ready &lt;ms&gt;</c>: exit with code 9 that long after ready (an idle crash).</item>
 /// <item><c>--fake-no-connect</c>: never connect to the pipe; sleep until killed.</item>
 /// <item><c>--fake-instances &lt;pid,…&gt;</c>: the SolidWorks it "sees" (all started 2026-11-18 08:00 UTC), reported in
@@ -67,6 +71,8 @@ internal static class Program
     private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
     private static FramedChannel? _channel;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
+    private static Task? _jobTask;
+    private static int _heartbeats = int.MaxValue;
     private static bool _ignoreCancel;
     private static int? _attached;
     private static List<int> _seen = [];
@@ -105,6 +111,7 @@ internal static class Program
         var slowExit = 0;
         var firstOnly = false;
         var instancesEvery = 0;
+        int? shutdownJobWait = null;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -140,6 +147,8 @@ internal static class Program
                 case "--fake-no-com-call": _noComCall = true; break;
                 case "--fake-not-running": _notRunning = true; break;
                 case "--fake-elevated": _elevated = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-shutdown-job-wait": shutdownJobWait = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-heartbeats": _heartbeats = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
@@ -249,6 +258,17 @@ internal static class Program
             {
                 case null:
                 case ShutdownMessage:
+                    if (shutdownJobWait is { } jobWait && !ignoreShutdown)
+                    {
+                        Task? running;
+                        lock (Gate)
+                        {
+                            _job?.Cancel.Cancel();
+                            running = _job is null ? null : _jobTask;
+                        }
+                        running?.Wait(jobWait); // then exits without it, as the real worker does
+                        return 0;
+                    }
                     if (!ignoreShutdown)
                     {
                         if (slowExit > 0)
@@ -264,8 +284,10 @@ internal static class Program
                 case RunMessage run:
                     var cancel = new CancellationTokenSource();
                     lock (Gate)
+                    {
                         _job = (run.JobId, cancel);
-                    _ = Task.Run(() => RunJob(run, cancel.Token));
+                        _jobTask = Task.Run(() => RunJob(run, cancel.Token));
+                    }
                     break;
                 case CancelMessage c:
                     lock (Gate)
@@ -436,7 +458,7 @@ internal static class Program
         var heartbeat = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
-            while (await timer.WaitForNextTickAsync(done.Token).ConfigureAwait(false))
+            for (var sent = 0; sent < _heartbeats && await timer.WaitForNextTickAsync(done.Token).ConfigureAwait(false); sent++)
                 Send(new HeartbeatMessage(run.JobId, _noComCall ? null : DateTimeOffset.UtcNow.AddSeconds(-3)));
         }, CancellationToken.None);
         ResultMessage result;

@@ -168,16 +168,45 @@ internal sealed class SlotWatchdog : IDisposable
     {
         var windows = _windows.TopLevel();
         SeenDialog? dialog = null;
-        if (DialogRule.FindHold(windows, target.Pid) is { } hold)
+        var found = DialogRule.FindHold(windows, target.Pid);
+        if (found is { } hold)
         {
             var same = previous.Pid == target.Pid && previous.Dialog is { } seen && seen.Hwnd == hold.Hwnd;
             var caption = _windows.Caption(hold.Hwnd);
             var title = caption.Length > 0 ? caption : hold.ClassName;
             dialog = new SeenDialog(hold.Hwnd, title, _reader?.TextFor(hold.Hwnd), same ? previous.Dialog!.Since : now);
         }
-        var frame = windows.FirstOrDefault(w => w.Pid == target.Pid && w.Owner == 0 && w.Visible);
-        var hung = frame.Hwnd != 0 && _windows.IsHung(frame.Hwnd);
+        var frame = MainFrame(windows, target.Pid, found);
+        var hung = frame != 0 && _windows.IsHung(frame);
         return new WatchdogReport(dialog, hung, now, target.Pid);
+    }
+
+    /// <summary>
+    /// The SolidWorks main frame, for the hung test (SPEC/02 §5.2). While a dialog is up, the root of its owner chain
+    /// when that is a shown, unowned window of the process (the frame the box is modal to; a minimized frame is its own).
+    /// Otherwise the shown, unowned window of the process that owns the most windows, the first in Z order on a tie: the
+    /// frame owns its panes, tooltips and input-method helpers, while SolidWorks' other unowned windows (the right-click
+    /// menu, a topmost tool window of an <c>Afx:</c> class; its shadow) own none, and its window class is a generic MFC
+    /// one that names nothing. 0 when the process shows no window.
+    /// </summary>
+    /// <param name="windows">Every top-level window, in Z order.</param>
+    /// <param name="pid">The SolidWorks process.</param>
+    /// <param name="dialog">The dialog the rule found, or null.</param>
+    /// <returns>The frame's handle, or 0.</returns>
+    internal static nint MainFrame(IReadOnlyList<TopWindow> windows, int pid, TopWindow? dialog)
+    {
+        ArgumentNullException.ThrowIfNull(windows);
+        bool IsFrame(TopWindow w) => w.Pid == pid && w.Owner == 0 && w.Visible;
+        if (dialog is { } box && windows.FirstOrDefault(w => w.Hwnd == box.RootOwner) is { Hwnd: not 0 } root && IsFrame(root))
+            return root.Hwnd;
+        var best = (Hwnd: (nint)0, Owns: -1);
+        foreach (var candidate in windows.Where(IsFrame))
+        {
+            var owns = windows.Count(w => w.Hwnd != candidate.Hwnd && (w.Owner == candidate.Hwnd || w.RootOwner == candidate.Hwnd));
+            if (owns > best.Owns)
+                best = (candidate.Hwnd, owns);
+        }
+        return best.Hwnd;
     }
 
     private void LogChange(WatchdogReport previous, WatchdogReport next)
@@ -254,8 +283,9 @@ internal sealed record HoldState(SeenDialog? Dialog, bool Held)
 }
 
 /// <summary>
-/// SPEC/02 §5.3's rule: a job's call is <b>held</b> when the watchdog sees a dialog of that SolidWorks, and the job's
-/// last heartbeat arrived within the last 3 s and carries <c>inComCallSince</c> at least 2 s old. Spike 1 showed the
+/// SPEC/02 §5.3's rule: a job's call is <b>held</b> when the watchdog sees a dialog of that SolidWorks (the caller's part:
+/// it asks only then), and the job's last heartbeat arrived within the last 3 s and carries <c>inComCallSince</c> at
+/// least 2 s old. Spike 1 showed the
 /// signal: <c>MessagePending</c> is called only inside an outgoing call. Its limit stands (DESIGN.md §7.3): a call merely
 /// long while a dialog is up counts as held.
 /// </summary>
@@ -267,15 +297,13 @@ internal static class HoldRule
     /// <summary>How long the job must have been in one COM call.</summary>
     public static readonly TimeSpan InCallFor = TimeSpan.FromSeconds(2);
 
-    /// <summary>Whether the job's call is held.</summary>
-    /// <param name="dialogSeen">The watchdog sees a dialog of the slot's SolidWorks.</param>
+    /// <summary>Whether the job's call is held, a dialog of its SolidWorks being up.</summary>
     /// <param name="job">The running job.</param>
     /// <param name="heartbeat">Its last heartbeat, or null.</param>
     /// <param name="now">The time.</param>
     /// <returns>True when held.</returns>
-    public static bool IsHeld(bool dialogSeen, Core.Jobs.JobId job, Heartbeat? heartbeat, DateTimeOffset now) =>
-        dialogSeen
-        && heartbeat is { InComCallSince: { } since } beat
+    public static bool IsHeld(Core.Jobs.JobId job, Heartbeat? heartbeat, DateTimeOffset now) =>
+        heartbeat is { InComCallSince: { } since } beat
         && beat.JobId == job
         && now - beat.At <= HeartbeatFresh
         && now - since >= InCallFor;

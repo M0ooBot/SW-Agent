@@ -182,7 +182,7 @@ unit test. First matching row wins:
 
 | # | Situation | `connection` | A call that needs this slot gets |
 |---|---|---|---|
-| 1 | lifecycle `stopping` | as last known | `sw_busy {what: "SW-Agent is shutting down"}` |
+| 1 | lifecycle `stopping` | as last known; `modal_dialog` while the stop waits for a held call's dialog (§6) | `sw_busy {what: "SW-Agent is shutting down"}` |
 | 2 | lifecycle `start_failed` | as last known | `sw_busy {what: "worker failed to start"}` |
 | 3 | lifecycle `left_open` | as last known | `sw_busy` with A§5.4's text |
 | 4 | recovery holds while a dialog of that SolidWorks is up (A§5.4's rule) | `modal_dialog` | `sw_modal_dialog {title, text}` at once (replaces A's `sw_busy` "a SolidWorks dialog is waiting") |
@@ -228,8 +228,10 @@ the one recovery waits for; nothing when there is none.
   time (port `spikes/Common/UiaText.cs`; the bridge may use `System.Windows.Automation`). The
   watchdog publishes the dialog at once with `text: null` (pending) and never waits for the reader. A
   read still running after 1 s is abandoned for that poll (its result is used if it arrives while the
-  handle lives); an empty or failed read is retried every 1 s while the handle lives (a box being
-  created shows no text yet). Text cut at 500 characters.
+  handle lives); an empty or failed read is retried while the handle lives (a box being created shows
+  no text yet): every 1 s for the first three, then after 2, 4 and at most 8 s (each try of a box with
+  no static text is a UI Automation walk through SolidWorks' UI thread, and a user's dialog may stay
+  open, textless, for long). Text cut at 500 characters.
 - UI Automation sends `WM_GETOBJECT` to SolidWorks' UI thread; that is the one message the bridge
   lets reach SolidWorks, and only from the reader thread, so a SolidWorks that does not answer stalls
   only the text, never detection or deadlines. Otherwise no `SendMessage` without
@@ -269,21 +271,30 @@ the agent should tell the user); `sw_change` on the held job: `pending`, `stage:
 - The watchdog (`src/SwAgent.Bridge/Watchdog/SlotWatchdog.cs`) publishes `{dialog?: {hwnd, title, text?, since}, hung, asOf, pid}`;
   `userDialog` is derived by the supervisor (a dialog seen that is neither row 4's nor row 10's), since only the
   supervisor has the heartbeat that tells a held call from a user's dialog. A box with no caption is named by its
-  window class. The hung test looks at the process's first shown, unowned top-level window.
+  window class. The hung test looks at the main frame: the root of the dialog's owner chain while one is up, else the
+  process's shown, unowned window that owns the most windows (SolidWorks' right-click menu is an unowned, topmost
+  window first in Z order that owns none, spike 4; the frame's class is a generic `Afx:` one).
 - The dialog reader (`DialogReader.cs`) reads static controls (`WM_GETTEXT`, `SMTO_ABORTIFHUNG`, 100 ms) and, when
-  there are none, UI Automation (the names of the box's text elements, else of every element but buttons), both on
-  the reader thread; the watchdog thread itself sends no message at all. Its UI Automation path is not yet checked
+  there are none, UI Automation (the names of the box's text elements, else of every element but buttons, trimmed and
+  without repeats), both on the reader thread; hidden static controls are left out; the watchdog thread itself sends no message at all. Its UI Automation path is not yet checked
   against SolidWorks 2026's task dialog (Smoke "dialog", B5).
 - Held is evaluated by the supervisor (heartbeats + watchdog) and read by the scheduler on each 250 ms check
   (`IWorkerPort.HoldOf`). While held the job's stage is `waiting-for-dialog` (a stage change: `sw_change` returns,
   progress is sent), and its phase stage comes back when the hold ends. Row 11 holds from the moment the scheduler
   decides the kill until the worker ends; after a deadline kill the "as last known" connection is `unresponsive`
   until the next worker's first recovery stage or `ready` (§6).
-- Calls queued before a hold began get `sw_modal_dialog` at their 5 s queue wait (not `sw_busy` "another call is
-  running").
+- Calls queued before a hold began get `sw_modal_dialog` as soon as the hold begins (rows 4 and 10), as a new call does.
 - Stop now whose job finishes by itself while the kill waits for the dialog does not kill: the job keeps its own
-  result. A Quit kill waits for the dialog after the usual 30 s shutdown wait; the bridge now stops before the tray
-  closes (`Program.cs`), so the tray can say which dialog to answer.
+  result. A deadline kill decided a moment before the call was found held waits for the dialog, then gives the job
+  the 30 s grace of §5.3 (a job that finishes meanwhile is not killed).
+- Quit (and every other stop of a worker) with a held call **sends no `shutdown`** until the dialog closes: the real
+  worker exits by itself about 30 s after `shutdown` (its 20 s wait for the job, then a 10 s detach), call or no call,
+  which would leave the box answering nobody. The user is told at once (tray notice and status line, `connection:
+  modal_dialog` and `dialog` in `sw_status`/`status.json` through row 1); once it closes, `shutdown`, the 30 s wait
+  for the worker's own exit, and only then a kill (after any new hold, the 30 s again). The bridge stops before the tray
+  closes (`Program.cs`), so the tray can say which dialog to answer; every caller of the bridge's and the supervisor's
+  stop awaits the one stop, so the application's end never runs beside it. While quitting, tray Stop now is disabled,
+  Quit reads "Quitting…", and a Stop now asked of the supervisor is answered "SW-Agent is shutting down".
 - MCP progress keep-alives come from a 15 s timer per followed call rather than from heartbeats (a queued job has
   none).
 - `selectionResult` pairing (`Worker/SelectionPairing.cs`): an applied answer closes its seq and older ones; a

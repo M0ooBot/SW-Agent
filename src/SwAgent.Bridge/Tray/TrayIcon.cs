@@ -30,6 +30,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly ToolStripMenuItem _retry;
     private readonly ToolStripMenuItem _instances;
     private readonly ToolStripMenuItem _restart;
+    private readonly ToolStripMenuItem _quitItem;
     private readonly HashSet<int> _unreachableAnnounced = [];
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _waitingNotice;
@@ -59,7 +60,8 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(_instances);
         menu.Items.Add(_restart);
         menu.Items.Add(new ToolStripMenuItem("Open data folder", null, (_, _) => OpenDataFolder()));
-        menu.Items.Add(new ToolStripMenuItem("Quit", null, (_, _) => _quit()));
+        _quitItem = new ToolStripMenuItem("Quit", null, (_, _) => _quit());
+        menu.Items.Add(_quitItem);
         _icon = new NotifyIcon
         {
             Icon = SystemIcons.Application,
@@ -78,6 +80,7 @@ internal sealed class TrayIcon : IDisposable
         };
         _host.Supervisor.Changed += OnChanged;
         _host.Notice += OnNotice;
+        _host.QuitRequested += OnQuitRequested;
         Refresh();
         if (_host.QuitReportAtStart is { } quitReport)
             _icon.ShowBalloonTip(15_000, "SW-Agent", QuitBalloon(quitReport), ToolTipIcon.Warning);
@@ -90,12 +93,15 @@ internal sealed class TrayIcon : IDisposable
     {
         _host.Supervisor.Changed -= OnChanged;
         _host.Notice -= OnNotice;
+        _host.QuitRequested -= OnQuitRequested;
         _waitingNotice.Stop();
         _icon.Visible = false;
         _icon.Dispose();
     }
 
     private void OnChanged() => _dispatcher.BeginInvoke(Refresh);
+
+    private void OnQuitRequested(string _) => OnChanged();
 
     private void OnNotice(string line) => _dispatcher.BeginInvoke(() => _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(line, 250), ToolTipIcon.Info));
 
@@ -201,8 +207,11 @@ internal sealed class TrayIcon : IDisposable
         var line = StatusLine(snapshot);
         _status.Text = Fit(line, 120);
         _icon.Text = Fit("SW-Agent: " + line, 127);
+        var quitting = _host.Quitting || snapshot.State == BridgeState.Stopping;
         _stopNow.Visible = snapshot.RunningJob is not null;
-        _stopNow.Enabled = snapshot.KillWaitsFor is null;
+        _stopNow.Enabled = StopNowEnabled(snapshot, quitting);
+        _quitItem.Enabled = !quitting; // a second Quit would do nothing: the line says what the quit waits for
+        _quitItem.Text = quitting ? "Quitting…" : "Quit";
         _retry.Visible = snapshot.State is BridgeState.StartFailed or BridgeState.LeftOpen;
         _restart.Visible = snapshot.WorkerPid is not null;
         _restart.Enabled = snapshot.State == BridgeState.Ready;
@@ -258,6 +267,19 @@ internal sealed class TrayIcon : IDisposable
                 ? "SolidWorks has not answered for 2 minutes; a SolidWorks dialog may be waiting: answer No."
                 : Capitalised(snapshot.What) + ".";
         _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
+    }
+
+    /// <summary>
+    /// Whether Stop now can be clicked: not while a kill already waits for a dialog (it would wait for the same one), nor
+    /// while SW-Agent quits (the quit sees to the running call's worker).
+    /// </summary>
+    /// <param name="snapshot">The user slot now.</param>
+    /// <param name="quitting">A quit has been asked for.</param>
+    /// <returns>True when enabled.</returns>
+    internal static bool StopNowEnabled(SupervisorSnapshot snapshot, bool quitting)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return snapshot.KillWaitsFor is null && !quitting && snapshot.State != BridgeState.Stopping;
     }
 
     /// <summary>The quit report's balloon: short, pointing where the report is in full (the log, or the kept file when the log could not take it).</summary>

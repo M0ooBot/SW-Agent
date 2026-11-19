@@ -18,7 +18,7 @@ public sealed class SlotAnswerTests
     private static readonly Dictionary<string, (SlotSituation Situation, string Row, SlotConnection? Connection, CallAnswer Call, string What)> Cases = new()
     {
         ["1"] = (new(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached), "1", SlotConnection.Attached, CallAnswer.Busy, "SW-Agent is shutting down"),
-        ["1 with a held call"] = (new(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box), "1", SlotConnection.Attached, CallAnswer.Busy, "SW-Agent is shutting down"),
+        ["1 with a held call"] = (new(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box), "1", SlotConnection.ModalDialog, CallAnswer.Busy, "SW-Agent is shutting down"),
         ["2"] = (new(BridgeState.StartFailed, null, ConnectionState.Lost), "2", SlotConnection.Lost, CallAnswer.Busy, "worker failed to start"),
         ["3"] = (new(BridgeState.LeftOpen, ConnectionState.Attached, ConnectionState.Attached), "3", SlotConnection.Attached, CallAnswer.Busy, "SolidWorks was left with documents open or settings changed; restart SolidWorks"),
         ["4"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached, RecoveryDialog: Box), "4", SlotConnection.ModalDialog, CallAnswer.ModalDialog, "a SolidWorks dialog is waiting: “SOLIDWORKS”"),
@@ -48,6 +48,16 @@ public sealed class SlotAnswerTests
         var (situation, row, connection, call, what) = Cases[name];
         var answer = SlotAnswer.For(situation);
         Assert.Equal((row, connection, call, what), (answer.Row, answer.Connection, answer.Call, answer.What));
+    }
+
+    [Fact]
+    public void A_stop_waiting_for_a_held_calls_dialog_names_it_while_calls_are_told_SW_Agent_is_shutting_down()
+    {
+        var answer = SlotAnswer.For(new SlotSituation(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box));
+        Assert.Equal(Box, answer.Dialog); // sw_status's and status.json's dialog (SPEC/02 §6: ModalDialog meanwhile)
+        var availability = answer.ToAvailability(Since);
+        Assert.Equal((false, false, (SeenDialog?)null, "SW-Agent is shutting down"), (availability.Ready, availability.Waitable, availability.Dialog, availability.What)); // sw_busy, not sw_modal_dialog
+        Assert.Null(SlotAnswer.For(new SlotSituation(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached)).Dialog);
     }
 
     [Fact]

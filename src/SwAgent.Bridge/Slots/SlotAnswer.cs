@@ -48,7 +48,7 @@ internal enum CallAnswer
 /// <param name="RecoveryDialog">While waiting for SolidWorks: the dialog recovery holds for (the watchdog's when it sees it, else the worker's title).</param>
 /// <param name="WaitingWaitable">While waiting for SolidWorks with no dialog: still in its first 5 s, when a call waits rather than being answered at once.</param>
 /// <param name="PinWaitingFor">The pinned instance the slot waits for while it is not usable yet (SPEC/02 §9.2), or null.</param>
-/// <param name="HeldDialog">The dialog that holds the running job's call (SPEC/02 §5.3), or null.</param>
+/// <param name="HeldDialog">The dialog that holds the running job's call (SPEC/02 §5.3), or null; while stopping, the one the stop waits for (§6).</param>
 /// <param name="PastDeadline">The running job is past its deadline, not held, and its kill is under way (until the kill ends).</param>
 /// <param name="UnresponsiveSinceKill">
 /// A deadline kill ended the last worker and the next one has not reached its recovery stage or ready yet: the
@@ -75,7 +75,7 @@ internal sealed record SlotSituation(
 /// <param name="Connection">The connection state reported; null when nothing is known yet.</param>
 /// <param name="Call">What a call gets.</param>
 /// <param name="What">The <c>what</c> of <c>sw_busy</c> (for <see cref="CallAnswer.Run"/>: <c>ready</c>).</param>
-/// <param name="Dialog">For <see cref="CallAnswer.ModalDialog"/>: the dialog.</param>
+/// <param name="Dialog">For <see cref="CallAnswer.ModalDialog"/>: the dialog; in row 1, the one a stop waits for (the call is told <c>sw_busy</c>).</param>
 internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAnswer Call, string What, SeenDialog? Dialog = null)
 {
     /// <summary>Row 11's <c>what</c> (DESIGN.md §7.1).</summary>
@@ -90,7 +90,9 @@ internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAn
         var last = situation.UnresponsiveSinceKill ? SlotConnection.Unresponsive : Of(situation.LastKnown);
         return situation.Lifecycle switch
         {
-            BridgeState.Stopping => new("1", last, CallAnswer.Busy, BridgeState.Stopping.What()),
+            // While the stop waits for a dialog that holds the running call (SPEC/02 §6), the connection is modal_dialog
+            // and the dialog is the one to answer; a call is still told that SW-Agent is shutting down.
+            BridgeState.Stopping => new("1", situation.HeldDialog is null ? last : SlotConnection.ModalDialog, CallAnswer.Busy, BridgeState.Stopping.What(), situation.HeldDialog),
             BridgeState.StartFailed => new("2", last, CallAnswer.Busy, BridgeState.StartFailed.What()),
             BridgeState.LeftOpen => new("3", last, CallAnswer.Busy, BridgeState.LeftOpen.What()),
             BridgeState.WaitingForSolidWorks when situation.RecoveryDialog is { } dialog =>

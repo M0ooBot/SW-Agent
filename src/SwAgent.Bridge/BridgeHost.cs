@@ -44,7 +44,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly TimeProvider _time;
     private Task? _pipeTask;
     private Task? _knowledgeLoad;
-    private int _stopped;
+    private readonly Lock _stopGate = new();
+    private Task? _stopTask; // guarded by _stopGate: every caller awaits the one stop
     private int _quitRequested;
 
     /// <summary>Builds the bridge.</summary>
@@ -214,6 +215,9 @@ internal sealed class BridgeHost : IAsyncDisposable
         RequestQuit("tray Quit (quit-by-user.json written)");
     }
 
+    /// <summary>Whether something has asked the bridge to quit (the tray shows Quitting… and offers no Stop now).</summary>
+    public bool Quitting => Volatile.Read(ref _quitRequested) != 0;
+
     /// <summary>Asks the application to quit (raises <see cref="QuitRequested"/> once).</summary>
     /// <param name="why">What asked.</param>
     public void RequestQuit(string why)
@@ -224,12 +228,20 @@ internal sealed class BridgeHost : IAsyncDisposable
         QuitRequested?.Invoke(why);
     }
 
-    /// <summary>Stops sessions, then the worker (asked to shut down, 30 s).</summary>
+    /// <summary>
+    /// Stops sessions, then the worker (asked to shut down, 30 s; a held call's dialog waited for first, SPEC/02 §6).
+    /// Every caller gets the same stop and awaits its end: the application's end (<see cref="DisposeAsync"/>) never runs
+    /// beside a stop still under way.
+    /// </summary>
     /// <returns>A task that ends when stopped.</returns>
-    public async Task StopAsync()
+    public Task StopAsync()
     {
-        if (Interlocked.Exchange(ref _stopped, 1) != 0)
-            return;
+        lock (_stopGate)
+            return _stopTask ??= Task.Run(StopCoreAsync);
+    }
+
+    private async Task StopCoreAsync()
+    {
         _log.Event("bridge.stop");
         await _stop.CancelAsync().ConfigureAwait(false);
         if (_pipeTask is { } pipe)
