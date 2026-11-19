@@ -1,0 +1,116 @@
+# Code review — Phase B batch B4 (opus, 2026-11-19)
+
+Branch phaseB-b4 at 6bf7a96.
+
+**Verdict: merge after fixes.** Findings 1 and 2 must be fixed first. The rest are minor or nits.
+
+I re-ran `check.cmd` on the branch: the build passed and all tests passed. EndToEnd skipped all 18, as expected while SolidWorks is running, so the `Program.cs` change is still unverified end to end.
+
+Several things checked out with no finding:
+- The watchdog thread sends SolidWorks no messages. Window listing, captions and `IsHungAppWindow` are all message-free; `WM_GETTEXT` and UI Automation run only on the reader thread.
+- The held rule and the deadline arithmetic match §5.3.
+- A dialog that holds no call delays a kill by at most the 3 s heartbeat wait (deadline path) and not at all on the supervisor's kill paths.
+- Progress notifications cannot flood: the worker's only progress lines are the throttled "still opening" notes.
+- The Debug `stop-now` command is inside `#if DEBUG`, and the `--fake-*` switches exist only in the test project.
+
+## Findings
+
+1. **Blocker: Quit with a held call does not keep the call alive. The real worker exits by itself about 30 s after `shutdown`.**
+   - **Where:** `WorkerSupervisor.cs:951-968`; `SwAgent.Host/WorkerHost.cs:46, 569-588, 638-647`; `Sta/StaRunner.cs:53, 139`.
+   - **What happens:** the bridge sends `shutdown` first. On `shutdown` the worker:
+     - waits 20 s for the job (`ShutdownJobWait`), then logs "exiting without it";
+     - gives up on `Detach` after 10 s;
+     - returns from `Main`. The STA thread is a background thread and `StaRunner.Dispose` stops waiting for it, so the process exits while the STA is still blocked in the held call.
+   - **Effect:** the bridge's `KillWhenNoHoldAsync` sees `worker.Exited` and gives up. The box is left answering nobody, which is exactly the P1-2 harm §6 and §11.3 exist to prevent.
+   - **Why the tests miss it:** `HeldCallTests.cs:206` runs the fake worker with `--fake-ignore-shutdown`.
+   - **Fix:** in the Stop path (and in `StopWorkerAsync`), while a call is held, don't send `shutdown`. Wait for the hold to end, telling the user at once. Then send `shutdown`, wait the 30 s, then kill. Add a fake-worker mode that exits on its own N s after `shutdown`, as the real worker does, and test Quit with it.
+
+2. **Major: after the dialog closes, the Stop and "will not shut down" paths kill at once, even though the worker is mid-way through a clean exit.**
+   - **Where:** `WorkerSupervisor.cs:961, 1074, 1093-1135`.
+   - **What happens:** `due` is `() => true`. When the user answers, the result arrives and `_jobInFlight = null` turns `Held` false. The loop breaks and `worker.Kill()` runs while the worker is detaching and exiting.
+   - **Effect:** every held Quit ends with `KilledAtStop = true`, a quit report ("may have been left with settings changed") and a recovering next start. The current test even asserts `KilledAtStop`.
+   - **Fix:** when the wait ended because the hold ended, go back to `WaitForExitAsync(ShutdownWait)` before killing. The fix for finding 1 gives this naturally.
+
+3. **Minor: during a Quit the user isn't told which dialog to answer for the first 30 s, and the dialog vanishes from the status.**
+   - **Where:** `WorkerSupervisor.cs:951-961`; `SlotAnswer.cs:93`; the `SlotAnswerTests` case "1 with a held call".
+   - **What happens:**
+     - The notice and `KillWaitsFor` only appear after the shutdown wait. Until then the tray says "SW-Agent is shutting down".
+     - Row 1 beats row 10, so `connection` and `status.json`'s `dialog` drop the dialog while the bridge waits. §6 says "The state is `ModalDialog` meanwhile".
+   - **Fix:** announce at the start of Stop when a call is held. Take `dialog` from the hold state, not from the row, while stopping.
+
+4. **Minor: `Program.cs` quit ordering can run `DisposeAsync` alongside a stop that is still in progress, and the tray has dead ends during a Quit.**
+   - **Where:** `BridgeHost.cs:229-232`; `Program.cs:87-97, 110, 121`; `WorkerSupervisor.cs:683-686`.
+   - **The race:** `BridgeHost.StopAsync`'s guard just returns for a second caller. If `app.Run` ends some other way while the Quit-started stop is waiting (the pipe-fault `Shutdown(1)`, session end), `DisposeAsync` goes ahead under it:
+     - `_status` is disposed before `WriteStopped`;
+     - the slots are disposed while still in use;
+     - `_job.Dispose()` kills the worker the stop is waiting for.
+   - **Fix:** cache the stop task (`_stopTask ??= StopCoreAsync()`) and await it from every caller.
+   - **Tray dead ends during a Quit:**
+     - Quit does nothing when clicked again, with no feedback.
+     - Stop now stays enabled for the first 30 s. Its command is never read after the `Stopped` outcome, so its task never completes (the Debug `stop-now` would hang until its 120 s limit).
+   - **Fix:** disable Stop now while stopping, and answer queued commands at the end.
+   - With the tray alive, Quit cannot hang without UI; the remaining risk is headless Debug mode only.
+
+5. **Minor: a deadline kill that has already been decided, and then finds the call held, skips the 30 s grace.**
+   - **Where:** `JobScheduler.cs:385-388`; `WorkerSupervisor.cs:1022`.
+   - **What happens:** once `DeadlinePassed` is true the scheduler stops tracking holds, so there is no `waiting-for-dialog` stage. The supervisor kills the moment the dialog closes. The race window is small (milliseconds between the decision and the command).
+   - **Fix:** let the supervisor's Kill path apply `Job.HoldGrace` after a hold ends, or keep tracking holds in the scheduler until the worker ends.
+
+6. **Minor: `CancelReason.Tray` is set but never read, and it can overwrite `Owner`.**
+   - **Where:** `JobScheduler.cs:206-215`; `InstanceSlot.StopNowAsync`.
+   - **What happens:** it is set before the supervisor can refuse. Refusal happens when the kill is switched off, or when the scheduler's `_running` and the supervisor's `_jobInFlight` are out of step. An earlier `sw_cancel` then loses its text at `JobResults.cs:113`. Since 6bf7a96 the worker's end kind alone decides "stopped from the tray".
+   - **Fix:** delete `MarkStoppedFromTray` and `CancelReason.Tray`.
+
+7. **Minor: empty dialog-text reads are retried every 1 s for as long as the dialog stays open, even for the user's own dialogs.**
+   - **Where:** `DialogReader.cs:82-86, 151`; `SlotWatchdog.cs:176`.
+   - **What happens:** each retry with no static text is a UI Automation `FindAll(Descendants)` call into SolidWorks' UI thread. For the user's own dialog nothing uses the text; only `userDialog {title}` is published.
+   - **Fix:** read text only for row 4 or row 10 dialogs, or back off (1, 2, 4 s, with a cap) after a few empty reads.
+
+8. **Minor (a deviation I'd accept, but it's cheap to fix): calls queued before a hold wait their 5 s instead of getting `sw_modal_dialog` at once.**
+   - **Where:** `JobScheduler.cs:288`.
+   - **Fix:** when availability turns into a `Dialog` row, answer every waiting job.
+
+9. **Nit: the hung check uses the first visible, unowned window of the process in Z order.**
+   - **Where:** `SlotWatchdog.cs:178`.
+   - **Why it matters:** that may not be the main frame (a floating or helper window on another thread gives the wrong answer).
+   - **Fix:** use the frame the dialog's owner chain names, or the frame's window class.
+
+10. **Nit: UI Automation name de-duplication compares an untrimmed name against the trimmed list.**
+    - **Where:** `DialogReader.cs:265-266`.
+    - **Effect:** names differing only by surrounding whitespace come out twice, and `texts.Remove(title)` can miss the title.
+    - **Fix:** trim first, then compare.
+
+11. **Nit: hidden controls' text is included, and `IsWindow` is never used.**
+    - **Where:** `DialogReader.cs:217-224`; `WindowSource.cs:73-75`.
+    - **Fix:** skip hidden static controls (`IsWindowVisible`) and delete `IsWindow`.
+
+12. **Nit (simplification):**
+    - `HoldRule.IsHeld`'s `dialogSeen` argument is always `true` in the product (`WorkerSupervisor.cs:1148`).
+    - `JobResults.ElevationMismatch` duplicates `ElevationClassifier.ElevationMismatch`.
+
+13. **Minor: test gaps.**
+    - The Quit test hides findings 1 and 2 because of `--fake-ignore-shutdown`.
+    - There is no fake-clock supervisor test where heartbeats stop and the hold ends. `DeadlineHoldTests` inject a `HoldState` directly, so the stale-heartbeat path through `WorkerSupervisor.HoldLocked` is only unit-tested in `HoldRule`.
+    - There is no test that a dialog holding no call doesn't delay Stop now or the shutdown kill.
+    - The `Program.cs` ordering is still unverified: run EndToEnd with no SolidWorks open before merging.
+
+14. **Nit: real-clock timing assertions could flake.**
+    - **Where:** `HeldCallTests.cs:65` (`Elapsed < 3 s`); fixed sleeps at lines 185 and 219.
+    - **Fix:** put the 3 s bound on a fake clock or loosen it.
+
+## The builder's deviations
+
+| Deviation | Verdict |
+|---|---|
+| `userDialog` worked out in the supervisor | Acceptable |
+| Static-control text read on the reader thread | Acceptable (better than the spec) |
+| 15 s progress keep-alive from a timer per call | Acceptable |
+| `unresponsive` after a deadline kill | Acceptable |
+| Stop now keeps the job's own result if it finished during the wait | Acceptable |
+| Row 4 falls back to the worker's title until the watchdog sees the dialog | Acceptable |
+| Queued calls during a hold answered at their 5 s wait | Acceptable, but cheap to fix (finding 8) |
+| Quit with a held call waits 30 s first | Not acceptable as built (findings 1 to 3) |
+
+## Coordinator decisions
+
+All findings 1–14 fixed before merge, as the review proposes (1: no `shutdown` while a call is held; announce at once; then shutdown, 30 s, kill).
