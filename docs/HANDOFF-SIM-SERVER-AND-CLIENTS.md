@@ -32,6 +32,19 @@ Background, in other repos:
    the licence includes full Simulation and Flow Simulation.
 5. **The order of work stays:** Phase A first. Nothing here should pull work forward into it.
 
+## 1b. Changed later the same day: FEA no longer runs in SolidWorks
+
+After a review, the user decided that **FEA is custom, on CalculiX, for every part**
+(SW-Agent-Sim D22). What that changes here:
+
+- **The hidden study instance (§2.2) is for CFD only** (Flow Simulation): setup, solve, results.
+  The spike items about SolidWorks Simulation fall away; those about Flow Simulation stay.
+- **A new need: exporting solid parts for FEA.** A solid part designed in SolidWorks is exported
+  through the bridge and meshed outside it. Loads set on its faces, and hot spots found on them,
+  must map back to SolidWorks faces and the features behind them. How face and feature identity
+  survives an export is to decide.
+- Everything else in §2 stands.
+
 ## 2. What that asks of SW-Agent
 
 ### 2.1 Clients: other servers using the bridge
