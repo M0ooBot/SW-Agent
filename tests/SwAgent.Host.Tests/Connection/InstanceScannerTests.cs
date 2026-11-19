@@ -73,6 +73,7 @@ public sealed class InstanceScannerTests
         Assert.False(info.Usable);
         Assert.Equal(reason, info.Reason);
         Assert.Equal(certain, info.Certain);
+        Assert.Null(info.WasRegistered); // never seen registered: "never registered", not "no longer"
     }
 
     [Fact]
@@ -130,20 +131,27 @@ public sealed class InstanceScannerTests
 
         rot.Clear(); // both revoke their monikers
         clock.Advance(TimeSpan.FromSeconds(2));
-        Assert.Equal([(1, InstanceScanner.Closing), (2, InstanceScanner.Closing)], scanner.ScanOnce()!.List.Select(i => (i.Pid, i.Reason)));
+        var closing = scanner.ScanOnce()!;
+        closing.Validate();
+        Assert.Equal([(1, InstanceScanner.Closing, (bool?)true), (2, InstanceScanner.Closing, true)], closing.List.Select(i => (i.Pid, i.Reason, i.WasRegistered)));
 
         processes.RemoveAll(p => p.Pid == 1); // the first one exits, as a closing SolidWorks does
         clock.Advance(TimeSpan.FromSeconds(2));
         Assert.Equal([(2, InstanceScanner.Closing)], scanner.ScanOnce()!.List.Select(i => (i.Pid, i.Reason)));
 
         clock.Advance(InstanceScanner.ExitWait); // the second still runs past the wait: now it is judged
-        var info = Assert.Single(scanner.ScanOnce()!.List);
+        var judged = scanner.ScanOnce()!;
+        judged.Validate();
+        var info = Assert.Single(judged.List);
         Assert.Equal((2, ElevationClassifier.NotRegistered, (bool?)true), (info.Pid, info.Reason, info.Certain));
+        Assert.True(info.WasRegistered); // sw_status says "no longer registered", not "never registered"
         Assert.DoesNotContain(sent.OfType<InstancesMessage>().SelectMany(m => m.List), i => i.Pid == 1 && i.Reason == ElevationClassifier.NotRegistered);
 
         rot.Add(2); // registered again: usable, and a later revoke starts a new wait
         clock.Advance(TimeSpan.FromSeconds(1));
-        Assert.True(Assert.Single(scanner.ScanOnce()!.List).Usable);
+        var again = Assert.Single(scanner.ScanOnce()!.List);
+        Assert.True(again.Usable);
+        Assert.Null(again.WasRegistered);
         rot.Clear();
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(InstanceScanner.Closing, Assert.Single(scanner.ScanOnce()!.List).Reason);

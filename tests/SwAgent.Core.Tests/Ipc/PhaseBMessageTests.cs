@@ -27,6 +27,7 @@ public sealed class PhaseBMessageTests
                 [
                     new InstanceInfo(4242, InRot: true, Usable: true, First.Start, "34.1.0.53", "34.1.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026"),
                     new InstanceInfo(4343, InRot: false, Usable: false, Reason: "elevation-mismatch", Certain: false),
+                    new InstanceInfo(4444, InRot: false, Usable: false, Reason: "not-registered", Certain: true, WasRegistered: true),
                 ],
                 When)
         },
@@ -69,6 +70,8 @@ public sealed class PhaseBMessageTests
     [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":true,"reason":"x"}],"asOf":"2026-11-19T09:30:15Z"}""")]
     [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":true},{"pid":1,"inRot":true,"usable":true}],"asOf":"2026-11-19T09:30:15Z"}""")]
     [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":true,"certain":true}],"asOf":"2026-11-19T09:30:15Z"}""")]
+    [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":false,"reason":"did not answer","wasRegistered":true}],"asOf":"2026-11-19T09:30:15Z"}""")]
+    [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":false,"usable":true,"wasRegistered":true}],"asOf":"2026-11-19T09:30:15Z"}""")]
     [InlineData("""{"type":"selection","seq":1}""")]
     [InlineData("""{"type":"selection","excluded":[]}""")]
     [InlineData("""{"type":"selection","seq":-1,"excluded":[]}""")]

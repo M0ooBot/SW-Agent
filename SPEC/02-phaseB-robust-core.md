@@ -123,7 +123,7 @@ As A§5.1, framed the same way. New:
 |---|---|---|---|
 | `heartbeat` | worker → bridge | `jobId`, `inComCallSince?` | every second while a job runs (§4.2) |
 | `progress` | worker → bridge | `jobId`, `line` | a log line for the job's caller; in Phase B only the worker's own stage notes (a long open, a replay hold), since `ctx.Log` arrives with scripts |
-| `instances` | worker → bridge | `list: [{pid, start?, exeVersion?, inRot, revision?, startupDone?, usable, reason?, certain?, title?}]`, `asOf` | the SolidWorks processes the worker can see (§9.1), on change and at most every 2 s |
+| `instances` | worker → bridge | `list: [{pid, start?, exeVersion?, inRot, revision?, startupDone?, usable, reason?, certain?, title?, wasRegistered?}]`, `asOf` | the SolidWorks processes the worker can see (§9.1), on change and at most every 2 s |
 | `selectionResult` | worker → bridge | `seq`, `applied` (bool), `reason?`, `attached? {pid, start}` | the outcome of each `selection` change, once it has been applied or refused (§9.2: refused while the current instance has outstanding entries or a dialog holds replay); the tray and the Debug `pin`/`allow` commands wait for it |
 | `selection` | bridge → worker | `pinned?: {pid, start}`, `excluded: [{pid, start}]`, `allowedOnly?: [{pid, start}]` (Debug only, §2; absent = no limit, `[]` = nothing allowed), `seq` (echoed by `selectionResult`, so an answer is paired by number, never by order) | a **change** of the slot's instance choice (§9), applied between jobs. The choice at start comes on the worker's command line (below), so it holds before the first ranking or bind |
 
@@ -478,7 +478,12 @@ the listed instances.
   (a same-session process whose token a non-elevated user cannot open is, in practice, elevated). Same
   elevation → `reason: "not-registered"` (still starting past 30 s, or a SolidWorks that never
   registered). **As built (B6):** a SolidWorks whose moniker left the table (as an exiting one's does, seconds
-  before the process ends) is reported `reason: "closing"` for 10 s, and classified only if it still runs then.
+  before the process ends) is reported `reason: "closing"` for 10 s, and classified only if it still runs then;
+  both carry `wasRegistered: true`, and `sw_status` says such a `not-registered` one is "no longer registered"
+  rather than "never registered". **Limit (accepted):** the memory of a moniker is the scanner's, so it lasts one
+  worker: a worker whose scan starts while a SolidWorks is exiting (any worker start, restart or recycle at that
+  moment) never saw its moniker, so it reports that SolidWorks `not-registered` ("never registered") for the
+  seconds until it ends, as before B6. It takes a worker start inside those seconds, and it clears when the process ends.
 - **The bridge's own elevation** is read at start. An elevated bridge logs it and the tray warns once:
   "SW-Agent is running as administrator; it cannot see a SolidWorks started normally".
 - **Reported:** `sw_status` gains `elevation {bridge: bool, unreachable: [{pid, reason, certain}]}`

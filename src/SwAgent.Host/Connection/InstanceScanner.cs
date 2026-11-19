@@ -170,6 +170,7 @@ internal sealed class InstanceScanner : IDisposable
             var probe = registered ? facts.For(process.Pid, process.Start) : null;
             var leftAt = leftRot is not null && leftRot.TryGetValue((process.Pid, process.Start), out var at) ? at : (DateTimeOffset?)null;
             var (usable, reason, certain) = Judge(process, registered, probe, selection, selfElevated, now, leftAt);
+            var wasRegistered = !registered && leftAt is not null && reason is not null ? true : (bool?)null;
             list.Add(new InstanceInfo(
                 process.Pid,
                 registered,
@@ -180,7 +181,8 @@ internal sealed class InstanceScanner : IDisposable
                 probe?.StartupDone,
                 reason,
                 certain,
-                titles.TryGetValue(process.Pid, out var title) && title.Length > 0 ? title : null));
+                titles.TryGetValue(process.Pid, out var title) && title.Length > 0 ? title : null,
+                wasRegistered));
         }
         return list;
     }

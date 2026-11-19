@@ -330,6 +330,7 @@ public sealed record InstancesMessage(IReadOnlyList<InstanceInfo> List, DateTime
             Wire.Require(item!.Pid > 0, "instances: pid must be positive.");
             Wire.Require(item.Usable == (item.Reason is null), "instances: an unusable instance says why, a usable one does not.");
             Wire.Require(item.Certain is null || item.Reason is not null, "instances: certain goes with a reason.");
+            Wire.Require(item.WasRegistered is null || (!item.InRot && item.Reason is not null), "instances: wasRegistered goes with an unusable instance without a moniker.");
         }
         Wire.Require(List.Select(i => i.Pid).Distinct().Count() == List.Count, "instances: a pid is listed twice.");
     }
@@ -350,6 +351,11 @@ public sealed record InstancesMessage(IReadOnlyList<InstanceInfo> List, DateTime
 /// </param>
 /// <param name="Certain">With <c>elevation-mismatch</c> or <c>not-registered</c>: whether its elevation was read (false: inferred from a refused token).</param>
 /// <param name="Title">Its main window's caption.</param>
+/// <param name="WasRegistered">
+/// True for one without a moniker that had one while this worker's scan watched (it revoked it, as an exiting SolidWorks
+/// does): <c>closing</c>, then <c>not-registered</c> if it still runs, which is then "no longer", not "never", registered.
+/// Absent otherwise, which includes one that was registered before the scan started (SPEC/02 §9.3).
+/// </param>
 public sealed record InstanceInfo(
     int Pid,
     bool InRot,
@@ -360,7 +366,8 @@ public sealed record InstanceInfo(
     bool? StartupDone = null,
     string? Reason = null,
     bool? Certain = null,
-    string? Title = null);
+    string? Title = null,
+    bool? WasRegistered = null);
 
 /// <summary>A SolidWorks process named by its id and start time (a reused id is not it).</summary>
 /// <param name="Pid">The process id.</param>
