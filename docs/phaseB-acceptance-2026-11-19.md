@@ -71,6 +71,33 @@ Worth knowing from the runs:
   ended, and so classified it `not-registered`. The next scan drops it 2 s later. The message is misleading for that
   moment; it is left for the coordinator (SPEC/02 §9.3 has no "closing" reason).
 
+## Re-run after the B5 review fixes (`e8bc04b`)
+
+`--acceptance` now runs Phase B's cases first and Phase A's suites last (SPEC/02 §17's order: item 13 is last). The B4
+cases are found waiting by sending `stop-now` with an argument (B4's bridge answers "stop-now takes no arguments");
+a probe that fails is a failed check, not "waiting". The pin case sizes its job from two timed queries (about 10 s;
+674 calls here) and checks that it is running when the pin is sent. `check.cmd`: Core 467, Win32 28, Host 674,
+Bridge 383 (+7 skipped), Shim 286 (+2 skipped), EndToEnd 18; all passed, no warnings.
+
+| Section | Result | Checks passed |
+|---|---|---|
+| B§17.1 SolidWorks closed and started | PASS | 11 of 11 |
+| B§17.2 dialog | waiting for B4 | – |
+| B§17.3 loop with a dialog up | waiting for B4 | – |
+| B§17.4 unresponsive | waiting for B4 | – |
+| B§17.5 journal | PASS | 17 of 17 |
+| B§17.6 recycle | PASS | 7 of 7 |
+| B§17.9 pin | PASS | 10 of 10 |
+| B§17.11 two slots | PASS | 8 of 8 |
+| A§14 items 2, 4, 15 (Smoke worker) | PASS | 52 of 52 |
+| A§14 items 3, 15 (Smoke query) | PASS | 41 of 41 |
+
+146 of 146 checks passed (exit code 4). Run by name on the same build, before B4: **unresponsive** passed 6 of 6.
+`waiting_for_solidworks/unresponsive` was seen in 88 polls from 2.4 s to 20.3 s after the kill, each with the new
+worker's `recovery.waiting` logged and no `recovery.done` yet. **loop with a dialog up** passed 8 of 9: the hold
+was logged before OK and `recovery.done` after it. Only row 4's `sw_modal_dialog`, which is B4's, failed (`sw_busy`
+naming the dialog).
+
 ## RegisterApplicationRestart (SPEC/02 §16 "By hand", second item)
 
 A Debug bridge of test instance `b5restart`, `--test-headless --sw-pid <a PING.EXE stand-in> --test-crash-after 70`,
