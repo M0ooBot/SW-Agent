@@ -119,6 +119,8 @@ Mitigations, none of them a hard block on a determined agent:
   | worker → bridge | `state {state, swPid, swStart, revision}` | connection state changed (§7.1) |
   | bridge → worker | `run {jobId, kind, payload, caller, deadlines}` | run one job: `tool`, `query`, `snippet`, `script`, `gate-step`, `replay` |
   | bridge → worker | `cancel {jobId}` | set the job's cancellation token |
+  | bridge → worker | `holdoff.end {jobId}` | end the input hold-off now: the tray notification's **Stop** (§8.4, P6-5). Like `cancel`, it is served off the STA thread: the pipe thread hands it straight to the hold-off thread |
+  | worker → bridge | `holdoff.state {jobId, state: on \| off, reason, secondsLeft}` | the hold-off went on or off. `reason` is `act-ended`, `esc-esc`, `stop` or `refused`; `secondsLeft` is the time to act's deadline. It drives the tray notification (§8.4) |
   | worker → bridge | `progress {jobId, line}` | a `ctx.Log` line or a heartbeat |
   | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message every second to a message-only window owned by the STA thread (decided 2026-11-18: a window message survives the STA thread entering a modal loop, a thread message would not; Phase B implements it), so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proved the signal: 60 `MessagePending` calls in 60 s behind a dialog, none without the posted message, none outside a call (`docs/spikes/01-kill-mid-call.md`) |
   | worker → bridge | `phase {jobId, phase}` | `compiling`, `opening-document`, `running`, `serialising`, and for changes `preflight`, `backup`, `acting`, `verifying` (deadline accounting, §10.2) |
@@ -583,13 +585,15 @@ the takeover makes it writable (P5-4, P5-5 above).
   - **In act** (P4-4, adopted, §12.3): hold-off → precheck → snapshot → code. The hold-off goes on
     first, so the user cannot start a command between the check and the code; a busy user ends the
     change `user_busy` with the hold-off released and SolidWorks untouched. Spike 6 kept the
-    hold-off. If it cannot be put on, or the user ends it, or it reaches its cap (P6-3, P6-4,
-    proposed), act carries on without it. A command the user starts after the precheck, or anything
+    hold-off. If it cannot be put on, or the user ends it (P6-3), act carries on without it. A command the user starts after the precheck, or anything
     they change once the hold-off is off, is reported as "changed during the job" through the
     stamp-and-snapshot diff below.
   - **What the precheck cannot see** falls back to the input hold-off during act, and behind it to
     the stamp-and-snapshot diff below: a drag, an in-place rename or a dimension's
-    Modify box, a context menu, and the windows spike 4 did not try (P4-7).
+    Modify box, a context menu, and the windows spike 4 did not try (P4-7). **SolidWorks' own tool
+    windows stay live under the hold-off** (an undocked FeatureManager, a floating PropertyManager,
+    a dimension's Modify box: P6-1 covers the frame only). An edit made through them during act is
+    caught only by the stamp-and-snapshot diff afterwards.
   - **Hidden reads of closed files (§8.3) are not gated by it** (*proposed, P4-5, until P4-7(a)*).
     A hidden open and `QuitDoc` during the Line tool and the Extrude PropertyManager changed nothing
     any route reads (command, page, sketch, active document, selection, stamp, foreground). During
@@ -610,41 +614,63 @@ the takeover makes it writable (P5-4, P5-5 above).
   are owned by the worker process, so they end by themselves if the worker dies. Never
   `EnableWindow(false)` on the frame, which would leave SolidWorks dead to input after a bridge
   crash. Spike 6 proved both candidates on SolidWorks 2026. An invisible window over the frame and a
-  low-level hook each kept the mouse out for 30 s, left the user's other app alone, and let
+  low-level hook each kept the mouse out for 30 s, left the user's other app alone (for clicks
+  under the hook, on the user's word), and let
   SolidWorks' own message box be answered. Each vanished when the worker was killed, with input back
   at once. The window does not see keys; the hook blocked them. SolidWorks' frame did become the
   foreground window during a hold-off, so keys must be stopped too.
-  - *Mechanism (proposed, P6-1):* the **window for the mouse** plus a **keyboard-only low-level
-    hook**. The window is layered (alpha 1), a tool window owned by the frame, over the frame's
-    visible bounds. It sits directly above the frame and below every other window, is never
-    activated (`WM_MOUSEACTIVATE` → `MA_NOACTIVATEANDEAT`), and shows a "not allowed" cursor, which
-    tells the user why SolidWorks ignores them. The hook swallows key presses while the frame is the
-    foreground window. Key releases, modifiers, Alt+Tab, Alt+Esc, Ctrl+Esc and the Windows key pass.
-    Both run on one dedicated hold-off thread with its own message loop, never the STA thread.
-    Windows removes a hook that stops answering (`LowLevelHooksTimeout` was 200 ms on the test
-    machine). SolidWorks' own dialogs and tool windows are not covered, so the user can answer them.
-    **Alternative:** the hook alone for mouse and keys, also proven. It needs no z-order upkeep, but
-    puts a system-wide hook on every mouse event, and SolidWorks looks frozen under a normal cursor.
+  - *Mechanism (adopted 2026-11-19, P6-1):* the **window for the mouse** plus a **keyboard-only
+    low-level hook**. *Reason:* the window's cursor tells the user why SolidWorks ignores them, it
+    needs no system-wide mouse hook, and keys need a hook in any case.
+    - The window is layered (alpha 1), a tool window owned by the frame, over the frame's visible
+      bounds. It sits directly above the frame and below every other window, and is never
+      activated (`WM_MOUSEACTIVATE` → `MA_NOACTIVATEANDEAT`). It shows a "not allowed" cursor.
+    - A new SolidWorks dialog can open under the window until its next 100 ms tick moves it below
+      the dialog (spike 6).
+    - The hook swallows key presses while the frame is the foreground window. Key releases,
+      modifiers, Alt+Tab, Alt+Esc, Ctrl+Esc and the Windows key pass.
+    - Both run on one dedicated hold-off thread with its own message loop, never the STA thread.
+      Windows removes a hook that stops answering (`LowLevelHooksTimeout` was 200 ms on the test
+      machine).
+    - **SolidWorks' own top-level windows are not covered**: its dialogs, so the user can answer
+      them, and its tool windows (an undocked FeatureManager, a floating PropertyManager, a
+      dimension's Modify box). Those tool windows stay live during act. That is a gap, listed under
+      "What the precheck cannot see" above, and the stamp-and-snapshot diff catches an edit made
+      through them afterwards.
+    - Not taken: the hook alone for mouse and keys, also proven. It needs no z-order upkeep, but it
+      puts a system-wide hook on every mouse event, and SolidWorks looks frozen under a normal
+      cursor.
   - *The way out (decided 2026-11-19, P6-2; untested until the re-run P6-7):*
-    1. **Esc pressed twice within about 0.5 s** while the held-off SolidWorks frame has the focus,
-       seen by the keyboard hook. Each Esc is swallowed, and a held key does not count.
+    1. **Click SolidWorks, then press Esc twice within about 0.5 s.** On the first click the
+       hold-off eats over SolidWorks, the hold-off thread brings the frame to the foreground
+       (`SetForegroundWindow`, allowed because the worker received that input). The keyboard hook
+       then blocks keys at the frame and sees the double Esc. Each Esc is swallowed, and a held key
+       does not count.
     2. A **Stop** button on the tray notification shown while a hold-off is on. It ends the
-       hold-off only, unlike **Stop now** (§12.9).
+       hold-off only, unlike **Stop now** (§12.9). The notification says "click SolidWorks, then
+       press Esc twice, or click Stop" and shows the time left to act's deadline.
     3. The automatic end (P6-4).
 
     There is no hot-key chord. Ctrl+Alt+Break, which spike 6 planned, cannot be typed on a keyboard
     without a Pause/Break key, and the user's had none.
-  - *Proposed (P6-3 to P6-5):*
-    - Ending the hold-off ends only the hold-off. Act carries on, and the diff below reports what
-      the user changed afterwards as "changed during the job".
-    - The report says how the hold-off ended: Esc Esc, Stop, the cap, or not put on at all (window
-      or hook refused), in which case act runs without it.
-    - The hold-off ends when act ends, with the worker, and at a 60 s cap.
-    - Stop reaches the hold-off thread through the worker's control channel, never through the STA
-      thread, which is busy in act.
-  - `CommandInProgress` is a performance hint, not an input lock (spike 6). Set alone, it blocked
-    nothing the user did: click, rename, sketch, Ctrl+B, Ctrl+S. Set by a worker that was then
-    killed, it still read true 2 s later and false again within 33 s. The journal reset (§7.5) stays.
+  - *Adopted 2026-11-19:*
+    - **P6-3.** Ending the hold-off ends only the hold-off; cancelling the change is `sw_cancel` or
+      **Stop now**. Act carries on, and the diff below reports what the user changed afterwards as
+      "changed during the job". The report says how the hold-off ended: act ended, Esc Esc, Stop, or
+      the worker's death. It also says if the hold-off could not be put on (window or hook refused),
+      in which case act runs without it.
+    - **P6-4.** There is no fixed cap: a 60 s cap would leave most long acts unprotected. The
+      hold-off lasts the whole act and ends when act ends. It is bounded by act's own deadline
+      (§10.2: a snippet's 10 min by default, a script's 30 min), at which the worker is killed and
+      the hold-off dies with it. Esc Esc and Stop end it sooner.
+    - **P6-5.** Stop reaches the hold-off thread as `holdoff.end` over the bridge ↔ worker pipe
+      (§4.1). The worker's pipe thread hands it on directly, as it does `cancel`, never through the
+      STA thread, which is busy in act. `holdoff.state` reports each change back.
+  - `CommandInProgress` is a performance hint, not an input lock (spike 6; P6-6, adopted: it blocks
+    nothing, so it stays in `Kit.Batch` with its journal reset). Set alone, it blocked nothing the
+    user did: click, rename, sketch, Ctrl+B, Ctrl+S. It stayed true through those edits while its
+    setter lived. Set by a worker that was then killed, it still read true 2 s later and false again
+    within 33 s. The journal reset (§7.5) stays.
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (hand edits are spike 2's user half). So the
@@ -1082,7 +1108,7 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Preflight** (worker) | Targets exist, are writable, are file-profile (§12.1), are not someone else's. **No document in a target's reference closure is open and dirty in the user's session.** Output folder creatable; files already under it listed. Script params valid. Free disk space ≥ 2 × estimated backup size. | User not busy (§8.4), else `user_busy`. No target open read-only when the change saves. Lists every **dirty document in each target's loaded reference closure**; for `modifies-models`, one that is not itself a target refuses preflight ("saving X would also save Y, which has unsaved changes"). Baseline per target: dirty flag, feature list, rebuild errors and warnings (one `GetWhatsWrong` call), active configuration, update stamp; and for every open document referencing a target, directly or not: feature count and update stamp. Disk-space check. | Open targets: user not busy (dirty documents allowed). Closed targets: as the file profile, but opened hidden and read-only. Output folder creatable; files already under it listed. Disk-space check. |
 | **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. |
 | **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** (`SaveAs3`, `Copy \| Silent`) of the in-memory state of every one of them that is **dirty** (re-decided 2026-11-18, P2-4: the save flag is reliable for an unrecorded undo, which moves the stamp and sets the flag even after a save; only undoing a recorded step leaves it false, and SW-Agent records none; the remaining case is covered by the dimension-value hash of §8.4), which leaves the document's path, title, dirty flag and references as they were (spike 3: parts, assemblies, untitled documents; drawings in its re-run, 2026-11-18). An assembly's copy is the assembly file only, still referencing the original component paths, so each dirty component gets its own copy. | Files already under the output folder and the targets' disk files; no SaveAs copies. |
-| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | In this order (P4-4, adopted 2026-11-19): user input held off (§8.4: the window and a keyboard hook, P6-1 proposed); the precheck again, in the same STA work item, where a busy user releases the hold-off and ends the change `user_busy` with SolidWorks untouched (the backup stays); the full snapshot; then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. If the hold-off cannot be put on, or the user ends it (Esc twice, the notification's **Stop**), or it reaches its cap (§8.4; P6-3, P6-4, proposed), act carries on without it, and what the user changed meanwhile is reported as "changed during the job" through the stamp-and-snapshot diff. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
+| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | In this order (P4-4, adopted 2026-11-19): user input held off (§8.4: the window and a keyboard-only hook, P6-1); the precheck again, in the same STA work item, where a busy user releases the hold-off and ends the change `user_busy` with SolidWorks untouched (the backup stays); the full snapshot; then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. If the hold-off cannot be put on, or the user ends it (Esc twice, the notification's **Stop**), (§8.4, P6-3), act carries on without it, and what the user changed meanwhile is reported as "changed during the job" through the stamp-and-snapshot diff. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; every open target still has its path (except a first save) and its dirty flag; a target's disk file changed → failure. |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
@@ -1603,7 +1629,7 @@ automatic, with the user's consent (spikes 4, 5 and 6's manual steps done by the
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
 | 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target; dragged-in references usually writable, one component loaded read-only in run 234439, D4), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
-| 6 | `06-input-holdoff.md`, answered except the release key (re-run P6-7 to do, needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism proposed: the window for the mouse plus a keyboard hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: Esc twice, the tray notification's Stop, the automatic end (P6-2, untested). `CommandInProgress` blocks nothing (§8.4) |
+| 6 | `06-input-holdoff.md`, answered except the release key; P6-1 to P6-6 decided (re-run P6-7 to do, needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism adopted: the window for the mouse plus a keyboard-only hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: click SolidWorks then Esc twice, the tray notification's Stop, the automatic end at act's deadline (P6-2, P6-4, untested). SolidWorks' tool windows stay live, and the diff covers them. `CommandInProgress` blocks nothing (§8.4) |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9); support through `\\wsl$` (P8-4) kept as an option for a later phase (§20) |
 
@@ -1616,7 +1642,7 @@ Follow-up re-runs (automatic unless the row says it needs the user):
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
 | 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | before Phase D is specced |
 | 5 | **Part D (P5-6; needs the user; the coordinator schedules it):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | before Phase D is specced |
-| 6 | **P6-7 (needs the user):** the way out on a keyboard without Pause/Break. Esc Esc ends the hold-off, but a single Esc, a held Esc and two Esc 1 s apart do not, and Esc still answers a SolidWorks dialog. The tray Stop and the cap. The window and the keyboard hook together. Keys into SolidWorks under the window alone, after its dialog closes and after a taskbar click. A layout where z-order can be judged (SolidWorks maximised, the box raised while the user is in another app). The wheel. A hold-off thread suspended for 5 s (SolidWorks' input, the desktop's mouse, hook removal). When a killed setter's `CommandInProgress` clears | before Phase E2 is specced |
+| 6 | **P6-7 (needs the user):** the way out on a keyboard without Pause/Break. From another app's focus, clicking SolidWorks and then pressing Esc Esc ends the hold-off, but a single Esc, a held Esc and two Esc 1 s apart do not, and Esc still answers a SolidWorks dialog. The tray Stop. The window and the keyboard hook together. Keys into SolidWorks under the window alone, after its dialog closes and after a taskbar click. A layout where z-order can be judged (SolidWorks maximised, the box raised while the user is in another app). The wheel. A hold-off thread suspended for 5 s (SolidWorks' input, the desktop's mouse, hook removal). When a killed setter's `CommandInProgress` clears. An undocked FeatureManager and a floating PropertyManager during a hold-off (live, and caught by the diff). Clicks in another app under the mouse hook | before Phase E2 is specced |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
 
 ### Order
@@ -1789,9 +1815,12 @@ and the restore can itself be undone. A call while the user is in a sketch retur
 changes nothing; so does one while the Extrude PropertyManager or Tools > Options is open (and
 while Measure is, once P4-8 has narrowed the window test), and each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
 `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. During act the user
-cannot click or type into the target's SolidWorks, yet can answer a SolidWorks dialog and use other
-apps. Esc pressed twice, or the hold-off notification's **Stop**, ends the hold-off; act carries on
-and reports what they changed. Input is back at once after a worker kill (spike 6).
+cannot click or type into the target's SolidWorks frame, yet can answer a SolidWorks dialog and use
+other apps. SolidWorks' tool windows (an undocked FeatureManager, a floating PropertyManager, a
+Modify box) stay live, and an edit made through them is reported as "changed during the job".
+Starting from another app's focus, clicking SolidWorks and then pressing Esc twice ends the
+hold-off, and so does the hold-off notification's **Stop**. Act then carries on and reports what
+the user changed. Input is back at once after a worker kill (spike 6).
 An export from a dirty open part writes the STEP, backs up an existing file of the same name, and
 leaves the part at its path, dirty and unsaved. An edit on two documents is restored all or nothing
 (§12.8). `newDocument` creates a visible part that undo closes. Killing the worker mid-act on an
@@ -1868,16 +1897,17 @@ file name from the user's machine in it.
    the undo route), spike 7 (its Native AOT half too: both triggers work); status table in
    §19. Still open:
    - **spike 6, answered 2026-11-19** (`06-input-holdoff.md`) except the release key: the hold-off
-     is kept (preferred). **Decided** by the coordinator the same day: **P6-2**, the way out. It is
-     Esc twice within about 0.5 s, a Stop button on the hold-off's tray notification, and the
-     automatic end. Ctrl+Alt+Break is dropped, since many keyboards have no Pause/Break key.
-     **Open:**
-     - **P6-1**, the window for the mouse plus a keyboard hook; the hook alone is the alternative;
+     is kept (preferred). **Decided** by the coordinator the same day:
+     - **P6-1**, the window for the mouse plus a keyboard-only hook, on a dedicated hold-off thread;
+     - **P6-2**, the way out: click SolidWorks then press Esc twice within about 0.5 s, a Stop
+       button on the hold-off's tray notification, and the automatic end. Ctrl+Alt+Break is
+       dropped, since many keyboards have no Pause/Break key;
      - **P6-3**, ending the hold-off ends only the hold-off, and the diff reports what follows;
-     - **P6-4**, it ends with act, with the worker, and at a 60 s cap;
-     - **P6-5**, Stop never goes through the STA thread;
-     - **P6-6**, `CommandInProgress` stays a hint, with its journal reset;
-     - **P6-7**, the re-run before Phase E2 is specced (the way out is untested);
+     - **P6-4**, no fixed cap: the hold-off lasts the act, bounded by act's deadline;
+     - **P6-5**, `holdoff.end` and `holdoff.state` on the pipe, never through the STA thread;
+     - **P6-6**, `CommandInProgress` stays a hint, with its journal reset.
+
+     **Open:** **P6-7**, the re-run before Phase E2 is specced (the way out is untested);
    - **spike 4, partial** (`04-user-busy.md`, run 2026-11-19; P4-7 re-run to do, user watching
      SolidWorks): the precheck can see everything §8.4 named, plus modal dialogs and Measure-like
      windows through Win32. **Adopted** by the coordinator the same day: **P4-1** (the combined

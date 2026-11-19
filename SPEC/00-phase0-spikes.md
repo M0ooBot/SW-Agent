@@ -222,18 +222,21 @@ Decision: which mechanism §8.4 uses, or the stamp-diff fallback.
 **Finding (2026-11-19):** `docs/spikes/06-input-holdoff.md`; the hold-off is kept. The release key above was never
 pressed, because the user's keyboard has no Pause/Break key, and it is **dropped** (decided 2026-11-19, P6-2). The way
 out is:
-- Esc pressed twice within about 0.5 s while the held-off SolidWorks has the focus. A keyboard hook sees it, also for
-  the window mechanism;
+- click SolidWorks, then press Esc twice within about 0.5 s. The first click the hold-off eats brings the frame to the
+  foreground (the worker received the input, so `SetForegroundWindow` is allowed), and the keyboard hook, which the
+  window mechanism has too (P6-1, adopted), sees the double Esc;
 - a Stop button on the hold-off's tray notification;
-- the automatic end.
+- the automatic end, at act's own deadline (no fixed cap, P6-4).
 
 **Follow-up (P6-7, needs the user; before Phase E2 is specced):**
-- the way out;
+- the way out, including "click SolidWorks, then Esc Esc" starting from another app's focus;
 - the window with a keyboard hook, and keys under the window alone;
 - a layout where z-order can be judged;
 - the wheel;
 - a stalled hold-off thread;
-- when a killed client's `CommandInProgress` clears.
+- when a killed client's `CommandInProgress` clears;
+- an undocked FeatureManager and a floating PropertyManager, which stay live under the hold-off;
+- clicks in another app under the mouse hook.
 
 ### 7 — Bridge start and shim life from WSL
 
