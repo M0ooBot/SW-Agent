@@ -48,7 +48,16 @@ public sealed class InstanceSelectionTests
         // A start time that cannot be read is never on an allow list.
         Assert.Empty(InstanceRanking.ToBind([(3, null)], Selection(allowed: [new(3, Early)]), null, Running).Pids);
         Assert.False(Selection(allowed: [new(3, Early)]).Admits(3, null));
-        Assert.True(Selection(excluded: [new(3, Early)]).Admits(3, null));
+    }
+
+    [Fact]
+    public void A_process_whose_start_time_is_unknown_is_refused_while_its_pid_is_excluded()
+    {
+        // It may be the other slot's instance (§3.3: never bound); with no exclusion for its pid it is admitted.
+        Assert.False(Selection(excluded: [new(3, Early)]).Admits(3, null));
+        Assert.True(Selection(excluded: [new(4, Early)]).Admits(3, null));
+        Assert.Empty(InstanceRanking.ToBind([(3, null)], Selection(excluded: [new(3, Early)]), null, Running).Pids);
+        Assert.Equal([3], InstanceRanking.ToBind([(3, null)], InstanceSelection.None, null, Running).Pids);
     }
 
     [Fact]

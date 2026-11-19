@@ -37,7 +37,8 @@ internal sealed class InstanceSelection
 
     /// <summary>
     /// Whether the worker may see, rank and bind the process: it is not another slot's, and, with an
-    /// allow list, it is on it. A process whose start time cannot be read is never on an allow list.
+    /// allow list, it is on it. A process whose start time cannot be read is never on an allow list,
+    /// and never admitted while its process id is excluded (it may be that slot's instance, §3.3).
     /// </summary>
     /// <param name="pid">The process id.</param>
     /// <param name="start">Its start time, or null when unreadable.</param>
@@ -46,7 +47,9 @@ internal sealed class InstanceSelection
     {
         if (AllowedOnly is { } allowed && (start is not { } known || !allowed.Contains(new InstanceRef(pid, known))))
             return false;
-        return start is not { } s || !Excluded.Contains(new InstanceRef(pid, s));
+        return start is { } s
+            ? !Excluded.Contains(new InstanceRef(pid, s))
+            : !Excluded.Any(e => e.Pid == pid);
     }
 
     /// <summary>What the log says about it.</summary>
@@ -74,6 +77,23 @@ internal sealed class SelectionState
         {
             lock (_gate)
                 return _current;
+        }
+    }
+
+    /// <summary>Puts back the choice a refused change replaced (SPEC/02 §9.2), unless a newer one came meanwhile.</summary>
+    /// <param name="refused">The choice that was refused.</param>
+    /// <param name="previous">The choice it replaced.</param>
+    /// <returns>Whether the previous choice is current again.</returns>
+    public bool Restore(InstanceSelection refused, InstanceSelection previous)
+    {
+        ArgumentNullException.ThrowIfNull(refused);
+        ArgumentNullException.ThrowIfNull(previous);
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_current, refused))
+                return false;
+            _current = previous;
+            return true;
         }
     }
 
