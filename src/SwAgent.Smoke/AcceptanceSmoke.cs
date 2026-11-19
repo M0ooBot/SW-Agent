@@ -4,9 +4,9 @@ namespace SwAgent.Smoke;
 
 /// <summary>
 /// <c>SwAgent.Smoke phase-b</c> and <c>SwAgent.Smoke --acceptance</c>: SPEC/02 §16's Smoke cases in SPEC/02 §17's
-/// order, and before them, for <c>--acceptance</c>, Phase A's acceptance through the existing Smoke checks (SPEC/02 §17
-/// item 13: SPEC/01 §14 items 2, 3, 4, 5 and 15 through <c>worker</c> and <c>query</c>), each suite with its own
-/// SolidWorks 2026, one pass/fail table at the end. What SPEC/02 §16 leaves to the user (elevation, the
+/// order, and after them, for <c>--acceptance</c>, Phase A's acceptance through the existing Smoke checks (SPEC/02 §17
+/// item 13, the last item: SPEC/01 §14 items 2, 3, 4, 5 and 15 through <c>worker</c> and <c>query</c>), each suite
+/// with its own SolidWorks 2026, one pass/fail table at the end. What SPEC/02 §16 leaves to the user (elevation, the
 /// <c>RegisterApplicationRestart</c> check) and to <c>claude -p</c> is not run here.
 /// </summary>
 internal static class AcceptanceSmoke
@@ -37,7 +37,7 @@ internal static class AcceptanceSmoke
         return Finish(checks);
     }
 
-    /// <summary><c>--acceptance</c>: Phase A's suites, then every Phase B case, one table.</summary>
+    /// <summary><c>--acceptance</c>: every Phase B case, then Phase A's suites (SPEC/02 §17's order: item 13 is last), one table.</summary>
     /// <param name="options">The command line.</param>
     /// <returns>The exit code.</returns>
     public static async Task<int> RunAsync(SmokeOptions options)
@@ -45,17 +45,19 @@ internal static class AcceptanceSmoke
         ArgumentNullException.ThrowIfNull(options);
         if (WorkerSmoke.Prepare(options, """
             SwAgent.Smoke --acceptance
-              Phase A's acceptance (the worker and query runs, each with a SolidWorks 2026 of its own), then Phase B's cases.
+              Phase B's cases in SPEC/02 §17's order, then Phase A's acceptance (§17 item 13: the worker and query runs,
+              each with a SolidWorks 2026 of its own).
             """ + "\n" + PhaseBIntro + "\n  About 15 minutes.") is { } refused)
             return refused;
         if (WorkerSmoke.WorkerExe(options) is not { } workerExe)
             return 2;
         var checks = new Checks();
+        await PhaseBSmoke.RunAsync(PhaseBSmoke.Cases, named: false, checks).ConfigureAwait(false);
         checks.Section("A§14 items 2, 4, 15 (Smoke worker)");
         await WorkerSmoke.RunSuiteAsync(WorkerSmoke.RunChecksAsync, workerExe, checks).ConfigureAwait(false);
         checks.Section("A§14 items 3, 15 (Smoke query)");
         await WorkerSmoke.RunSuiteAsync(QuerySmoke.RunChecksAsync, workerExe, checks).ConfigureAwait(false);
-        await PhaseBSmoke.RunAsync(PhaseBSmoke.Cases, named: false, checks).ConfigureAwait(false);
+        checks.EndSection();
         return Finish(checks);
     }
 
