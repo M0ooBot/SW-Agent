@@ -46,7 +46,7 @@ internal sealed record RecoveryLimits
 /// the hold does not count against the 60 s but against the 30 minutes recovery waits in all. Waiting
 /// past the 30 minutes, or replay past its 60 s, ends <c>left_open</c>; the worker then reports ready
 /// and the bridge refuses SolidWorks calls until another SolidWorks attaches, Retry, or a later replay
-/// (<see cref="ReplayAttachedAsync"/>, when the attach that did not answer in time finally does)
+/// (<see cref="ReplayAttachedAsync(AttachedInstance, CancellationToken)"/>, when the attach that did not answer in time finally does)
 /// reports <c>done</c>.</para>
 /// </summary>
 /// <param name="services">The worker's services: the STA thread, the connection, the data root, the Running Object Table, the dialog check, the bounds, the log and the clock.</param>
@@ -126,11 +126,20 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     /// <param name="cancellationToken">The worker is stopping.</param>
     /// <returns>A task that ends with the replay.</returns>
     /// <exception cref="OperationCanceledException">The worker is stopping.</exception>
-    public async Task ReplayAttachedAsync(AttachedInstance instance, CancellationToken cancellationToken)
+    public Task ReplayAttachedAsync(AttachedInstance instance, CancellationToken cancellationToken) =>
+        ReplayAttachedAsync(instance, "attached after ready has journal entries", cancellationToken);
+
+    /// <summary>As <see cref="ReplayAttachedAsync(AttachedInstance, CancellationToken)"/>, saying why it replays now (a selection that lets the instance go, SPEC/02 §9.2).</summary>
+    /// <param name="instance">The attached instance.</param>
+    /// <param name="why">Why its entries are replayed now, for the log.</param>
+    /// <param name="cancellationToken">The worker is stopping.</param>
+    /// <returns>A task that ends with the replay.</returns>
+    /// <exception cref="OperationCanceledException">The worker is stopping.</exception>
+    public async Task ReplayAttachedAsync(AttachedInstance instance, string why, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(instance);
         _announced = true;
-        _services.Log.Event("recovery.lateAttach", $"SolidWorks PID {instance.Pid} attached after ready has journal entries: replaying them now");
+        _services.Log.Event("recovery.lateAttach", $"SolidWorks PID {instance.Pid} {why}: replaying them now");
         if (await ReplayAsync(instance, cancellationToken).ConfigureAwait(false))
             Done();
     }
