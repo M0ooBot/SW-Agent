@@ -50,9 +50,12 @@ its own and announces runs that show windows; test switches exist only in Debug 
   `--sw-pid`, §11.1), and are removed when the test ends (also when it fails). No test registers or
   triggers the product task.
 - **Which SolidWorks a test worker may touch:** every Smoke case that runs a worker without `--sw-pid`
-  (the ranking, pin and "closed and started" cases) gives it a Debug-only **allow list** through
-  `selection` (§4.1): the instances Smoke started, by PID and start time. Ranking, attach and the
-  `instances` scan see nothing else, so a SolidWorks the user starts mid-run is never touched.
+  (the ranking, pin and "closed and started" cases) gives it a Debug-only **allow list**: at bridge
+  start with `--test-allow <pid>@<start>` (repeatable) or `--test-allow-none`, passed to the worker's
+  `--selection` before it ranks anything, and changed later through the Debug `allow` command (§16).
+  Ranking, attach and the `instances` scan see nothing else, so a SolidWorks the user starts mid-run is
+  never touched. A Debug bridge refuses `--test-jobs` or `--test-commands` unless it also has
+  `--sw-pid`, `--test-allow` or `--test-allow-none`.
 - **The bridge is stopped by its quit event** (§11.3), never by killing a bridge the test did not
   start. Killing a bridge is done only to a test instance's bridge started by that test.
 - **Preferences.** A test that sets a SolidWorks user preference (§7.3) reads the value first and sets
@@ -121,7 +124,7 @@ As A§5.1, framed the same way. New:
 | `heartbeat` | worker → bridge | `jobId`, `inComCallSince?` | every second while a job runs (§4.2) |
 | `progress` | worker → bridge | `jobId`, `line` | a log line for the job's caller; in Phase B only the worker's own stage notes (a long open, a replay hold), since `ctx.Log` arrives with scripts |
 | `instances` | worker → bridge | `list: [{pid, start, exeVersion, inRot, revision?, startupDone?, usable, reason?, title?}]`, `asOf` | the SolidWorks processes the worker can see (§9.1), on change and at most every 2 s |
-| `selection` | bridge → worker | `pinned?: {pid, start}`, `excluded: [{pid, start}]`, `allowedOnly?: [{pid, start}]` (Debug only, §2) | the slot's instance choice (§9); sent after `ready` and on every change |
+| `selection` | bridge → worker | `pinned?: {pid, start}`, `excluded: [{pid, start}]`, `allowedOnly?: [{pid, start}]` (Debug only, §2; absent = no limit, `[]` = nothing allowed) | a **change** of the slot's instance choice (§9), applied between jobs. The choice at start comes on the worker's command line (below), so it holds before the first ranking or bind |
 
 Changed:
 
@@ -129,14 +132,16 @@ Changed:
   jobs of §7.3, queued and run as any job, so deadlines, the watchdog and recovery apply to them.
 - `status` gains `privateBytes` and `scriptsLoaded` (the recycle inputs, §8; `scriptsLoaded` stays 0
   until packaged scripts exist).
-- The worker's command line gains `--slot <id>` (§7.1).
+- The worker's command line gains `--slot <id>` (§7.1) and `--selection <json>` (the same object as the
+  `selection` message), applied **before its first ranking, bind or replay**.
 
-**In-flight marker (bridge).** Before the bridge sends `run`, it writes
+**In-flight marker (bridge).** Before the bridge sends `run` **while the slot is attached to a
+SolidWorks**, it writes
 `<data root>\inflight\<slot>.json` (`{jobId, swPid, swStart, at}`, temp file and move); it deletes the
 file when the job's result arrives or the job's worker has been recovered. A bridge that starts and
-finds the file (the previous bridge was killed or crashed during a job, D§7.4: its worker died with
-it and SolidWorks may still be running that call) starts that slot's first worker as a **recovering**
-one (`--recovering --recovering-instance <pid>@<start>`, A§5.4), then deletes the file. Without this
+finds the file, and finds that PID **with that start time** still running (the previous bridge was
+killed or crashed during a job, D§7.4: its worker died with it and SolidWorks may still be running
+that call), starts that slot's first worker as a **recovering** one (`--recovering --recovering-instance <pid>@<start>`, A§5.4), then deletes the file; a marker whose SolidWorks is gone is deleted and ignored. Without this
 the new worker would wait for the dead call against the 60 s start timeout and count a failed start.
 
 ### 4.2 Heartbeat (D§4.1, spike 1, P1-1)
@@ -183,6 +188,7 @@ unit test. First matching row wins:
 | 5 | lifecycle `waiting_for_solidworks`, no dialog | `unresponsive` | A§5.4: waits its first 5 s, then `sw_busy {what: "waiting for SolidWorks to respond"}` |
 | 6 | lifecycle `recycling` | as last known | waits up to 5 s, then `sw_busy {what: "the SolidWorks worker is restarting"}` |
 | 7 | lifecycle `recovering` or `starting` | as last known | A§5.4 |
+| 7a | `ready`, a pin waits for its instance to finish starting (§9.2) | `no_solidworks` | `sw_busy {what: "waiting for the pinned SolidWorks (PID n) to finish starting"}` |
 | 8 | `ready`, worker `NoSolidWorks` | `no_solidworks` | `sw_not_running`; with `reason` when every running SolidWorks is unreachable (§9.3) |
 | 9 | `ready`, worker `Lost` | `lost` | `sw_lost` once for the job in flight, then `sw_not_running` |
 | 10 | `ready`, the running job's call is **held** by a dialog (§5.3) | `modal_dialog` | `sw_modal_dialog {title, text}` at once, instead of waiting 5 s for `sw_busy`; the held job's `sw_change` shows `stage: "waiting-for-dialog"` with `dialog` |
@@ -233,9 +239,9 @@ In the slot's scheduler, on each deadline check (A§5.3's 250 ms timer):
 - **Held** means: the watchdog sees a dialog of that SolidWorks, **and** the running job's last
   heartbeat arrived within the last 3 s and carries `inComCallSince` at least 2 s old. While held, the
   job's deadline clock is **suspended**: the time held is added to every deadline of its current phase.
-- **At a due kill**, if a dialog is seen and the last heartbeat has `inComCallSince` (the call is under
-  2 s old), the decision is taken again once the call is 2 s old: a call that entered the dialog just
-  before its deadline is held, not killed (P1-2).
+- **At a due kill with a dialog seen**, the scheduler waits up to 3 s for heartbeats (a posted message
+  reaches `MessagePending` within 1 s and a heartbeat carries it within 1 s more), then decides with the
+  2 s rule: a call that entered the dialog just before its deadline is held, not killed (P1-2).
 - **Grace:** when a hold ends and the job is already past a deadline, it gets 30 s more from that
   moment before the kill.
 - **Not held:** a dialog with no held call suspends nothing: a job looping outside COM is killed at its
@@ -348,8 +354,11 @@ default 30), the watchdog, `sw_modal_dialog`, kills and recovery all apply. A Re
 The worker scans every 2 s on a **non-STA thread** (an MTA thread of its own), and reports changes with
 `instances` (§4.1):
 
-- `SLDWORKS.exe` processes in the worker's session: PID, start time, the exe's file version
-  (`FileVersionInfo`: the major gives the revision major, 34 for 2026), main window title;
+- `SLDWORKS.exe` processes in the worker's session: PID, start time, the exe's path through
+  `QueryFullProcessImageName` on a `PROCESS_QUERY_LIMITED_INFORMATION` handle (never
+  `Process.MainModule`, which needs `PROCESS_VM_READ` and fails on an elevated process) and that
+  file's version (the major gives the revision major, 34 for 2026), main window title; a fact that
+  cannot be read is recorded as unknown, never thrown;
 - which of them have a `SolidWorks_PID_<pid>` moniker in the Running Object Table (display names
   only, **no bind**: a bind to another, busy SolidWorks would wait as long as its call, spike 1);
 - `revision` and `startupDone` as the attach loop last read them (only for instances it has bound).
@@ -422,51 +431,74 @@ whether it is a response), with `Utf8JsonReader` (AOT-safe), passing lines on un
 
 So that one path runs in every session, not only after a drop (review r10 #25):
 
-- The client's `initialize` is answered **by the shim, at once**, from `<data root>\tools.json`
-  (§11.4) when it is readable and valid, else from the list built into the shim (A§11): `serverInfo`,
-  `instructions` and `capabilities` from that source, `protocolVersion` negotiated as A§11 does
-  (the client's version when the shim knows it, else the newest). `capabilities.tools.listChanged` is
-  **true** in every source (the bridge's `ToolsCapability`, the built-in answer, `tools.json`), since
-  the shim sends `list_changed` (§10.3).
-- The shim keeps the client's `initialize` request line and its `notifications/initialized` line.
-- **Every time it connects** (first connect and every reconnect), after the hello, and once the
-  client's `initialize` has arrived and been answered (a connect that comes first waits for it), it
-  sends that `initialize` request to the bridge **with a shim-chosen id** (`"swagent-shim-init-<n>"`, so it cannot
-  collide with the client's ids), reads the bridge's response and drops it (a JSON-RPC error, or a
-  `protocolVersion` other than the one the client got: the connection is closed and logged, and the
-  shim stays in no-bridge mode with that reason), then sends the cached `notifications/initialized`,
-  and then `notifications/tools/list_changed` **to the client** (harmless when the list did not
-  change: the client lists the tools again). From then on it relays.
-- `server/discover` (MCP 2026-07-28, which has no `initialize`; SDK 2.4.0 speaks it) is answered by
-  the shim with `-32601` in every mode and never relayed, so every session uses `initialize`.
-- The client keeps the `initialize` result it got (D§6.3); changed instructions or capabilities take
-  effect at its next session.
+- **Before the client's `initialize`:** the shim answers `ping` (`{}`), `server/discover` (`-32601`, in
+  every mode, never relayed: MCP 2026-07-28 has no `initialize`, and every session must use it), any
+  other request with `-32600` "send initialize first", and drops notifications. It does not connect to
+  the bridge yet (a session the bridge would count for a client that never initializes), but it does
+  check the pipe and trigger a start (§10.3) at once, so the bridge is coming up meanwhile.
+- **`initialize`** is answered **by the shim, at once**:
+  - `protocolVersion` negotiated as A§11 (the client's when the shim knows it, else the newest);
+  - `capabilities`: the constant `{"tools": {"listChanged": true}}`, nothing else (the bridge's
+    `ToolsCapability` sets `ListChanged = true` too, and a bridge test checks that the SDK's real
+    `initialize` result offers the same tools capability; whatever else the SDK adds by itself, such as
+    `logging`, the shim does not promise);
+  - `serverInfo` and `instructions` from `<data root>\tools.json` (§11.4) when readable and valid,
+    else built in. **The instructions move to `src/Shared/mcp-instructions.md`**, embedded in both the
+    bridge and the shim (the bridge's `ToolCatalog.Instructions` constant goes), so the built-in answer
+    carries the product text, never a "not running" note.
+- The shim keeps the client's `initialize` request line and, once it arrives, its
+  `notifications/initialized` line.
+- **Connecting** (after the client's `initialize`, at first and after every drop; a state of its own,
+  §10.3): the hello; then the client's `initialize` request sent with a **shim-chosen id**
+  (`"swagent-shim-init-<n>"`, so it cannot collide with the client's ids) and with
+  `params.protocolVersion` **rewritten to the version the shim answered** (`Utf8JsonReader`/`Utf8JsonWriter`,
+  AOT-safe), so the bridge's SDK negotiates exactly what the client already has; the bridge's response
+  read and dropped; then `notifications/initialized` if the client has sent it (once per connection;
+  if it comes later it is relayed then); then `notifications/tools/list_changed` **to the client**
+  (harmless when nothing changed). Client lines arriving while connecting are **buffered in order** and
+  sent once the replay is done. A JSON-RPC error to the replayed `initialize`, or a different
+  `protocolVersion` in its result, closes that connection and leaves the shim in no-bridge mode for the
+  session with §10.4's "different protocol version" text. A `Bridge.Tests` case checks that the SDK
+  accepts every version in `McpProtocolVersions.Supported` unchanged.
+- The client keeps the `initialize` result it got (D§6.3); changed instructions take effect at its next
+  session.
 
 ### 10.3 Connection states of the shim
 
-- **Connected:** relaying (`initialize` and `server/discover` excepted, §10.2). The shim tracks
-  **in-flight client requests** (id → method) from the request line until a response with that id
-  passes down.
-- **Drop:** every in-flight request is answered by the shim at once: a `tools/call` with a
-  `CallToolResult`, `isError: true`, whose text is the standard failure JSON with `bridge_restarted`
-  ("SW-Agent restarted while this call ran; retry it" — Phase E1 adds "call sw_changes_list before
-  retrying a write"); any other request with JSON-RPC error `-32603` and `data: {code:
-  "bridge_restarted"}`. They are then forgotten (a new bridge never saw them). The shim goes to
-  **reconnecting**.
-- **Reconnecting / no bridge:** it checks the pipe with `WaitNamedPipe(name, 0)` (`ERROR_FILE_NOT_FOUND`:
-  **absent**; `ERROR_SEM_TIMEOUT` or success: present, then connect), never by opening it (an open
-  would reach the bridge as a session with no hello). Present: connect, hello, §10.2's re-initialize.
-  Absent: retry with backoff 100 ms doubling to 1 s, and **trigger the bridge's start** (§11.2) at most
-  once every 30 s while absent — unless the user quit SW-Agent from the tray (§11.3), in which case
-  it never triggers, only watches the pipe (every 2 s).
-- **Hello, protocol 2** (`resumed: true` after a drop, §10.5). A **refused** hello (protocol, A§11)
-  is not retried: no-bridge mode with that reason for the rest of the session. A pipe owned by another
-  user or elevation (A's `PipeNotOwned`) is retried every 30 s.
-- **While not connected** the shim answers like A§11's no-bridge server (`tools/list` from the same
-  source as `initialize`, `ping` → `{}`, notifications ignored, other methods as A§11), except
-  `tools/call`: when a start is under way (the shim triggered one in the last 30 s, or it is
-  reconnecting after a drop), the call **waits for the connection up to 20 s** and is then relayed; else,
-  and after the 20 s, it gets `bridge_unavailable` (§10.4).
+| State | Client lines | Leaves when |
+|---|---|---|
+| **uninitialized** | §10.2's "before the client's `initialize`" | the client's `initialize` → *no bridge* or *connecting* |
+| **connecting** | buffered in order (§10.2) | replay done → *connected*; failure → *no bridge* |
+| **connected** | relayed (except `server/discover`); in-flight requests tracked (id → method, until a response with that id passes down) | pipe drop → *no bridge* (after answering in-flight requests) |
+| **no bridge** | answered by the shim (below) | pipe present → *connecting* |
+
+- **At a drop**, every in-flight request is answered at once: a `tools/call` with a `CallToolResult`,
+  `isError: true`, whose text is the standard failure JSON with `bridge_restarted` ("SW-Agent restarted
+  while this call ran; retry it" — Phase E1 adds "call sw_changes_list before retrying a write"), or,
+  when `quit-by-user.json` is present, with `bridge_unavailable` and the "quit from the tray" text; any
+  other request with JSON-RPC error `-32603` and `data: {code: "bridge_restarted"}`. They are then
+  forgotten. The shim knows the start is under way (it is reconnecting).
+- **Watching the pipe:** `WaitNamedPipe(name, 1)` (`ERROR_FILE_NOT_FOUND`: **absent**; success or
+  `ERROR_SEM_TIMEOUT`: present, then connect), never by opening it (an open would reach the bridge as a
+  session with no hello). Absent: check again with backoff 100 ms doubling to 1 s (every 2 s once a
+  start is no longer under way).
+- **Triggering a start** (§11.2), while the pipe is absent, unless one of these says not to:
+  - `quit-by-user.json` present (§11.3): never;
+  - `start-failed.json` (§11.6) less than 10 minutes old: never; its reason goes into
+    `bridge_unavailable`;
+  - the task **disabled** (`SCHED_E_TASK_DISABLED`: a dev install or update is swapping files): no
+    fallback; retried every 2 s; "SW-Agent is being updated";
+  - otherwise at most once per interval, the interval starting at 30 s and doubling up to 10 minutes
+    each time a trigger brought no pipe within 20 s (reset when a bridge is reached).
+- **In *no bridge***: `tools/list` from the same source as `initialize`, `ping` → `{}`, notifications
+  dropped, other methods as A§11; `tools/call`: when `quit-by-user.json` or `start-failed.json` says no
+  start will come, answered at once (§10.4); when a start is under way (a trigger in the last 30 s, a
+  reconnect after a drop, an update), the call **waits for the connection up to 20 s** and is then
+  relayed as it is (no check against the shim's catalog: Debug tools such as `test_job` are not in it);
+  else, and after the 20 s, `bridge_unavailable`.
+- **Hello, protocol 2** (`resumed: true` after a drop, §10.5). A **refused** hello (protocol, A§11) is
+  not retried: *no bridge* with that reason for the rest of the session. A pipe owned by another user or
+  elevation (A's `PipeNotOwned`) is retried every 30 s.
 
 ### 10.4 `bridge_unavailable` texts (Phase B)
 
@@ -476,13 +508,16 @@ A§11's texts tell the user to use `/mcp` → reconnect; that is wrong once the 
 | Case | Text |
 |---|---|
 | starting, 20 s passed | "SW-Agent is starting and did not answer within 20 s; try again in a moment" |
+| being updated | "SW-Agent is being updated; try again in a moment" |
 | no start possible (task missing, §11.2) | "SW-Agent is not running and could not be started (its scheduled task is missing; run the dev install again, or start SW-Agent by hand); this session connects by itself once it runs" |
+| start failed (§11.6) | "SW-Agent failed to start: <reason>; this session connects by itself once it runs" |
 | quit from the tray (§11.3) | "SW-Agent was quit from its tray icon; start it again to use the SolidWorks tools (this session connects by itself)" |
 | refused hello | A§11's protocol texts ("restart the agent session" / "update SW-Agent") |
+| different protocol version (§10.2) | "SW-Agent answered with another MCP protocol version than this session uses; restart the agent session" |
 | other user or elevation | A's `PipeNotOwned` text |
 
-The shim keeps watching the pipe in every case but a refused hello, since the Run entry or a manual
-start can still bring the bridge up.
+The shim keeps watching the pipe in every case but a refused hello or a protocol-version mismatch,
+since the Run entry or a manual start can still bring the bridge up.
 
 ### 10.5 Bridge sessions
 
@@ -523,7 +558,7 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
   `LogonType` `InteractiveToken`, `RunLevel` `LeastPrivilege`; `MultipleInstancesPolicy` `IgnoreNew`;
   `DisallowStartIfOnBatteries` and `StopIfGoingOnBatteries` false; `ExecutionTimeLimit` `PT0S`;
   `<Priority>5</Priority>` (P7-2); no trigger (the Run entry starts it at logon; the task is for
-  on-demand starts); action: the bridge exe, working directory its folder. For a **test instance** the
+  on-demand starts); action: the bridge exe, working directory its folder. The product action's argument is `--started-by-task` (§11.6). For a **test instance** the
   action's arguments are `--instance <name> --test-headless` plus the test's own (`--sw-pid <pid>`, so
   its worker can attach to nothing else; `--test-sleep-job`, `--test-jobs` as needed), written by the
   test that registers it. Registered with `Register-ScheduledTask -Xml` as the user, no elevation;
@@ -551,8 +586,9 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
   dialog waited for, §6, the quit report if a kill was needed, A§6). The dev install (§15) and tests use
   it instead of asking the user (A§10's open item). A `Local\` object of the user's session.
 - **`--test-headless`** (Debug) quits on that event, and on its standard input ending **only when it
-  was started with a standard input** (a task-started bridge has none, spike 7, so it would otherwise
-  quit at once).
+  was started with one**: `GetStdHandle(STD_INPUT_HANDLE)` is neither 0 nor `INVALID_HANDLE_VALUE`. A
+  task-started bridge has none (spike 7), and in a WinExe `Console.OpenStandardInput()` is then
+  `Stream.Null`, which today's reader takes as an immediate end.
 - **Quit from the tray is the user's choice and is kept** (decided 2026-11-19 by the coordinator, to
   confirm with the user; review r10 #7): tray **Quit** writes `<data root>\quit-by-user.json` (`{at}`)
   before quitting; a shim that finds the pipe absent and that file present **never triggers the task**
@@ -564,10 +600,13 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
 ### 11.4 `tools.json` (D§5, D§6.3)
 
 At start the bridge writes `<data root>\tools.json` (temp file and move): `{"schema": 1, "bridge":
-"<version>", "writtenAt": "…", "serverInfo": {…}, "instructions": "…", "capabilities": {…}, "tools":
-<the tools/list result the bridge serves>}`, i.e. the catalog from `src/Shared/mcp-tools.json` as the
+"<version>", "writtenAt": "…", "serverInfo": {…}, "instructions": "…", "tools": <the tools/list result the bridge
+serves>}` (no capabilities: the shim's are a constant, §10.2), i.e. the catalog from `src/Shared/mcp-tools.json` as the
 bridge serves it (A§11; the Debug-only test tools never appear in it). The shim validates the schema
-number and the shape before using it (else the built-in list, logged).
+number and the shape before using it (else the built-in list, logged). The bridge's
+`--write-tools-json <file>` (beside `--dump-tools`, before the mutex, the tray or the worker) writes
+the same file and exits; the dev install uses it so a first `tools.json` exists before the bridge ever
+ran (D§6.3).
 
 ### 11.5 `RegisterApplicationRestart`
 
@@ -578,6 +617,16 @@ not after a kill, D§4.1, when the next shim's trigger or the next logon brings 
 bridge started by that restart while another holds the mutex exits as today. A Debug bridge with
 `--instance` registers only when it was given `--test-crash-after <s>` (§16), so Windows never
 restarts a test bridge after its test has cleaned up.
+
+### 11.6 A bridge that fails to start
+
+- A bridge started with `--started-by-task` shows **no message box** (nobody asked for it on screen; a
+  shim did): a start failure (`BridgeHost` construction, the pipe taken) is logged and written to
+  `<data root>\start-failed.json` (`{at, reason}`), and the bridge exits 1. Started otherwise (by hand,
+  the Run entry), it shows the box as today and writes the file too.
+- Every successful start deletes `start-failed.json`. Shims do not trigger while it is under 10 minutes
+  old and show its reason (§10.3, §10.4), so a broken install never makes the shims of every open
+  session restart it in a loop.
 
 ## 12. Status
 
@@ -597,11 +646,11 @@ state, connection, dialog, running job start and end, a `status` message, a sess
 closing), at most every 250 ms (the last change within a burst is always written), by temp file and
 `File.Move(temp, path, overwrite: true)`; when a reader holds the file, the move is retried on a
 timer every 100 ms until it succeeds or a newer state supersedes it (never left stale). At Quit the
-bridge writes a last state, `solidWorks.state: "stopped"`; readers also check that `bridge.pid` is
-alive. Contents, **Windows paths**, UTF-8, `schema: 1`:
+bridge writes a last state, `solidWorks.state: "stopped"`; readers also check that the process `bridge.pid`
+with start time `bridge.start` is alive. Contents, **Windows paths**, UTF-8, `schema: 1`:
 
 ```json
-{"schema": 1, "asOf": "…", "bridge": {"version": "…", "pid": 1234},
+{"schema": 1, "asOf": "…", "bridge": {"version": "…", "pid": 1234, "start": "…"},
  "solidWorks": {"state": "ready", "connection": "attached", "pid": 12345, "revision": "34.0.0",
    "pinned": false, "notResponding": false, "dialog": null, "userDialog": null},
  "activeDocument": {"path": "C:\\…\\part.SLDPRT", "type": "part", "configuration": "Default"},
@@ -641,13 +690,19 @@ in the icon text (A).
 `tools/dev-install.ps1` changes:
 
 - **Stopping the bridge:** first **disable** this instance's scheduled task (`Disable-ScheduledTask`),
-  so a running session's shim cannot start the old bridge again during the swap; then set the quit
+  so a running session's shim cannot start the old bridge again during the swap (its shims say "being
+  updated", §10.3); the task is enabled again in a `finally`, whatever happens after; then set the quit
   event (§11.3) and wait for the bridge's process to exit (`-QuitTimeoutSeconds`, default 60 now that no
   one has to click; on timeout the message says a SolidWorks dialog may be holding a call, §6); fall back
   to asking the user only when the event cannot be opened (a Phase A bridge, which does not listen).
-  After the swap the task is registered again (enabled), and `quit-by-user.json` is left alone.
+  After the swap the task is registered again (enabled), `quit-by-user.json` is left alone, and when a
+  bridge was running before the install, the install starts the new one with `Start-ScheduledTask`
+  (not with `-Start` alone).
+- **Writes a first `tools.json`** with the new bridge's `--write-tools-json` (§11.4).
 - **Registers the scheduled task** (§11.1) after the app swap, for the product and for a test instance
-  (its own name, with the test's arguments given by `-TaskArguments`). `-SkipTask` skips it; `-RemoveTask` only removes this instance's task and exits
+  (its own name, with the test's arguments given by `-TaskArguments`, which must contain `--sw-pid`,
+`--test-allow` or `--test-allow-none`: the install refuses a test task that could attach to any
+SolidWorks, §2). `-SkipTask` skips registering, and the disable before the quit, too; `-RemoveTask` only removes this instance's task and exits
   (tests' cleanup).
 - `tools/test-dev-install.ps1` checks the filled task XML against a schema of the fields above (no
   registration), and the quit-event path with a stand-in process.
@@ -677,17 +732,18 @@ in the icon text (A).
   the last write at Quit; the quit event; the test task XML filled in (no registration).
 - **End to end without SolidWorks** (`tests/SwAgent.EndToEnd.Tests`, developer machine): a test task
   `SwAgent-Bridge-<SID>-e2e-<hex>` registered for that instance's Debug bridge with `--test-headless
-  --sw-pid <the test process> --test-sleep-job` (removed after, also on failure); the real Debug shim
-  started as a process with that instance:
+  --sw-pid <the test process> --test-sleep-job --test-commands` (removed after, also on failure; at
+  start the fixture also removes stale `…-e2e-*` tasks whose bridge mutex is free, left by a crashed
+  run); the real Debug shim started as a process with that instance:
   - with no bridge: `initialize` answers at once; the first `tools/call` (`sw_status`) waits while the
     shim's trigger starts the bridge and is **answered by the bridge** (its `versions.bridge` present);
   - bridge killed mid-session (found through the task's `EnginePID` or its command line, never by
     name): an in-flight `test_sleep` gets `bridge_restarted`; the shim's trigger brings the bridge
     back; the next call is answered by the bridge with no new shim; the bridge log shows
     `session.resumed` with the same session id; the client got a `list_changed`;
-  - tray quit (the bridge's quit-by-user path, reached through a Debug-only pipe command that calls the
-    same handler as the menu): the shim does not start the bridge, and its call gets the "quit from the
-    tray" text;
+  - tray quit (the `quit-by-user` Debug command, §16's pipe commands, calling the same handler as the
+    menu): the shim does not start the bridge, and its call gets the "quit from the tray" text at once;
+  - the task disabled: a call gets "being updated"; re-enabled, the shim starts the bridge within 2 s;
   - the quit event stops the headless bridge cleanly. (`status.json` following a call and saying
     `stopped` after quit is added in batch B3, which builds `status.json`.)
 - **`SwAgent.Smoke` against SolidWorks 2026 it starts itself** (A§2), new cases, through the **real
@@ -707,9 +763,9 @@ in the icon text (A).
     (asserted then, not in the milliseconds before the kill), then `ready`;
   - **journal:** a kill inside each test job of §7.3 (`setPreference`, `setGraphics`,
     `setCommandInProgress`) leaves the value restored after replay (read back by the next worker);
-  - **recycle:** with queries queued, **Restart worker** (its code path, through the same Debug pipe
-    command) recycles; at no moment do two worker processes of the bridge exist (Smoke samples the
-    bridge's child processes every 50 ms); the queued queries complete;
+  - **recycle:** with queries queued, `restart-worker` recycles; the new worker's creation time
+    (`GetProcessTimes`) is later than the old one's exit time (Smoke holds both process handles), with a
+    50 ms sampling of the bridge's child processes as a second check; the queued queries complete;
   - **SolidWorks closed and started:** with no SolidWorks running, `sw_not_running`; Smoke starts its
     SolidWorks and adds it to the allow list; the worker attaches without a restart; Smoke closes it:
     `sw_lost`/`sw_not_running`; a second start (allowed in turn) reattaches;
@@ -719,17 +775,22 @@ in the icon text (A).
   - **two slots:** `--test-slots 1` with `--sw-pid <first>` and `--test-slot-sw-pid test-1=<second>`,
     the two SolidWorks started by Smoke: a hung query in `test-1` does not delay `user`'s queries, and
     its kill leaves `user` `ready`.
-- **Debug pipe commands:** a Debug bridge with `--test-jobs` accepts, on its agent pipe, hello role
-  `test` connections carrying one-line commands (`quit-by-user`, `restart-worker`, `pin <pid>@<start>`,
-  `unpin`, `allow <pid>@<start>…`), each calling the same handler the tray uses. Refused by a Release
-  bridge (`ClientRole` gains `test`, Debug only).
+- **Debug pipe commands** (`--test-commands`, Debug bridge only): on its agent pipe, a hello with role
+  `test` (`ClientRole` gains `test`; a Release bridge refuses it) followed by **one command line**;
+  the bridge answers one line `{"ok": true}` or `{"ok": false, "error": "…"}` and closes. Each command
+  calls the handler the tray uses, and answers **when its action has finished**, within 120 s:
+  `quit-by-user` (answers, then quits); `restart-worker` (when the new worker is `ready`); `pin
+  <pid>@<start>` and `unpin` (when the worker is attached to the chosen instance, or has re-ranked);
+  `allow <pid>@<start>…` and `allow-none` (when the worker has the new list; an empty `allow` is an
+  error, `allow-none` is the empty list). B2 builds the mechanism with `quit-by-user`; B3 adds the rest.
 - **By hand, with the user** (not part of `--acceptance`): elevation (SolidWorks started as
   administrator, one UAC answer: `sw_status`, `sw_not_running`'s `reason` and the tray say so); and
   `RegisterApplicationRestart` (a Debug `--test-crash-after <s>` bridge that fails fast after 70 s is
   restarted by Windows, observed; if Windows Error Reporting on the machine is set not to restart,
   recorded as a NOTE).
 - **Through Claude Code** (`claude -p`, as A§13): from WSL, with a test instance registered in a
-  scratch config: a session that starts with no bridge gets a working `sw_status` without a manual
+  scratch config, its task's `--sw-pid` naming a long-lived stand-in process the test starts (so its
+  worker attaches to nothing): a session that starts with no bridge gets a working `sw_status` without a manual
   reconnect; the bridge killed during a session, the next call works. Evidence kept.
 
 ## 17. Acceptance
@@ -764,14 +825,17 @@ From D§19 Phase B, with how each is checked:
 
 Each batch is one branch in its own worktree, built and tested on Windows (`C:\SwAgentBuild\check.cmd`),
 reviewed by a fresh subagent, then merged to `main`. At most two builders at once. **File ownership**
-for the parallel pair: B1 alone edits `SwAgent.sln`, `SwAgent.CI.slnf` and `src/SwAgent.Core/Ipc/Messages.cs`;
-B2 alone edits `Hello.cs`, `HelloLine.cs`, `Endpoints.cs` and the shim; anything else both need is
-added in new files.
+for the parallel pair: B1 alone edits `SwAgent.sln`, `SwAgent.CI.slnf`, `src/SwAgent.Core/Ipc/Messages.cs`,
+`src/SwAgent.Core/DataRoot.cs` (with **every** Phase B path: the journal folder, `inflight\`,
+`quit-by-user.json`, `start-failed.json`), `src/SwAgent.Host` and `WorkerSupervisor`'s launch arguments;
+B2 alone edits `Hello.cs`, `HelloLine.cs`, `Endpoints.cs`, the shim, `BridgeOptions.cs`, `Program.cs`,
+`BridgeHost.cs`, `src/SwAgent.Bridge/Mcp/` and the dev install; anything else both need is added in new
+files.
 
 | Batch | Content | Parallel with |
 |---|---|---|
-| **B1** | `SwAgent.Win32` project (dialog rule moved with its tests; elevation classifier; process scan helpers), added to the solution and to `SwAgent.CI.slnf` where it builds without interop; worker: `--slot` (and every place that launches a worker passes `--slot user` in this batch: `WorkerSupervisor`'s launch, `WorkerDriver`, the fake worker), journal per slot (the merge of §7.1 is done by the bridge at start, in this batch too), the new entry types and replay order, `run.kind: "test"` and the test jobs, heartbeat thread and message-only window, `instances` scan, `selection` handling (pin, exclusions, allow list), `status` additions; the new messages in Core | B2 |
-| **B2** | Shim: line relay, the shim-answered `initialize` and re-initialize, connection state machine, 20 s call wait, `server/discover`, Phase B texts, task trigger (COM + fallback), quit-by-user file; bridge: hello protocol 2, session registry with grace, `listChanged: true`, `tools.json` writer, quit event, `--test-headless` stdin rule, `RegisterApplicationRestart`, the quit-by-user write; dev install: task XML and registration, disable and quit through the event, `-SkipTask`/`-RemoveTask`/`-TaskArguments`; the end-to-end shim tests of §16 (not `status.json`) | B1 |
-| **B3** | Bridge: slots (`InstanceSlot`, routing, `--test-slots`, `--test-slot-sw-pid`, the Debug `slot` argument), per-slot supervisor and scheduler, the in-flight marker, recycle, pin (settings, tray submenu, `selection`), `--test-jobs` with `test_job` and the Debug pipe commands, `status.json` (with its end-to-end checks), `sw_status` additions, tray menu | — (needs B1, B2) |
+| **B1** | `SwAgent.Win32` project (dialog rule moved with its tests; elevation classifier; process scan helpers), added to the solution and to `SwAgent.CI.slnf` where it builds without interop; worker: `--slot` and `--selection` (every place that launches a worker passes `--slot user` in this batch: `WorkerSupervisor`'s launch, `WorkerDriver`, the fake worker), journal per slot, the new entry types and replay order, `run.kind: "test"` and the test jobs, heartbeat thread and message-only window, `instances` scan, `selection` handling (pin, exclusions, allow list), `status` additions; the new messages in Core | B2 |
+| **B2** | Shim: line relay, the shim-answered `initialize` and re-initialize, connection state machine, 20 s call wait, `server/discover`, Phase B texts, task trigger (COM + fallback) and its back-off rules, `src/Shared/mcp-instructions.md`; bridge: hello protocol 2, session registry with grace, `listChanged: true`, `tools.json` writer and `--write-tools-json`, quit event, `--test-headless` stdin rule, `RegisterApplicationRestart` and `--test-crash-after`, `--started-by-task` and `start-failed.json`, the quit-by-user write, `--test-commands` with `quit-by-user`; dev install: task XML and registration, disable / quit / re-enable / start, first `tools.json`, `-SkipTask`/`-RemoveTask`/`-TaskArguments`; the end-to-end shim tests of §16 (not `status.json`) | B1 |
+| **B3** | Bridge: slots (`InstanceSlot`, routing, `--test-slots`, `--test-slot-sw-pid`, the Debug `slot` argument), the journal merge at start (§7.1), per-slot supervisor and scheduler, the in-flight marker, recycle, pin (settings, tray submenu, `selection`), `--test-allow`/`--test-allow-none`, `--test-jobs` with `test_job`, the rest of the Debug pipe commands, `status.json` (with its end-to-end checks), `sw_status` additions, tray menu | — (needs B1, B2) |
 | **B4** | Bridge: watchdog and the dialog reader thread, §5.1's table, deadline suspension, re-decision and grace, `sw_modal_dialog`, Stop now, kill waiting for a dialog, progress notifications, elevation reporting | — (needs B3) |
 | **B5** | Smoke: the new cases of §16, `--acceptance` in §17's order; run on SolidWorks 2026; fix until §17 passes (item 10 and the restart check with the user) | — |

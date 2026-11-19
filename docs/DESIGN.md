@@ -274,8 +274,8 @@ working directory of a WSL-launched exe is unreliable).
 - **Reconnecting relay.** The shim caches the client's `initialize` exchange. When the pipe
   drops it reconnects with backoff, replays `initialize` with its `sessionId`, and then sends
   `notifications/tools/list_changed` itself; the bridge's own `list_changed` notifications pass
-  through. Requests in flight at the drop are answered with a JSON-RPC error carrying
-  `bridge_restarted`. The client keeps the `initialize` result it got first; changed server
+  through. Requests in flight at the drop are answered by the shim with `bridge_restarted`: a tool call
+  as a tool error result (`isError`), any other request as a JSON-RPC error (SPEC/02 §10.3). The client keeps the `initialize` result it got first; changed server
   instructions or capabilities take effect at the next session.
 - **Session grace.** The bridge keeps a session for 60 s after its pipe drops, so a reattach keeps
   its identity, its jobs and its ownership of changes. When the grace period ends the session is
@@ -345,7 +345,7 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 | `NoSolidWorks` | no usable instance running | `sw_not_running` |
 | `Attached` | connected and answering | results |
 | `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
-| `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` |
+| `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` (while recovery waits: "waiting for SolidWorks to respond", SPEC/02 §5.1) |
 | `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), and so does a read that needs a hidden open of a closed file (P4-5, §8.4); reads of already-open documents go on | `sw_modal_dialog` with the dialog's title and text |
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
