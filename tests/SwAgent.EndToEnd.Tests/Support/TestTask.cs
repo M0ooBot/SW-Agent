@@ -145,9 +145,7 @@ internal sealed class TestTask : IAsyncDisposable
     public async Task<int> KillBridgeAsync()
     {
         var pid = BridgePid() ?? throw new InvalidOperationException($"The task {Name} runs no bridge.");
-        using var process = Process.GetProcessById(pid);
-        if (!string.Equals(process.ProcessName, "SwAgent.Bridge", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"The task's engine process {pid} is {process.ProcessName}, not the bridge.");
+        using var process = OpenBridge(pid) ?? throw new InvalidOperationException($"The task's engine process {pid} is not a running bridge.");
         process.Kill(entireProcessTree: false);
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         return pid;
@@ -193,11 +191,37 @@ internal sealed class TestTask : IAsyncDisposable
         var clock = Stopwatch.StartNew();
         while (BridgeRuns && clock.Elapsed < TimeSpan.FromSeconds(60))
             await Task.Delay(100).ConfigureAwait(false);
-        if (BridgeRuns && pid is { } stuck)
+        // The pid was read up to a minute ago: kill it only if it is still a bridge (never a process that reused the id).
+        if (BridgeRuns && pid is { } stuck && OpenBridge(stuck) is { } process)
         {
-            using var process = Process.GetProcessById(stuck);
-            process.Kill(entireProcessTree: true);
+            using (process)
+                process.Kill(entireProcessTree: true);
         }
+    }
+
+    /// <summary>The process with that id if it is a bridge (by name), else null (gone, or another program now).</summary>
+    internal static Process? OpenBridge(int pid)
+    {
+        Process process;
+        try
+        {
+            process = Process.GetProcessById(pid);
+        }
+        catch (ArgumentException)
+        {
+            return null; // gone
+        }
+        try
+        {
+            if (!process.HasExited && string.Equals(process.ProcessName, "SwAgent.Bridge", StringComparison.OrdinalIgnoreCase))
+                return process;
+        }
+        catch (InvalidOperationException)
+        {
+            // it exited meanwhile
+        }
+        process.Dispose();
+        return null;
     }
 
     private int? SafeBridgePid()
