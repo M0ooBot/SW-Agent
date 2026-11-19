@@ -232,17 +232,24 @@ internal static class PhaseBSmoke
     {
         ArgumentNullException.ThrowIfNull(cases);
         ArgumentNullException.ThrowIfNull(checks);
-        string? noB4 = null;
+        var b4 = (Has: (bool?)true, Detail: "");
         if (!named && cases.Any(c => c.NeedsB4))
-            noB4 = await WithoutB4Async().ConfigureAwait(false);
+            b4 = await ProbeB4Async().ConfigureAwait(false);
         var rig = new SmokeRig();
         await using (rig.ConfigureAwait(false))
         {
             foreach (var c in cases)
             {
-                if (c.NeedsB4 && noB4 is not null)
+                if (c.NeedsB4 && b4.Has == false)
                 {
-                    checks.Waiting(c.Section, "waiting for B4: " + noB4);
+                    checks.Waiting(c.Section, "waiting for B4: " + b4.Detail);
+                    continue;
+                }
+                if (c.NeedsB4 && b4.Has is null)
+                {
+                    // Not knowing whether the bridge has B4 is a failure, never a quiet "waiting".
+                    checks.Section(c.Section);
+                    checks.Fail("the B4 probe (stop-now with an argument) tells whether this case can run", b4.Detail);
                     continue;
                 }
                 checks.Section(c.Section);
@@ -263,17 +270,32 @@ internal static class PhaseBSmoke
             checks.Note("SolidWorks and the foreground (SPEC/01 §2: started without activation)", line);
     }
 
-    /// <summary>Why the built bridge lacks batch B4 (its Debug pipe has no <c>stop-now</c> command), or null when it has it.</summary>
-    /// <returns>The reason, or null.</returns>
-    internal static async Task<string?> WithoutB4Async()
+    /// <summary>
+    /// Whether the built bridge has batch B4, asked of a bridge that may see no SolidWorks (<c>--test-allow-none</c>) by
+    /// sending <c>stop-now</c> with an argument, which no bridge runs: B4's answers "stop-now takes no arguments"; one
+    /// without B4 answers "unknown command 'stop-now'". Any other answer, or a probe that fails, is not known (null).
+    /// </summary>
+    /// <returns>Whether it has B4 (null: not known), and what the probe found.</returns>
+    internal static async Task<(bool? Has, string Detail)> ProbeB4Async()
     {
-        var bridge = await SmokeBridge.LaunchAsync(Fresh("smoke-b-probe"), ["--test-allow-none", "--test-commands"]).ConfigureAwait(false);
         string? answer;
-        await using (bridge.ConfigureAwait(false))
-            answer = await bridge.CommandAsync("list-commands").ConfigureAwait(false);
-        return answer is not null && answer.Contains("stop-now", StringComparison.Ordinal)
-            ? null
-            : "this bridge has no stop-now Debug command, so not the watchdog, the dialog rows of SPEC/02 §5.1 or deadline suspension";
+        try
+        {
+            var bridge = await SmokeBridge.LaunchAsync(Fresh("smoke-b-probe"), ["--test-allow-none", "--test-commands"]).ConfigureAwait(false);
+            await using (bridge.ConfigureAwait(false))
+                answer = await bridge.CommandAsync("stop-now probe").ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A probe that fails is reported as a failed check of each case that needs B4.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            return (null, $"the probe failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        if (answer == "stop-now takes no arguments")
+            return (true, "stop-now is there");
+        if (answer is not null && answer.StartsWith("unknown command 'stop-now'", StringComparison.Ordinal))
+            return (false, "this bridge has no stop-now Debug command, so not the watchdog, the dialog rows of SPEC/02 §5.1 or deadline suspension");
+        return (null, $"stop-now with an argument answered {(answer is null ? "ok" : $"'{answer}'")}, neither B4's \"takes no arguments\" nor \"unknown command\"");
     }
 
     // ---- 1. SolidWorks closed and started ---------------------------------------------------------------------
@@ -442,6 +464,8 @@ internal static class PhaseBSmoke
                     return; // the box stays up for whoever looks; SolidWorks is closed at the end of the run
                 try
                 {
+                    var holdsBefore = LogCount(bridge, "worker-*.log", "recovery.dialogHold");
+                    var doneBefore = LogCount(bridge, "worker-*.log", "recovery.done");
                     var clock = Stopwatch.StartNew();
                     var (spun, _) = await shim.CallAsync("sw_query", new { code = "while (true) { }", timeoutSeconds = 5 }).ConfigureAwait(false);
                     checks.Check("while(true){} is killed at its 5 s deadline although a dialog is up (timeout)", Code(spun) == "timeout" && clock.Elapsed < TimeSpan.FromSeconds(20),
@@ -452,12 +476,19 @@ internal static class PhaseBSmoke
                     var (held, _) = await other.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
                     checks.Check("a call while recovery holds gets sw_modal_dialog (SPEC/02 §5.1 row 4)", Code(held) == "sw_modal_dialog", Describe(held));
 
+                    // The worker's own record that recovery held for the box (SPEC/02 §6), whatever the bridge answers.
+                    var holdLogged = await UntilAsync(() => LogCount(bridge, "worker-*.log", "recovery.dialogHold") > holdsBefore, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    var doneBeforeOk = LogCount(bridge, "worker-*.log", "recovery.done") - doneBefore;
+                    checks.Check("before OK is pressed, the recovering worker has logged recovery.dialogHold and no recovery.done", holdLogged && doneBeforeOk == 0,
+                        $"recovery.dialogHold {(holdLogged ? "logged" : "not logged")}; recovery.done logged {doneBeforeOk} time(s) before OK");
+
                     var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                     var answer = await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                     checks.Check("Smoke answered its own box (a posted OK)", closed, $"SendMsgToUser2 returned {answer}");
                     status = await WaitStatusAsync(shim, s => State(s) == "ready" && Connection(s) == "attached", TimeSpan.FromMinutes(2)).ConfigureAwait(false);
-                    checks.Check("then replay ends done and the new worker is ready", State(status) == "ready" && Connection(status) == "attached" && LogCount(bridge, "worker-*.log", "recovery.done") > 0,
-                        $"{Summary(status)}; recovery.done logged {LogCount(bridge, "worker-*.log", "recovery.done")} time(s)");
+                    var doneAfterOk = LogCount(bridge, "worker-*.log", "recovery.done") - doneBefore - doneBeforeOk;
+                    checks.Check("then replay ends done (recovery.done logged after OK) and the new worker is ready", State(status) == "ready" && Connection(status) == "attached" && doneAfterOk > 0,
+                        $"{Summary(status)}; recovery.done logged {doneAfterOk} time(s) after OK");
                     var (read, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
                     checks.Check("the next query runs", IsOk(read), Describe(read));
                 }
@@ -494,13 +525,20 @@ internal static class PhaseBSmoke
                 {
                     if (!await ReadyAsync(shim, sw, checks).ConfigureAwait(false))
                         return;
+                    var waitingBefore = LogCount(bridge, "worker-*.log", "recovery.waiting");
+                    var doneBefore = LogCount(bridge, "worker-*.log", "recovery.done");
                     var clock = Stopwatch.StartNew();
                     var (killed, _) = await shim.CallAsync("test_job", new { what = "busyCall", args = new { path = heavy.Path }, timeoutSeconds = deadline }).ConfigureAwait(false);
                     var killedAt = clock.Elapsed;
                     checks.Check($"the rebuild is killed at its {deadline} s deadline (timeout)", Code(killed) == "timeout", $"after {killedAt.TotalSeconds:0.0} s: {Describe(killed)}");
 
+                    // SPEC/02 §16: asserted while recovery waits for the rebuild to end (§5.1 row 5), not in the moments
+                    // after the kill (row 11 reads unresponsive too): a poll in waiting_for_solidworks, with the new worker's
+                    // recovery.waiting logged and no recovery.done yet (the logs are read after the poll, so the poll was
+                    // inside the wait).
                     var states = new List<string>();
                     var sawUnresponsive = false;
+                    var inWait = new List<string>();
                     JsonObject status;
                     do
                     {
@@ -508,13 +546,20 @@ internal static class PhaseBSmoke
                         var now = $"{State(status)}/{Connection(status)}";
                         if (states.Count == 0 || states[^1] != now)
                             states.Add(now);
-                        sawUnresponsive |= Connection(status) == "unresponsive";
+                        if (State(status) == "waiting_for_solidworks" && Connection(status) == "unresponsive")
+                        {
+                            var waiting = LogCount(bridge, "worker-*.log", "recovery.waiting") > waitingBefore;
+                            var done = LogCount(bridge, "worker-*.log", "recovery.done") > doneBefore;
+                            sawUnresponsive |= waiting && !done;
+                            inWait.Add($"{clock.Elapsed.TotalSeconds:0.0} s: recovery.waiting {(waiting ? "logged" : "not logged")}, recovery.done {(done ? "logged" : "not yet")}");
+                        }
                         if (State(status) == "ready" && Connection(status) == "attached")
                             break;
                         await Task.Delay(200).ConfigureAwait(false);
                     }
                     while (clock.Elapsed < TimeSpan.FromMinutes(3));
-                    checks.Check("after the kill, while recovery waits for the rebuild, sw_status says unresponsive", sawUnresponsive, string.Join(" → ", states));
+                    checks.Check("after the kill, while recovery waits for the rebuild (waiting_for_solidworks; recovery.waiting logged, no recovery.done yet), sw_status says unresponsive",
+                        sawUnresponsive, $"{string.Join(" → ", states)}; polls in the wait: {(inWait.Count == 0 ? "none" : $"{inWait.Count}, first {inWait[0]}, last {inWait[^1]}")}");
                     checks.Check("then ready", State(status) == "ready" && Connection(status) == "attached", $"{Summary(status)} after {clock.Elapsed.TotalSeconds:0.0} s");
                     var (read, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
                     checks.Check("the next query runs", IsOk(read), Describe(read));
@@ -597,17 +642,34 @@ internal static class PhaseBSmoke
         }
         finally
         {
-            // SPEC/02 §2: the user's preference is set back whatever happened, and a failure to is loud.
-            var now = await sw.RunAsync(app =>
+            // SPEC/02 §2: the user's preference is set back whatever happened, and a failure to is loud, also when Smoke's
+            // SolidWorks died or stopped answering (the journal is kept then: its entry is the record of the old value).
+            bool? now = null;
+            string? failed = null;
+            try
             {
-                if (app.GetUserPreferenceToggle(preference) != original)
-                    app.SetUserPreferenceToggle(preference, original);
-                return app.GetUserPreferenceToggle(preference);
-            }).ConfigureAwait(false);
-            checks.Check($"the user's {JournalToggle} is {original} again at the end", now == original, now.ToString());
+                now = await sw.RunAsync(app =>
+                {
+                    if (app.GetUserPreferenceToggle(preference) != original)
+                        app.SetUserPreferenceToggle(preference, original);
+                    return app.GetUserPreferenceToggle(preference);
+                }).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Any failure to set it back is reported loudly below.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                failed = $"{ex.GetType().Name}: {ex.Message}";
+            }
+            checks.Check($"the user's {JournalToggle} is {original} again at the end", now == original, now?.ToString() ?? "setting it back failed: " + failed);
             if (now != original)
-                Console.Error.WriteLine($"SMOKE COULD NOT SET BACK YOUR SOLIDWORKS PREFERENCE {JournalToggle}: it is {now}, it was {original}. Set it back in Tools > Options.");
-            await SmokeRig.CloseDocumentAsync(sw, fixtures.Part).ConfigureAwait(false);
+            {
+                Console.Error.WriteLine($"SMOKE COULD NOT SET BACK YOUR SOLIDWORKS PREFERENCE {JournalToggle} ({preference}): it was {original}; "
+                    + (now is { } value ? $"it is {value}" : $"setting it back failed ({failed})")
+                    + $". Set it back in Tools > Options. The journal is kept in {DataRoot.ForCurrentUser(instance).JournalDir}.");
+            }
+            if (failed is null)
+                await SmokeRig.CloseDocumentAsync(sw, fixtures.Part).ConfigureAwait(false);
             if (now == original)
                 DeleteJournal(instance); // a preference entry left there could replay a stale value later
         }
@@ -723,17 +785,21 @@ internal static class PhaseBSmoke
                     checks.Check("ranking: the SolidWorks with an active document (Smoke's second) is attached", AttachedPid(status) == second.Pid && status["pinned"]?.GetValue<bool>() == false,
                         $"{Summary(status)}; first PID {first.Pid}, second PID {second.Pid}");
 
-                    // A job running on the second while the pin comes: it finishes there, then the worker switches.
-                    const int calls = 1000;
-                    var job = shim.CallToEndAsync("sw_query", new { code = $"Enumerable.Range(0, {calls}).Sum(i => Read.OpenDocuments().Count)", timeoutSeconds = 120 }, TimeSpan.FromMinutes(3));
-                    await Task.Delay(300).ConfigureAwait(false);
-                    var running = !job.IsCompleted;
+                    // A job running on the second while the pin comes: it finishes there, then the worker switches. Sized
+                    // from two timed queries to run about 10 s, so the pin surely arrives mid-job.
+                    var calls = await CallsForAsync(shim, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    var job = shim.CallToEndAsync("sw_query", new { code = SumQuery(calls), timeoutSeconds = 120 }, TimeSpan.FromMinutes(3));
+                    var during = await WaitStatusAsync(shim, s => s["running"]?["tool"]?.GetValue<string>() == "sw_query" || job.IsCompleted, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    var running = !job.IsCompleted && during["running"] is JsonObject;
+                    checks.Check($"the {calls}-call job is running (sw_status shows it) when the pin is sent", running,
+                        job.IsCompleted ? "it had already finished" : Summary(during));
                     var pinned = await bridge.CommandAsync("pin " + Ref(first)).ConfigureAwait(false);
+                    var stillRunning = !job.IsCompleted;
                     checks.Check("pin (the tray's code path): answered once the worker is attached to the pinned SolidWorks", pinned is null, pinned ?? "");
                     var (summed, _) = await job.ConfigureAwait(false);
                     checks.Check("the job running when the pin came finished on the SolidWorks it started on (between jobs)",
                         IsOk(summed) && summed["value"]?.GetValue<int>() == calls,
-                        $"{(running ? "running" : "already done")} when the pin was sent; {Describe(summed)}");
+                        $"{(stillRunning ? "still running" : "done")} when the pin was answered; {Describe(summed)}");
                     (status, _) = await shim.CallAsync("sw_status").ConfigureAwait(false);
                     checks.Check("sw_status: pinned, attached to the first SolidWorks", AttachedPid(status) == first.Pid && status["pinned"]?.GetValue<bool>() == true, Summary(status));
                     var (none, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
@@ -816,20 +882,33 @@ internal static class PhaseBSmoke
 
     /// <summary>
     /// A test instance with a fresh data root. A journal left there with entries (a run that died) is never deleted:
-    /// a preference entry is the only record of the user's value, so the case stops and says where it is.
+    /// a preference entry is the only record of the user's value, so the case stops and says where it is. That holds
+    /// for every file in the journal folder (a slot's journal, or one a worker set aside under another name) and for
+    /// the Phase A journal (<c>journal.json</c>): one that cannot be read as an empty journal is kept as well.
     /// </summary>
     /// <param name="instance">The instance name.</param>
     /// <returns>The name.</returns>
     internal static string Fresh(string instance)
     {
         var root = DataRoot.ForCurrentUser(instance);
-        if (Directory.Exists(root.JournalDir))
+        var journals = Directory.Exists(root.JournalDir) ? Directory.GetFiles(root.JournalDir) : [];
+        foreach (var path in (string[])[.. journals, root.LegacyJournalPath])
         {
-            foreach (var path in Directory.GetFiles(root.JournalDir, "*.json"))
+            if (!File.Exists(path))
+                continue;
+            string? why;
+            try
             {
-                if (new JournalStore(path).Load() is { } left && left.Instances.Any(i => i.Entries.Count > 0))
-                    throw new InvalidOperationException($"{path} has journal entries from an earlier run that did not end; Smoke leaves them for you to look at (a preference entry is the only record of a SolidWorks setting's old value). Delete {root.Root} once they are dealt with.");
+                why = new JournalStore(path).Load() is { } left && left.Instances.Any(i => i.Entries.Count > 0) ? "has journal entries from an earlier run that did not end" : null;
             }
+#pragma warning disable CA1031 // A journal that cannot be read may still hold the only record of a setting: it is kept.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                why = $"cannot be read as a journal ({ex.GetType().Name}: {ex.Message}), so it may hold entries";
+            }
+            if (why is not null)
+                throw new InvalidOperationException($"{path} {why}; Smoke leaves it for you to look at (a preference entry is the only record of a SolidWorks setting's old value). Delete {root.Root} once it is dealt with.");
         }
         if (Directory.Exists(root.Root))
             Directory.Delete(root.Root, recursive: true);
@@ -874,6 +953,40 @@ internal static class PhaseBSmoke
         for (var at = logs.IndexOf(" " + eventName + " ", StringComparison.Ordinal); at >= 0; at = logs.IndexOf(" " + eventName + " ", at + 1, StringComparison.Ordinal))
             count++;
         return count;
+    }
+
+    // A query that reads the open documents' count the given number of times and sums it.
+    private static string SumQuery(int calls) => string.Create(CultureInfo.InvariantCulture, $"Enumerable.Range(0, {calls}).Sum(i => Read.OpenDocuments().Count)");
+
+    // How many calls make SumQuery run for about the given time: from a 1,000-call and a 5,000-call query (their
+    // difference leaves the query's own overhead out), at least 5,000, at most 5,000,000.
+    private static async Task<int> CallsForAsync(SmokeShim shim, TimeSpan target)
+    {
+        async Task<TimeSpan> Time(int calls)
+        {
+            var clock = Stopwatch.StartNew();
+            var (result, _) = await shim.CallAsync("sw_query", new { code = SumQuery(calls), timeoutSeconds = 120 }).ConfigureAwait(false);
+            if (!IsOk(result))
+                throw new InvalidOperationException($"The {calls}-call query failed: {Describe(result)}");
+            return clock.Elapsed;
+        }
+        var small = await Time(1000).ConfigureAwait(false);
+        var large = await Time(5000).ConfigureAwait(false);
+        var perCall = (large - small).TotalSeconds / 4000;
+        return perCall <= 0 ? 5000 : (int)Math.Clamp(target.TotalSeconds / perCall, 5000, 5_000_000);
+    }
+
+    // Waits until the condition holds or the time is up, looking every 200 ms; returns whether it held.
+    private static async Task<bool> UntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.Elapsed > timeout)
+                return false;
+            await Task.Delay(200).ConfigureAwait(false);
+        }
+        return true;
     }
 
     // Polls sw_status every 200 ms until the condition holds or the time is up; returns the last status.
