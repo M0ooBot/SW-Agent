@@ -302,7 +302,7 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 | `Attached` | connected and answering | results |
 | `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
 | `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` |
-| `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), reads go on | `sw_modal_dialog` with the dialog's title and text |
+| `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), and so does a read that needs a hidden open of a closed file (P4-5, §8.4); reads of already-open documents go on | `sw_modal_dialog` with the dialog's title and text |
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
 - A message filter (`IMessageFilter`) retries `RPC_E_CALL_REJECTED` and `SERVERCALL_RETRYLATER`
@@ -356,7 +356,10 @@ user is told which dialog is waiting and the call continues when they answer it.
   looks for. Yet the worker's reads were answered at full speed while it was up. So `ModalDialog`
   raises the tray notification and `sw_modal_dialog` only while a job's call is held (the rule
   above: in one COM call for at least 2 s). Otherwise the dialog is the user's own. A call that
-  needs the precheck then gets `user_busy` (§8.4), and reads go on. **Limit:** the 2 s test cannot
+  needs the precheck then gets `user_busy` (§8.4). So does a read that needs a hidden open of a
+  closed file: it opens nothing while the frame is disabled or a dialog or the Measure window owned by the
+  frame is up
+  (P4-5, adopted 2026-11-19, §8.4). Reads of documents already open go on. **Limit:** the 2 s test cannot
   tell a call that is merely long from a held one. A read that runs 2 s or more while the user has
   Options open is reported as held by the user's dialog, and its deadline is suspended until that
   dialog closes. Recovery is unchanged (§7.4).
@@ -986,7 +989,7 @@ added only when a snippet pattern keeps recurring (§17).
 | `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
 | `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
 | `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
-| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck only | tell the user; do not retry until it is answered |
+| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck and to reads that need a hidden open of a closed file (P4-5); reads of already-open documents go on | tell the user; do not retry until it is answered |
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
 | `preflight_failed` | a preflight check failed; lists the checks | fix the cause |
