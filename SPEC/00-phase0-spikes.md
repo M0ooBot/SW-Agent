@@ -190,15 +190,18 @@ the later cache (§8.3).
 
 **Finding (2026-11-19):** `docs/spikes/05-hidden-docs.md`. **Follow-up, part D (P5-6, decided 2026-11-19: needs the
 user; the coordinator schedules it):** D1 inside the window the user opens a part, and the spike sets `IModelDoc2.Visible = true`
-after the restore (a normal, writable, active window?), and separately the user opens the
-invisible document again with File > Open; D2 hidden opens of the in-context part, the assembly and
+after the restore (a normal, writable, active window?), on a document with a model view and on
+one without (Explorer gave both in spike 5), and separately the user opens the invisible document
+again with File > Open; D2 hidden opens of the in-context part, the assembly and
 the drawing, each newcomer compared with target + `GetDocumentDependencies2` (both search modes)
 and with `ListExternalFileReferences`; D3 a hidden `OpenDoc6` taking several seconds as the
-window, the user opening another file (Explorer, File > Open) during it; D4
+window, the user opening another file (Explorer, File > Open) during it; D1 and D3 settle P5-2's
+cut-off (is the user's document in the listing read right after the restore, or only later); D4
 `SetReadOnlyState(false)` on the user's read-only window of the hidden part, and on a hidden
 read-only part that the user's newly opened assembly comes to hold; a hidden read-only assembly
 open on fresh files, with every component's read-only flag; D5 the user compares the assembly's
-graphics before and after `QuitDoc` of a part it holds.
+graphics before and after `QuitDoc` of a part it holds, and the spike reads the renamed feature's
+name before and after.
 
 ### 6 — Input hold-off
 

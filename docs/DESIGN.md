@@ -490,11 +490,12 @@ of its own that will not close is recorded as its own and the read fails saying 
 *Spike 5 (2026-11-19, `docs/spikes/05-hidden-docs.md`)* answered what this depends on:
 - **A user who opens a document the worker holds hidden gets that same document.** It becomes
   visible and stays read-only: the title shows "[Read-only]", and Ctrl+S warns and then offers
-  Save As. If it is then closed with `QuitDoc`, **the user's window closes and their unsaved
-  edits are lost**. So the check made before every close (a document visible in a fresh listing
+  Save As. If it is then closed with `QuitDoc`, **the user's window closes, and the document
+  then reads clean, its unsaved edits apparently discarded** (the feature name was not read; part D, D5). So the check made before every close (a document visible in a fresh listing
   is the user's and is never closed) is what protects the user. It is the hard rule: **never
   `QuitDoc` a document visible in the listing read just before the close.**
-- **References dragged in by a hidden read-only open load writable.** The user can open and save
+- **References dragged in by a hidden read-only open usually load writable** (one component loaded
+  read-only in run 234439; D4). The user can open and save
   one, and closing the hidden assembly leaves the user's window of it open.
 - **A document the user opens while `DocumentVisible` is off loads invisible, and stays invisible
   after visibility is restored.** This holds for File > Open and for an Explorer double-click.
@@ -512,10 +513,10 @@ of its own that will not close is recorded as its own and the read fails saying 
 - **(P5-2)** Any other document that appeared invisible during the call, held by no visible
   document, is **made visible** after the restore (`IModelDoc2.Visible = true`) and named once
   in the tray, if part D (D1) proves this gives a normal window; otherwise the document is
-  reported through the tray, with "open it again with File > Open to see it". Not for replay
+  reported through the tray, with "open it again with File > Open to see it". Only newcomers present in a listing read **right after the visibility restore** are shown; an invisible newcomer that first appears later in the call is reported, never shown (coordinator, review of 2026-11-19); the exact cut-off is settled after D3, which with D1 must answer it. Not for replay
   (its strays may be SW File Manager's or an add-in's).
-- **(P5-3, adopted now)** A `HiddenDocTests` case pins the target itself turning visible during the
-  work, scheduled with the code change. Reason: nothing pins the hard rule above for the target.
+- **(P5-3, adopted now, decoupled)** A `HiddenDocTests` case pins the target itself turning visible
+  during the work; it lands now against today's code (the coordinator schedules it). Reason: nothing pins the hard rule above for the target.
 
 **Decided (spike 5, P5-4, adopted; P5-5, candidate):** when a close finds a read-only document of the call visible
 or held by a visible document (the user opened it, or an assembly using it), the tray says once
@@ -1510,7 +1511,7 @@ automatic, with the user's consent (spike 5's manual steps done by the user):
 | 2 | `02-undo.md`, partial (user half to do; re-runs done 2026-11-18) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop) and a recording is not one undoable step (§12.8) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4, 6 | not run yet (they need the user at the keyboard) | — |
-| 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target, writable for dragged-in references), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
+| 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target; dragged-in references usually writable, one component loaded read-only in run 234439, D4), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9); support through `\\wsl$` (P8-4) kept as an option for a later phase (§20) |
 
@@ -1521,7 +1522,7 @@ Follow-up re-runs, all automatic (no user steps):
 | 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | **done 2026-11-18**: save and rebuilds keep the step, a configuration switch empties the stack; recordings on several documents work, undo acts on the document it is called on |
 | 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | **done 2026-11-18**: none |
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
-| 5 | **Part D (P5-6; needs the user; the coordinator schedules it):** D1 `Visible = true` on a document the user opened inside the window, and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it; D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds | before Phase D is specced |
+| 5 | **Part D (P5-6; needs the user; the coordinator schedules it):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | before Phase D is specced |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
 
 ### Order
@@ -1656,8 +1657,9 @@ changes the user's active document or selection. Read overhead meets the §13.1 
 assembly open. The first ported recipes compile with the wrapper template and pass `SwAgent.Smoke`, which writes
 their evidence records. A `read-only` snippet that saves or dirties anything fails; one that only
 reads a closed part's mass properties runs with no dialog and leaves nothing open.
-*Decided (spike 5, P5-1/P5-2, adopted pending part D):* a document the user opens (File > Open, Explorer) while a hidden
-open runs is never closed by the sweep, and ends up visible, or is named to the user.
+*Decided (spike 5, P5-1/P5-2, adopted pending part D):* a document outside the open's own scope that the user opens
+(File > Open, Explorer) while a hidden open runs is never closed by the sweep (one inside the scope
+cannot be told from the read's own, P5-1's residual), and ends up visible, or is named to the user.
 
 ### Phase E1 — gate core
 
@@ -1773,8 +1775,8 @@ file name from the user's machine in it.
      opens a hidden document or its references; the `DocumentVisible` race is real (§8.3). Decided
      by the coordinator 2026-11-19: **P5-1** (the live sweep limited to the open's scope, as
      replay) and **P5-2** (other documents that appeared invisible are shown, or reported) adopted
-     pending part D; **P5-3** (a unit test pinning the target turning visible) adopted, with the code
-     change; **P5-4** (tray hint for a read-only takeover) adopted; **P5-5** (`SetReadOnlyState(false)`
+     pending part D; **P5-3** (a unit test pinning the target turning visible) adopted, decoupled: it
+     lands now against today's code; **P5-4** (tray hint for a read-only takeover) adopted; **P5-5** (`SetReadOnlyState(false)`
      at takeover) a candidate, decided after D4. Still open: **P5-6**, the part D re-run (needs the
      user; the coordinator schedules it);
    - spike 2's user half: which hand edits move the stamp, count and save flag;
