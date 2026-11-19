@@ -476,7 +476,8 @@ interfaces). Columns `section`, `interface`, `members`, `form`, `status`, `note`
   `always: true` gotcha in number order, **ignoring `language`** (the always-list is one list, the same
   as the skill's, D§14.2).
 - `language`: `csharp` (default), `pywin32`, `late-bound` or `any`. A gotcha is kept when its
-  `languages` holds the given one or `all`; `any` keeps every gotcha. Applies to all three forms.
+  `languages` holds the given one or `all`; `any` keeps every gotcha. Applies to `members` and to a topic
+  search (filtered before the best 5 are taken), not to `topic: "always"`.
 - Columns `number`, `title`, `always`, `languages`, `text`.
 
 ### 12.5 `scripts_list()`
