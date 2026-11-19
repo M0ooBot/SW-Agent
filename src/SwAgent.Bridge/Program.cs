@@ -82,7 +82,19 @@ internal static class Program
         }
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        host.QuitRequested += _ => app.Dispatcher.BeginInvoke(() => app.Shutdown());
+        // The host stops while the tray still shows: a kill waiting for a SolidWorks dialog (a held call at Quit, SPEC/02 §6)
+        // tells the user in the tray which one to answer. The application ends once it has stopped.
+        host.QuitRequested += _ => Task.Run(async () =>
+        {
+            try
+            {
+                await host.StopAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await app.Dispatcher.BeginInvoke(() => app.Shutdown());
+            }
+        });
         var pipe = host.Start();
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));

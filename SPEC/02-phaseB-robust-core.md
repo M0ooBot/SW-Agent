@@ -264,6 +264,32 @@ the agent should tell the user); `sw_change` on the held job: `pending`, `stage:
 `dialog {title, text}`; `sw_status`: `connection: "modal_dialog"`, `dialog {title, text, since}`.
 `text` may be `null` for a moment while the reader works.
 
+**As built (B4):**
+
+- The watchdog (`src/SwAgent.Bridge/Watchdog/SlotWatchdog.cs`) publishes `{dialog?: {hwnd, title, text?, since}, hung, asOf, pid}`;
+  `userDialog` is derived by the supervisor (a dialog seen that is neither row 4's nor row 10's), since only the
+  supervisor has the heartbeat that tells a held call from a user's dialog. A box with no caption is named by its
+  window class. The hung test looks at the process's first shown, unowned top-level window.
+- The dialog reader (`DialogReader.cs`) reads static controls (`WM_GETTEXT`, `SMTO_ABORTIFHUNG`, 100 ms) and, when
+  there are none, UI Automation (the names of the box's text elements, else of every element but buttons), both on
+  the reader thread; the watchdog thread itself sends no message at all. Its UI Automation path is not yet checked
+  against SolidWorks 2026's task dialog (Smoke "dialog", B5).
+- Held is evaluated by the supervisor (heartbeats + watchdog) and read by the scheduler on each 250 ms check
+  (`IWorkerPort.HoldOf`). While held the job's stage is `waiting-for-dialog` (a stage change: `sw_change` returns,
+  progress is sent), and its phase stage comes back when the hold ends. Row 11 holds from the moment the scheduler
+  decides the kill until the worker ends; after a deadline kill the "as last known" connection is `unresponsive`
+  until the next worker's first recovery stage or `ready` (§6).
+- Calls queued before a hold began get `sw_modal_dialog` at their 5 s queue wait (not `sw_busy` "another call is
+  running").
+- Stop now whose job finishes by itself while the kill waits for the dialog does not kill: the job keeps its own
+  result. A Quit kill waits for the dialog after the usual 30 s shutdown wait; the bridge now stops before the tray
+  closes (`Program.cs`), so the tray can say which dialog to answer.
+- MCP progress keep-alives come from a 15 s timer per followed call rather than from heartbeats (a queued job has
+  none).
+- `selectionResult` pairing (`Worker/SelectionPairing.cs`): an applied answer closes its seq and older ones; a
+  refused answer closes only its own (and versions never sent), and while a newer selection is on its way it closes
+  nothing (the newer one's answer counts) — so an early refusal never reverts a pin the worker goes on to apply.
+
 ## 6. Recovery (D§7.4)
 
 Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
