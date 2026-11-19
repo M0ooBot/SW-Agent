@@ -130,7 +130,7 @@ public sealed class JournalReplayerSettingsTests : IDisposable
         // dead SolidWorks left in the registry is set back on whichever SolidWorks the slot attaches next.
         var gone = new DateTimeOffset(2026, 11, 18, 6, 0, 0, TimeSpan.Zero);
         Store.Save(JournalDocument.Empty
-            .WithEntry(41, gone, new PreferenceEntry("p", gone, PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true)))
+            .WithEntry(41, gone, new PreferenceEntry("p", gone, PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true)), swMajor: 34)
             .WithEntry(41, gone, new CommandInProgressEntry("c", gone, false)));
         _settings.Preferences[(PreferenceType.Toggle, 9)] = PreferenceEntry.ToJson(false); // the change outlived its SolidWorks
         var provider = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (pid, _) => pid == 42);
@@ -141,6 +141,24 @@ public sealed class JournalReplayerSettingsTests : IDisposable
         Assert.Equal(["preference 9 true"], _events); // the gone SolidWorks's CommandInProgress went with it
         Assert.Empty(Store.Load()!.Instances);
         Assert.True(_log.Has("journal.preferencesAdopted"));
+    }
+
+    [Fact]
+    public void A_preference_entry_of_a_gone_solidworks_of_another_major_is_never_replayed_on_this_one()
+    {
+        // SPEC/02 §7.2: each major keeps its own preferences; a 2024 entry waits for a 2024 SolidWorks.
+        var gone = new DateTimeOffset(2026, 11, 18, 6, 0, 0, TimeSpan.Zero);
+        Store.Save(JournalDocument.Empty
+            .WithEntry(41, gone, new PreferenceEntry("p", gone, PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true)), swMajor: 32));
+        _settings.Preferences[(PreferenceType.Toggle, 9)] = PreferenceEntry.ToJson(false); // the 2026 value is the user's own
+        var provider = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (pid, _) => pid == 42);
+        var replayer = new JournalReplayer<FakeDoc>(provider, _ => _host, _log, TimeProvider.System, settingsFor: _ => _settings);
+
+        Assert.False(replayer.HasEntries(Instance)); // Instance is 34.0.0 (2026)
+        Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
+        Assert.Empty(_events);
+        Assert.Equal(["p"], Store.Load()!.EntriesFor(41, gone).Select(e => e.Id));
+        Assert.True(_log.Has("journal.preferencesWaiting"));
     }
 
     public void Dispose()

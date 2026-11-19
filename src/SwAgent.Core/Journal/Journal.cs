@@ -39,17 +39,18 @@ public sealed record JournalDocument(int Version, IReadOnlyList<JournalInstance>
     /// <param name="swPid">The instance's process id.</param>
     /// <param name="swStart">The instance's start time.</param>
     /// <param name="entry">The entry.</param>
+    /// <param name="swMajor">The instance's SolidWorks major revision, when known: recorded in its section (a section without one gets it).</param>
     /// <returns>The new journal.</returns>
     /// <exception cref="ArgumentException">An entry with the same id is already in the journal.</exception>
-    public JournalDocument WithEntry(int swPid, DateTimeOffset swStart, JournalEntry entry)
+    public JournalDocument WithEntry(int swPid, DateTimeOffset swStart, JournalEntry entry, int? swMajor = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         if (Instances.Any(i => i.Entries.Any(e => e.Id == entry.Id)))
             throw new ArgumentException($"The journal already has an entry '{entry.Id}'.", nameof(entry));
         var section = Find(swPid, swStart);
         var updated = section is null
-            ? new JournalInstance(swPid, swStart, [entry])
-            : section with { Entries = [.. section.Entries, entry] };
+            ? new JournalInstance(swPid, swStart, [entry], swMajor)
+            : section with { Entries = [.. section.Entries, entry], SwMajor = section.SwMajor ?? swMajor };
         return this with { Instances = [.. Instances.Where(i => !ReferenceEquals(i, section)), updated] };
     }
 
@@ -84,7 +85,16 @@ public sealed record JournalDocument(int Version, IReadOnlyList<JournalInstance>
 /// <param name="SwPid">The instance's process id.</param>
 /// <param name="SwStart">The instance's process start time (with the id, it names one process even when ids are reused).</param>
 /// <param name="Entries">Its entries, oldest first.</param>
-public sealed record JournalInstance(int SwPid, DateTimeOffset SwStart, IReadOnlyList<JournalEntry> Entries)
+/// <param name="SwMajor">
+/// The instance's SolidWorks major revision (the first part of <c>RevisionNumber</c>, 32 for 2024), or null
+/// when not known (a Phase A journal never wrote it). Each major keeps its own user preferences, so a
+/// preference entry is only ever replayed on an instance of the same major (SPEC/02 §7.2).
+/// </param>
+public sealed record JournalInstance(
+    int SwPid,
+    DateTimeOffset SwStart,
+    IReadOnlyList<JournalEntry> Entries,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? SwMajor = null)
 {
     /// <summary>Whether this section belongs to the given instance.</summary>
     /// <param name="swPid">The process id.</param>

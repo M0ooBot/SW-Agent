@@ -45,7 +45,8 @@ internal sealed class InstanceStateProvider(
         var key = (instance.Pid, instance.Started);
         if (_state is null || _key != key)
         {
-            var journal = WorkerJournal.Open(new JournalStore(JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported);
+            var major = InstanceRanking.ParseRevision(instance.Revision) is [var m, ..] ? m : (int?)null;
+            var journal = WorkerJournal.Open(new JournalStore(JournalPath), instance.Pid, instance.Started, isRunning, log, time, _unknownReported, major);
             // Visibility an earlier worker set off and did not set back is outstanding: the replay at
             // attach gives it back and, failing that, the next hidden read (SPEC/01 §6).
             var unrestored = new UnrestoredVisibility();

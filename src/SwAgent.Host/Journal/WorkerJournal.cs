@@ -28,7 +28,8 @@ internal interface IWorkerJournal
 /// <see cref="JournalStore"/>: this instance's entries are added and removed; other instances'
 /// entries are kept as they are while their instance runs, and dropped once it does not
 /// (DESIGN.md §7.5), except their user preference entries, which outlive their instance and are taken
-/// over by the one opened, to be replayed there (SPEC/02 §7.2). Used on the STA thread only.
+/// over by the one opened when it is of the same SolidWorks major (each major keeps its own preferences),
+/// to be replayed there; otherwise they wait for one (SPEC/02 §7.2). Used on the STA thread only.
 /// </summary>
 /// <remarks>
 /// Opening one keeps the entries an earlier worker left for this instance and logs them; the
@@ -42,14 +43,16 @@ internal sealed class WorkerJournal : IWorkerJournal
     private readonly JournalStore _store;
     private readonly int _swPid;
     private readonly DateTimeOffset _swStart;
+    private readonly int? _swMajor;
     private readonly TimeProvider _time;
     private JournalDocument _document;
 
-    private WorkerJournal(JournalStore store, int swPid, DateTimeOffset swStart, JournalDocument document, TimeProvider time)
+    private WorkerJournal(JournalStore store, int swPid, DateTimeOffset swStart, int? swMajor, JournalDocument document, TimeProvider time)
     {
         _store = store;
         _swPid = swPid;
         _swStart = swStart;
+        _swMajor = swMajor;
         _document = document;
         _time = time;
     }
@@ -65,6 +68,7 @@ internal sealed class WorkerJournal : IWorkerJournal
     /// <param name="log">The worker log.</param>
     /// <param name="time">The clock, for naming a journal set aside.</param>
     /// <param name="unknownReported">Instances whose state could not be told and were already logged (each is logged once per worker).</param>
+    /// <param name="swMajor">The instance's SolidWorks major revision (recorded in its section; picks the preference entries it takes over); null when unknown, which takes over none.</param>
     /// <returns>The journal.</returns>
     public static WorkerJournal Open(
         JournalStore store,
@@ -73,7 +77,8 @@ internal sealed class WorkerJournal : IWorkerJournal
         Func<int, DateTimeOffset, bool?>? isRunning,
         IWorkerLog log,
         TimeProvider time,
-        ISet<(int Pid, DateTimeOffset Start)>? unknownReported = null)
+        ISet<(int Pid, DateTimeOffset Start)>? unknownReported = null,
+        int? swMajor = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(log);
@@ -103,40 +108,60 @@ internal sealed class WorkerJournal : IWorkerJournal
 
         var document = existing ?? JournalDocument.Empty;
         var adopted = new List<JournalEntry>();
-        document = document.WithoutInstances(section =>
+        var kept = new List<JournalInstance>();
+        var waiting = new List<JournalInstance>();
+        foreach (var section in document.Instances)
         {
             if (section.IsFor(swPid, swStart))
-                return false;
+            {
+                kept.Add(section);
+                continue;
+            }
             switch (isRunning(section.SwPid, section.SwStart))
             {
                 case false:
-                    // User preferences belong to the Windows user, not to that SolidWorks (SPEC/02 §7.2): its
-                    // preference entries outlive it and are replayed on this instance; the rest went with it.
-                    var preferences = section.Entries.OfType<PreferenceEntry>().ToList();
-                    adopted.AddRange(preferences);
+                    // User preferences belong to the Windows user and the SolidWorks major, not to that
+                    // SolidWorks (SPEC/02 §7.2): its preference entries outlive it and are replayed on this
+                    // instance when it is of the same major, else kept for one that is; the rest went with it.
+                    var preferences = section.Entries.OfType<PreferenceEntry>().ToList<JournalEntry>();
                     if (section.Entries.Count > preferences.Count)
                         log.Event("journal.dropped", $"{section.Entries.Count - preferences.Count} entries for SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs");
-                    if (preferences.Count > 0)
-                        log.Event("journal.preferencesAdopted", $"{preferences.Count} user preference entries of SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs, are kept and replayed on SolidWorks PID {swPid}");
-                    return true;
+                    if (preferences.Count == 0)
+                        break;
+                    if (swMajor is { } major && section.SwMajor == major)
+                    {
+                        adopted.AddRange(preferences);
+                        log.Event("journal.preferencesAdopted", $"{preferences.Count} user preference entries of SolidWorks PID {section.SwPid} started {section.SwStart:O} (major {major}), which no longer runs, are kept and replayed on SolidWorks PID {swPid}");
+                        break;
+                    }
+                    var rest = section with { Entries = preferences };
+                    kept.Add(rest);
+                    waiting.Add(rest);
+                    log.Event("journal.preferencesWaiting", $"{preferences.Count} user preference entries of SolidWorks PID {section.SwPid} started {section.SwStart:O} (major {Major(section.SwMajor)}), which no longer runs, are kept for a SolidWorks of that major; SolidWorks PID {swPid} is major {Major(swMajor)}");
+                    break;
                 case null:
                     if (unknownReported.Add((section.SwPid, section.SwStart)))
                         log.Event("journal.instanceUnknown", $"PID {section.SwPid} runs but its start time cannot be read (elevated?); its {section.Entries.Count} entries are kept");
-                    return false;
+                    kept.Add(section);
+                    break;
                 default:
-                    return false;
+                    kept.Add(section);
+                    break;
             }
-        });
+        }
+        document = document with { Instances = kept };
         if (adopted.Count > 0)
-            document = WithAdopted(document, swPid, swStart, adopted);
-        foreach (var other in document.Instances.Where(i => !i.IsFor(swPid, swStart) && !unknownReported.Contains((i.SwPid, i.SwStart))))
+            document = WithAdopted(document, swPid, swStart, swMajor, adopted);
+        foreach (var other in document.Instances.Where(i => !i.IsFor(swPid, swStart) && !waiting.Contains(i) && !unknownReported.Contains((i.SwPid, i.SwStart))))
             log.Event("journal.otherInstance", $"{other.Entries.Count} entries for SolidWorks PID {other.SwPid} started {other.SwStart:O}, still running, are kept for it");
 
         var pending = document.EntriesFor(swPid, swStart);
         if (pending.Count > 0)
             log.Event("journal.pending", $"{pending.Count} entries left by an earlier worker for this instance ({string.Join(", ", pending.Select(e => e.GetType().Name))}); kept for the replay");
-        return new WorkerJournal(store, swPid, swStart, document, time);
+        return new WorkerJournal(store, swPid, swStart, swMajor, document, time);
     }
+
+    private static string Major(int? major) => major?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
 
     /// <summary>Records a graphics or FeatureManager setting about to be turned off on a document.</summary>
     /// <param name="doc">The document's path, or its title when it was never saved.</param>
@@ -192,7 +217,7 @@ internal sealed class WorkerJournal : IWorkerJournal
             return;
         var next = _document;
         foreach (var entry in entries)
-            next = next.WithEntry(_swPid, _swStart, entry);
+            next = next.WithEntry(_swPid, _swStart, entry, _swMajor);
         _store.Save(next);
         _document = next;
     }
@@ -210,7 +235,7 @@ internal sealed class WorkerJournal : IWorkerJournal
 
     // The adopted entries are merged into the instance's own by time, the own keeping their order: replay
     // sets a preference back to its oldest entry's value, which is the user's.
-    private static JournalDocument WithAdopted(JournalDocument document, int swPid, DateTimeOffset swStart, List<JournalEntry> adopted)
+    private static JournalDocument WithAdopted(JournalDocument document, int swPid, DateTimeOffset swStart, int? swMajor, List<JournalEntry> adopted)
     {
         var own = document.EntriesFor(swPid, swStart);
         var older = adopted.OrderBy(e => e.At).ToList();
@@ -226,7 +251,7 @@ internal sealed class WorkerJournal : IWorkerJournal
 
         var result = document.WithoutEntries(swPid, swStart, [.. own.Select(e => e.Id)]);
         foreach (var entry in merged)
-            result = result.WithEntry(swPid, swStart, entry);
+            result = result.WithEntry(swPid, swStart, entry, swMajor);
         return result;
     }
 
