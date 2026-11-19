@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.EndToEnd.Tests.Support;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.EndToEnd.Tests;
@@ -189,17 +190,7 @@ public sealed class ShimAndTaskTests
         Assert.Equal(pid, last["bridge"]!["pid"]!.GetValue<int>());
     }
 
-    private static JsonNode? ReadStatus(string path)
-    {
-        try
-        {
-            return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
-        }
-        catch (IOException)
-        {
-            return null; // being replaced this moment
-        }
-    }
+    private static JsonNode? ReadStatus(string path) => StatusJsonFile.Read(path);
 
     [Fact]
     public async Task Tools_json_written_by_the_bridge_is_what_the_shim_answers_initialize_and_tools_list_with()
