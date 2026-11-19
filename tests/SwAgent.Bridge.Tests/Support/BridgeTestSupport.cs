@@ -170,6 +170,13 @@ internal sealed class FakeWindows : IWindowSource
         }
     }
 
+    /// <summary>A recorded snapshot as it is.</summary>
+    public void Set(IReadOnlyList<TopWindow> windows)
+    {
+        lock (_gate)
+            _windows = [.. windows];
+    }
+
     /// <summary>The frame alone again (the box answered).</summary>
     public void Close(int pid) => Frame(pid);
 
@@ -227,10 +234,15 @@ internal sealed class FakeDialogText : IDialogTextReader
 
     public void Set(nint hwnd, string? text) => _texts[hwnd] = text;
 
+    /// <summary>When set, a read throws (UI Automation failing).</summary>
+    public bool Throw { get; set; }
+
     public string? Read(nint hwnd)
     {
         Interlocked.Increment(ref _reads);
         Gate?.Wait(TimeSpan.FromSeconds(30));
+        if (Throw)
+            throw new InvalidOperationException("fake: the read failed");
         return _texts.TryGetValue(hwnd, out var text) ? text : "";
     }
 }

@@ -284,6 +284,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
+    /// <summary>The newest instance choice sent to the connected worker (tests wait for a send before the next change).</summary>
+    internal long SentSelectionVersion
+    {
+        get
+        {
+            lock (_gate)
+                return _sentVersion;
+        }
+    }
+
     /// <summary>Whether a kill waits for a SolidWorks dialog to close (SPEC/02 §6).</summary>
     public bool KillWaitsForDialog
     {

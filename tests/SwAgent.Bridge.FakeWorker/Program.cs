@@ -39,6 +39,11 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-stray-selection-results</c>: before each <c>selectionResult</c>, an answer nobody asked for: applied, with a
 /// <c>seq</c> no selection had (0, the start's own), as an extra answer from a confused worker would be.</item>
 /// <item><c>--fake-skip-selection-result &lt;n&gt;</c>: the n-th <c>selection</c> message (from 1) is applied but never answered.</item>
+/// <item><c>--fake-answer-late &lt;n&gt;</c>: the n-th <c>selection</c> message's answer is sent only after the next one's (answers out of seq order).</item>
+/// <item><c>--fake-refuse-allowed-only</c>: a <c>selection</c> with an allow list is refused at once, as a Release worker refuses it.</item>
+/// <item><c>--fake-no-com-call</c>: heartbeats carry no <c>inComCallSince</c> (a job working outside COM).</item>
+/// <item><c>--fake-not-running</c>: every job is answered <c>sw_not_running</c>, as a worker with no SolidWorks answers.</item>
+/// <item><c>--fake-elevated &lt;pid&gt;</c>: one of the instances it sees is unreachable at another elevation (<c>elevation-mismatch</c>).</item>
 /// </list>
 /// A <c>selection</c> (on the command line or as a message) is applied as the real worker applies it between jobs:
 /// a pin attaches to the pinned instance (none while it is unusable); no pin ranks the first instance it sees that
@@ -73,6 +78,12 @@ internal static class Program
     private static bool _straySelectionResults;
     private static int _skipSelectionResult;
     private static int _selectionsSeen;
+    private static int _answerLate;
+    private static SelectionResultMessage? _lateAnswer;
+    private static bool _refuseAllowedOnly;
+    private static bool _noComCall;
+    private static bool _notRunning;
+    private static int? _elevated;
 
     private static int Main(string[] args)
     {
@@ -124,6 +135,11 @@ internal static class Program
                 case "--fake-instances-every": instancesEvery = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-stray-selection-results": _straySelectionResults = true; break;
                 case "--fake-skip-selection-result": _skipSelectionResult = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-answer-late": _answerLate = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-refuse-allowed-only": _refuseAllowedOnly = true; break;
+                case "--fake-no-com-call": _noComCall = true; break;
+                case "--fake-not-running": _notRunning = true; break;
+                case "--fake-elevated": _elevated = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
@@ -297,6 +313,12 @@ internal static class Program
     // while it is admitted, and otherwise the first admitted instance is ranked. Under Gate.
     private static void ApplySelection(SelectionMessage selection)
     {
+        if (_refuseAllowedOnly && selection.AllowedOnly is not null)
+        {
+            ++_selectionsSeen;
+            Answer(new SelectionResultMessage(false, "An allow list (allowedOnly) is accepted by Debug builds only.") { Seq = selection.Seq });
+            return;
+        }
         var next = selection.Pinned is { } pin
             ? (_seen.Contains(pin.Pid) && pin.Pid != _unusable ? pin.Pid : null)
             : _attached is { } current && Admits(current, selection) ? current : Rank(selection);
@@ -306,7 +328,7 @@ internal static class Program
         if (next != _attached && _refuseSwitch && _attached is not null)
         {
             if (answer)
-                Send(new SelectionResultMessage(false, "fake: the attached SolidWorks still has journal entries", Ref(_attached)) { Seq = selection.Seq });
+                Answer(new SelectionResultMessage(false, "fake: the attached SolidWorks still has journal entries", Ref(_attached)) { Seq = selection.Seq });
             return;
         }
         _selection = selection;
@@ -320,7 +342,23 @@ internal static class Program
         }
         SendInstances();
         if (answer)
-            Send(new SelectionResultMessage(true, Attached: Ref(_attached)) { Seq = selection.Seq });
+            Answer(new SelectionResultMessage(true, Attached: Ref(_attached)) { Seq = selection.Seq });
+    }
+
+    // Under Gate. A selectionResult, or (--fake-answer-late) held back until the next one has been sent.
+    private static void Answer(SelectionResultMessage result)
+    {
+        if (_selectionsSeen == _answerLate)
+        {
+            _lateAnswer = result;
+            return;
+        }
+        Send(result);
+        if (_lateAnswer is { } late)
+        {
+            _lateAnswer = null;
+            Send(late);
+        }
     }
 
     private static bool Admits(int pid, SelectionMessage? selection = null)
@@ -334,7 +372,7 @@ internal static class Program
     {
         foreach (var pid in _seen)
         {
-            if (pid != _unusable && Admits(pid, selection))
+            if (pid != _unusable && pid != _elevated && Admits(pid, selection))
                 return pid;
         }
         return null;
@@ -344,7 +382,9 @@ internal static class Program
 
     // Under Gate: what it sees, the allow list applied (SPEC/02 §9.1).
     private static void SendInstances() => Send(new InstancesMessage(
-        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, Started))).Select(p => p == _unusable
+        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, Started))).Select(p => p == _elevated
+            ? new InstanceInfo(p, InRot: false, Usable: false, Started, "34.1.0.53", Reason: "elevation-mismatch", Certain: true, Title: "SOLIDWORKS Premium 2026")
+            : p == _unusable
             ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
             : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
         DateTimeOffset.UtcNow));
@@ -397,12 +437,14 @@ internal static class Program
         {
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
             while (await timer.WaitForNextTickAsync(done.Token).ConfigureAwait(false))
-                Send(new HeartbeatMessage(run.JobId, DateTimeOffset.UtcNow.AddSeconds(-3)));
+                Send(new HeartbeatMessage(run.JobId, _noComCall ? null : DateTimeOffset.UtcNow.AddSeconds(-3)));
         }, CancellationToken.None);
         ResultMessage result;
         try
         {
-            result = run.Kind == JobKind.Query ? Query(run, cancel) : Tool(run, cancel);
+            result = _notRunning
+                ? ResultMessage.Failure(run.JobId, new JobError(ErrorCode.SwNotRunning, "No SolidWorks (2024 or newer) is running."), new JobTiming(0, 0, 0, 0))
+                : run.Kind == JobKind.Query ? Query(run, cancel) : Tool(run, cancel);
         }
         catch (OperationCanceledException)
         {
