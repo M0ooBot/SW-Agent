@@ -77,7 +77,7 @@ internal sealed class InflightMarker(string path, IBridgeLog log)
             using var json = JsonDocument.Parse(File.ReadAllBytes(Path));
             var root = json.RootElement;
             if (root.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("swPid", out var pid) && pid.TryGetInt32(out var swPid) && swPid > 0
+                && root.TryGetProperty("swPid", out var pid) && pid.ValueKind == JsonValueKind.Number && pid.TryGetInt32(out var swPid) && swPid > 0
                 && root.TryGetProperty("swStart", out var start) && start.ValueKind == JsonValueKind.String
                 && DateTimeOffset.TryParse(start.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var swStart))
             {

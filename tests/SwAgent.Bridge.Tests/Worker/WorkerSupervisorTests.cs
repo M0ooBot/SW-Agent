@@ -576,4 +576,71 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
             return true;
         }
     }
+
+    [Fact]
+    public async Task A_recycle_starts_the_new_worker_only_after_the_old_one_has_exited_and_queued_calls_then_run()
+    {
+        // SPEC/02 §8: never two workers; the running job finishes first, the queued ones wait and then run.
+        var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "400");
+        await Ready();
+        var firstPid = supervisor.Snapshot().WorkerPid!.Value;
+        using var first = Process.GetProcessById(firstPid);
+        var states = new System.Collections.Concurrent.ConcurrentQueue<BridgeState>();
+        supervisor.Changed += () => states.Enqueue(supervisor.Snapshot().State);
+
+        var running = Submit("sw_query", JobKind.Query, """{"code":"sleep:600"}""");
+        await FakeWorkers.Until(() => running.Stage == JobStage.Running, Wait, "the running job");
+        bool? firstAliveAtSecondStart = null;
+        using var watching = new CancellationTokenSource();
+        var watcher = Task.Run(async () =>
+        {
+            // From outside (SPEC/02 §16): at the moment the second worker's start shows, the first must be gone.
+            while (!watching.IsCancellationRequested && firstAliveAtSecondStart is null)
+            {
+                if (StartLines.Length >= 2)
+                    firstAliveAtSecondStart = !first.HasExited;
+                await Task.Delay(2, CancellationToken.None);
+            }
+        }, CancellationToken.None);
+        var recycled = supervisor.RecycleAsync("test");
+        var queued = Enumerable.Range(0, 3).Select(_ => Submit("sw_query", JobKind.Query, """{"code":"1"}""")).ToList();
+
+        Assert.Null(await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(running)).Result!.Ok, running.Result!.ToJsonString()); // the running job was not cut short
+        foreach (var job in queued)
+            Assert.True((await Done(job)).Result!.Ok, job.Result!.ToJsonString());
+
+        Assert.Contains(BridgeState.Recycling, states);
+        Assert.Equal(2, Starts);
+        var secondPid = int.Parse(StartLines[1].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.NotEqual(firstPid, secondPid);
+        await watching.CancelAsync();
+        await watcher;
+        Assert.False(firstAliveAtSecondStart, "the new worker started while the old one ran");
+        Assert.True(first.HasExited);
+        Assert.DoesNotContain(" recovering", StartLines[1], StringComparison.Ordinal);
+        Assert.NotEqual(BridgeState.StartFailed, supervisor.Snapshot().State);
+    }
+
+    [Fact]
+    public async Task A_worker_that_will_not_exit_for_a_recycle_is_killed_and_the_next_one_recovers()
+    {
+        var supervisor = Start("--fake-attached", "4242", "--fake-ignore-shutdown");
+        await Ready();
+
+        Assert.Null(await supervisor.RecycleAsync("test").WaitAsync(Wait, TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, Starts);
+        Assert.True(StartLines[1].Contains(" recovering", StringComparison.Ordinal), string.Join("\n", _log.Lines)); // killed: its SolidWorks may still be busy
+        Assert.True(_log.Has("worker.kill"));
+    }
+
+    [Fact]
+    public async Task A_recycle_is_refused_while_the_worker_is_not_ready()
+    {
+        var supervisor = Start("--fake-no-ready");
+        await FakeWorkers.Until(() => supervisor.Snapshot().WorkerPid is not null, Wait, "the worker");
+        var why = await supervisor.RecycleAsync("test").WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Contains("not running and ready", why, StringComparison.Ordinal);
+    }
 }

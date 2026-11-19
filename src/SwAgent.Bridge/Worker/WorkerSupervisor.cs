@@ -809,7 +809,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         var killed = await StopWorkerAsync(worker, "recycling: " + why).ConfigureAwait(false);
         if (!worker.Exited.IsCompleted)
             return new Outcome(OutcomeKind.Stopped); // the bridge is stopping while a worker that cannot be killed runs on
-        _log.Event("worker.recycled", $"pid={worker.Pid} exited{(killed ? " after a kill: the next worker recovers" : "")}; starting the new worker");
+        _log.Event("worker.recycled", $"pid={worker.Pid} exited with code {ExitText(await worker.Exited.ConfigureAwait(false))}{(killed ? " after a kill: the next worker recovers" : "")}; starting the new worker");
         return new Outcome(OutcomeKind.Recycled, Killed: killed);
     }
 

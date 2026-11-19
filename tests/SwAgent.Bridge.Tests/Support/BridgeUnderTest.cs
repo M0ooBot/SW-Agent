@@ -182,6 +182,24 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         return pipe;
     }
 
+#if DEBUG
+    /// <summary>Sends one Debug pipe command (SPEC/02 §16) and returns its answer line.</summary>
+    public async Task<JsonElement> CommandAsync(string command)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var pipe = await HelloAsync(new AgentHello(ClientRole.Test, HelloLine.ProtocolVersion, "test", Guid.NewGuid().ToString()));
+        await pipe.WriteAsync(System.Text.Encoding.UTF8.GetBytes(command + "\n"), ct);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(130));
+        var bytes = new List<byte>();
+        var one = new byte[1];
+        while (await pipe.ReadAsync(one, limit.Token) == 1 && one[0] != (byte)'\n')
+            bytes.Add(one[0]);
+        using var document = JsonDocument.Parse(bytes.ToArray());
+        return document.RootElement.Clone();
+    }
+#endif
+
     public async ValueTask DisposeAsync()
     {
         await Host.DisposeAsync();
