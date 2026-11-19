@@ -281,3 +281,26 @@ SwAgent.Smoke phase-b --yes [--case <name>]...   # closed-and-started, dialog, l
 
 Each Phase B case uses a test instance of its own (`SwAgentData-smoke-b-<case>`, made fresh, logs kept). A journal
 that a dead run left with entries is never deleted: Smoke stops and names it.
+
+
+## With the user, 2026-11-19 (evening)
+
+**Elevation (§17 item 10): passed.** SolidWorks 2026 started by the user with *Run as administrator*; a Debug
+test bridge (`--instance elevcheck`, not elevated) reported it in `sw_status`:
+`elevation.unreachable: [{pid: 78564, reason: "elevation-mismatch", certain: true}]`, summary "SolidWorks PID
+78564 runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally"; and an
+`sw_query` got `sw_not_running` with `reason: "elevation-mismatch"` and the same advice. **Found on the way:**
+the bridge's tray icon and its balloon did not appear on the user's screen (bridge started from WSL through
+PowerShell `Start-Process`); investigated on branch `phaseB-tray`.
+
+**`claude -p` (§17 items 7 and 8): passed.** Test instance `pcheck` installed by `tools/dev-install.ps1 -Instance
+pcheck -TaskArguments @('--sw-pid','<PING stand-in>') -SkipWindowsClaude -WslClaudeConfigDir <scratch>`; the user
+logged in once in the scratch configuration. With no bridge running (its previous one quit through the event),
+`claude -p` was asked to call `sw_status`, sleep 30 s, and call it again; its bridge was killed 8 s after the
+first call. Result (`is_error: false`): both calls answered by a bridge ("No SolidWorks (2024 or newer) is
+running…", the worker attached to nothing by design). Bridge log: `bridge.start` 17:19:21 (started by the shim's
+trigger) and `session.open 911beded… resumed=False`; after the kill, `bridge.start` 17:19:30 and
+`session.resumed 911beded… known=false`, `resumed=True`: the same session, no manual reconnect. The instance,
+its task, the stand-in, the scratch configuration (with the login) and the launcher were removed afterwards.
+
+**Disk:** during this, C: (1.9 TB) ran full; old build mirrors in `C:\SwAgentBuild` (about 13 GB) were deleted.

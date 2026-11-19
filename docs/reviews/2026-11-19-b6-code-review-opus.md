@@ -65,3 +65,39 @@ All four are acceptable:
 ## Coordinator decisions
 
 All 7 fixed before merge; 2: the worker posts `state` before `ready` (recorded in SPEC/02); 3: the limit documented in §9.3 and the "no longer registered" text.
+
+## Verification of the fix pass (72ebc43)
+
+**Verdict: merge.** All seven fixes are correct and complete, and the new code has no threading, ordering or Release-build problems. There is one stale comment, and the Windows build drive is almost out of space.
+
+**What I ran**
+- **Full check:** `check.cmd` on 72ebc43 in `C:\SwAgentBuild\review-phaseB-b6`. The build and all six test projects passed.
+- **The new worker test against the old code:** I put back the old status post (check, then `Post(status with { PrivateBytes = … })`, no lock) in the review copy. `A_status_read_from_the_instance_before_a_switch_never_follows_the_new_instances_state` failed as it should: the old instance's status (1 document) arrived after `State Attached 4343`. With the branch code it passes. Fix 1's worker side is proven.
+- **The bridge test:** `--fake-direct-switch` now drops the `NoSolidWorks` state between the two instances. So `A_switch_to_another_instance_drops_the_documents_of_the_one_before` can only pass through the bridge's own "another instance attached" check, and it now tests something.
+
+**Fix by fix**
+- **State before ready (fix 2):** the worker posts the state and then ready inside one lock. A state change that comes from the connection meanwhile is either dropped (the worker isn't ready yet) or posted after ready, so nothing is lost.
+  - On the bridge, a state that arrives before ready is handled cleanly. The left-open handling only moves the slot to Ready once ready has arrived, and ready itself does that anyway.
+  - The other place that reacts to a state, the slots' exclusion bookkeeping, doesn't need the worker to be ready.
+  - The bridge's start reset (`WorkerSupervisor.cs:912-914`) runs before the pipe reader starts, so it cannot wipe a state that arrives early.
+  - Removing the deferred-ready path left no leftovers, and the spec records the new order.
+- **Debug-only hook (fix 7):** `BeforeRunSent` and its one use are inside `#if DEBUG`, and so are both tests that set it. Nothing else refers to it, so Release compiles by inspection. I could not confirm that with a build (see below).
+- **`wasRegistered` (fix 3):** the scanner sets it only when an instance has no moniker, has a recorded revoke time and is unusable. Message validation enforces the same, and `StatusTool` splits the "never" and "no longer" texts correctly. The limit is written up in §9.3.
+- **Fixes 4, 5 and 6:** the shared reader catches both `IOException` and `UnauthorizedAccessException`, and all three old copies plus `StatusFileTests` now use it. The `QuerySizing` arithmetic is unchanged, and its 4 tests cover the cap, the 2 ms minimum and the 100-call floor. The comment is fixed.
+
+## Findings
+
+1. **Nit: stale comment.**
+   - **Where:** `tests/SwAgent.Bridge.Tests/Slots/SlotsTests.cs:128`.
+   - **What:** it still reads `// its state follows its ready`. Since fix 2 the state comes before ready.
+   - **Fix:** change it to say the state comes before ready, or delete it.
+
+2. **The Windows build drive is full. This is not a code problem, but it can break other builds.**
+   - **Where:** `C:`, which `/mnt/c` mounts.
+   - **What:** my extra Release build of the solution failed with "There is not enough space on the disk" (MSB3026). I deleted that build's Release output straight away, but C: is still at 100% with about 1.3 GB free.
+   - **Why it matters:** the tray-investigation builder's `check.cmd` runs share this drive and may fail the same way.
+   - **Fix:** `C:\SwAgentBuild` holds about 17 old build copies of 320–725 MB each (`phaseA-*`, `phaseB-b1` to `b5`, `review-phaseB-b2`, `merge-check`, `main-b` and others). They can probably be deleted, but they aren't mine, so I left them for the user to clear.
+
+I edited nothing in the worktree and pushed nothing. The review copy is synced back to the branch head. I did not touch SolidWorks or run Smoke.
+
+Coordinator: merged; the stale comment goes to the follow-up list; the disk was cleared.
