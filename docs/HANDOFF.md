@@ -58,6 +58,10 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
 
 ## Waiting on the user (ask, don't do)
 
+- **At the real install:** ask the user to turn the tray icon on (Settings > Personalization > Taskbar >
+  Other system tray icons > SW-Agent): Windows lets only the user promote an icon, and remembers it per
+  install folder. Decided 2026-11-19: no automatic registry write.
+
 - The real `tools/dev-install.ps1` into their Claude Code configs (adds the deny hook in every
   project and a logon entry that starts the bridge), then the `claude -p` acceptance runs.
 - Creating the public `SW-Agent-Releases` repo (Phase A step 9).
