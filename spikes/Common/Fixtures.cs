@@ -25,6 +25,11 @@ public sealed record FixtureOptions
     public int HeavyMaxPerSide { get; init; } = 160;
 
     public int HeavyAttempts { get; init; } = 5;
+
+    /// <summary>Put before every file name the fixtures write ("" by default: <c>part.SLDPRT</c>, ...). Spike 8 uses it
+    /// for names that exist in no other folder, so a reference SolidWorks resolves to another folder cannot find a
+    /// file of the same name there.</summary>
+    public string FilePrefix { get; init; } = "";
 }
 
 /// <summary>The fixtures one run made (also written as <c>fixtures.json</c> in the folder).</summary>
@@ -96,11 +101,13 @@ public static class Fixtures
         string defaultPartTemplate = await session.Run(app => app.GetDocumentTemplate((int)swDocumentTypes_e.swDocPART, "", 0, 0, 0)).ConfigureAwait(false);
         log.Event("fixtures.begin", new { folder, revision = session.Revision, partTemplate = partT, asmTemplate = asmT, drwTemplate = drwT, defaultPartTemplate, options });
 
-        string part = Path.Combine(folder, "part.SLDPRT");
-        string partB = Path.Combine(folder, "part-b.SLDPRT");
-        string third = Path.Combine(folder, "in-context.SLDPRT");
-        string asm = Path.Combine(folder, "assembly.SLDASM");
-        string drw = Path.Combine(folder, "assembly.SLDDRW");
+        string prefix = options.FilePrefix;
+        if (prefix.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new ArgumentException($"'{prefix}' cannot start a file name.", nameof(options));
+        string part = Path.Combine(folder, $"{prefix}part.SLDPRT");
+        string partB = Path.Combine(folder, $"{prefix}part-b.SLDPRT");
+        string third = Path.Combine(folder, $"{prefix}in-context.SLDPRT");
+        string asm = Path.Combine(folder, $"{prefix}assembly.SLDASM");
+        string drw = Path.Combine(folder, $"{prefix}assembly.SLDDRW");
         var features = await session.Run(app => Builder.TenFeaturePart(app, partT, part, log)).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         await session.Run(app => Builder.TenFeaturePart(app, partT, partB, log)).ConfigureAwait(false);
@@ -176,7 +183,7 @@ public static class Fixtures
         {
             ct.ThrowIfCancellationRequested();
             int n = perSide;
-            string path = Path.Combine(folder, $"heavy-{n}x{n}.SLDPRT");
+            string path = Path.Combine(folder, $"{o.FilePrefix}heavy-{n}x{n}.SLDPRT");
             var (rebuild, open) = await session.Run(app => Builder.HeavyPart(app, template, n, path, log)).ConfigureAwait(false);
             var tried = new HeavyAttempt(path, n, n * n, rebuild, open);
             all.Add(tried);
@@ -258,7 +265,8 @@ public static class Fixtures
             {
                 // Fallback: a plain third part, so the assembly still has three; the manifest says it is not in context.
                 if (com.Add(asm.GetEditTargetComponent()) is not null) asm.EditAssembly();
-                thirdPath = Path.Combine(Path.GetDirectoryName(path)!, "part-c.SLDPRT");
+                // The fallback's name keeps the in-context part's prefix (FixtureOptions.FilePrefix).
+                thirdPath = Path.Combine(Path.GetDirectoryName(third)!, Path.GetFileName(third).Replace("in-context.", "part-c.", StringComparison.Ordinal));
                 TenFeaturePart(app, partTemplate, thirdPath, log); // leaves part C open and active
                 int activateErrors = 0;
                 com.Add(app.ActivateDoc3(doc.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activateErrors));

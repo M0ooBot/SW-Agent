@@ -147,7 +147,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w spikes/run
 (or from a Windows terminal: `run.ps1 -Spike spike08 --wsl-root \\wsl.localhost\Ubuntu\home\<you>\SwAgentSpikes`). The
 spike makes a new folder `<wsl-root>\<run>\` and writes only there; it is claimed as the spike's own, also through its
 `\\wsl$\...` spelling. The C:\ twin is `C:\SwAgentSpikes\fixtures\<run>\`. Options: `--repeats N` (default 3),
-`--call-timeout-minutes M` (default 5). The WSL distro must be running for the whole run (it is, while a WSL terminal
+`--call-timeout-minutes M` (default 5), and for the follow-up re-run (P8-3): `--order` (the locations in the order
+measured, default `c,wsl,wsl-alias`), `--fixtures per-location` (each location gets its own fixtures, built through its
+own spelling in its own fresh folder just before it is measured: `<run>\wsl\` and, through `\\wsl$\`, `<run>\wsl-alias\`;
+nothing of a later location exists yet when an earlier one is built and measured) and `--unique-names` (fixture file
+names prefixed with the run and the location, so no other folder holds a file of the same name). The follow-up runs:
+
+```bash
+powershell.exe ... -Spike spike08 --wsl-root "$(wslpath -w ~)\SwAgentSpikes" --fixtures per-location --order wsl-alias,wsl,c
+powershell.exe ... -Spike spike08 --wsl-root "$(wslpath -w ~)\SwAgentSpikes" --fixtures per-location --order wsl,wsl-alias,c
+powershell.exe ... -Spike spike08 --wsl-root "$(wslpath -w ~)\SwAgentSpikes" --fixtures per-location --order wsl,wsl-alias,c --unique-names
+```
+
+Every SolidWorks session logs its referenced-document search settings first (`searchSettings`: "search file locations
+for external references", the Referenced Documents folders, "exclude active folders and recent save locations", ...),
+every open names its load warnings (`warningNames`, and an `open.idMismatch` event for each IdMismatch), and each
+location's `location.begin` lists the other folders under the fixtures root and `--wsl-root` that hold files named like
+its components (`sameNamedElsewhere`). With `--fixtures per-location` a run builds three fixture sets and starts SolidWorks
+six times: plan 25–40 minutes. The WSL distro must be running for the whole run (it is, while a WSL terminal
 is open).
 
 What it does: builds the fixtures (light ones: the heavy part is a single 20 x 20 pattern) on C:\ and then, in a fresh

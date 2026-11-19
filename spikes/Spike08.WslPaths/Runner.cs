@@ -6,19 +6,38 @@ using SolidWorks.Interop.swconst;
 
 namespace SwAgent.Spikes.Spike08;
 
-/// <summary>Where one set of fixtures is measured: a folder and how its files got there.</summary>
+/// <summary>Where one set of fixtures is measured: a folder, how its files got there, and the files themselves.</summary>
 /// <param name="Name">"c", "wsl" or "wsl-alias".</param>
 /// <param name="How">"created" (Fixtures.Create saved them there), "copied" (whole files copied from C:\, because
 /// creating them there failed) or "alias" (the WSL folder again, through the other UNC host name).</param>
-internal sealed record Location(string Name, string Folder, string How);
+/// <param name="Components">The assembly's three component files, as this location spells them.</param>
+internal sealed record Location(string Name, string Folder, string How, string Part, string Assembly, string Drawing, IReadOnlyList<string> Components)
+{
+    /// <summary>The same files spelled under another folder (a WSL folder through its other host name, or a copy).</summary>
+    public Location In(string name, string folder, string how)
+    {
+        string Moved(string path) => Path.Combine(folder, Path.GetFileName(path));
+        return new Location(name, folder, how, Moved(Part), Moved(Assembly), Moved(Drawing), Components.Select(Moved).ToList());
+    }
+
+    public static Location Of(string name, string how, FixtureSet set) =>
+        new(name, set.Folder, how, set.Part, set.Assembly, set.Drawing, [set.Part, set.PartB, set.ThirdPart]);
+}
 
 /// <summary>
-/// Spike 8 (SPEC/00 spike 8): <c>Fixtures.Create</c> into a fresh folder on C:\ and into a fresh folder under the WSL
-/// home through its <c>\\wsl.localhost\...</c> path, each in a fresh SolidWorks; then, in a fresh SolidWorks per
-/// location, for each location and each of the part, the assembly (whose components live in that folder) and the
-/// drawing: open, rebuild, save (after a custom
+/// Spike 8 (SPEC/00 spike 8). Fixtures, each set in a fresh SolidWorks: with <c>--fixtures shared</c> (the first run),
+/// <c>Fixtures.Create</c> into a fresh folder on C:\ and into a fresh folder under the WSL home through its
+/// <c>\\wsl.localhost\...</c> path, both WSL spellings then measuring the same files; with <c>--fixtures per-location</c>
+/// (the follow-up re-run, P8-3), one set per location, built through that location's own spelling in its own fresh
+/// folder just before it is measured, so the location measured first has nothing of this run beside it (and with
+/// <c>--unique-names</c>, no file of the same name anywhere). Then, in a fresh SolidWorks per location, in
+/// <c>--order</c>, for each of the part, the assembly (whose components live in that folder) and the drawing: open,
+/// rebuild, save (after a custom
 /// property change), SaveAs, close and reopen the SaveAs copy, then open / rebuild / close again for timings. Every
-/// error code and time is logged as an <c>op</c> event; the summary compares the medians per location.
+/// error code and time is logged as an <c>op</c> event; the summary compares the medians per location. Every session
+/// logs SolidWorks' referenced-document search settings first, every open names its load warnings (an
+/// <c>open.idMismatch</c> event for each IdMismatch), and each location logs which other folders hold files named
+/// like its components.
 /// Safety: both folders are made fresh and claimed (OwnDocuments); the WSL one also under its other host name. Every
 /// save and close goes through <see cref="OwnOnly"/>, so nothing is saved or closed while a document the spike did not
 /// make is open. No file is ever written by anything but SolidWorks, except whole-file copies of the spike's own
@@ -55,36 +74,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         try
         {
             _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
-            var light = new FixtureOptions { HeavyFirstPerSide = 20, HeavyAttempts = 1 };
-            var cSet = await CreateFixtures("c", cFolder, light);
-            // A fresh instance per location, for the build and for each measurement, so that nothing a location reads
-            // or resolves can come from an earlier location's session: the locations hold files of the same names.
-            // (The first real run's WSL assembly, opened through \\wsl.localhost, loaded its parts from the C:\ folder;
-            // it still did with a fresh instance per location, so the session is not why. The stored references are
-            // logged before each assembly's first open.)
-            await Restart("a fresh instance for the WSL fixtures, holding nothing from the C:\\ build");
-            var wslSet = await TryCreateFixtures("wsl", wslFolder, light);
-
-            var locations = new List<Location> { new("c", cFolder, "created") };
-            string? wslMeasured = wslSet is not null ? wslFolder : CopyFixturesToWsl(cSet, wslFolder);
-            if (wslMeasured is not null)
-            {
-                locations.Add(new Location("wsl", wslMeasured, wslSet is not null ? "created" : "copied"));
-                string alias = WslPaths.Alias(wslMeasured);
-                OwnDocuments.ClaimFolder(alias); // the same fresh folder, reached through the other host name
-                locations.Add(new Location("wsl-alias", alias, "alias"));
-            }
-            // Every close covers every location: a document opened through one spelling may report the other, and the
-            // copied assembly may load its parts from C:\.
-            _closeFolders = locations.Select(l => l.Folder).Append(cFolder).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            _summary["locations"] = JsonLog.ToNode(locations);
-            _summary["ioBaseline"] = JsonLog.ToNode(locations.Where(l => l.How != "alias").Select(IoBaseline).ToList());
-
-            foreach (var location in locations)
-            {
-                await Restart($"a fresh instance for the {location.Name} measurements, no other location's folder accessed");
-                if (!await Measure(location, cSet)) break; // SolidWorks stopped answering: measure nothing more
-            }
+            await LogSearchSettings("the first instance");
+            if (o.FixturesPerLocation) await PerLocation(wslFolder, cFolder);
+            else await Shared(wslFolder, cFolder);
             _summary["ops"] = _ops;
             _summary["medians"] = Medians();
             _summary["outcome"] = "completed";
@@ -110,6 +102,93 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     }
 
     // ---- fixtures --------------------------------------------------------------------------------
+
+    private FixtureOptions Light(string location) => new()
+    {
+        HeavyFirstPerSide = 20,
+        HeavyAttempts = 1,
+        FilePrefix = o.UniqueNames ? $"{runId}-{location}-" : "",
+    };
+
+    /// <summary>
+    /// The first run's layout: fixtures on C:\ (built in the first instance), then on WSL through --wsl-root's spelling
+    /// (in a fresh one; copied whole from C:\ if SolidWorks cannot save there); "wsl-alias" is the same WSL folder
+    /// through the other host name. Then each location in --order, in a fresh instance.
+    /// </summary>
+    private async Task Shared(string wslFolder, string cFolder)
+    {
+        var cSet = await CreateFixtures("c", cFolder, Light("c"));
+        // A fresh instance per location, for the build and for each measurement, so that nothing a location reads
+        // or resolves can come from an earlier location's session: the locations hold files of the same names.
+        // (The first real run's WSL assembly, opened through \\wsl.localhost, loaded its parts from the C:\ folder;
+        // it still did with a fresh instance per location, so the session is not why. The stored references are
+        // logged before each assembly's first open.)
+        await Restart("a fresh instance for the WSL fixtures, holding nothing from the C:\\ build");
+        var wslSet = await TryCreateFixtures("wsl", wslFolder, Light("wsl"));
+
+        var all = new List<Location> { Location.Of("c", "created", cSet) };
+        Location? wsl = wslSet is not null ? Location.Of("wsl", "created", wslSet)
+            : CopyFixturesToWsl(cSet, wslFolder) is { } copied ? Location.Of("c", "created", cSet).In("wsl", copied, "copied") : null;
+        if (wsl is not null)
+        {
+            all.Add(wsl);
+            string alias = WslPaths.Alias(wsl.Folder);
+            OwnDocuments.ClaimFolder(alias); // the same fresh folder, reached through the other host name
+            all.Add(wsl.In("wsl-alias", alias, "alias"));
+        }
+        // Every close covers every location: a document opened through one spelling may report the other, and the
+        // copied assembly may load its parts from C:\.
+        _closeFolders = all.SelectMany(l => Spellings(l.Folder)).Append(cFolder).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        _summary["locations"] = JsonLog.ToNode(all);
+        _summary["ioBaseline"] = JsonLog.ToNode(all.Where(l => l.How != "alias").Select(IoBaseline).ToList());
+
+        foreach (var location in o.Order.Select(name => all.FirstOrDefault(l => l.Name == name)).OfType<Location>())
+        {
+            await Restart($"a fresh instance for the {location.Name} measurements, no other location's folder accessed");
+            if (!await Measure(location)) break; // SolidWorks stopped answering: measure nothing more
+        }
+    }
+
+    /// <summary>
+    /// The follow-up re-run's layout (P8-3): per location in --order, a fresh instance builds that location's own
+    /// fixtures through its own spelling, in its own fresh folder (C:\: the run's fixtures folder; WSL: <c>wsl</c> and
+    /// <c>wsl-alias</c> under the run's WSL folder, the latter made and measured through the other host name); then a
+    /// fresh instance measures it. Nothing of a later location exists while an earlier one is built or measured.
+    /// </summary>
+    private async Task PerLocation(string wslFolder, string cFolder)
+    {
+        Directory.CreateDirectory(wslFolder);
+        foreach (var spelling in Spellings(wslFolder)) OwnDocuments.ClaimFolder(spelling);
+        var folders = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["c"] = cFolder,
+            ["wsl"] = Path.Combine(wslFolder, "wsl"),
+            ["wsl-alias"] = WslPaths.Alias(Path.Combine(wslFolder, "wsl-alias")),
+        };
+        _closeFolders = folders.Values.SelectMany(Spellings).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        _summary["folders"] = JsonLog.ToNode(folders);
+        var measured = new JsonArray();
+        var baselines = new JsonArray();
+        _summary["locations"] = measured;
+        _summary["ioBaseline"] = baselines;
+        bool first = true;
+        foreach (string name in o.Order)
+        {
+            if (!first) await Restart($"a fresh instance for the {name} fixtures, holding nothing from an earlier location");
+            first = false;
+            var set = await TryCreateFixtures(name, folders[name], Light(name));
+            if (set is null) continue; // logged as a failed op; nothing to measure there
+            var location = Location.Of(name, "created", set);
+            measured.Add(JsonLog.ToNode(location));
+            if (name != "wsl-alias") baselines.Add(JsonLog.ToNode(IoBaseline(location)));
+            await Restart($"a fresh instance for the {name} measurements");
+            if (!await Measure(location)) break; // SolidWorks stopped answering: measure nothing more
+        }
+    }
+
+    /// <summary>A folder and, for a WSL folder, the same folder through the other host name.</summary>
+    private static IEnumerable<string> Spellings(string folder) =>
+        WslPaths.Split(folder) is null ? [folder] : [folder, WslPaths.Alias(folder)];
 
     private async Task<FixtureSet> CreateFixtures(string where, string folder, FixtureOptions options)
     {
@@ -195,18 +274,18 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         if (old is not null) await old.Stop();
         ct.ThrowIfCancellationRequested();
         _sw = await SwSession.Start(sta, log, o.Policy, runId, o.Version, ct: ct);
+        await LogSearchSettings(reason);
     }
 
     // ---- measurements ------------------------------------------------------------------------------
 
     /// <summary>Measures one location. Returns false when SolidWorks stopped answering (a call timed out): the run
     /// then measures nothing more, and Stop asks the user about that SolidWorks.</summary>
-    private async Task<bool> Measure(Location location, FixtureSet cSet)
+    private async Task<bool> Measure(Location location)
     {
-        log.Event("location.begin", location);
-        foreach (var fixture in new[] { cSet.Part, cSet.Assembly, cSet.Drawing })
+        log.Event("location.begin", new { location, sameNamedElsewhere = SameNamedElsewhere(location) });
+        foreach (string path in new[] { location.Part, location.Assembly, location.Drawing })
         {
-            string path = Path.Combine(location.Folder, Path.GetFileName(fixture));
             try
             {
                 for (int repeat = 1; repeat <= o.Repeats; repeat++)
@@ -233,7 +312,40 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 await Close(location, path, 0);
             }
         }
+        if (WslPaths.Split(location.Assembly) is not null) await OtherSpelling(location);
         return true;
+    }
+
+    /// <summary>
+    /// After a WSL location's measurements: its assembly opened once more through the other host name (the file and its
+    /// stored references unchanged), so the run shows whether a file saved through one spelling resolves its components
+    /// when opened through the other, as a user's Explorer double-click on <c>\\wsl.localhost\…</c> would open it.
+    /// </summary>
+    private async Task OtherSpelling(Location location)
+    {
+        string path = WslPaths.Alias(location.Assembly);
+        try
+        {
+            var stored = await Call(app => StoredReferences(app, path));
+            Op(location, path, "otherSpelling.storedReferences", 1, stored.Count > 0, 0, new { stored });
+            var open = await Call(app => Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent));
+            Op(location, path, "otherSpelling.open", 1, open.Ok, open.Seconds, Opened(location, open));
+            if (open.Ok && open.Title is not null)
+            {
+                var components = await Call(app => Docs.Components(app, open.Title)) ?? [];
+                string root = Path.GetDirectoryName(path)!.TrimEnd('\\') + "\\";
+                Op(location, path, "otherSpelling.components", 1, components.Count > 0 && components.All(c => c.Resolved == true), 0, new
+                {
+                    components,
+                    allInThisFolder = components.All(c => c.PathName.StartsWith(root, StringComparison.OrdinalIgnoreCase)),
+                });
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not SolidWorksUnavailableException and not TimeoutException)
+        {
+            log.Event("location.otherSpellingFailed", new { location = location.Name, path, error = ex.Message });
+        }
+        await Close(location, path, 1);
     }
 
     /// <summary>One open → (components) → rebuild → [save → SaveAs] → close cycle; the first also reopens the SaveAs
@@ -249,7 +361,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
 
         var open = await Call(app => Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent));
-        Op(location, path, "open", repeat, open.Ok, open.Seconds, open);
+        Op(location, path, "open", repeat, open.Ok, open.Seconds, Opened(location, open));
         if (!open.Ok || open.Title is null)
         {
             await Close(location, path, repeat);
@@ -288,7 +400,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         if (copy is not null)
         {
             var reopen = await Call(app => Docs.Open(app, copy, swOpenDocOptions_e.swOpenDocOptions_Silent));
-            Op(location, copy, "reopenSaveAs", repeat, reopen.Ok, reopen.Seconds, reopen);
+            Op(location, copy, "reopenSaveAs", repeat, reopen.Ok, reopen.Seconds, Opened(location, reopen));
             await Close(location, copy, repeat);
         }
         return true;
@@ -306,6 +418,72 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     }
 
     private Task<T> Call<T>(Func<ISldWorks, T> work) => Sw.Run(work).WaitAsync(CallTimeout, ct);
+
+    /// <summary>An open's result for the log, its load warnings named; an IdMismatch (a referenced file SolidWorks
+    /// loaded is not the one the document was saved with) is also logged as its own <c>open.idMismatch</c> event.</summary>
+    private object Opened(Location location, OpenResult open)
+    {
+        var names = Enum.GetValues<swFileLoadWarning_e>().Where(w => (open.Warnings & (int)w) != 0).Select(w => w.ToString()).ToList();
+        if ((open.Warnings & (int)swFileLoadWarning_e.swFileLoadWarning_IdMismatch) != 0)
+            log.Event("open.idMismatch", new { location = location.Name, open.Path, open.Warnings, names });
+        return new { open.Path, open.Ok, open.Seconds, open.Errors, open.Warnings, warningNames = names, open.Title, open.PathName, open.ReadOnly, open.Visible };
+    }
+
+    /// <summary>SolidWorks' settings for finding referenced documents (Tools > Options > External References and File
+    /// Locations > Referenced Documents), read in the session just started, logged and kept in the summary.</summary>
+    private async Task LogSearchSettings(string session)
+    {
+        var settings = await Call(app =>
+        {
+            bool Toggle(swUserPreferenceToggle_e t) => app.GetUserPreferenceToggle((int)t);
+            return new
+            {
+                session,
+                searchFileLocationsForExternalReferences = Toggle(swUserPreferenceToggle_e.swUseFolderSearchRules),
+                includeSubFolders = Toggle(swUserPreferenceToggle_e.swExtRefIncludeSubFolders),
+                excludeActiveFoldersAndRecentSaveLocations = Toggle(swUserPreferenceToggle_e.swExtRefExcludeActiveFoldersAndRecentSaveLocations),
+                loadReferencedDocumentsInMemory = Toggle(swUserPreferenceToggle_e.swExtRefLoadRefDocsInMemory),
+                openReferencedDocumentsReadOnly = Toggle(swUserPreferenceToggle_e.swExtRefOpenReadOnly),
+                noPromptOrSave = Toggle(swUserPreferenceToggle_e.swExtRefNoPromptOrSave),
+                externalReferencesDisabled = Toggle(swUserPreferenceToggle_e.swExternalReferencesDisable),
+                loadExternalReferences = ((swLoadExternalReferences_e)app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swLoadExternalReferences)).ToString(),
+                referencedDocumentsFolders = app.GetUserPreferenceStringValue((int)swUserPreferenceStringValue_e.swFileLocationsDocuments),
+                searchFolders = app.GetSearchFolders((int)swSearchFolderTypes_e.swDocumentType),
+            };
+        });
+        log.Event("searchSettings", settings);
+        var list = _summary["searchSettings"] as JsonArray ?? [];
+        list.Add(JsonLog.ToNode(settings));
+        _summary["searchSettings"] = list;
+    }
+
+    /// <summary>Which other folders, under the spikes' fixtures root and under --wsl-root, hold files named like this
+    /// location's components: the places a search by name could land on instead.</summary>
+    private object SameNamedElsewhere(Location location)
+    {
+        var names = location.Components.Select(Path.GetFileName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string own = Path.GetFullPath(location.Folder).TrimEnd('\\');
+        var found = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var errors = new List<string>();
+        foreach (string root in new[] { SpikePaths.FixturesRoot, o.WslRoot })
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(root, "*.SLDPRT", SearchOption.AllDirectories))
+                {
+                    string folder = Path.GetDirectoryName(Path.GetFullPath(file))!;
+                    if (names.Contains(Path.GetFileName(file)) && !SameFolder(folder, own)) found.Add(folder);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Add($"{root}: {ex.Message}"); }
+        }
+        return new { names, folders = found.Count, newest = found.Select(f => (Folder: f, Time: Directory.GetLastWriteTimeUtc(f))).OrderByDescending(x => x.Time).Take(5).Select(x => x.Folder).ToList(), errors };
+    }
+
+    /// <summary>Whether two folders are the same, also when one is the other's WSL spelling.</summary>
+    private static bool SameFolder(string a, string b) =>
+        string.Equals(a, b, StringComparison.OrdinalIgnoreCase)
+        || (WslPaths.Split(a) is not null && string.Equals(WslPaths.Alias(a), b, StringComparison.OrdinalIgnoreCase));
 
     // ---- STA work ----------------------------------------------------------------------------------
 
