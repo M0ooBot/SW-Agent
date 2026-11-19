@@ -48,6 +48,34 @@ public sealed class BridgeSettingsTests : IDisposable
     }
 
     [Fact]
+    public void A_missing_file_is_created_with_the_pin()
+    {
+        Assert.False(File.Exists(SettingsPath));
+        Assert.True(new BridgeSettings(SettingsPath, _log).SetPinned(SlotId.User, new InstanceRef(4242, Started)));
+        Assert.Equal(new InstanceRef(4242, Started), new BridgeSettings(SettingsPath, _log).Pinned(SlotId.User));
+    }
+
+    [Fact]
+    public void A_file_that_cannot_be_read_is_never_written_over()
+    {
+        const string Damaged = """{ "worker": {"recycle": {"privateBytes": 1000}}, oops""";
+        File.WriteAllText(SettingsPath, Damaged);
+        var settings = new BridgeSettings(SettingsPath, _log);
+
+        Assert.False(settings.SetPinned(SlotId.User, new InstanceRef(4242, Started)));
+        Assert.Equal(Damaged, File.ReadAllText(SettingsPath)); // what it holds is the user's to repair, not lost
+        Assert.Contains(_log.Lines, l => l.StartsWith("settings.notWritten", StringComparison.Ordinal) && l.Contains("not written over", StringComparison.Ordinal));
+
+        // Locked by another program: not read, so not written either.
+        File.WriteAllText(SettingsPath, """{"worker": {"recycle": {"privateBytes": 1000}}}""");
+        using (new FileStream(SettingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.False(settings.SetPinned(SlotId.User, new InstanceRef(4242, Started)));
+        Assert.Equal("""{"worker": {"recycle": {"privateBytes": 1000}}}""", File.ReadAllText(SettingsPath));
+        Assert.True(settings.SetPinned(SlotId.User, new InstanceRef(4242, Started))); // readable again: written, the rest kept
+        Assert.Contains("\"privateBytes\": 1000", File.ReadAllText(SettingsPath), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_file_that_is_not_json_is_taken_as_empty_and_logged()
     {
         File.WriteAllText(SettingsPath, "{ nope");

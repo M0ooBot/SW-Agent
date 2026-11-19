@@ -27,7 +27,8 @@ internal sealed record RecycleThresholds(long PrivateBytes, int ScriptsLoaded)
 /// <c>&lt;data root&gt;\settings.json</c> (DESIGN.md §5) as far as Phase B uses it: a slot's pinned instance
 /// (<c>slots.&lt;slot&gt;.pinned = {pid, start}</c>, SPEC/02 §9.2) and the recycle thresholds (<c>worker.recycle =
 /// {privateBytes, scriptsLoaded}</c>, §8). Everything else in the file is kept as it is when the pin is written
-/// (temp file and move). A file that cannot be read is logged and taken as empty; writing never throws.
+/// (temp file and move). A file that cannot be read is logged and taken as empty, and is never written over (that
+/// would lose what it holds): the pin is then not kept. The file is created only when it is missing. Writing never throws.
 /// </summary>
 internal sealed class BridgeSettings
 {
@@ -44,7 +45,7 @@ internal sealed class BridgeSettings
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _log = log ?? throw new ArgumentNullException(nameof(log));
-        Recycle = ReadRecycle(Read());
+        Recycle = ReadRecycle(Read(out _));
     }
 
     /// <summary>The recycle thresholds, as read at start (defaults for what the file does not set).</summary>
@@ -57,7 +58,7 @@ internal sealed class BridgeSettings
     {
         lock (_gate)
         {
-            var pinned = Read()?["slots"]?[slot.Value ?? ""]?["pinned"];
+            var pinned = Read(out _)?["slots"]?[slot.Value ?? ""]?["pinned"];
             if (pinned is not JsonObject pin)
                 return null;
             try
@@ -79,12 +80,18 @@ internal sealed class BridgeSettings
     /// <summary>Writes (or, with null, removes) a slot's pin, keeping the rest of the file.</summary>
     /// <param name="slot">The slot.</param>
     /// <param name="pinned">The pin, or null for Automatic.</param>
-    /// <returns>False when the file could not be written (logged).</returns>
+    /// <returns>False when the file could not be written, or exists and could not be read (logged; left as it is).</returns>
     public bool SetPinned(SlotId slot, InstanceRef? pinned)
     {
         lock (_gate)
         {
-            var root = Read() ?? new JsonObject();
+            var root = Read(out var missing);
+            if (root is null && !missing)
+            {
+                _log.Event("settings.notWritten", $"{_path}: the file cannot be read, so it is not written over (what else it holds would be lost); the pin for {slot} is not kept");
+                return false;
+            }
+            root ??= new JsonObject();
             if (root["slots"] is not JsonObject slots)
                 root["slots"] = slots = new JsonObject();
             var key = slot.Value ?? throw new ArgumentException("The default SlotId is not a slot.", nameof(slot));
@@ -107,14 +114,25 @@ internal sealed class BridgeSettings
         }
     }
 
-    private JsonObject? Read()
+    // The file's object; null with missing = true when there is no file, null with missing = false when it is there and
+    // cannot be read (locked, not JSON, not an object), which is logged.
+    private JsonObject? Read(out bool missing)
     {
+        missing = false;
         try
         {
             if (!File.Exists(_path))
+            {
+                missing = true;
                 return null;
+            }
             return JsonNode.Parse(File.ReadAllText(_path, Encoding.UTF8)) as JsonObject
                 ?? throw new JsonException("the file is not a JSON object");
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            missing = true; // gone between the check and the read
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

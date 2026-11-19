@@ -32,12 +32,25 @@ public sealed class StatusFileTests : IDisposable
             SlotAnswer.For(new SlotSituation(state, ConnectionState.Attached, ConnectionState.Attached)),
             Selection: pinned is null ? SelectionMessage.None : new SelectionMessage([], pinned));
 
-    private StatusView View() => new("0.1.0+test", 1234, When, _slot, _running, 2, When.AddSeconds(5));
+    private volatile bool _viewThrows;
 
+    private StatusView View() => _viewThrows ? throw new InvalidOperationException("the view broke") : new("0.1.0+test", 1234, When, _slot, _running, 2, When.AddSeconds(5));
+
+    // The file as a reader sees it: one being replaced this moment (the move, a sharing violation) is read again.
     private JsonElement Read()
     {
-        using var json = JsonDocument.Parse(File.ReadAllBytes(StatusPath));
-        return json.RootElement.Clone();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(File.ReadAllBytes(StatusPath));
+                return json.RootElement.Clone();
+            }
+            catch (IOException) when (attempt < 100)
+            {
+                Thread.Sleep(20);
+            }
+        }
     }
 
     [Fact]
@@ -124,6 +137,30 @@ public sealed class StatusFileTests : IDisposable
         Assert.Equal("stopped", json.GetProperty("solidWorks").GetProperty("state").GetString());
         Assert.Equal(JsonValueKind.Null, json.GetProperty("running").ValueKind);
         Assert.Equal(1234, json.GetProperty("bridge").GetProperty("pid").GetInt32()); // readers check this process is alive
+    }
+
+    [Fact]
+    public async Task A_view_that_throws_is_logged_never_escapes_the_timer_and_never_hangs_quit()
+    {
+        var time = new FakeTimeProvider(When);
+        using var file = new StatusFile(StatusPath, View, _log, time);
+
+        _viewThrows = true;
+        file.Changed();
+        time.Advance(TimeSpan.Zero); // the timer's callback runs here: an escaping exception would throw out of Advance
+        Assert.Contains(_log.Lines, l => l.StartsWith("status.writeFailed", StringComparison.Ordinal) && l.Contains("the view broke", StringComparison.Ordinal));
+        Assert.False(File.Exists(StatusPath));
+
+        _viewThrows = false;
+        file.Changed(); // the next change writes
+        time.Advance(StatusFile.MinInterval);
+        await WaitForFileAsync();
+        Assert.Equal("ready", Read().GetProperty("solidWorks").GetProperty("state").GetString());
+
+        _viewThrows = true;
+        var quit = Task.Run(file.WriteStopped, TestContext.Current.CancellationToken); // no write is left marked under way
+        await quit.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal("ready", Read().GetProperty("solidWorks").GetProperty("state").GetString());
     }
 
     private Task WaitForFileAsync() => FakeWorkers.Until(() => File.Exists(StatusPath), TimeSpan.FromSeconds(10), "status.json");

@@ -38,6 +38,14 @@ public sealed class InflightMarkerTests : IDisposable
     }
 
     [Fact]
+    public void With_no_inflight_folder_there_is_nothing_to_delete_and_nothing_is_logged()
+    {
+        Assert.False(Directory.Exists(Path.GetDirectoryName(Marker.Path)));
+        Marker.Delete(); // each ready on a fresh data root does this
+        Assert.Empty(_log.Lines);
+    }
+
+    [Fact]
     public void At_start_a_marker_whose_solidworks_runs_makes_the_first_worker_recover_and_goes()
     {
         Marker.Write(JobId.New(), new InstanceRef(4242, Started), Started);

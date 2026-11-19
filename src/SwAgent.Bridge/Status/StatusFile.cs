@@ -69,7 +69,7 @@ internal sealed class StatusFile : IDisposable
         _view = view ?? throw new ArgumentNullException(nameof(view));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? throw new ArgumentNullException(nameof(time));
-        _timer = time.CreateTimer(_ => Write(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _timer = time.CreateTimer(_ => OnTimer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _lastWrite = time.GetTimestamp() - (long)(MinInterval.TotalSeconds * time.TimestampFrequency);
     }
 
@@ -103,7 +103,18 @@ internal sealed class StatusFile : IDisposable
             }
             Thread.Sleep(10);
         }
-        var view = _view() with { Stopped = true };
+        StatusView view;
+        try
+        {
+            view = _view() with { Stopped = true };
+        }
+#pragma warning disable CA1031 // Quit goes on: the readers' pid check still says the bridge is gone.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("status.writeFailed", $"{_path}: the last state could not be read: {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
         for (var attempt = 1; ; attempt++)
         {
             if (TryWrite(view))
@@ -189,6 +200,21 @@ internal sealed class StatusFile : IDisposable
         return since >= MinInterval ? TimeSpan.Zero : MinInterval - since;
     }
 
+    // The timer's callback: nothing may escape it (an exception on a timer thread ends the process).
+    private void OnTimer()
+    {
+        try
+        {
+            Write();
+        }
+#pragma warning disable CA1031 // A status file that cannot be written must never end the bridge.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("status.writeFailed", $"{_path}: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     private void Write()
     {
         lock (_gate)
@@ -199,16 +225,27 @@ internal sealed class StatusFile : IDisposable
             _dirty = false;
             _writing = true;
         }
-        var ok = TryWrite(_view());
-        lock (_gate)
+        var ok = false;
+        var failed = true;
+        try
         {
-            _writing = false;
-            if (ok)
-                _lastWrite = _time.GetTimestamp();
-            else
-                _dirty = true; // a reader held it: again with the newest state
-            if (_dirty)
-                ScheduleLocked(ok ? Remaining() : RetryInterval);
+            ok = TryWrite(_view());
+            failed = false;
+        }
+        finally
+        {
+            // Whatever happened, the write is over (WriteStopped waits for that); a view or build that threw leaves the
+            // change for the next one, and is logged by the caller.
+            lock (_gate)
+            {
+                _writing = false;
+                if (ok)
+                    _lastWrite = _time.GetTimestamp();
+                else
+                    _dirty = true; // a reader held it (again with the newest state), or it threw
+                if (_dirty && !failed)
+                    ScheduleLocked(ok ? Remaining() : RetryInterval);
+            }
         }
     }
 

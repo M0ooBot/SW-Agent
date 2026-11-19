@@ -46,12 +46,16 @@ internal sealed class InflightMarker(string path, IBridgeLog log)
         }
     }
 
-    /// <summary>Removes the marker, if there is one.</summary>
+    /// <summary>Removes the marker, if there is one (none, nor an <c>inflight\</c> folder, is nothing to delete).</summary>
     public void Delete()
     {
         try
         {
-            File.Delete(Path); // no error when it is not there
+            File.Delete(Path); // no error when the file is not there
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // No inflight folder yet (a fresh data root): no marker either.
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
