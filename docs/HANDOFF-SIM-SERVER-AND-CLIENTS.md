@@ -60,6 +60,14 @@ After a review, the user decided that **FEA is custom, on CalculiX, for every pa
   so Phase A is unaffected; connecting the two comes later.
 - **Home machine:** the Windows PC with SolidWorks runs every server.
 
+## 1d. Also decided (Engineering-Harness OQ-D2, OQ-D4, A1b, A1c)
+
+- **The stack runs Claude only for now;** Codex is looked at again once it works. Whether that
+  changes SW-Agent's own Codex scope (§1, §14.5) is this repo's call.
+- **Protections belong in the servers, not the agent** (the change gate already does this).
+- **Agent instructions live in `AGENTS.md`;** `CLAUDE.md` becomes the single line `@AGENTS.md`.
+- **Staleness uses fingerprints** (content hashes) of every input, not revision numbers.
+
 ## 2. What that asks of SW-Agent
 
 ### 2.1 Clients: other servers using the bridge
