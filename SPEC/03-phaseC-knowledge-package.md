@@ -15,8 +15,8 @@ have it.
 **Two tracks** (decided with the user 2026-11-19):
 
 - **The database track** (§3–§9) is the restructure of P§3–P§11, steps 1–7 of P§12, done in the public
-  SW-Macro-Database repo. **The main session does this itself** (not builder subagents) as **one
-  branch and one pull request**, reviewed once by a fresh subagent (this replaces P§2's "every step is
+  SW-Macro-Database repo, by a **builder subagent** (the user, 2026-11-19: the main session only
+  coordinates), as **one branch and one pull request**, reviewed once by a fresh subagent (this replaces P§2's "every step is
   one PR"; the steps remain the order of work inside the branch, each leaving `validate` green). The
   user has allowed the main session to merge it and to tag v2.0.0 (2026-11-19: the user is the
   repo's only user).
@@ -847,8 +847,7 @@ dropped: the bridge regenerates the plugin itself, §15):
 
 ## 21. Build order
 
-The database track (C0) is the main session's own work. The SW-Agent batches are built by builder
-subagents (opus), **at most two at once**, each in its own worktree and branch, built and tested on
+Every batch, the database track (C0) included, is built by builder subagents (opus), **at most two at once**, each in its own worktree and branch, built and tested on
 Windows from an rsync mirror (`C:\SwAgentBuild\check.cmd`), reviewed by a fresh opus subagent, verified
 after fixes. **They merge into an integration branch `phaseC`, not `main`** (R12-3): between C1 and C3,
 `main`'s bridge would read only schema 2 while its pin and dev install still made a schema-1 package.
