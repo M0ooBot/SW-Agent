@@ -23,10 +23,14 @@ internal enum PluginSideOutcome
 }
 
 /// <summary>One side's outcome.</summary>
-/// <param name="Side">`windows` or `wsl`.</param>
+/// <param name="Side"><c>windows</c> or <c>wsl</c>.</param>
 /// <param name="Outcome">What happened.</param>
 /// <param name="Detail">The folder and plugin version when generated, else the reason.</param>
-internal sealed record PluginSideResult(string Side, PluginSideOutcome Outcome, string Detail);
+/// <param name="Warning">
+/// For a side generated with something left undone that the next run repairs (its stamp could not be
+/// written, so it reads as stale and is generated again), what that was; else null.
+/// </param>
+internal sealed record PluginSideResult(string Side, PluginSideOutcome Outcome, string Detail, string? Warning = null);
 
 /// <summary>The outcome of one generation.</summary>
 /// <param name="Configured">False when the data root has no <c>plugin\generate.json</c>: nothing was done.</param>
@@ -218,9 +222,11 @@ internal sealed partial class PluginGenerator
         {
             try
             {
-                var detail = GenerateSide(dataRoot, side, sides, package);
+                var (detail, warning) = GenerateSide(dataRoot, side, sides, package);
                 _log?.Event("plugin.generated", $"{side}: {detail}");
-                results.Add(new PluginSideResult(side, PluginSideOutcome.Generated, detail));
+                if (warning is not null)
+                    _log?.Event("plugin.stampFailed", $"{side}: {warning}");
+                results.Add(new PluginSideResult(side, PluginSideOutcome.Generated, detail, warning));
             }
             catch (PluginFolderNotOwnedException ex)
             {
@@ -311,13 +317,13 @@ internal sealed partial class PluginGenerator
     public static int? GenerationNumber(string folderName)
     {
         ArgumentNullException.ThrowIfNull(folderName);
-        if (folderName == PluginFolderName)
+        if (string.Equals(folderName, PluginFolderName, StringComparison.OrdinalIgnoreCase))
             return 0;
         var match = GenerationPattern().Match(folderName);
         return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
     }
 
-    private string GenerateSide(DataRoot dataRoot, string side, PluginSides sides, KnowledgePackage? package)
+    private (string Detail, string? Warning) GenerateSide(DataRoot dataRoot, string side, PluginSides sides, KnowledgePackage? package)
     {
         var version = PluginVersion(_bridgeVersion, package?.Version);
         var sideDir = Path.Combine(dataRoot.PluginDir, side);
@@ -325,14 +331,21 @@ internal sealed partial class PluginGenerator
         Directory.CreateDirectory(dataRoot.PluginDir);
         PluginFolders.EnsureOwned(sideDir);
         PluginFolders.SweepDeleting(sideDir);
+        SweepPhaseBLeftovers(dataRoot.PluginDir, side);
 
         var previous = CurrentGenerationFolder(sideDir) is { } named ? GenerationNumber(Path.GetFileName(named)) : null;
         var generations = Generations(sideDir);
         var number = generations.Count == 0 ? 1 : generations.Max(g => g.Number) + 1;
-        var generationName = $"{PluginFolderName}-{number.ToString(CultureInfo.InvariantCulture)}";
-        var generationDir = Path.Combine(sideDir, generationName);
+        // A name already taken, by a file or by anything not counted as a generation, is never adopted.
+        while (Directory.Exists(GenerationPath(sideDir, number)) || File.Exists(GenerationPath(sideDir, number)))
+            number++;
+        var generationDir = GenerationPath(sideDir, number);
+        var generationName = Path.GetFileName(generationDir);
+        var created = false;
         try
         {
+            Directory.CreateDirectory(generationDir);
+            created = true;
             var marketplace = Fill(generationDir, side, sides, dataRoot, package, version);
             Directory.CreateDirectory(Path.Combine(sideDir, ".claude-plugin"));
             // The switch: one rename replaces the marketplace, which now names the new generation.
@@ -340,22 +353,53 @@ internal sealed partial class PluginGenerator
         }
         catch
         {
-            // Nothing names it: a failed generation goes, and the side stays on the one before.
-            PluginFolders.TryRemove(generationDir);
+            // Nothing names it: a failed generation goes (only the folder this run made), and the side
+            // stays on the one before.
+            if (created)
+                PluginFolders.TryRemove(generationDir);
             throw;
         }
 
+        // Switched: the side is generated whatever follows. A stamp that cannot be written leaves the
+        // side stale, so the next run generates it again.
+        string? warning = null;
         var stamp = StampFor(package);
-        PluginFolders.ReplaceFile(Path.Combine(sideDir, StampFileName), PluginJson.Format(new JsonObject
+        try
         {
-            ["bridge"] = stamp.Bridge,
-            ["package"] = stamp.Package,
-            ["packageSha256"] = stamp.PackageSha256,
-            ["generator"] = stamp.Generator,
-        }), _retryDelay);
+            PluginFolders.ReplaceFile(Path.Combine(sideDir, StampFileName), PluginJson.Format(new JsonObject
+            {
+                ["bridge"] = stamp.Bridge,
+                ["package"] = stamp.Package,
+                ["packageSha256"] = stamp.PackageSha256,
+                ["generator"] = stamp.Generator,
+            }), _retryDelay);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            warning = $"its stamp {Path.Combine(sideDir, StampFileName)} could not be written ({ex.Message}), so the side reads as stale and is generated again";
+        }
         RemoveOldGenerations(sideDir, number, previous);
-        return $"{generationDir}, plugin version {version}";
+        return ($"{generationDir}, plugin version {version}", warning);
     }
+
+    /// <summary>
+    /// Deletes what the dev install's swap of a whole side (Phase B) left beside it,
+    /// <c>plugin\&lt;side&gt;.staging\</c> and <c>plugin\&lt;side&gt;.old-*\</c>, each only when it carries the
+    /// ownership marker; one that cannot be deleted whole keeps its marker and goes at a later generation.
+    /// </summary>
+    private static void SweepPhaseBLeftovers(string pluginDir, string side)
+    {
+        foreach (var leftover in Directory.EnumerateDirectories(pluginDir, side + ".*"))
+        {
+            var name = Path.GetFileName(leftover);
+            if (string.Equals(name, side + ".staging", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith(side + ".old-", StringComparison.OrdinalIgnoreCase))
+                PluginFolders.TryDeleteOwned(leftover);
+        }
+    }
+
+    private static string GenerationPath(string sideDir, int number) =>
+        Path.Combine(sideDir, $"{PluginFolderName}-{number.ToString(CultureInfo.InvariantCulture)}");
 
     /// <summary>
     /// Deletes the generations other than <paramref name="current"/> that are due: one numbered above
@@ -525,7 +569,8 @@ internal sealed partial class PluginGenerator
     [GeneratedRegex("[^0-9A-Za-z.-]", RegexOptions.CultureInvariant)]
     private static partial Regex NotBuildCharacter();
 
-    [GeneratedRegex("^sw-agent-([1-9][0-9]{0,8})$", RegexOptions.CultureInvariant)]
+    // Case-insensitive, as NTFS names are: SW-AGENT-2 is the folder sw-agent-2.
+    [GeneratedRegex("^sw-agent-([1-9][0-9]{0,8})$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex GenerationPattern();
 
     /// <summary>A member that must be present, holding a string or null.</summary>

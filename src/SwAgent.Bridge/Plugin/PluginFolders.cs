@@ -44,7 +44,38 @@ internal static class PluginFolders
         if (File.Exists(path) || (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any()))
             throw new PluginFolderNotOwnedException(path);
         Directory.CreateDirectory(path);
-        ReplaceFile(Path.Combine(path, MarkerFileName), MarkerText, RetryDelay);
+        // Written directly, not through a temporary name: only its presence counts, so a run stopped while
+        // writing it leaves an owned folder, never one holding something else and no marker.
+        PluginText.WriteFile(Path.Combine(path, MarkerFileName), MarkerText);
+    }
+
+    /// <summary>
+    /// Deletes an owned folder with its marker last: everything else first, then the marker, then the
+    /// folder. When something in it cannot be deleted (a file held open), the marker stays, so a later
+    /// run still knows the folder as SW-Agent's and deletes it then. A folder without the marker is left alone.
+    /// </summary>
+    /// <param name="path">The folder.</param>
+    /// <returns>True when it is gone (or was missing).</returns>
+    public static bool TryDeleteOwned(string path)
+    {
+        if (!Directory.Exists(path))
+            return true;
+        if (!IsOwned(path))
+            return false;
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(path))
+                Directory.Delete(dir, recursive: true);
+            foreach (var file in Directory.EnumerateFiles(path).Where(f => !string.Equals(Path.GetFileName(f), MarkerFileName, StringComparison.OrdinalIgnoreCase)))
+                File.Delete(file);
+            File.Delete(Path.Combine(path, MarkerFileName));
+            Directory.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -708,7 +708,8 @@ regenerate it. The dev install calls the same code (§16).
   from the folder its `source` names, and follows a changed `source` with no update command). A side,
   `plugin\<side>\`, holds `.claude-plugin\marketplace.json` and the plugin in a generation folder
   `sw-agent-<n>\`, which the marketplace's one plugin entry names as its `source` (`./sw-agent-<n>`).
-  Each regeneration writes a **new** folder `sw-agent-<n+1>\` (never renamed), then replaces
+  Each regeneration writes a **new** folder `sw-agent-<n+1>\` (never renamed; generation names are
+  matched ignoring case, and a name already taken by anything is skipped for the next free one), then replaces
   `marketplace.json` in one rename (written to `marketplace.json.new`, then moved over it with
   replace-existing; §13.1's retries while a reader holds it), then writes the stamp the same way. A
   failure before the switch deletes the new folder and leaves the side on its old generation. Older
@@ -721,7 +722,10 @@ regenerate it. The dev install calls the same code (§16).
   renamed except to delete it, which an open handle in it prevents, and the side folder itself is never
   renamed or deleted. It keeps A§10's
   ownership marker `.sw-agent-dev-install`; the bridge refuses a side whose folder exists, is not empty
-  and has no marker (logged, one balloon); an empty one is taken over.
+  and has no marker (logged, one balloon); an empty one is taken over. A stamp that cannot be written
+  after the switch leaves the side generated, with a warning (it reads as stale, so the next run repeats
+  it). Phase B's `plugin\<side>.staging\` and `plugin\<side>.old-*\` are deleted when they carry the
+  marker (the marker last, so one that cannot be deleted whole keeps it).
 - **When:** after every install and rollback; at start, and every hour while it is stale, when
   `plugin\<side>\.sw-agent-generated.json` (`{bridge, package, packageSha256, generator}`) differs
   from the running bridge, the current package (its version and its `package.json` SHA-256, so a

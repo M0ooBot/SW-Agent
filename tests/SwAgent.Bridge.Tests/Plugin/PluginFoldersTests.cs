@@ -31,8 +31,8 @@ public sealed class PluginFoldersTests : IDisposable
         PluginFolders.EnsureOwned(empty);
         PluginFolders.EnsureOwned(missing);
 
-        Assert.True(PluginFolders.IsOwned(missing));
-        Assert.True(PluginFolders.IsOwned(empty));
+        Assert.Equal([PluginFolders.MarkerFileName], Directory.EnumerateFileSystemEntries(missing).Select(Path.GetFileName));
+        Assert.Equal([PluginFolders.MarkerFileName], Directory.EnumerateFileSystemEntries(empty).Select(Path.GetFileName));
         Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.EnsureOwned(foreign));
         Assert.Throws<PluginFolderNotOwnedException>(() => PluginFolders.EnsureOwned(file));
         Assert.Equal(["theirs.txt"], Directory.EnumerateFileSystemEntries(foreign).Select(Path.GetFileName));
@@ -109,6 +109,23 @@ public sealed class PluginFoldersTests : IDisposable
         PluginFolders.SweepDeleting(_temp.Path);
 
         Assert.Equal([kept], Directory.GetDirectories(_temp.Path));
+    }
+
+    [Fact]
+    public void An_owned_folder_is_deleted_marker_last_and_keeps_its_marker_when_something_is_held()
+    {
+        var owned = Folder("windows.staging");
+        File.WriteAllText(Path.Combine(owned, PluginFolders.MarkerFileName), PluginFolders.MarkerText);
+        var foreign = Folder("windows.old-foreign");
+
+        using (new FileStream(Path.Combine(owned, "skills", "SKILL.md"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.False(PluginFolders.TryDeleteOwned(owned));
+        Assert.True(PluginFolders.IsOwned(owned));
+
+        Assert.False(PluginFolders.TryDeleteOwned(foreign));
+        Assert.True(File.Exists(Path.Combine(foreign, "other.txt")));
+        Assert.True(PluginFolders.TryDeleteOwned(owned));
+        Assert.False(Directory.Exists(owned));
     }
 
     private string Folder(string name)

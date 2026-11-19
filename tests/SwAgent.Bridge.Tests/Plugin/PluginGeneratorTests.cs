@@ -105,16 +105,7 @@ public sealed partial class PluginGeneratorTests
         using var scratch = new PluginScratch();
         scratch.WriteSides(wslDataRoot: null);
         scratch.Generate(null);
-        var dir = TestPackageBuilder.Standard("2.0.0").WriteFolder(scratch.DataRoot.SkillsVersionDir("2.0.0"));
-        Directory.Delete(Path.Combine(dir, "skills", "sw-macro-contribute"), recursive: true);
-        var packageJsonPath = Path.Combine(dir, "package.json");
-        var packageJson = JsonNode.Parse(File.ReadAllText(packageJsonPath))!.AsObject();
-        var files = packageJson["files"]!.AsArray();
-        foreach (var file in files.Where(f => f!["path"]!.GetValue<string>().StartsWith("skills/sw-macro-contribute/", StringComparison.Ordinal)).ToList())
-            files.Remove(file);
-        File.WriteAllText(packageJsonPath, packageJson.ToJsonString());
-
-        var result = scratch.Generator.GenerateSides(scratch.DataRoot, KnowledgePackage.Load(dir));
+        var result = scratch.Generator.GenerateSides(scratch.DataRoot, PackageWithoutContribute(scratch));
 
         var side = Assert.Single(result.Sides);
         Assert.Equal(PluginSideOutcome.Failed, side.Outcome);
@@ -296,10 +287,55 @@ public sealed partial class PluginGeneratorTests
 
         scratch.Generate(null);
         Assert.Equal(["sw-agent", "sw-agent-1"], GenerationFolders(scratch, "windows"));
-        scratch.Clock.Advance(PluginGenerator.RetiredGenerationGrace + TimeSpan.FromMinutes(1));
+        Backdate(scratch, "windows", "sw-agent-1", PluginGenerator.RetiredGenerationGrace + TimeSpan.FromHours(1));
         scratch.Generate(null);
 
-        Assert.Equal(["sw-agent-2"], GenerationFolders(scratch, "windows"));
+        Assert.Equal(["sw-agent-1", "sw-agent-2"], GenerationFolders(scratch, "windows"));
+    }
+
+    [Fact]
+    public void A_generation_just_retired_is_kept_however_old_it_is()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides(wslDataRoot: null);
+        scratch.Generate(null);
+        scratch.Generate(null);
+        // Generation 2 was current for a month: sessions started on it until a moment ago.
+        Backdate(scratch, "windows", "sw-agent-1", TimeSpan.FromDays(40));
+        Backdate(scratch, "windows", "sw-agent-2", TimeSpan.FromDays(30));
+
+        scratch.Generate(null);
+
+        // 1 was replaced 30 days ago (by 2) and goes; 2 was replaced just now (by 3) and stays.
+        Assert.Equal(["sw-agent-2", "sw-agent-3"], GenerationFolders(scratch, "windows"));
+    }
+
+    [Fact]
+    public void A_generation_replaced_8_days_ago_is_deleted_when_free()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides(wslDataRoot: null);
+        scratch.Generate(null);
+        scratch.Generate(null);
+        Backdate(scratch, "windows", "sw-agent-2", TimeSpan.FromDays(8));
+
+        scratch.Generate(null);
+
+        Assert.Equal(["sw-agent-2", "sw-agent-3"], GenerationFolders(scratch, "windows"));
+    }
+
+    [Fact]
+    public void A_generation_replaced_6_days_ago_is_kept()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides(wslDataRoot: null);
+        scratch.Generate(null);
+        scratch.Generate(null);
+        Backdate(scratch, "windows", "sw-agent-2", TimeSpan.FromDays(6));
+
+        scratch.Generate(null);
+
+        Assert.Equal(["sw-agent-1", "sw-agent-2", "sw-agent-3"], GenerationFolders(scratch, "windows"));
     }
 
     [Fact]
@@ -315,8 +351,8 @@ public sealed partial class PluginGeneratorTests
         {
             scratch.Generate(scratch.Package());
             Assert.Equal("0.1.0+8de34d4.k2.0.0", PluginVersionOf(scratch, "windows"));
-            // Past the grace, still in use: kept whole, the side still owned, the next generation fine.
-            scratch.Clock.Advance(PluginGenerator.RetiredGenerationGrace + TimeSpan.FromMinutes(1));
+            // Replaced 8 days ago, so due, but still in use: kept whole, the side still owned, the next generation fine.
+            Backdate(scratch, "windows", "sw-agent-2", TimeSpan.FromDays(8));
             scratch.Generate(scratch.Package());
             Assert.True(File.Exists(oldSkill));
             Assert.True(PluginFolders.IsOwned(scratch.Side("windows")));
@@ -324,10 +360,94 @@ public sealed partial class PluginGeneratorTests
             Assert.Empty(Directory.GetDirectories(scratch.Side("windows"), "*.deleting"));
         }
 
-        scratch.Clock.Advance(PluginGenerator.RetiredGenerationGrace + TimeSpan.FromMinutes(1));
         scratch.Generate(scratch.Package());
-        Assert.Equal(["sw-agent-4"], GenerationFolders(scratch, "windows"));
+        Assert.Equal(["sw-agent-2", "sw-agent-3", "sw-agent-4"], GenerationFolders(scratch, "windows"));
         Assert.True(PluginFolders.IsOwned(scratch.Side("windows")));
+    }
+
+    [Fact]
+    public void A_name_already_taken_is_never_adopted_and_a_failed_build_deletes_only_its_own_folder()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides(wslDataRoot: null);
+        scratch.Generate(null);
+        var side = scratch.Side("windows");
+        // A folder whose name differs only in case (counted as generation 3), and a file in the place of 4.
+        File.WriteAllText(Path.Combine(side, "sw-agent-4"), "a file");
+        Directory.CreateDirectory(Path.Combine(side, "SW-AGENT-3"));
+        File.WriteAllText(Path.Combine(side, "SW-AGENT-3", "theirs.txt"), "theirs");
+        Assert.Equal(3, PluginGenerator.GenerationNumber("SW-AGENT-3"));
+
+        var failed = Assert.Single(scratch.Generator.GenerateSides(scratch.DataRoot, PackageWithoutContribute(scratch)).Sides);
+
+        Assert.Equal(PluginSideOutcome.Failed, failed.Outcome);
+        Assert.Equal("a file", File.ReadAllText(Path.Combine(side, "sw-agent-4")));
+        Assert.Equal("theirs", File.ReadAllText(Path.Combine(side, "SW-AGENT-3", "theirs.txt")));
+        Assert.False(Directory.Exists(Path.Combine(side, "sw-agent-5")));
+        Assert.Equal(Path.Combine(side, "sw-agent-1"), scratch.Plugin("windows"));
+
+        scratch.Generate(null);
+        Assert.Equal(Path.Combine(side, "sw-agent-5"), scratch.Plugin("windows"));
+        Assert.False(File.Exists(Path.Combine(scratch.Plugin("windows"), "theirs.txt")));
+        Assert.Equal("a file", File.ReadAllText(Path.Combine(side, "sw-agent-4")));
+    }
+
+    [Fact]
+    public void A_stamp_that_cannot_be_written_after_the_switch_is_a_warning_and_heals_next_run()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides(wslDataRoot: null);
+        scratch.Generate(null);
+        var stamp = Path.Combine(scratch.Side("windows"), PluginGenerator.StampFileName);
+
+        PluginSideResult side;
+        using (new FileStream(stamp, FileMode.Open, FileAccess.Read, FileShare.Read))
+            side = Assert.Single(scratch.Generator.GenerateSides(scratch.DataRoot, scratch.Package()).Sides);
+
+        Assert.Equal(PluginSideOutcome.Generated, side.Outcome);
+        Assert.Contains("stamp", side.Warning, StringComparison.Ordinal);
+        Assert.True(scratch.Log.Has("plugin.stampFailed"));
+        Assert.Equal("0.1.0+8de34d4.k2.0.0", PluginVersionOf(scratch, "windows"));
+        var package = KnowledgePackage.Load(scratch.DataRoot.SkillsVersionDir("2.0.0"));
+        Assert.Equal(["windows"], scratch.Generator.StaleSides(scratch.DataRoot, package));
+
+        var healed = Assert.Single(scratch.Generate(package).Sides);
+        Assert.Null(healed.Warning);
+        Assert.Empty(scratch.Generator.StaleSides(scratch.DataRoot, package));
+    }
+
+    [Fact]
+    public void Phase_B_staging_and_old_copies_beside_a_side_go_when_they_carry_the_marker()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides();
+        var plugin = scratch.DataRoot.PluginDir;
+        string Leftover(string name, bool owned)
+        {
+            var path = Path.Combine(plugin, name);
+            Directory.CreateDirectory(Path.Combine(path, "sw-agent", "skills"));
+            File.WriteAllText(Path.Combine(path, "sw-agent", "skills", "SKILL.md"), "old");
+            if (owned)
+                File.WriteAllText(Path.Combine(path, PluginFolders.MarkerFileName), "dev install\n");
+            return path;
+        }
+        Leftover("windows.staging", owned: true);
+        Leftover("windows.old-20261101000000000", owned: true);
+        var foreign = Leftover("windows.old-foreign", owned: false);
+        var held = Leftover("wsl.staging", owned: true);
+
+        using (new FileStream(Path.Combine(held, "sw-agent", "skills", "SKILL.md"), FileMode.Open, FileAccess.Read, FileShare.None))
+            scratch.Generate(null);
+
+        Assert.Equal(["generate.json", "windows", "windows.old-foreign", "wsl", "wsl.staging"],
+            Directory.EnumerateFileSystemEntries(plugin).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(Path.Combine(foreign, "sw-agent", "skills", "SKILL.md")));
+        // What could not be deleted kept its marker, so the next generation still knows it and deletes it.
+        Assert.True(PluginFolders.IsOwned(held));
+
+        scratch.Generate(null);
+        Assert.Equal(["generate.json", "windows", "windows.old-foreign", "wsl"],
+            Directory.EnumerateFileSystemEntries(plugin).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -465,6 +585,24 @@ public sealed partial class PluginGeneratorTests
 
     internal static string PluginVersionOf(PluginScratch scratch, string side) =>
         JsonNode.Parse(File.ReadAllText(Path.Combine(scratch.Plugin(side), ".claude-plugin", "plugin.json")))!["version"]!.GetValue<string>();
+
+    /// <summary>Sets a generation folder's creation time to <paramref name="age"/> before the generator's clock.</summary>
+    private static void Backdate(PluginScratch scratch, string side, string generation, TimeSpan age) =>
+        Directory.SetCreationTimeUtc(Path.Combine(scratch.Side(side), generation), scratch.Clock.GetUtcNow().UtcDateTime - age);
+
+    /// <summary>The standard package installed without its skills/sw-macro-contribute/ (a package that fails a side's Fill).</summary>
+    private static KnowledgePackage PackageWithoutContribute(PluginScratch scratch)
+    {
+        var dir = TestPackageBuilder.Standard("2.0.0").WriteFolder(scratch.DataRoot.SkillsVersionDir("2.0.0"));
+        Directory.Delete(Path.Combine(dir, "skills", "sw-macro-contribute"), recursive: true);
+        var packageJsonPath = Path.Combine(dir, "package.json");
+        var packageJson = JsonNode.Parse(File.ReadAllText(packageJsonPath))!.AsObject();
+        var files = packageJson["files"]!.AsArray();
+        foreach (var file in files.Where(f => f!["path"]!.GetValue<string>().StartsWith("skills/sw-macro-contribute/", StringComparison.Ordinal)).ToList())
+            files.Remove(file);
+        File.WriteAllText(packageJsonPath, packageJson.ToJsonString());
+        return KnowledgePackage.Load(dir);
+    }
 
     private static string[] GenerationFolders(PluginScratch scratch, string side) =>
         [.. Directory.GetDirectories(scratch.Side(side))
