@@ -126,7 +126,7 @@ internal class BlockingWindow(JsonLog log, int swPid, IntPtr frame, int seconds,
                 OnClickEaten();
                 return new IntPtr(MA_NOACTIVATEANDEAT);
             case WM_MOUSEWHEEL or WM_MOUSEHWHEEL:
-                Interlocked.Increment(ref _wheel);
+                if (Interlocked.Increment(ref _wheel) <= 5) Sample(new { t = Elapsed, swallowed = "wheel" });
                 return IntPtr.Zero;
             case WM_SETCURSOR:
                 SetCursor(_cursor); // the "not allowed" cursor over SolidWorks while it is held off

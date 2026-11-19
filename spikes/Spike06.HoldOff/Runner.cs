@@ -20,6 +20,8 @@ namespace SwAgent.Spikes.Spike06;
 /// <item>D (the re-run P6-7): the product's mechanism (P6-1: the window for the mouse plus a keyboard-only hook) and its
 /// way out (P6-2: click SolidWorks, then Esc twice quickly), step by step with the hold-off's state shown live; an edit
 /// through an undocked FeatureManager during it (P6-7 g); and clicks in another app under the hook alone (P6-7 h).</item>
+/// <item>E (P6-7 a, d): two product hold-offs. E1: the mouse wheel over the model, Esc pairs about 1 s and 0.5 s apart.
+/// E2: the spike's own box up; one Esc on it (closed? counted toward Esc Esc?), then click and Esc Esc.</item>
 /// </list>
 /// The hold-off lives only in the worker, which is in the spike's kill-on-close job: whatever happens to the spike, the
 /// worker dies with it and Windows removes its hooks and window. Every hold-off is also bounded by the worker itself
@@ -88,6 +90,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 d["wayOut"] = await WayOut();
                 d["undockedTree"] = await UndockedTree();
                 d["hookOtherApp"] = await HookOtherApp();
+            }
+            if (o.Parts.Contains('E'))
+            {
+                var e = new JsonObject();
+                _summary["E"] = e;
+                e["wheelAndGaps"] = await WheelAndGaps();
+                e["escOnDialog"] = await EscOnDialog();
             }
             _summary["outcome"] = "completed";
             return 0;
@@ -199,7 +208,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         await Console.Error.WriteLineAsync($"  The hold-off has ended ({end["reason"]}).");
         await RequireRemoved(worker, end, started);
 
-        var box = await AfterBox(boxRaisedUtc, endedAtUtc, mechanism);
+        var box = await AfterBox(boxRaisedUtc, endedAtUtc, $"A-{mechanism}");
         var node = new JsonObject
         {
             ["started"] = started.DeepClone(),
@@ -230,7 +239,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     /// user is asked to click OK on it now that input is free (which also shows SolidWorks takes clicks again); failing
     /// that, the spike closes it itself (<see cref="Dialogs.Dismiss"/>).
     /// </summary>
-    private async Task<JsonObject> AfterBox(DateTime? raisedUtc, DateTime holdOffEndedUtc, string mechanism)
+    private async Task<JsonObject> AfterBox(DateTime? raisedUtc, DateTime holdOffEndedUtc, string step)
     {
         var node = new JsonObject { ["raisedAt"] = raisedUtc?.ToString("O") };
         if (_box is null) return node;
@@ -242,7 +251,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             return node;
         }
         node["answeredDuringHoldOff"] = false;
-        node["userAfter"] = await UserPrompt.Step(log, $"A-{mechanism}-box-after",
+        node["userAfter"] = await UserPrompt.Step(log, $"{step}-box-after",
             "The hold-off is off. If the spike's message box is still up in SolidWorks, click OK on it now.", askWhatYouSaw: true, ct);
         if (await Task.WhenAny(_box, Task.Delay(TimeSpan.FromSeconds(10), ct)) != _box)
         {
@@ -536,12 +545,168 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
     }
 
+    // ---- E: Esc on a SolidWorks dialog during the product's hold-off, and the wheel (P6-7 a, d) --------------------
+
+    /// <summary>When, into the part E hold-off, the spike's box appears.</summary>
+    private const int PartEBoxAfterSeconds = 5;
+
+    private const string PartEBoxText = Dialogs.Marker + " (except now: in spike 6's part E, press Esc once on this box, as the terminal says).";
+
+    /// <summary>
+    /// P6-7 (d) the wheel, and (a) the gaps between 0.5 s and 2 s that part D left untried: the product's hold-off (60 s);
+    /// the user clicks the model (SolidWorks comes to the front), turns the mouse wheel over it a few times, presses Esc,
+    /// waits about 1 s, Esc (must not end it), then Esc, half a second, Esc (at the 500 ms line: either may happen; the
+    /// log has the gap). Each Esc's gap is shown live. If still on, click and Esc Esc quickly end it. One question each.
+    /// </summary>
+    private async Task<JsonObject> WheelAndGaps()
+    {
+        var worker = await StartWorker("E1-wheel-and-gaps");
+        try
+        {
+            await UserPrompt.Step(log, "E1-before",
+                $"""
+                Next: the mouse wheel, and two slower Esc pairs, during a hold-off. Keep this terminal beside SolidWorks
+                (PID {Sw.Pid}) so you can read it. When you press Enter here, the hold-off goes on for up to {PartDSeconds} s,
+                shown here live (each Esc with the time since the Esc before), with a beep when it ends. Then, slowly:
+                  1. Click once on the model. Expected: SolidWorks comes to the front; the click does nothing.
+                  2. Keep the mouse pointer over the model and turn the mouse wheel a few notches, back and forth.
+                  3. Press Esc, wait about one second, press Esc. Watch this terminal: did the hold-off end (beep)?
+                  4. Wait a moment. Press Esc, wait about half a second, press Esc. Watch: did it end (beep)?
+                  5. If it is still on: click once on the model, then press Esc twice quickly, like a double-click (beep).
+                If it is still on after {PartDSeconds} s, it ends by itself; that is fine. Do not save anything.
+                """, askWhatYouSaw: false, ct);
+            var held = await HoldAndShowLive(worker, "product", PartDSeconds);
+            if (held is null) return new JsonObject { ["refused"] = true };
+            var end = held.Value.Ended;
+            var node = new JsonObject
+            {
+                ["started"] = held.Value.Started.DeepClone(),
+                ["ended"] = end.DeepClone(),
+                ["wheelSwallowed"] = end["stats"]?["window"]?["wheelSwallowed"]?.DeepClone(),
+                ["escSamples"] = EscAndWheelSamples(worker),
+                ["wheel"] = await UserPrompt.Answer(log, "E1-wheel",
+                    "Step 2: did the model zoom (get bigger or smaller) when you turned the mouse wheel over it?", ct),
+                ["oneSecond"] = await UserPrompt.Answer(log, "E1-one-second",
+                    "Step 3, Esc, about one second, Esc: did the hold-off end (beep), or stay on?", ct),
+                ["halfSecond"] = await UserPrompt.Answer(log, "E1-half-second",
+                    "Step 4, Esc, about half a second, Esc: did the hold-off end (beep), or stay on?", ct),
+                ["end"] = await UserPrompt.Answer(log, "E1-end",
+                    "How did it end in the end (step 3, step 4, the quick Esc Esc of step 5, or by itself)? Anything odd?", ct),
+            };
+            log.Event("E.wheelAndGaps", node.DeepClone());
+            return node;
+        }
+        finally
+        {
+            await StopWorker(worker);
+        }
+    }
+
+    /// <summary>Every Esc and wheel sample the worker logged so far (each Esc with its gap and how it was taken).</summary>
+    private static JsonArray EscAndWheelSamples(ChildProcess worker)
+    {
+        var found = new JsonArray();
+        foreach (var e in worker.Events().Where(e => ChildProcess.Ev(e) == "holdOff.tick"))
+        {
+            if (e["samples"] is not JsonArray samples) continue;
+            foreach (var s in samples.OfType<JsonObject>().Where(s => s["esc"] is not null || s["swallowed"]?.GetValue<string>() == "wheel"))
+                found.Add(s.DeepClone());
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// P6-7 (a) "Esc on a SolidWorks dialog still answers the dialog": the product's hold-off (60 s);
+    /// about 5 s in, the spike raises its own box (owned by the frame, as in part A); the user brings the box to the
+    /// front and presses Esc once. The log shows whether the hook saw that Esc at the frame (counted, <c>single</c>) or
+    /// elsewhere (passed on, <c>elsewhere</c>), and when the box closed and whether the hold-off was still on then. Then
+    /// click and Esc Esc end it.
+    /// One question per step afterwards.
+    /// </summary>
+    private async Task<JsonObject> EscOnDialog()
+    {
+        var worker = await StartWorker("E2-esc-on-dialog");
+        try
+        {
+            await UserPrompt.Step(log, "E2-before",
+                $"""
+                Next: Esc on a SolidWorks box while a hold-off is on. Keep this terminal beside
+                SolidWorks (PID {Sw.Pid}) so you can read it. When you press Enter here, the hold-off goes on for up to
+                {PartDSeconds} s, shown here live, with a beep when it ends. Then, slowly:
+                  1. Wait about {PartEBoxAfterSeconds} s: a SolidWorks message box from the spike appears (this terminal
+                     says when). Do not click its OK button.
+                  2. Click once on the box's title bar (the strip along its top edge, not the OK button). If you cannot see
+                     the box, click the SolidWorks button in the taskbar instead.
+                  3. Press Esc once. Watch: does the box close? This terminal says so too. If the box is still there
+                     after that, click its OK button.
+                  4. Click once on the model, then press Esc twice quickly, like a double-click. Expected: a beep, and
+                     the hold-off ends.
+                If it is still on after {PartDSeconds} s, it ends by itself; that is fine. Do not save anything.
+                """, askWhatYouSaw: false, ct);
+            double? raisedAt = null, closedAt = null;
+            DateTime? raisedUtc = null;
+            IReadOnlyList<SpikeDialog>? boxFound = null;
+            async Task During(double t)
+            {
+                if (raisedAt is null && t >= PartEBoxAfterSeconds)
+                {
+                    raisedAt = Math.Round(t, 2);
+                    raisedUtc = DateTime.UtcNow;
+                    _box = Sw.Sta.Run(() => Dialogs.Raise(Sw, PartEBoxText));
+                    await Console.Error.WriteLineAsync("  The spike's box is up in SolidWorks now: click its title bar, then press Esc once (steps 2 and 3).");
+                }
+                else if (raisedAt is { } r && boxFound is null && t >= r + 1)
+                {
+                    boxFound = Dialogs.Find(Sw.Pid); // its window, for the foreground the hook logs with an Esc
+                }
+                if (_box is { IsCompleted: true } && closedAt is null)
+                {
+                    closedAt = Math.Round(t, 2);
+                    await Console.Error.WriteLineAsync($"  [{t:0.0} s] The box has closed; the hold-off is still ON.");
+                }
+            }
+            var held = await HoldAndShowLive(worker, "product", PartDSeconds, During);
+            var endedUtc = DateTime.UtcNow;
+            if (held is null) return new JsonObject { ["refused"] = true };
+            var end = held.Value.Ended;
+            var node = new JsonObject
+            {
+                ["started"] = held.Value.Started.DeepClone(),
+                ["ended"] = end.DeepClone(),
+                ["boxRaisedAtSeconds"] = raisedAt,
+                ["boxWindow"] = JsonLog.ToNode(boxFound),
+                // Seen by the live loop, which runs only while the hold-off is on: so it was still on when the box closed.
+                ["boxClosedDuringHoldOffAtSeconds"] = closedAt,
+                ["escSamples"] = EscAndWheelSamples(worker),
+                ["escElsewhere"] = end["stats"]?["escElsewhere"]?.DeepClone(),
+                ["escSingles"] = end["stats"]?["escSingles"]?.DeepClone(),
+                ["box"] = await AfterBox(raisedUtc, endedUtc, "E2"),
+                ["boxFront"] = await UserPrompt.Answer(log, "E2-box-front",
+                    "Steps 1 and 2: did the box appear, and did your click on its title bar (or the taskbar button) bring it to the front?", ct),
+                ["escOnBox"] = await UserPrompt.Answer(log, "E2-esc-on-box",
+                    "Step 3: did your one Esc close the box? If not, did clicking OK close it?", ct),
+                ["stillOn"] = await UserPrompt.Answer(log, "E2-still-on",
+                    "After the box closed: was the hold-off still on (this terminal still said ON, and the cursor over the model was still the red 'not allowed' circle)?", ct),
+                ["escEsc"] = await UserPrompt.Answer(log, "E2-esc-esc",
+                    "Step 4: did the click and Esc Esc end the hold-off (beep, and SolidWorks took clicks again)? Anything odd (a stuck key, a window moving)?", ct),
+            };
+            log.Event("E.escOnDialog", node.DeepClone());
+            return node;
+        }
+        finally
+        {
+            await StopWorker(worker);
+        }
+    }
+
     /// <summary>
     /// Puts a hold-off on and shows its state live: a line every 5 s while it is on, and what the worker saw each
     /// second (each Esc and how it was taken, the click that brought SolidWorks forward, a blocked key), from its
     /// once-a-second tick. A beep and a line when it ends, with why. Null if the worker refused the mechanism.
+    /// <paramref name="during"/>, if given, is called about every 250 ms while the hold-off is on, with the seconds since
+    /// it went on (part E raises its box from there).
     /// </summary>
-    private async Task<(JsonObject Started, JsonObject Ended)?> HoldAndShowLive(ChildProcess worker, string mechanism, int seconds)
+    private async Task<(JsonObject Started, JsonObject Ended)?> HoldAndShowLive(ChildProcess worker, string mechanism, int seconds, Func<double, Task>? during = null)
     {
         int seen = worker.Events().Count;
         var started = await StartHoldOff(worker, mechanism, seconds);
@@ -567,6 +732,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 lastSaid = left;
                 await Console.Error.WriteLineAsync($"  Hold-off still ON: {left} s left.");
             }
+            if (during is not null && !ended.IsCompleted) await during(clock.Elapsed.TotalSeconds);
             await Task.WhenAny(ended, Task.Delay(250, ct));
         }
         if (!ended.IsCompleted) worker.Send("release");
@@ -596,6 +762,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 "single" => $"Esc seen{gap}: counted as one press; hold-off still ON.",
                 "held-repeat" => "Esc held down: the repeats do not count; hold-off still ON.",
                 "double" => $"Esc seen{gap}: second quick press, ending the hold-off.",
+                "elsewhere" => s["foregroundIsSolidWorks"]?.GetValue<bool>() == true
+                    ? "Esc pressed while another SolidWorks window (the box?) was in front: passed on to it, not counted; hold-off still ON."
+                    : "Esc pressed in another app: passed on, not counted; hold-off still ON.",
                 _ => $"Esc: {esc}",
             };
         }
@@ -604,6 +773,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 ? "Your click on SolidWorks brought it to the front (the click itself was swallowed)."
                 : "Your click on SolidWorks was swallowed, but SolidWorks did NOT come to the front.";
         if (s["blocked"]?.GetValue<string>() == "key") return "A key aimed at SolidWorks was blocked.";
+        if (s["swallowed"]?.GetValue<string>() == "wheel") return "A mouse-wheel turn over SolidWorks was swallowed.";
         if (s["swallowed"]?.GetValue<string>() == "click" || s["blocked"]?.GetValue<string>() == "mouse") return "A click on SolidWorks was swallowed.";
         return null;
     }

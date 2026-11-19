@@ -256,7 +256,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike
 Options: `--parts R,U,T,S` (default all, run in that order), `--edits api|user|both` (default both),
 `--user-edits a,b,...` (only these of part U's edits by you; alone it means `--parts U --edits user`; names:
 `nothing`, `rotateView`, `select`, `rename`, `customProperty`, `suppress`, `unsuppress`,
-`dimensionWithoutRebuild`, `dimensionWithRebuild`, `addSketch`, `rebuild`),
+`dimensionWithoutRebuild`, `dimensionWithRebuild`, `addSketch`, `rebuild`, and `undoAfterSave`, which runs only
+when named: see "Ctrl+Z after a save" below),
 `--call-timeout-minutes M` (default 5), `--interop-only` (only the offline search of the 2024 and 2026 interops for
 undo-list members: no SolidWorks, seconds; written to `spike02-interop.json`). Log: `C:\SwAgentSpikes\runs\<run>\spike02.jsonl` (also on the console
 with `--edits api`); summary `spike02-summary.json`.
@@ -323,6 +324,32 @@ of part U is skipped in such a re-run.
 | Before your edits | **you** | It says it reopens its test part for each edit; Enter; hands off until the next prompt. | a moment |
 | U (you) | **you** | Per edit: the part reopens; follow the numbered steps; Enter; one line on what you saw (and, without the rebuild, one more answer). | 2–3 min per edit |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
+
+**Ctrl+Z after a save (P2-4, `--user-edits undoAfterSave`).** About **10–15 minutes**, 3–5 of them yours:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike02 --user-edits undoAfterSave
+```
+
+The spike first makes a plain copy of its test part, `part-undo-after-save.SLDPRT` (in the run's fixtures folder), and
+opens it; you save that copy, never the test part the other steps use. Three prompts, the spike reading the part
+between them: rename a feature (click the named feature in the tree once, F2, type `UserRenamed`, Enter); save
+(click an empty spot of the graphics area's background, Ctrl+S; if a box appears, remember its text and click the
+button that goes on saving); undo (click the background again, Ctrl+Z once). Then two questions: did the name go back,
+and did SolidWorks show any message. Each read (before, after the rename, after the save, after the Ctrl+Z) logs the
+update stamp, feature count, save flag, feature names, the copy's write time and size, and `GetRunningCommandInfo`
+(`U.undoAfterSave.read`); the result is a `U.edit` with `edit: "undoAfterSave"` (`nameBackAfterUndo`,
+`fileWrittenBySave`, `fileWrittenByUndo`, and the stamp and flag moves by the undo).
+
+| When | Who | What you do | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | Nothing: SolidWorks 2026 starts minimised, builds the test files, restarts. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
+| Before your edit | **you** | It says it reopens its test part; Enter; hands off until the next prompt (it saves the copy and opens it). | a moment |
+| Rename | **you** | In the tree, click the feature the prompt names once, press F2, type UserRenamed, press Enter; Enter here. | 1 min |
+| Save | **you** | Click an empty spot of the background in the graphics area, press Ctrl+S; Enter here. | under 1 min |
+| Undo | **you** | Click the background again, press Ctrl+Z once; Enter here. Then two one-line questions. | 1–2 min |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes (the copy's undo is not saved). | under 1 min |
 
 ## Running spike 3 (SaveAs copy and replace)
 
@@ -490,7 +517,7 @@ files on disk are never changed. `drwSketch` is timed, like `lineWatch`: press E
 powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike06
 ```
 
-Options: `--parts A,B,C` (default all), `--mechanisms` (default `window,hook`; also `window-unowned`,
+Options: `--parts A,B,C` (default A,B,C; D and E run only when named, see below), `--mechanisms` (default `window,hook`; also `window-unowned`,
 `hook-process`), `--seconds S` (default 30, 10–60), `--box-after-seconds S` (default 10), `--kill-after-seconds S`
 (default 5), `--call-timeout-minutes M` (default 5). Log `C:\SwAgentSpikes\runs\<run>\spike06.jsonl` (file only,
 with the worker's lines); summary `spike06-summary.json`.
@@ -549,6 +576,36 @@ so you can read it while SolidWorks is in front, and have another app open (Note
 | D1 way out | **you** | Enter here (the terminal is "your other app"). Then, about 2 s apart: click the model once (SolidWorks should come to the front, the click does nothing); type **a** (nothing); **Esc** once (still on); **hold Esc** 2 s (still on); **Esc**, count "one, two", **Esc** (still on); **Esc Esc** quickly (beep: off). Then six one-line questions. | 3–4 min |
 | D2 floating tree | **you** | Drag the FeatureManager's tab (first tab, top of the left pane) out over the model. Enter: the hold-off goes on; in the floating tree right-click the last feature > **Suppress**; then click the model once and press **Esc Esc** quickly. One question; then Unsuppress it and put the tree back. | 3–4 min |
 | D3 hook alone | **you** | Enter: a hook on mouse and keys goes on for 20 s. Click and type in your other app (not the terminal); click the SolidWorks model once (nothing should happen); wait for the beep. One question. | 1 min |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
+
+### The wheel, slower Esc pairs, and Esc on a SolidWorks box (`--parts E`)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike06 --parts E
+```
+
+Plan **12–18 minutes** (most of it the spike's own start). Two hold-offs as SW-Agent will do them (`product`, as in
+part D, up to 60 s each), shown live in the terminal: every Esc with the time since the Esc before and how it was taken,
+every wheel turn the hold-off swallowed, and a beep when it ends. Keep the terminal **beside** SolidWorks.
+
+- **E1** (P6-7 d, and the Esc gaps between 0.5 s and 2 s that part D left untried): click the model once, turn the
+  mouse wheel over it a few notches (`wheelSwallowed`), then Esc, about 1 s, Esc (expected: still on), then Esc, about
+  half a second, Esc (right at the 500 ms line: it may end or not; the log has the gap). If still on, click and Esc Esc
+  quickly. One question per step.
+- **E2** (P6-7 a, "Esc on a SolidWorks dialog"): about 5 s in, the spike raises its own SolidWorks box
+  (**"SW-Agent spike: do not answer (except now: ...)"**, owned by SolidWorks' main window, as in part A). Click the box's
+  title bar (or the SolidWorks taskbar button) and press Esc once. The log shows whether that Esc reached the box
+  (`esc: "elsewhere"`, passed on, not counted toward Esc Esc) or was taken at the main window (`single`), when the box
+  closed (`boxClosedDuringHoldOffAtSeconds`: set only while the hold-off was still on), and the box's window. If Esc did
+  not close it, click its OK. Then click the model and press Esc Esc quickly. One question per step. If the box is still
+  up after the hold-off, the spike asks you to click OK, and otherwise closes it itself.
+
+| When | Who | What you do | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | Nothing: SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; place this terminal beside it; Enter. | 1–2 min |
+| E1 wheel and Esc gaps | **you** | Enter here. Then, slowly: click the model once; turn the mouse wheel over it a few notches; Esc, wait about one second, Esc (watch the terminal: still on?); Esc, wait about half a second, Esc (ended?); if still on, click the model and Esc Esc quickly (beep). Then four one-line questions. | 2–3 min |
+| E2 Esc on a box | **you** | Enter here. Wait for the spike's box (about 5 s; the terminal says when). Click the box's title bar (not OK), press Esc once (did it close? if not, click OK); click the model and press Esc Esc quickly (beep). Then four one-line questions. | 2–3 min |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
 
 ## Running spike 7 (bridge start and shim life from WSL)

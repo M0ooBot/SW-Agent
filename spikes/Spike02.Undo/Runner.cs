@@ -450,6 +450,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 log.Event("U.edit", result);
                 results.Add(JsonLog.ToNode(result));
             }
+            if (o.UserEdits?.Contains(Options.UndoAfterSave) == true) results.Add(await UndoAfterSave());
             u["user"] = results;
             if (o.UserEdits is null) u["undoListSeenByUser"] = await UserPrompt.Answer(log, "U-undo-list",
                 """
@@ -483,6 +484,120 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         });
         log.Event("U.suppressedVariant", made);
         return File.Exists(path) ? path : throw new InvalidOperationException($"The suppressed copy {path} was not written.");
+    }
+
+    /// <summary>One read for the save-then-undo step: the document, its file on disk, and SolidWorks' running command.</summary>
+    private sealed record SaveUndoRead(string Label, DocRead Doc, bool RenamedByUser, DateTime? FileWriteUtc, long? FileBytes, object? RunningCommand);
+
+    /// <summary>The name the user types in the save-then-undo step.</summary>
+    private const string UserRename = "UserRenamed";
+
+    /// <summary>
+    /// P2-4, by hand: on a copy of the test part (so the test part itself is never saved), the user renames a feature
+    /// (F2), saves (Ctrl+S), then presses Ctrl+Z once. Stamp, feature count, save flag, the feature names, the file's
+    /// write time and size, and GetRunningCommandInfo are read before, after the rename, after the save and after the
+    /// undo (one prompt each, so the spike reads between them); then two questions: did the name go back, and did
+    /// SolidWorks show any message.
+    /// </summary>
+    private async Task<JsonObject> UndoAfterSave()
+    {
+        string path = await UndoAfterSaveCopy();
+        var opened = await Fresh(path);
+        string title = opened[0];
+        var reads = new List<SaveUndoRead>();
+        async Task<SaveUndoRead> ReadNow(string label)
+        {
+            var read = await Call(app =>
+            {
+                using var com = new ComScope();
+                var doc = Read(Doc(app, title, com));
+                object running;
+                try
+                {
+                    app.GetRunningCommandInfo(out int commandId, out string pmTitle, out bool isUiActive);
+                    running = new { commandId, pmTitle, isUiActive };
+                }
+                catch (COMException ex) { running = $"0x{ex.HResult:X8} {ex.Message}"; }
+                var file = new FileInfo(path);
+                return new SaveUndoRead(label, doc, doc.Tree.Any(f => f.Name == UserRename),
+                    file.Exists ? file.LastWriteTimeUtc : null, file.Exists ? file.Length : null, running);
+            });
+            log.Event("U.undoAfterSave.read", read);
+            reads.Add(read);
+            return read;
+        }
+
+        var before = await ReadNow("before");
+        await UserPrompt.Step(log, "U-undoAfterSave-rename",
+            $"""
+            In the spike's SolidWorks (PID {Sw.Pid}), on {title} (just opened afresh; it is a copy of the test part, made
+            for this step, and you will save it):
+              1. In the feature tree on the left, click the name {_renameTarget} once, so it is highlighted.
+              2. Press F2. The name turns into a small text box.
+              3. Type {UserRename} and press Enter.
+            Then come back here and press Enter (nothing else in SolidWorks yet).
+            """, askWhatYouSaw: false, ct);
+        var renamed = await ReadNow("afterRename");
+        await UserPrompt.Step(log, "U-undoAfterSave-save",
+            """
+            Now save:
+              1. Click once on an empty spot of the background in the big graphics area (not on the model). This only puts
+                 SolidWorks in front.
+              2. Press Ctrl+S.
+            If SolidWorks shows a box, remember what it says (you will be asked), then click the button that goes on with
+            saving (Save, Yes or OK). Then come back here and press Enter.
+            """, askWhatYouSaw: false, ct);
+        var saved = await ReadNow("afterSave");
+        await UserPrompt.Step(log, "U-undoAfterSave-undo",
+            """
+            Now undo, once:
+              1. Click once on an empty spot of the background in the graphics area again (not on the model).
+              2. Press Ctrl+Z one time only.
+            Then come back here and press Enter.
+            """, askWhatYouSaw: false, ct);
+        var undone = await ReadNow("afterUndo");
+        string nameBack = await UserPrompt.Answer(log, "U-undoAfterSave-name",
+            $"Look at the feature tree in SolidWorks: after your Ctrl+Z, is the feature called {_renameTarget} again, or still {UserRename}? Type back, still, or what you see.", ct);
+        string message = await UserPrompt.Answer(log, "U-undoAfterSave-message",
+            "Did SolidWorks show any message or box at any point (at the rename, the save, or the Ctrl+Z)? Type what it said, or none.", ct);
+        var result = Moved(Options.UndoAfterSave, "user", saved.Doc, undone.Doc, new
+        {
+            file = Path.GetFileName(path),
+            renameTarget = _renameTarget,
+            userName = UserRename,
+            renameSeen = renamed.RenamedByUser,
+            fileWrittenBySave = saved.FileWriteUtc != renamed.FileWriteUtc || saved.FileBytes != renamed.FileBytes,
+            nameBackAfterUndo = !undone.RenamedByUser && undone.Doc.Tree.Any(f => f.Name == _renameTarget),
+            fileWrittenByUndo = undone.FileWriteUtc != saved.FileWriteUtc || undone.FileBytes != saved.FileBytes,
+            undoDiff = TreeDiff.Of(saved.Doc.Tree, undone.Doc.Tree),
+            steps = reads.Select(r => new { r.Label, r.Doc.Stamp, r.RenamedByUser, r.FileWriteUtc, r.FileBytes, r.RunningCommand }),
+            reads,
+            nameBackSeenByUser = nameBack,
+            messagesSeenByUser = message,
+            beforeStamp = before.Doc.Stamp,
+        });
+        log.Event("U.edit", result);
+        return JsonLog.ToNode(result) as JsonObject ?? throw new InvalidOperationException("The undoAfterSave result is not an object.");
+    }
+
+    /// <summary>A plain SaveAs copy of the test part, <c>part-undo-after-save.SLDPRT</c>, made once: the user saves this
+    /// one in the save-then-undo step, so the test part the other steps reopen is never written.</summary>
+    private async Task<string> UndoAfterSaveCopy()
+    {
+        string path = Path.Combine(Fx.Folder, "part-undo-after-save.SLDPRT");
+        if (File.Exists(path)) return path;
+        var opened = await Fresh(Fx.Part);
+        var made = await Own("spike 2 saving a copy of its test part for the save-then-undo step", app =>
+        {
+            using var com = new ComScope();
+            var doc = Doc(app, opened[0], com);
+            int errors = 0, warnings = 0;
+            bool ok = com.Add(doc.Extension).SaveAs3(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                (int)(swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent), null, null, ref errors, ref warnings);
+            return new { path, ok, errors, warnings, exists = File.Exists(path) };
+        });
+        log.Event("U.undoAfterSaveCopy", made);
+        return File.Exists(path) ? path : throw new InvalidOperationException($"The copy {path} was not written.");
     }
 
     /// <summary>The API's stand-ins for the user's edits; each runs on a freshly opened part (the suppressed copy for

@@ -14,7 +14,8 @@ internal sealed record Options
 
     /// <summary>Parts to run: A (each mechanism on while you try SolidWorks, another app and a box), B (the worker
     /// killed with each mechanism on), C (CommandInProgress alone, then a worker killed with it set), D (the re-run P6-7:
-    /// the product's mechanism and its way out, Esc Esc; not in the default set).</summary>
+    /// the product's mechanism and its way out, Esc Esc; not in the default set), E (Esc on a SolidWorks dialog during the
+    /// product's hold-off, the mouse wheel, Esc pairs 1 s and 0.5 s apart; not in the default set).</summary>
     public IReadOnlySet<char> Parts { get; init; } = new HashSet<char> { 'A', 'B', 'C' };
 
     public IReadOnlyList<string> Mechanisms { get; init; } = ["window", "hook"];
@@ -33,7 +34,7 @@ internal sealed record Options
     public const string Usage = """
         Spike06.HoldOff [options]
 
-          --parts A,B,C,D                   Parts to run (default A,B,C):
+          --parts A,B,C,D,E                 Parts to run (default A,B,C):
                                               A  each mechanism on for --seconds while you try SolidWorks, another app,
                                                  and the spike's message box; Ctrl+Alt+Break ends it early
                                               B  each mechanism on, then the worker holding it is killed
@@ -42,6 +43,11 @@ internal sealed record Options
                                                  60 s) and its way out: click SolidWorks, then Esc twice quickly; an
                                                  undocked FeatureManager during it; clicks in another app under the hook
                                                  (--mechanisms does not apply to D)
+                                              E  two product hold-offs (60 s each): E1 the mouse wheel over the model,
+                                                 then Esc pairs about 1 s and 0.5 s apart; E2 the spike's SolidWorks box
+                                                 up: one Esc on the box (does it close it? is it counted toward Esc
+                                                 Esc?), then Esc Esc
+                                                 (--mechanisms does not apply to E)
           --mechanisms a,b                  window, window-unowned, hook, hook-process (default window,hook):
                                               window          transparent window over the frame, owned by it
                                               window-unowned  the same, not owned (kept above the frame every 100 ms)
@@ -88,7 +94,7 @@ internal sealed record Options
         var parts = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(p => p.Length == 1 ? char.ToUpperInvariant(p[0]) : '?')
             .ToHashSet();
-        if (parts.Count == 0 || parts.Any(p => p is not ('A' or 'B' or 'C' or 'D'))) throw new ArgumentException($"--parts takes A, B, C and/or D, not '{text}'.");
+        if (parts.Count == 0 || parts.Any(p => p is not ('A' or 'B' or 'C' or 'D' or 'E'))) throw new ArgumentException($"--parts takes A, B, C, D and/or E, not '{text}'.");
         return parts;
     }
 
