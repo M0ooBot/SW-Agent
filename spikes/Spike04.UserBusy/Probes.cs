@@ -51,6 +51,12 @@ internal static class Probes
             return new { active, propertyManager, propertyManagerShowing = active == propertyManager };
         }));
         results.Add(Time("IModelDoc2.GetUpdateStamp + GetFeatureCount", () => new { stamp = doc.GetUpdateStamp(), features = doc.GetFeatureCount() }));
+        // P4-7 (d): what only an assembly or a drawing can say. A part edited in context (Edit Component) is the
+        // assembly's edit target; a drawing's active view is the one a sketch or a dimension goes into.
+        if (doc is AssemblyDoc asm)
+            results.Add(Time("IAssemblyDoc.GetEditTargetComponent", () => (com.Add(asm.GetEditTargetComponent()) as Component2)?.Name2));
+        if (doc is DrawingDoc drawing)
+            results.Add(Time("IDrawingDoc.ActiveDrawingView", () => (com.Add(drawing.ActiveDrawingView) as View)?.GetName2()));
         return results;
     }
 

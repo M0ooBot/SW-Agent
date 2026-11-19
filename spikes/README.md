@@ -451,7 +451,35 @@ SolidWorks button in the taskbar (not inside SolidWorks) and **look at SolidWork
 
 **Your layout:** SolidWorks keeps its layout (floating panes, toolbars) for your own sessions too, so each floating
 state's leave step puts it back. If something will not float, or will not go back, say so in the line the terminal
-asks for; the run goes on. Not in this re-run: P4-7 (d), an assembly edited in context and a drawing.
+asks for; the run goes on. P4-7 (d), an assembly edited in context and a drawing, is its own preset, `p47d` (below).
+
+### The re-run P4-7 (d) (`--preset p47d`): an assembly and a drawing
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike04 --preset p47d
+```
+
+Plan **15–25 minutes**, you at the terminal and at SolidWorks throughout; put the terminal **beside** SolidWorks. The
+preset polls six states, as above (every route and the window list, 10 polls each), in the spike's own test assembly
+`assembly.SLDASM` and its drawing `assembly.SLDDRW`; no hidden-open test. Every poll in an assembly also reads which
+part is being edited in context (`IAssemblyDoc.GetEditTargetComponent`), and in a drawing the active view
+(`IDrawingDoc.ActiveDrawingView`). The spike opens the assembly itself before you start; before the drawing states it
+**tells you first** that it will open the drawing (visible, in front inside SolidWorks), you press Enter, and it says
+"Opened". It closes nothing until the end, then closes everything without saving (announced, as always). The test
+files on disk are never changed. `drwSketch` is timed, like `lineWatch`: press Enter first, then you have 8 s.
+
+| When | Who | What you do | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | Nothing: SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test assembly. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; place the terminal beside it; Enter. | 1 min |
+| `asmIdle` | **you** | Click an empty white area of the view, Esc twice; Enter. | 1 min |
+| `asmEditPart` | **you** | Click the first part in the tree (`part<1>`), then Assembly tab > **Edit Component** (the part turns blue); Enter. Then click Edit Component again to go back. | 2 min |
+| `asmMate` | **you** | Assembly tab > **Mate** (paper clip): the Mate panel opens on the left; Enter. Then the red X. | 1 min |
+| Drawing opens | **you**, then spike | The terminal says the drawing will open; make sure nothing is going on in SolidWorks; Enter; wait for "Opened". | under 1 min |
+| `drwIdle` | **you** | Click an empty white area of the sheet, Esc twice; Enter. | 1 min |
+| `drwSketch` (timed) | **you** | Sketch tab > **Line** (no click yet); Enter; in the 8 s: the SolidWorks taskbar button, click once on an empty part of the sheet, keep the mouse still. After: click SolidWorks' title bar, Esc twice. | 2 min |
+| `drwDimension` | **you** | Annotation tab > **Smart Dimension** (do not click the sheet); Enter. Then click SolidWorks' title bar, Esc twice. | 1 min |
+| End | spike | It announces closing its SolidWorks (discarding any changes); Enter; SolidWorks closes. | under 1 min |
 
 ## Running spike 6 (input hold-off)
 

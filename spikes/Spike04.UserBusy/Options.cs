@@ -42,10 +42,15 @@ internal sealed record Options
                                               undockFm, lineWatch; then the hidden open during sketchTool, extrude,
                                               measure and measure again, with --watch-seconds 5. Options after it
                                               override it.
+          --preset p47d                     The re-run P4-7 (d), in the test assembly and drawing (the spike opens each,
+                                              visible, announced): asmIdle, asmEditPart, asmMate, drwIdle, drwSketch*,
+                                              drwDimension; no hidden open. Options after it override it.
           --states a,b,...                  States you put SolidWorks in, polled in this order (default the first
                                               run's: idle, selection, sketch, sketchTool, extrude, measure, options).
                                               Also: extrudeClosed, massProps, modify*, rename*, contextMenu*, floatPm,
-                                              floatTaskPane, floatToolbar, floatCommandManager, undockFm, lineWatch*
+                                              floatTaskPane, floatToolbar, floatCommandManager, undockFm, lineWatch*,
+                                              asmIdle, asmEditPart, asmMate, drwIdle, drwSketch*, drwDimension (the last
+                                              six in the test assembly or drawing, opened by the spike)
                                               (* timed: you press Enter first, then get into the state in SolidWorks;
                                               the polls run between two beeps)
           --disturb a,b,...                 States in which the spike opens part-b hidden while you are in them
@@ -72,9 +77,12 @@ internal sealed record Options
             {
                 "--run-beside-existing-solidworks" => o with { Policy = ForeignInstancePolicy.RunBesideConfirmedByUser },
                 "--version" => o with { Version = SwInstalls.Parse(Next()) },
-                "--preset" => Next() == "p47"
-                    ? o with { States = Spike04.States.PresetP47States, Disturb = Spike04.States.PresetP47Disturb, WatchSeconds = 5 }
-                    : throw new ArgumentException("--preset takes p47."),
+                "--preset" => Next() switch
+                {
+                    "p47" => o with { States = Spike04.States.PresetP47States, Disturb = Spike04.States.PresetP47Disturb, WatchSeconds = 5 },
+                    "p47d" => o with { States = Spike04.States.PresetP47dStates, Disturb = [] },
+                    _ => throw new ArgumentException("--preset takes p47 or p47d."),
+                },
                 "--states" => o with { States = ParseStates(Next(), Spike04.States.Known.Select(s => s.Name)) },
                 "--watch-seconds" => o with { WatchSeconds = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },
                 "--lead-seconds" => o with { LeadSeconds = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },

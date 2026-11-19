@@ -37,6 +37,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     private string _state = "setup";
     private bool _userInvolved;
 
+    /// <summary>The fixture the spike last opened and made active (the user may switch windows; the steps say which).</summary>
+    private TestDocument _activeDoc;
+
     private SwSession Sw => _sw ?? throw new InvalidOperationException("SolidWorks is not running.");
 
     private FixtureSet Fx => _fx ?? throw new InvalidOperationException("No fixtures yet.");
@@ -65,7 +68,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             _summary["fixtures"] = JsonLog.ToNode(_fx);
             await Restart("a fresh instance for the user's steps, holding nothing from the fixture build");
 
-            _summary["opened"] = JsonLog.ToNode(await Call(app => Docs.Open(app, Fx.Part, swOpenDocOptions_e.swOpenDocOptions_Silent)));
+            // The first state's document (the test part, or for --preset p47d the assembly), opened before the user is involved.
+            _activeDoc = States.Named(o.States[0]).Document;
+            _summary["opened"] = JsonLog.ToNode(await Call(app => OpenVisibleAndActivate(app, PathOf(_activeDoc))));
             if (o.Events) _events = await Call(app => CommandEvents.TrySubscribe(app, log, () => State));
             _summary["eventsSubscribed"] = _events is not null;
 
@@ -114,7 +119,15 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     private async Task<JsonObject> PollState(UserState s)
     {
-        if (s.Timed) return await PollTimed(s);
+        var switched = await EnsureDocument(s.Document);
+        var result = s.Timed ? await PollTimed(s) : await PollNormal(s);
+        result["document"] = s.Document.ToString();
+        if (switched is not null) result["opened"] = switched;
+        return result;
+    }
+
+    private async Task<JsonObject> PollNormal(UserState s)
+    {
         State = $"{s.Name}:entering";
         string entered = await UserPrompt.Step(log, $"{s.Name}-enter",
             $"""
@@ -252,6 +265,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     private async Task<JsonObject> Disturb(UserState s, string key)
     {
+        await EnsureDocument(s.Document);
         State = $"{key}:disturb-entering";
         string watch = o.WatchSeconds > 0
             ? $"""
@@ -362,6 +376,72 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         };
     }
 
+    // ---- the test documents -------------------------------------------------------------------------------
+
+    private string PathOf(TestDocument d) => d switch
+    {
+        TestDocument.Part => Fx.Part,
+        TestDocument.Assembly => Fx.Assembly,
+        TestDocument.Drawing => Fx.Drawing,
+        _ => throw new ArgumentOutOfRangeException(nameof(d)),
+    };
+
+    private static string Describe(TestDocument d) => d switch
+    {
+        TestDocument.Part => "test part",
+        TestDocument.Assembly => "test assembly",
+        TestDocument.Drawing => "test drawing (of the test assembly)",
+        _ => throw new ArgumentOutOfRangeException(nameof(d)),
+    };
+
+    /// <summary>
+    /// P4-7 (d): before a state in another fixture, the spike opens that fixture visibly in its SolidWorks and makes it
+    /// the active document, announced first (the user leaves whatever they are in and presses Enter). It closes nothing;
+    /// every document stays open until the end, when the harness closes its own documents without saving. Null when the
+    /// document was already the one in front.
+    /// </summary>
+    private async Task<JsonNode?> EnsureDocument(TestDocument d)
+    {
+        if (d == _activeDoc) return null;
+        string path = PathOf(d);
+        State = $"open-{d}:announced";
+        await UserPrompt.Step(log, $"open-{d}",
+            $"""
+            Next, the spike opens its {Describe(d)} in its SolidWorks (PID {Sw.Pid}), visible, and makes it the document in
+            front inside SolidWorks:
+              {path}
+            It closes nothing: the {Describe(_activeDoc)} stays open behind it. Nothing is saved, now or at the end.
+            First make sure SolidWorks is not in the middle of anything (no command, panel or box open; press Esc in
+            SolidWorks if unsure), then press Enter here and wait for the line "Opened".
+            """, askWhatYouSaw: false, ct);
+        State = $"open-{d}";
+        var opened = await Call(app => OpenVisibleAndActivate(app, path));
+        log.Event("doc.open", new { document = d.ToString(), opened });
+        if (!opened.Opened.Ok)
+            throw new InvalidOperationException($"SolidWorks did not open {path} (errors {opened.Opened.Errors}, warnings {opened.Opened.Warnings}).");
+        _activeDoc = d;
+        await Console.Error.WriteLineAsync(opened.IsActive
+            ? $"  Opened: {opened.Opened.Title} is now the document in front in SolidWorks."
+            : $"  Opened {opened.Opened.Title}, but SolidWorks shows {opened.Active ?? "no document"} in front. In SolidWorks, click " +
+              $"Window in the menu at the top (hover over the SolidWorks logo at the top left if the menu is hidden) and click {opened.Opened.Title}.");
+        return JsonLog.ToNode(opened);
+    }
+
+    /// <summary>On the STA: OpenDoc6 (visible, silent) and ActivateDoc3, then which document SolidWorks says is active.</summary>
+    private static DocShown OpenVisibleAndActivate(ISldWorks app, string path)
+    {
+        using var com = new ComScope();
+        var opened = Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent);
+        int activateErrors = 0;
+        string? active = null;
+        if (opened.Ok)
+        {
+            com.Add(app.ActivateDoc3(opened.Title, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref activateErrors));
+            active = (com.Add(app.ActiveDoc) as ModelDoc2)?.GetTitle();
+        }
+        return new DocShown(opened, activateErrors, active, opened.Ok && string.Equals(active, opened.Title, StringComparison.OrdinalIgnoreCase));
+    }
+
     // ---- the user ---------------------------------------------------------------------------------------
 
     private async Task Introduce()
@@ -371,9 +451,10 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             $"""
             The spike's SolidWorks {(int)o.Version} is running, minimised: PID {Sw.Pid}. Bring it up yourself from the
             taskbar (the spike never moves the mouse or the focus). If more than one SolidWorks button is in the taskbar,
-            this one is the SolidWorks {(int)o.Version} started last. It has the spike's test part open:
-              {Fx.Part}
-            Work only in that part, and open nothing else in this SolidWorks. Do not save.{(o.WatchSeconds > 0 || o.States.Any(n => States.Named(n).Timed)
+            this one is the SolidWorks {(int)o.Version} started last. It has the spike's {Describe(_activeDoc)} open:
+              {PathOf(_activeDoc)}
+            Work only in that document{(o.States.Any(n => States.Named(n).Document != _activeDoc) ? " (and later in the other test documents the spike opens for you)" : "")},
+            and open nothing else in this SolidWorks yourself. Do not save.{(o.WatchSeconds > 0 || o.States.Any(n => States.Named(n).Timed)
                 ? "\nPlace this terminal beside SolidWorks (not behind it), so you can read it while SolidWorks is in front."
                 : "")}
             """, askWhatYouSaw: false, ct);
@@ -391,7 +472,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         {
             await UserPrompt.Step(log, "stop",
                 $"The spike is done with its SolidWorks (PID {_sw.Pid}) and will close it now, discarding your changes to its " +
-                "test part. If you opened a file of your own in it, save and close it first; leave any dialog closed.",
+                "test files. If you opened a file of your own in it, save and close it first; leave any dialog closed.",
                 askWhatYouSaw: false, ct);
         }
         catch (OperationCanceledException) { /* Ctrl+C at the prompt: close anyway, as asked */ }
@@ -429,3 +510,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
     }
 }
+
+/// <summary>A test document the spike opened visibly: the open, ActivateDoc3's errors, and the document SolidWorks then
+/// reports as active.</summary>
+internal sealed record DocShown(OpenResult Opened, int ActivateErrors, string? Active, bool IsActive);

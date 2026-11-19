@@ -19,6 +19,18 @@ internal sealed record UserState(string Name, string Enter, string Leave, bool M
 
     /// <summary>For the hidden-open test: one more question after "did anything change" (P4-7 a for Measure).</summary>
     public string? DisturbQuestion { get; init; }
+
+    /// <summary>The fixture the state is entered in: the spike opens it visibly and makes it SolidWorks' active document
+    /// (announced) before the state's steps, if it is not the active one already (P4-7 d).</summary>
+    public TestDocument Document { get; init; } = TestDocument.Part;
+}
+
+/// <summary>The spike's fixtures a state can be entered in.</summary>
+internal enum TestDocument
+{
+    Part,
+    Assembly,
+    Drawing,
 }
 
 /// <summary>The states spike 4 polls (SPEC/00 spike 4: sketch, Extrude PropertyManager, Measure, idle; plus a selection,
@@ -162,8 +174,65 @@ internal static class States
 
     public static readonly IReadOnlyList<string> PresetP47Disturb = ["sketchTool", "extrude", "measure", "measure"];
 
+    /// <summary>P4-7 (d): the rule P4-1 (window list, GetRunningCommandInfo other than -3, an active sketch) in an
+    /// assembly, with a part edited in context and the Mate PropertyManager, and in a drawing, with a sketch tool on the
+    /// sheet and Smart Dimension. Polled only when asked for (--states or --preset p47d).</summary>
+    public static readonly IReadOnlyList<UserState> AssemblyAndDrawing =
+    [
+        new("asmIdle",
+            "The spike's test assembly is now the document in front in SolidWorks (its name, assembly.SLDASM, is in the " +
+            "title bar at the top). Click an empty white area of the view, press Esc twice, and leave it like that, with " +
+            "nothing selected.",
+            "Nothing to undo: just press Enter.")
+        { Document = TestDocument.Assembly },
+        new("asmEditPart",
+            "In the tree on the left, click the first part under the assembly (its name starts with \"part\", for example " +
+            "part<1>) so it is highlighted. Then, at the top left, on the Assembly tab, click Edit Component. The part " +
+            "turns blue and the rest of the assembly goes see-through (the title bar at the top may change too). Leave it " +
+            "in that mode. (If you cannot find Edit Component: right-click the part in the tree and " +
+            "click the small Edit Part icon at the top of the menu that opens.)",
+            "Go back to the assembly: on the Assembly tab, click Edit Component again (the same button, top left). The " +
+            "colours come back to normal.")
+        { Document = TestDocument.Assembly },
+        new("asmMate",
+            "On the Assembly tab at the top, click Mate (the paper-clip icon). The Mate panel (PropertyManager) opens on the " +
+            "left. Do not click anything in the view; leave the panel open.",
+            "Click the red X (Cancel) at the top of the Mate panel on the left.")
+        { Document = TestDocument.Assembly },
+        new("drwIdle",
+            "The spike's test drawing is now the document in front in SolidWorks (assembly.SLDDRW in the title bar; a sheet " +
+            "with three views of the assembly). Click an empty white area of the sheet (away from the views), press Esc " +
+            "twice, and leave it like that, with nothing selected.",
+            "Nothing to undo: just press Enter.")
+        { Document = TestDocument.Drawing },
+        new("drwSketch",
+            "Click the SolidWorks button in the taskbar, then click once on an empty white area of the sheet (away from the " +
+            "views) to start a line. Keep the mouse still over the sheet (do not click again); the half-drawn line follows " +
+            "the mouse.",
+            "Click SolidWorks' title bar (the top strip with the file name, not the sheet), then press Esc twice to drop " +
+            "the line. If a short line got drawn anyway, that is fine: nothing is saved.")
+        {
+            Document = TestDocument.Drawing,
+            Timed = true,
+            Prepare = "Click the Sketch tab at the top of SolidWorks (next to Annotation), then click Line. Do not click on " +
+                "the sheet yet.",
+            Question = "Between the beeps, with the mouse still over the sheet: did the half-drawn line stay, vanish, or " +
+                "flicker while the spike polled?",
+        },
+        new("drwDimension",
+            "Click the Annotation tab at the top of SolidWorks, then click Smart Dimension (the first big button on the " +
+            "left). The mouse pointer gets a small dimension sign. Do not click on the sheet; leave the tool on.",
+            "Click SolidWorks' title bar (the top strip with the file name, not the sheet), then press Esc twice to " +
+            "put the tool away.")
+        { Document = TestDocument.Drawing },
+    ];
+
+    /// <summary>P4-7 (d) (--preset p47d): the assembly states, then the drawing states; no hidden-open test.</summary>
+    public static readonly IReadOnlyList<string> PresetP47dStates =
+        ["asmIdle", "asmEditPart", "asmMate", "drwIdle", "drwSketch", "drwDimension"];
+
     /// <summary>Every state a --states list may name.</summary>
-    public static IEnumerable<UserState> Known => All.Concat(ReRun);
+    public static IEnumerable<UserState> Known => All.Concat(ReRun).Concat(AssemblyAndDrawing);
 
     /// <summary>Where a hidden open mid-command is tried (SPEC/00: "with the user mid-command").</summary>
     public static readonly IReadOnlyList<string> Disturbed = ["sketchTool", "extrude", "measure"];
