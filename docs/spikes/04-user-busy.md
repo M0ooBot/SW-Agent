@@ -180,9 +180,9 @@ stamp and feature count did not move within a state (assembly 110 / 20, drawing 
   all three runs (240 polls in parts, assemblies and drawings); and **`GetEditTargetComponent`**
   named the component (`"part-1"`, against `"assembly"`, the top level, otherwise). The frame title
   also changed (`[part -in- assembly.SLDASM]`), a localised hint, not a rule. `ActiveDoc` stayed the
-  assembly. `IsEditingSelf` costs 1.3 ms median, 3.4 ms at most here (1.3–1.7 ms median, under
-  8 ms at most, over the three runs); `GetEditTargetComponent` 2.7 ms median, 4.5 ms at most. The
-  user's report confirms the mode: the part turned blue in the tree. The rest of the assembly did
+  assembly. `IsEditingSelf` costs 1.3 ms median, 3.4 ms at most here (medians 1.28, 1.74 and
+  1.30 ms in the three runs, at most 7.6 ms); `GetEditTargetComponent` 2.7 ms median, 4.5 ms at
+  most. The user's report confirms the mode: the part turned blue in the tree. The rest of the assembly did
   not go see-through, as the instruction expected; that depends on a SolidWorks setting.
 - **In a drawing, `GetActiveSketch2` is non-null even when the user is idle**: in all 10
   `drwIdle` polls (nothing selected, no command, terminal in front), as in the two drawing commands.
@@ -259,8 +259,9 @@ status and re-run row; the Phase E2 acceptance line) and **§20** question 3.
   3. The active document's `GetActiveSketch2()` is not null (in a sketch with no tool running,
      only this route sees it). Every pointer is released at once.
 
-  Cost on 2026: about 8 ms median, 18 ms max for the COM part. **Not used:** `CommandInProgress`,
-  `IsEditingSelf`, `SketchManager.ActiveSketch` (same answer as `GetActiveSketch2`, at seven
+  Cost on 2026: about 8 ms median, 18 ms max for the COM part (before clause 4; with
+  `IsEditingSelf` added, P4-9, about 9 ms median and 20 ms at most). **Not used:**
+  `CommandInProgress`, `IsEditingSelf` (until P4-9), `SketchManager.ActiveSketch` (same answer as `GetActiveSketch2`, at seven
   times the cost), the PropertyManager page routes (they agree with the command info), and the
   window title text (localised; "Sketch9 of …" is a hint, not a rule).
 - **P4-2. A selection alone is not busy: adopted.** Reason: a face stays selected after a click or
@@ -537,7 +538,8 @@ three times, each closed by `Exit_Measure` (2961): 07:43:46 → 07:45:06, 07:45:
 ### P4-7(d) evidence
 
 Per state (`spike04-summary.json` of `20261119-033751-spike04`; each value the same in all 10 polls;
-no window but the frame and `Internet Explorer_Hidden`, no capture, focus or caret, in any):
+no window but the frame and `Internet Explorer_Hidden`, and no capture or caret, in any; the
+keyboard focus was empty except in `drwSketch`, SolidWorks in front, where it was the graphics view):
 
 ```json
 {"label":"asmIdle","pollMsMedian":44.1,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","isEditingSelf":true,"editTarget":"assembly","stamp":110,"features":20,"frameTitle":"[assembly.SLDASM *]","foreground":"the terminal"}
