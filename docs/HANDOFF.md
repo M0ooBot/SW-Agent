@@ -20,7 +20,11 @@ style to follow). Check `git log` for anything newer than this note.
   (`docs/reviews/2026-11-19-r10…`, `r11…`, decisions at the end of each). Being built overnight
   2026-11-19 in batches B1–B5 (§18); see `git log` and branches `phaseB-b*` for progress. **Do not run the dev install from
   main between the B1 and B3 merges** (B1 reads only `journal\user.json`; B3 merges Phase A's
-  `journal.json` into it). Decisions marked "to confirm" with the user: tray Quit kept through a quit-by-user marker (§11.3, D§6.4).
+  `journal.json` into it). Tray Quit kept through a quit-by-user marker (§11.3, D§6.4): confirmed by the user 2026-11-19.
+  **Elevation check (§17 item 10) done with the user 2026-11-19:** SolidWorks 2026 run as administrator
+  was reported by `sw_status` (`elevation.unreachable`: `elevation-mismatch`, certain) and by a tool call
+  (`sw_not_running`, `reason: "elevation-mismatch"`). Found on the way: the bridge's tray icon and balloons
+  did not appear on screen (being investigated on branch `phaseB-tray`).
 
 ## The next job
 

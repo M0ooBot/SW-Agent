@@ -664,8 +664,8 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
   was started with one**: `GetStdHandle(STD_INPUT_HANDLE)` is neither 0 nor `INVALID_HANDLE_VALUE`. A
   task-started bridge has none (spike 7), and in a WinExe `Console.OpenStandardInput()` is then
   `Stream.Null`, which today's reader takes as an immediate end.
-- **Quit from the tray is the user's choice and is kept** (decided 2026-11-19 by the coordinator, to
-  confirm with the user; review r10 #7): tray **Quit** writes `<data root>\quit-by-user.json` (`{at}`)
+- **Quit from the tray is the user's choice and is kept** (decided 2026-11-19 by the coordinator, confirmed by the user the same
+  day; review r10 #7): tray **Quit** writes `<data root>\quit-by-user.json` (`{at}`)
   before quitting; a shim that finds the pipe absent and that file present **never triggers the task**
   (it watches the pipe and answers with §10.4's "quit from the tray" text), and every bridge start
   deletes it. So Quit stays quit until the user starts SW-Agent again (by hand, or at the next logon
