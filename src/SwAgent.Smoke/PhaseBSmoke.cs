@@ -258,6 +258,7 @@ internal static class PhaseBSmoke
                 }
             }
         }
+        checks.EndSection();
         foreach (var line in rig.Foreground)
             checks.Note("SolidWorks and the foreground (SPEC/01 §2: started without activation)", line);
     }

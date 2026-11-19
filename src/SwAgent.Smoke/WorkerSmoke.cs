@@ -628,6 +628,9 @@ internal sealed class Checks
         Console.WriteLine("== " + name);
     }
 
+    /// <summary>Ends the current section: the rows and notes after it belong to the run as a whole.</summary>
+    public void EndSection() => _section = "";
+
     /// <summary>A section that does not run in this build, and why.</summary>
     /// <param name="name">The section.</param>
     /// <param name="why">Why it waits.</param>
@@ -658,7 +661,7 @@ internal sealed class Checks
     public void Print()
     {
         Console.WriteLine();
-        foreach (var section in _sections.Count > 0 ? _sections : [""])
+        foreach (var section in (string[])["", .. _sections])
         {
             if (section.Length > 0)
                 Console.WriteLine("== " + section + (_waiting.TryGetValue(section, out var why) ? $": WAITING ({why})" : ""));
