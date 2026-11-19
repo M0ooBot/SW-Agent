@@ -18,8 +18,9 @@ style to follow). Check `git log` for anything newer than this note.
   instance)** → F → G. Claude only for now (nothing Codex-specific).
 - **Phase B — robust core: `SPEC/02-phaseB-robust-core.md` written and reviewed twice**
   (`docs/reviews/2026-11-19-r10…`, `r11…`, decisions at the end of each). Being built overnight
-  2026-11-19 in batches B1–B5 (§18); see `git log` and branches `phaseB-b*` for progress. Decisions
-  marked "to confirm" with the user: tray Quit kept through a quit-by-user marker (§11.3, D§6.4).
+  2026-11-19 in batches B1–B5 (§18); see `git log` and branches `phaseB-b*` for progress. **Do not run the dev install from
+  main between the B1 and B3 merges** (B1 reads only `journal\user.json`; B3 merges Phase A's
+  `journal.json` into it). Decisions marked "to confirm" with the user: tray Quit kept through a quit-by-user marker (§11.3, D§6.4).
 
 ## The next job
 
