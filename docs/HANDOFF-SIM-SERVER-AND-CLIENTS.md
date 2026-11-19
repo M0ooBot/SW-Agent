@@ -19,7 +19,8 @@ Background, in other repos:
 
 ## 1. What the user decided (direction, not design)
 
-1. **Terminal first.** You talk to Claude (or Codex) only in the terminal SW-Agent sets up. No
+1. **Terminal first.** You talk to Claude only in the terminal SW-Agent sets up (Codex: not
+   for now, see §1d). No
    tool has a chat of its own. This matches DESIGN §1's non-goal (no chat UI).
 2. **Each tool is its own MCP server.** SW-Agent (core CAD), **Sim** (FEA and CFD, one server),
    Plane-Builder, Plane Slicer, and later the Optimizer. A session switches on the servers it
