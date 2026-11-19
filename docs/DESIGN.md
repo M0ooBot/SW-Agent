@@ -1,6 +1,6 @@
 # SW-Agent design
 
-Status: **build spec**, 2026-11-18. This document is the overview; each phase has its own spec
+Status: **build spec**, 2026-11-19. This document is the overview; each phase has its own spec
 under `SPEC/` (`00-phase0-spikes.md`, `01-phaseA-thin-slice.md`, …), in the style of SW File
 Manager's `SPEC/`.
 
@@ -38,6 +38,35 @@ all agent-written code. It gives agents three things they lack today:
 - A file index, where-used graph or criticality data. Those stay in SW File Manager (§16).
 - A security boundary against a hostile agent (§2).
 
+### In the Engineering Harness (decided 2026-11-19)
+
+SW-Agent is the core CAD server of the [Engineering-Harness](https://github.com/MoZ200701/Engineering-Harness)
+stack (its `CHARTER.md`, Part 1b), whose direction the user settled on 2026-11-18. The proposal
+that carried it here is `docs/HANDOFF-SIM-SERVER-AND-CLIENTS.md` (merged 2026-11-19); this section
+and the places it names record what this repo took from it.
+
+- **SW-Agent owns every SolidWorks session** (CHARTER A3): the user's own, and later a hidden
+  **study instance** the bridge starts for CFD and for rebuilding variant copies of parts. Other MCP
+  servers of the stack (SW-Agent-Sim, Plane-Builder, Plane Slicer, Systems) never attach to
+  SolidWorks themselves; they are **bridge clients**, so there is one change gate. The core is
+  therefore built **per instance slot** (§4.1) from Phase B on, with only the user's slot active
+  until Phase E3 adds the study slot and the client interface (§19).
+- **Claude only for now** (CHARTER A1b). The tools stay plain MCP and nothing is built that only
+  one engine can use, so Codex can join later; but nothing Codex-specific is built until then
+  (§6.3, §14.5, §20 item 5). Protections stay in the server (the gate), not in the agent.
+- **Agent instructions live in `AGENTS.md`**; `CLAUDE.md` is the single line `@AGENTS.md` (A1c,
+  done 2026-11-19).
+- **Results** follow §10.1, which the harness adopted as its shared format (C4). Its `checked` /
+  `notChecked` lists (C1) are adopted in Phase E1's verify report once the harness settles their
+  names; read results do not carry them.
+- **Units and frame.** Every length SW-Agent hands out states its unit (SolidWorks' API gives
+  metres; the harness works in mm), and positions are in the SolidWorks frame measured from the
+  plane's fixed datum (OQ-F3, OQ-H8). No `Kit` read returns geometry yet; the phase that adds one
+  (positions and mates for Systems) specifies both, and how the datum is declared (§20 item 7).
+- **Re-check works on a copy** taken from the user's open session, unsaved edits included: an
+  export for FEA, or a saved copy opened in the study instance for CFD. The user's file is never
+  opened in another SolidWorks (OQ-C2).
+
 ## 2. Threat model
 
 The gate guards a **cooperative agent against mistakes**. It is not a sandbox:
@@ -65,7 +94,7 @@ Mitigations, none of them a hard block on a determined agent:
 | Topic | Decision |
 |---|---|
 | Audience | The author plus a small team. Needs an installer and auto-update; teammates may not have WSL. |
-| Agents | Claude Code from WSL first; Windows-native Claude Code and Codex also supported. |
+| Agents | Claude Code from WSL first, and Windows-native Claude Code. Codex later: the tools stay plain MCP so it can join, but nothing Codex-specific is built for now (§1, "In the Engineering Harness"). |
 | Lifecycle | One always-on tray bridge per Windows user, started at logon. Agents launch the shim, which relays to the bridge over a named pipe. |
 | Process model | Bridge = supervisor, never touches COM or runs agent code. Worker (`SwAgent.Host`) = STA thread, COM, Roslyn, `Kit`; killable and restartable. |
 | SolidWorks | 2024 and newer. Build against the 2024 interop. A member newer than 2024 is called late-bound through `IDispatch`, gated by the running revision number. |
@@ -85,7 +114,7 @@ Mitigations, none of them a hard block on a determined agent:
 │  + sw-agent plugin  │   MCP    │ .Shim.exe  │ current user │  MCP sessions · job queue        │
 └─────────────────────┘          └────────────┘              │  write slot · gate · dialogs     │
  SwAgent.Monitor (TUI) ──────────── same pipe ─────────────► │  watchdog · db tools · packages  │
- SW File Manager (Phase H) ──────── same pipe ─────────────► │  status.json · timing log        │
+ SW File Manager (H), servers (E3) ─ same pipe ─────────────► │  status.json · timing log        │
                                                              └───────────────┬──────────────────┘
                                                                private pipe  │  job object
                                                              ┌───────────────▼──────────────────┐
@@ -152,11 +181,20 @@ Mitigations, none of them a hard block on a determined agent:
 - **Recycle.** The bridge replaces the worker when it is idle and has run 200 compiled scripts or
   holds more than 1.5 GB (defaults, to confirm), in this order: the old worker gets `shutdown` and
   confirms it (or is killed after 30 s); only then is the new worker started, and it attaches,
-  replays the journal and accepts jobs. Exactly one worker is attached at any time. A new `Kit`
+  replays the journal and accepts jobs. Exactly one worker is attached to a SolidWorks at any time. A new `Kit`
   arrives with a bridge release and is picked up at the next recycle. The bridge also sends
   `shutdown` before it exits or updates, and registers with `RegisterApplicationRestart`, so a
   bridge that crashed after running at least 60 s is restarted by Windows (not after a forced
   kill; then the next shim's scheduled-task trigger, or the next logon, brings it back).
+- **Instance slots** (decided 2026-11-19, §1 "In the Engineering Harness"). Everything above is
+  held **per slot**: a slot is one SolidWorks the bridge serves and everything that serves it, its
+  worker and supervisor (start, restart cap, recycle), its queue and running job, its connection
+  and recovery state, its watchdog, and its journal file. The `user` slot attaches to the user's
+  SolidWorks by §7.2; Phase E3 adds the `study` slot (a hidden SolidWorks the bridge starts and
+  owns), so a long solve there never makes the user's reads wait. Slots share the agent pipe, the
+  sessions, the knowledge tools, the timing log and the data root. A slot never attaches to a
+  SolidWorks another slot owns. Until E3 only the `user` slot exists, but the code is written per
+  slot from Phase B on.
 - **Interop.** `Kit`, the worker and compiled scripts all reference the SolidWorks interop with
   `EmbedInteropTypes = false`, so `ISldWorks` is one type everywhere (as in SW File Manager).
 - **Worker build.** Self-contained, not single-file and not trimmed, carrying reference assemblies
@@ -182,7 +220,7 @@ uninstall replaces or removes whole.
 | `bin\SwAgent.Shim.exe`, `bin\SwAgent.Monitor.exe` | the shim and the monitor, fixed file names (§6.3) | replaced by rename-swap |
 | `backups\<changeId>\` | file copies + `manifest.json` of original paths | never auto-deleted; tray cleanup lists by age |
 | `changes\<changeId>.json` | change record and report (§12.7) | never auto-deleted; same cleanup |
-| `journal.json` | write-ahead journal of SolidWorks-side state (§7.5) | entries cleared when restored |
+| `journal\<slot>.json` | write-ahead journal of SolidWorks-side state, one file per instance slot (§4.1, §7.5); Phase A's `journal.json` becomes `journal\user.json` at the first Phase B start | entries cleared when restored |
 | `results\` | full results of truncated calls (§10.1) | pruned after 7 days |
 | `logs\timing-<date>.jsonl` | timing log and flags (§13) | kept |
 | `contrib\` | contribution captures (§17) | kept until dismissed |
@@ -249,12 +287,14 @@ working directory of a WSL-launched exe is unreliable).
   for 15 minutes (needs verification) and Codex allows 10 s for start-up. With no bridge the shim answers `initialize`
   itself from `tools.json` (the bridge's last `initialize` result and `tools/list` response),
   negotiating `protocolVersion` against the client's request rather than replaying the stored
-  one. The installer writes a first `tools.json`, so the tool list is never empty; and when the
-  pipe is absent at start the shim waits up to 8 s for the bridge before answering `initialize`
-  itself, because Codex may ignore `list_changed` (needs verification). It answers every tool call
-  with `bridge_unavailable`,
-  keeps trying to connect (triggering the scheduled task, §6.4), and sends `list_changed` once
-  connected.
+  one. The installer writes a first `tools.json`, so the tool list is never empty (the list built
+  into the shim stands in when the file is missing or unreadable). `initialize` is answered at
+  once, never waiting for the bridge (decided 2026-11-19: the earlier 8 s wait at start was for
+  Codex, which may ignore `list_changed`; it is revisited when Codex joins, §1, §20 item 5). A tool
+  call made while the shim is starting the bridge waits for the connection, up to 20 s, so the
+  first call of a session that had to start the bridge works; past that, or when no start is under
+  way, it gets `bridge_unavailable`. The shim keeps trying to connect (triggering the scheduled
+  task, §6.4) and sends `list_changed` once connected.
 - **Lifetime.** The shim exits when its stdin closes. Spike 7
   (`docs/spikes/07-bridge-start-wsl.md`): whichever way a WSL client dies (stdin closed, shell
   killed or hung up, process tree or interop proxy killed) the Windows shim is gone within 10 ms
@@ -319,7 +359,12 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
   the worker has none, decided 2026-11-18): one with an active document first (that is where the
   user is working), then the highest revision, then the longest-running process. SW-Macro-Database connect/05 discusses both orderings; this is the
   one SW-Agent uses.
-- The bridge never launches SolidWorks on an agent's request. **Start SolidWorks** exists only in
+- **A slot never ranks another slot's SolidWorks** (§4.1). Phase E3's study slot attaches only to the
+  hidden SolidWorks the bridge started for it (by PID and start time), and the `user` slot's
+  ranking and pin never consider that instance.
+- The bridge never launches SolidWorks on an agent's request. **Exception (Phase E3):** the study
+  slot's hidden SolidWorks, which the bridge starts and owns for the stack's study jobs (§1); when it
+  starts and closes is E3's to specify. **Start SolidWorks** exists only in
   the tray menu and launches it visible, through the shell, so it does not inherit the job object
   of a bridge that Task Scheduler started (ending the task must not end SolidWorks).
 - Write preflight checks "not open" against **every** running SolidWorks in the ROT, not just the
@@ -351,6 +396,10 @@ user is told which dialog is waiting and the call continues when they answer it.
   to nobody but still takes effect. Replay holds until the dialog closes (§7.4 step 3).
 - When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
+- **In the study slot (Phase E3) nobody can answer a dialog**: the SolidWorks is hidden. There a
+  dialog is never waited for: what can be suppressed is suppressed, and a dialog that holds a call
+  ends the job with `sw_modal_dialog` and a recovery, never left waiting. The rules above are the
+  `user` slot's.
 - **A modal the user opened is not a held call** (spike 4, P4-6, adopted 2026-11-19). Tools >
   Options is a modal owned by the frame, with the frame disabled, which is everything the watchdog
   looks for. Yet the worker's reads were answered at full speed while it was up. So `ModalDialog`
@@ -428,7 +477,7 @@ failed recovery.
 
 ### 7.5 Journal
 
-`journal.json` records every SolidWorks-side state the worker changes, **before** it changes it
+The journal (`journal\<slot>.json`, one file per instance slot, §4.1) records every SolidWorks-side state the worker changes, **before** it changes it
 (write-ahead), keyed by the SolidWorks process id and start time. The worker writes it; the bridge
 and the next worker read it. Entries:
 
@@ -451,8 +500,8 @@ read true 2 s later. It read false within 33 s, cause unknown, so its reset stay
 
 An entry is removed when the worker restores that state normally. Entries keyed to an instance that
 no longer exists are dropped. A hidden-open entry older than 24 hours is reported and dropped, not
-replayed: what was open then says too little about what is open now (decided 2026-11-18). A new worker replays before it accepts jobs. Only the attached worker
-writes the journal (§4.1), always by writing a temporary file and replacing.
+replayed: what was open then says too little about what is open now (decided 2026-11-18). A new worker replays before it accepts jobs. Only the slot's attached worker
+writes its journal (§4.1), always by writing a temporary file and replacing.
 
 ## 8. Shared state
 
@@ -968,6 +1017,9 @@ the gate; its id is the `changeId`.
   | confirmation dialog | 10 min, then `not_confirmed`; not counted toward any other deadline |
   | journal replay | 60 s |
 
+  Phase E3 adds the study slot's job types (a CFD solve, a variant rebuild), with deadlines suited
+  to solves that run for hours, and a lifetime owned by the client that asked for them (§20 item 7).
+
 - **Jobs survive disconnects.** A running job continues when its session drops. A change's report
   is in `changes\<id>.json` and reachable through `sw_changes_list` and `sw_change` from any later
   session; a finished read job's result is kept in memory for 1 hour. A dialog still waiting for a
@@ -1216,7 +1268,8 @@ the targets, as §12.8 defines.
 
 ### 12.2 Write slot
 
-- **One write slot** (only one SolidWorks is ever attached), held from preflight to report, including the wait
+- **One write slot** for the user's SolidWorks (how Phase E3's study slot, whose jobs act only on copies in a
+  study's run folder, passes the gate is E3's to specify, §20 item 7), held from preflight to report, including the wait
   for confirmation. There is no write queue and never more than one dialog.
 - A second write is refused at once with `write_busy` and `busy: {session, agent, changeId, stage,
   since}`. The refused agent may wait with `sw_change(<that changeId>)`; any session may poll a
@@ -1642,7 +1695,7 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
   in non-interactive shells) and reports a clear failure if it cannot. It adds the `plugin\wsl`
   marketplace, installs the plugin, and writes the `~/.local/bin/sw-agent-shim` launcher (a plugin
   loaded in place from a local marketplace has no updates to turn on, §14.3). It never edits `~/.claude.json` itself.
-- **Codex:** shows the exact `config.toml` lines (server entry, and hooks once supported) with a
+- **Codex** (later, §1; nothing Codex-specific is built until it joins): shows the exact `config.toml` lines (server entry, and hooks once supported) with a
   Copy button. The bridge does not edit Codex's config.
 - **WezTerm CAD profile** (`wezterm/sw-agent.lua`): a launch entry that opens Claude Code in the
   chosen folder, a status bar that reads `status.json` in Lua (SolidWorks version, active document,
@@ -1733,7 +1786,7 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
   WSL launcher is the tray's **Remove agent setup**, which the uninstaller points to. The data root
   (backups and change records) is left in place; the tray's cleanup deletes it on request.
 - Code signing before the first teammate install; `Kit` ships inside the signed release.
-- Teammates without WSL use Windows-native Claude Code or Codex; agent setup covers both.
+- Teammates without WSL use Windows-native Claude Code (Codex later, §1).
 - The bridge never sees or stores an engine's credentials.
 
 ## 19. Phases
@@ -1803,13 +1856,14 @@ robustness layers one at a time; nothing in this document is dropped, only seque
 | **D — Shared state** | Reads that never disturb the user's session; SW File Manager can run alongside |
 | **E1 — Gate core** | Writes to closed files and exports, through the gate |
 | **E2 — Document profile** | Safe edits of open documents, with undo |
+| **E3 — Clients and study instance** | Other servers of the stack (Sim, Plane-Builder, Plane Slicer, Systems) use SolidWorks through the bridge; studies run in a hidden SolidWorks the bridge owns (§1) |
 | **F — Front end** | Monitor, hints, WezTerm profile, agent setup from the tray |
 | **G — Team release** | Installer, updates, signing |
 | **H — SW File Manager client** | SW File Manager drives SolidWorks only through the bridge |
 | **I — In-process** | Only if the timing log asks for it |
 
 **Alongside:** Phase 0 spikes run first and alongside A and B. Each phase that depends on a spike
-is specced in detail only after it: A needs spike 1 (for its kill and replay), B needs 1 and 7, D needs 4 and 5, E1 needs 1–3, E2 needs 2–6. The
+is specced in detail only after it: A needs spike 1 (for its kill and replay), B needs 1 and 7, D needs 4 and 5, E1 needs 1–3, E2 needs 2–6, and E3 needs spikes of its own (listed under Phase E3). The
 SW-Macro-Database restructure (`docs/SW-MACRO-DATABASE-PLAN.md`) runs during A–C; Phase A uses
 a schema-1 package built from a pinned commit (today's format), and Phase C installs v2.0.0.
 
@@ -1878,7 +1932,9 @@ Connection states including `Unresponsive` and `ModalDialog`, watchdog and the d
 with the heartbeat's message-only window (§4.1), the full recovery order (§7.4), the rest of the
 journal, worker recycle handover, instance pinning and the elevation diagnosis; reconnecting shim
 with session grace and `tools.json`; scheduled-task start and `RegisterApplicationRestart`; complete
-error codes; `status.json`.
+error codes; `status.json`. **Built per instance slot** (§4.1, decided 2026-11-19): supervisor,
+queue, state, watchdog and journal belong to the `user` slot, the only one until Phase E3, and no
+code assumes there is only one. Nothing Codex-specific (§1). Detail in `SPEC/02-phaseB-robust-core.md`.
 
 Acceptance:
 - With SolidWorks closed: `sw_not_running`; starting it attaches without a restart; closing it
@@ -1981,10 +2037,31 @@ leaves the part at its path, dirty and unsaved. An edit on two documents is rest
 (§12.8). `newDocument` creates a visible part that undo closes. Killing the worker mid-act on an
 open document ends `partial` with the document left open.
 
+### Phase E3 — clients and the study instance (added 2026-11-19)
+
+The Engineering-Harness direction (§1): other MCP servers reach SolidWorks only as bridge clients,
+and the bridge starts and owns a hidden **study instance** in a second slot (§4.1). Scope, to be
+specified just before it is built, from `docs/HANDOFF-SIM-SERVER-AND-CLIENTS.md` §2 and §20 item 7:
+the client interface and its identity in `sw_status`, `status.json` and the monitor; how a client's
+writes pass the gate and are attributed; the `study` slot (its launch, idle close, what happens when
+the user closes it, instance selection both ways, dialogs reported and never waited for, §7.3);
+job types for long solves and rebuilds with their own deadlines and a lifetime owned by the client;
+copies taken from the user's open session (an export for FEA, a saved copy for CFD); exports of
+solid parts with face and feature identity kept for mapping results back. Spikes first, Phase 0
+style: Flow Simulation loading and solving in a hidden instance driven from code, the user's
+SolidWorks staying responsive meanwhile, which dialogs appear, and how face identity survives an
+export. Needs E1 (exports through the gate) and E2.
+
+Acceptance: to be written with its spec. At least: a client server's read and a client's export of a
+part open in the user's session (unsaved edits included) work through the pipe and show under that
+client's name; a study-slot job runs while the user's reads go on; no `user` slot call ever reaches
+the study instance, nor the reverse; a dialog in the study instance ends its job instead of waiting.
+
 ### Phase F — front end
 
 `SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray agent setup
-for Claude Code (WSL and Windows) and Codex, plugin regeneration and update.
+for Claude Code (WSL and Windows) (Codex when it joins, §1), how agent setup installs the stack's other
+servers beside the `sw-agent` plugin (§20 item 7), plugin regeneration and update.
 
 Acceptance: two sessions appear in the monitor, each named. A scripted run raises each flag, and
 its hint reaches the agent once per turn. The WezTerm status bar updates with no process start.
@@ -2002,6 +2079,9 @@ data root intact; uninstall removes the Run entry and the task, and points to **
 setup**, which removes the plugin on each side.
 
 ### Phase H — SW File Manager client (in that repo, §16)
+
+SW File Manager becomes a client on Phase E3's client interface (it was the first client planned; E3
+generalises it to every server of the stack).
 
 Acceptance: SW File Manager makes no COM call of its own; agents see both servers; a Critical
 target raises the dialog.
@@ -2171,8 +2251,33 @@ file name from the user's machine in it.
 4. **Worker recycle thresholds** (200 scripts, 1.5 GB): defaults proposed, not confirmed.
 5. **To verify while building:** whether Claude Code passes a session or agent id to MCP servers,
    which would bring back monitor hooks (§13.2); Claude Code's description limit, 2,048 or 4,096
-   (§6.2); whether Codex honours `list_changed` (§6.3); updating a local-marketplace plugin through
+   (§6.2); whether Codex honours `list_changed` (§6.3; deferred until Codex joins, §1); updating a local-marketplace plugin through
    the `claude` CLI (§14.3); ~~whether `CommandInProgress` blocks nothing the user
    does~~ (spike 6: it blocks nothing, §8.4); whether `RunMacro2` gives in-process execution without admin rights (§13.1);
    detecting suppressed and lightweight references to a closed target (§12.1).
 6. **Contribution loop** (§17): design accepted in outline, detailed review still to come.
+7. **From the Engineering Harness** (`docs/HANDOFF-SIM-SERVER-AND-CLIENTS.md` §2, merged 2026-11-19;
+   §1 "In the Engineering Harness"). Settled direction, open detail, each with the phase that owns it:
+   - **Client interface** (E3): the same tools an agent gets over the pipe, or a client protocol;
+     how a client's writes pass the gate, share the write slot and are attributed (to the client and
+     the agent session behind it); a client's identity in `sw_status`, `status.json` and the
+     monitor; and the cost to the user (Plane-Builder polls a change key once a second today; through
+     the bridge it must keep §8.4's "status never costs the user anything").
+   - **Study slot** (E3): who launches the hidden SolidWorks and when, its idle close, what happens if
+     the user closes it; write preflight counting it (§7.2); dialogs (§7.3); hour-long jobs and who
+     owns their lifetime (the Sim server, an always-on service on this repo's shim-and-tray pattern);
+     the spike items listed under Phase E3.
+   - **Exports with face and feature identity** (E3, on E1's exports): loads set on an exported
+     part's faces, and hot spots found on them, must map back to SolidWorks faces and features.
+   - **Plane-Builder through the bridge** (after E3): its `swbridge` writes and reads (curve insert,
+     Boundary Surface, tessellation, closest points, click-to-pick) as packaged scripts, `Kit`
+     functions or client calls; its interactive latency against the gate and the write slot;
+     click-to-pick against §8.4's "never clear the selection while the user is picking".
+   - **Geometry reads for Systems** (the phase that adds them): component positions and mates of
+     the user's assembly, in mm in the SolidWorks frame from a fixed datum per plane; how the datum
+     is declared.
+   - **Several servers in agent setup** (F): whether agent setup installs the Sim and Plane-Builder
+     servers too, and how the WezTerm profile shows them.
+   - **`checked` / `notChecked`** (E1): adopted in the verify report once the harness settles the
+     names (CHARTER C1).
+   - **Codex** (when it joins): `list_changed`, the start-up wait (§6.3), config lines (§14.5).
