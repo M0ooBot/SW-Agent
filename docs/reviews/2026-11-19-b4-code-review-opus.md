@@ -145,3 +145,43 @@ No other problems found:
 - **Debug-only code:** the new fake switches are only in `tests/SwAgent.Bridge.FakeWorker`, and `stop-now` is still inside `#if DEBUG`. `EmptyReadsOf` is an internal test hook.
 
 Coordinator: both fixed before merge, 1 bridge-side (cancel first, wait out holds, shutdown only with no job in flight).
+
+## Second verification (dea4d2c)
+
+**Verdict: merge.** Both findings are fixed correctly. I found one minor race that the fix introduced; it can go in a follow-up.
+
+I ran `check.cmd` on dea4d2c (the code at the head of the branch): the build and all six test projects exited 0. SolidWorks was not running, and I never touched it. `check.cmd` shows only exit codes, so I couldn't see how many tests were skipped.
+
+**Fix 1 (Quit with a job in flight).** Correct and complete. `EndJobBeforeShutdownAsync` sends `cancel`, and `shutdown` goes out only once no job is in flight.
+- **Old dialog wait.** It no longer runs on every stop, but nothing is lost. `HoldLocked` only counts a hold while a job is in flight, so with no job there was never anything to wait for.
+- **Results.** The pipe reader runs beside the command loop, so the cancelled job's result still arrives while the stop waits.
+- **Wake-up.** The wait wakes when the result comes in, because the result handler pulses the hold signal.
+- **No new job.** `Stopping` is set before the stop starts, so no new job can be sent behind the cancelled one.
+- **Recycle.** It only proceeds once no job is in flight, so it is unaffected.
+- **Test.** The new HeldCall test opens the dialog after `worker.stopCancelsJob` and checks the worker is still alive with no `shutdown` sent. On the old code it fails.
+
+**Fix 2 (a Stop the loop has taken).** Correct.
+- **Unlimited wait.** `_stopTaken` is set before `SetState(Stopping)`. After that, `StopCoreAsync` awaits the loop with no limit.
+- **No deadlock.** On a Quit, the only wait that needs `_stop.Token` to be cancelled is skipped, so nothing waits on a cancellation that never comes.
+- **Other pickups.** A Stop picked up by `WaitAsync` or `WaitForRetryAsync` doesn't set `_stopTaken`, but the loop then ends at once, and `WhenAny(loop, …)` covers that.
+- **Dispose.** `DisposeAsync` returning early when the loop is still running is safe.
+- **Limit.** The default pickup limit covers the longest step the loop might be finishing first.
+
+**Finding**
+
+1. **Minor: a Quit right as a job is sent can cancel before the run goes out, and the job then runs uncancelled until it is killed.**
+   - **Where:** `src/SwAgent.Bridge/Worker/WorkerSupervisor.cs:634-651` (`TrySendAsync`) against `:1186-1192` (`EndJobBeforeShutdownAsync`).
+   - **Problem:** `TrySendAsync` sets `_jobInFlight` under the lock and lets go of it. It then writes the in-flight marker file and raises `WatchTargetChanged` (both synchronous), and only then calls `worker.SendAsync(run)`. If the loop takes the Stop in that window, it reads the job, logs `worker.stopCancelsJob` and can write `cancel` before the run is written.
+   - **Effect:** the worker ignores a cancel for a job it doesn't know (`WorkerHost.cs:427`, `CancelJob`). The run then arrives and the job runs to its end. The bridge waits `StopJobWait` (30 s, with dialog time not counted) and then kills the worker mid-call, so `KilledAtStop` is set and recovery runs at the next start.
+   - **Why it's new:** before the fix, `shutdown` went out in that window, and a `shutdown` ahead of the run made the worker exit without starting the job. So this race is new, but the window is only milliseconds.
+   - **Fix, either of:**
+     - Bridge side: have `TrySendAsync` mark the job as sent once `SendAsync` returns, for example with a per-job TaskCompletionSource, and have `EndJobBeforeShutdownAsync` await that before it sends `cancel`.
+     - Worker side: have the worker remember a cancel for a job ID it hasn't seen yet and apply it when the run arrives.
+   - **Test:** hold `TrySendAsync` between the lock and the send (for example, a test hook on the marker write), start the stop, then let the send go. Assert the job's result comes back `Cancelled` and nothing is killed.
+
+No other problems found:
+- **Threading:** no new lock-order changes, lost messages or deadlocks.
+- **Debug-only code:** `StopJobWait` and `StopPickupWait` are ordinary options, and the fake switches stay in the FakeWorker test project, so nothing Debug-only reaches Release.
+- **Flaky test:** the SlotsTests fix (waiting for the attach before the pin) is right.
+
+Coordinator: merged; the minor send/cancel race goes to the follow-up batch.
