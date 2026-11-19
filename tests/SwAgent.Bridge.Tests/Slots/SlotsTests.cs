@@ -188,6 +188,8 @@ public sealed class SlotsTests
             PinRefused = "--sw-pid wins over a pin",
             WorkerArgs = ["--fake-attached", "4242", "--fake-instances", "4242,4343"],
         });
+        // Ready comes before the worker's state message: the attach is in only once that has been read.
+        await Until(() => bridge.Host.Supervisor.Snapshot().Attached is not null, "the attach");
         var answer = await bridge.CommandAsync("pin " + Ref(4343));
         Assert.False(answer.GetProperty("ok").GetBoolean());
         Assert.Contains("--sw-pid wins", answer.GetProperty("error").GetString(), StringComparison.Ordinal);
