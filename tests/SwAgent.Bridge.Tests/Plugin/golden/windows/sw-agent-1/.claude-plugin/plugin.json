@@ -1,0 +1,8 @@
+{
+  "name": "sw-agent",
+  "version": "0.1.0+8de34d4.k2.0.0",
+  "description": "Query a running SolidWorks and SW-Macro-Database through the SW-Agent bridge; keeps file tools off SolidWorks documents.",
+  "author": {
+    "name": "SW-Agent"
+  }
+}
