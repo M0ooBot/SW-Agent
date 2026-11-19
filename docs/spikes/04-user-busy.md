@@ -3,8 +3,9 @@
 **Status: finished.** P4-7 is done: the re-run (a), (b), (c), (e) and, in a second run the same
 night, (d) (2026-11-19, the user doing every step). From (a)–(c) the coordinator **adopted P4-5
 (revised) and P4-8**, with a check of a floating layout before the team release (none was
-recorded). (d) found one state the adopted rule misses and one false alarm; **P4-9 and P4-10** are
-proposed for them. First run 2026-11-19; the coordinator adopted P4-1 (except its owned-window
+recorded). (d) found one state the adopted rule missed and one false alarm; the coordinator
+**adopted P4-9 and P4-10** for them the same night. Still open: the floating-layout check, and a
+drawing view's sketch edited with no tool running (untried, P4-10). First run 2026-11-19; the coordinator adopted P4-1 (except its owned-window
 test), P4-2, P4-3, P4-4 and P4-6 the same day.
 
 Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible
@@ -201,7 +202,7 @@ stamp and feature count did not move within a state (assembly 110 / 20, drawing 
 - **The Mate PropertyManager** is clause 2's like any other: command 90, the page title `"Mate"`.
 
 So P4-1 as adopted misses one state (a component edited in context) and raises one false alarm
-(any idle drawing). P4-9 and P4-10 below propose the two fixes.
+(any idle drawing). P4-9 and P4-10 below (adopted) fix them.
 
 ### (e) Do the polls hide a rubber-band line?
 
@@ -236,7 +237,7 @@ the precheck cannot see, hidden opens during a dialog or Measure as P4-5 adopted
 **§20** question 3.
 
 `DESIGN.md` edits made after P4-7(d) (2026-11-19): **§8.4** (P4-9's clause 4 and P4-10's limit on
-clause 3, proposed; the in-context edit leaves "what the precheck cannot see"), **§19** (spike 4's
+clause 3, adopted; the in-context edit leaves "what the precheck cannot see"), **§19** (spike 4's
 status and re-run row; the Phase E2 acceptance line) and **§20** question 3.
 
 **Decided by the coordinator (2026-11-19):**
@@ -250,7 +251,7 @@ status and re-run row; the Phase E2 acceptance line) and **§20** question 3.
      `tooltips_class32` owned by the frame and an unowned `SysShadow`, and an unowned
      `swBalloonTip` appeared in two states. The test is "owned and titled", not a list of
      localised titles. (After the re-run, P4-8 below replaced it with a narrowed test and a clause 1c; after
-     P4-7(d), P4-9 and P4-10 propose a clause 4 and a limit on clause 3.)
+     P4-7(d), P4-9 and P4-10 added a clause 4 and a limit on clause 3.)
      Cost: about 2 ms at most (0.8 ms median, 2.06 ms max).
   2. `GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`). The
      reply names the command (from `swCommands_e` in `SolidWorks.Interop.swcommands`, the same
@@ -338,29 +339,34 @@ status and re-run row; the Phase E2 acceptance line) and **§20** question 3.
   the Measure test, tell Measure by its command events instead (open 92, close `Exit_Measure` 2961:
   paired in all six Measures of both runs).
 
-**Proposed after P4-7(d) (2026-11-19), for the coordinator:**
-- **P4-9. A component edited in context is busy: a clause 4.** The active document's
-  `IModelDoc2.IsEditingSelf()` is false. When it is, `IAssemblyDoc.GetEditTargetComponent` names the
-  component for the `user_busy` report ("editing part-1 in context in assembly.SLDASM"). Reason: no
-  clause of P4-1 sees the mode (command -3, no sketch, no window), and it is a mode like a sketch:
+**Decided by the coordinator after P4-7(d) (2026-11-19, the same night):**
+- **P4-9. A component edited in context is busy (a clause 4): adopted.** Reason given: it is the
+  only signal that sees in-context editing, with no false positive in 250 polls. The rule: the
+  active document's `IModelDoc2.IsEditingSelf()` is false. When it is, `IAssemblyDoc.GetEditTargetComponent`
+  names the component for the `user_busy` report ("editing part-1 in context in assembly.SLDASM").
+  No other clause sees the mode (command -3, no sketch, no window), and it is a mode like a sketch:
   what the user does in it edits the part inside the assembly, so a change to either document
   meanwhile would act under the user. `IsEditingSelf` was false in all 10 polls of the state and
   true in all 240 other polls of the three runs (parts, an assembly, a drawing), at about 1.3 ms
-  median. The name costs 2.7 ms more, and only when the user is busy. Like a sketch, the mode can
+  median; the name costs 2.7 ms more, and only when the user is busy. Like a sketch, the mode can
   last long; `user_busy` names it, so the user knows what to leave. Not tried: an in-context edit
-  with a sketch or a feature command open inside it (clauses 2 and 3 should see those too, but the
+  with a sketch or a feature command open inside it (clause 2 should see the command; the
   assembly's `GetActiveSketch2` was not read in that case), and a sub-assembly edited in context.
-- **P4-10. Clause 3 (an active sketch) does not apply to a drawing.** In a drawing,
-  `GetActiveSketch2` read non-null in every poll, idle included, so clause 3 as adopted makes every
-  active drawing busy, and every change with a drawing in front would end `user_busy`. In a drawing
-  the sketch tools are commands (Line 43, the dimension 1516), which clause 2 sees. Reason: a false
-  alarm on every drawing is worse than the one case the limit may lose, a drawing view's sketch
-  edited with no tool running, which was not tried (`ActiveDrawingView` read null throughout; a
-  later check could read it). The rule reads the document type, already known from `ActiveDoc`.
+- **P4-10. Clause 3 (an active sketch) does not apply to a drawing: adopted.** Reason given: an
+  idle drawing always reads an active sketch, and a drawing's sketch tools are commands, which
+  clause 2 sees. In a drawing `GetActiveSketch2` read non-null in every poll, idle included, so
+  clause 3 as first adopted made every active drawing busy, and every change with a drawing in front
+  would have ended `user_busy`; the drawing's sketch tools were commands (Line 43, the dimension
+  1516). The rule reads the document type, already known from `ActiveDoc`. The case the limit may
+  lose, a drawing view's sketch edited with no tool running, was not tried (below).
 
 **Still open:**
 - **The floating-layout check for P4-8**, before the team release: no floating layout was recorded
   in any run.
+- **A drawing view's sketch edited with no tool running** (P4-10's untried case): with clause 3 off
+  for drawings, no clause of the precheck would see it; the hold-off and the stamp-and-snapshot
+  diff still cover act. `ActiveDrawingView` (null in all 30 drawing polls, as no view was
+  activated) is the candidate signal, for a later run.
 
 ## Evidence
 

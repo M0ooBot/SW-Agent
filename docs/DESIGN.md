@@ -611,8 +611,8 @@ writable (P5-5 above; P5-4's hint when that fails).
   selects or edits, the worker checks whether the user is busy. If so, the call returns `user_busy`
   naming what it saw, and touches nothing. Rule (P4-1, adopted 2026-11-19; clause 1b as narrowed
   and the new clause 1c adopted the same night after the re-run P4-7, P4-8; clause 4 and clause
-  3's drawing limit *proposed* after P4-7(d), P4-9 and P4-10): busy if any of these holds, checked
-  in this order:
+  3's drawing limit adopted after P4-7(d), P4-9 and P4-10): busy if any of these holds, checked in
+  this order:
   1. *Win32, no COM call:* (a) the SolidWorks frame is disabled (a modal dialog, such as Tools >
      Options); or (b) a visible top-level window of the SolidWorks process,
      **owned by the frame**, with a non-empty title, that is either **a dialog**, class `#32770`
@@ -637,16 +637,17 @@ writable (P5-5 above; P5-4's hint when that fails).
      which runs as 1516, `"Dimension"`) or a modal command (Options: 342). The reply names the
      command (`swCommands_e`) and the PropertyManager title.
   3. The active document's `IModelDoc2.GetActiveSketch2()` is not null: in a sketch with no tool
-     running, the command id is -3 and only this route sees it. *Proposed (P4-10, after P4-7(d)):*
-     not for a drawing. In a drawing it read non-null in every poll, idle included, so as adopted it
-     makes every active drawing busy; there the sketch tools are commands, which clause 2 sees. Not
-     tried: a drawing view's sketch edited with no tool running.
-  4. *Proposed (P4-9, after P4-7(d)):* the active document's `IModelDoc2.IsEditingSelf()` is false:
+     running, the command id is -3 and only this route sees it. **Not for a drawing** (P4-10,
+     adopted 2026-11-19): in a drawing it read non-null in every poll, idle included, so it would
+     make every active drawing busy; there the sketch tools are commands, which clause 2 sees.
+     *Open:* a drawing view's sketch edited with no tool running was not tried; no clause would see
+     it (the hold-off and the diff still cover act), and `ActiveDrawingView` is the candidate signal.
+  4. (P4-9, adopted 2026-11-19) The active document's `IModelDoc2.IsEditingSelf()` is false:
      the user is editing a component in context (Edit Component). Clauses 1–3 do not see it
      (command -3, the assembly's `GetActiveSketch2` null, no window). It read false in all 10 polls
      of that state and true in all 240 other polls of spike 4 (parts, an assembly, a drawing), at
-     about 1.3 ms median. `IAssemblyDoc.GetEditTargetComponent` then names the component for the
-     report (2.7 ms, only when busy).
+     about 1.3 ms median, so no false positive in 250 polls. `IAssemblyDoc.GetEditTargetComponent`
+     then names the component for the report (2.7 ms, only when busy).
 
   Cost on SolidWorks 2026: about 8 ms median and 18 ms at most for the COM part (with `ActiveDoc`),
   and about 2 ms at most for the window list (0.9 ms median, 1.6 ms at most with the styles and the
@@ -666,7 +667,7 @@ writable (P5-5 above; P5-4's hint when that fails).
     stamp-and-snapshot diff below.
   - **What the precheck cannot see** falls back to the input hold-off during act, and behind it to
     the stamp-and-snapshot diff below: a drag (not tried), a tool window not on clause 1b's list,
-    and, until P4-9 is decided, a component edited in context. **SolidWorks' own tool
+    and a drawing view's sketch edited with no tool running (untried, P4-10). **SolidWorks' own tool
     windows stay live under the hold-off** (an undocked FeatureManager, a floating PropertyManager,
     a dimension's Modify box: P6-1 covers the frame only). An edit made through them during act is
     caught only by the stamp-and-snapshot diff afterwards. Spike 6 confirmed this with a floating
@@ -1769,7 +1770,7 @@ automatic, with the user's consent (spikes 4, 5 and 6's manual steps, and spike 
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
 | 2 | `02-undo.md`, partial (re-runs done 2026-11-18; user half done 2026-11-19 in two runs, one user follow-up below) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop; SolidWorks shows it on screen only, a recording as one entry that `EditUndo2(1)` does not revert as one) and a recording is not one undoable step (§12.8). By hand, every committed edit tried sets the save flag; rename and custom property leave the stamp; the planned snapshot covers them (§8.4, P2-6 adopted); another document turning dirty is listed, never failed (§12.6, P2-7 adopted) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
-| 4 | `04-user-busy.md`, finished (re-run P4-7 done 2026-11-19, (d) in a second run the same night; the user did every step); a floating layout before the team release | **Preferred, with more signals.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3; an Extrude from a closed sketch too); a sketch with no tool only in `GetActiveSketch2`; Measure, Mass Properties and a Modify box only as windows owned by the frame (Measure an `Afx:` window, the others `#32770` dialogs); a rename and a context menu only in the frame thread's focus and capture; a component edited in context only in `IsEditingSelf` (false); a modal also as a disabled frame. In a drawing `GetActiveSketch2` is non-null even idle. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it left the result on screen but Measure stopped measuring the next face (twice, no control). Rule P4-1 adopted (§8.4); adopted after the re-run: P4-8 (its owned-window test narrowed to dialogs and Measure, a GUI-thread clause, a floating-layout check before the team release) and P4-5 (a read's hidden open ends `user_busy` while a dialog or Measure is open). Proposed after (d): P4-9 (a component edited in context is busy, by `IsEditingSelf`) and P4-10 (the active-sketch clause not for drawings) |
+| 4 | `04-user-busy.md`, finished (re-run P4-7 done 2026-11-19, (d) in a second run the same night; the user did every step); open: a floating layout (before the team release) and a drawing view's sketch with no tool | **Preferred, with more signals.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3; an Extrude from a closed sketch too); a sketch with no tool only in `GetActiveSketch2`; Measure, Mass Properties and a Modify box only as windows owned by the frame (Measure an `Afx:` window, the others `#32770` dialogs); a rename and a context menu only in the frame thread's focus and capture; a component edited in context only in `IsEditingSelf` (false); a modal also as a disabled frame. In a drawing `GetActiveSketch2` is non-null even idle. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it left the result on screen but Measure stopped measuring the next face (twice, no control). Rule P4-1 adopted (§8.4); adopted after the re-run: P4-8 (its owned-window test narrowed to dialogs and Measure, a GUI-thread clause, a floating-layout check before the team release) and P4-5 (a read's hidden open ends `user_busy` while a dialog or Measure is open). Adopted after (d): P4-9 (a component edited in context is busy, by `IsEditingSelf`) and P4-10 (the active-sketch clause not for drawings); open: a drawing view's sketch with no tool |
 | 5 | `05-hidden-docs.md`, finished (part D done 2026-11-19, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target and for some references, repeatably; the takeover makes it writable with `SetReadOnlyState(false)`, P5-5 adopted after D4), and the visible-target check stops every close of it (§8.3). **The race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible. Guard P5-1/P5-2 (live sweep limited to target + `GetDocumentDependencies2`, D2; invisible newcomers in the listing right after the restore made visible, D1, then the user's active document restored) confirmed by part D and to ship; until then the window stays as short as the open and the race is documented. P5-7 and P5-8 proposed |
 | 6 | `06-input-holdoff.md`, answered except the release key; P6-1 to P6-6 decided; re-run P6-7 parts D (twice) and E done 2026-11-19 (the way out, the wheel, a floating panel); Stop, z-order, a stalled hold-off thread, the `CommandInProgress` clearing and a floating PropertyManager to do (needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism adopted: the window for the mouse plus a keyboard-only hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: click SolidWorks then Esc twice, the tray notification's Stop, the automatic end at act's deadline (P6-2, P6-4). Parts D and E proved the first: the click brought SolidWorks to the front and Esc Esc ended the hold-off, while a single, held, 2 s or 0.72 s pair of Esc did not. Esc on SolidWorks' own box answered it without ending the hold-off. Stop is untested. The window swallows the wheel. Under the hook alone a click cannot even bring SolidWorks to the front. SolidWorks' tool windows stay live (a floating CommandManager started a sketch during a hold-off), and the diff covers what they commit. `CommandInProgress` blocks nothing (§8.4) |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
@@ -1964,9 +1965,9 @@ document's by close → replace → reopen, refused while another dirty document
 and the restore can itself be undone. A call while the user is in a sketch returns `user_busy` and
 changes nothing. So does one while the Extrude or the Mate PropertyManager or Tools > Options is
 open; while Measure, Mass Properties or a dimension's Modify box is open, a feature is being renamed
-in place or a context menu is up (P4-8); and, if P4-9 is adopted, while a component is edited in
-context. None does while a floating Task Pane, PropertyManager, toolbar or CommandManager is open,
-nor, if P4-10 is adopted, with an idle drawing in front. Each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
+in place or a context menu is up (P4-8); and while a component is edited in context (P4-9). None
+does while a floating Task Pane, PropertyManager, toolbar or CommandManager is open, nor with an
+idle drawing in front (P4-10). Each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
 `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. During act the user
 cannot click or type into the target's SolidWorks frame, yet can answer a SolidWorks dialog and use
 other apps. SolidWorks' tool windows (an undocked FeatureManager, a floating PropertyManager, a
@@ -2087,7 +2088,7 @@ file name from the user's machine in it.
        sketch clauses do not stop reads; reads of already-open documents are never stopped (reason:
        Measure broke two out of two). This also covers P5-7's case.
 
-     **Proposed after P4-7(d), for the coordinator:**
+     **Adopted** by the coordinator after P4-7(d), the same night:
      - **P4-9**: a clause 4, the active document's `IsEditingSelf()` false (a component edited in
        context, which no other clause sees; false in all 10 polls of that state, true in all 240
        others, about 1.3 ms), named through `GetEditTargetComponent`;
@@ -2095,7 +2096,8 @@ file name from the user's machine in it.
        even when the user is idle, so every drawing would read busy; a drawing's sketch tools are
        commands, seen by clause 2.
 
-     **Open:** the floating-layout check above, before the team release;
+     **Open:** the floating-layout check above, before the team release; a drawing view's sketch
+     edited with no tool running (P4-10's untried case);
    - **spike 5, finished 2026-11-19, part D included** (`05-hidden-docs.md`): the close rules cover a user who
      opens a hidden document or its references; the `DocumentVisible` race is real (§8.3). Decided
      by the coordinator 2026-11-19: **P5-1** (the live sweep limited to the open's scope, as
