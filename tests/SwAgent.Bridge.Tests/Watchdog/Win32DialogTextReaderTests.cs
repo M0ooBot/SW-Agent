@@ -24,10 +24,18 @@ public sealed class Win32DialogTextReaderTests : IDisposable
         Create("STATIC", "Rebuild errors occurred.", WsChild | WsVisible, box);
         Create("STATIC", "", WsChild | WsVisible, box); // an icon: no text
         Create("STATIC", "Continue?", WsChild | WsVisible, box);
+        Create("STATIC", "A spare label", WsChild, box); // hidden: the user does not see it, so it is left out
         Create("BUTTON", "OK", WsChild | WsVisible, box); // not a static: left out
 
         Assert.Equal(["Rebuild errors occurred.", "Continue?"], Win32DialogTextReader.StaticTexts(box));
         Assert.Equal("Rebuild errors occurred.\nContinue?", new Win32DialogTextReader().Read(box));
+    }
+
+    [Fact]
+    public void Ui_automation_names_are_trimmed_before_repeats_are_dropped()
+    {
+        Assert.Equal(["Rebuild errors occurred.", "Continue?"],
+            Win32DialogTextReader.DistinctNames(["  Rebuild errors occurred.", "Rebuild errors occurred.  ", null, "   ", "Continue?", "\tContinue?\n"]));
     }
 
     [Fact]

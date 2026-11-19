@@ -72,7 +72,7 @@ internal static partial class WatchdogNative
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool IsWindow(nint hwnd);
+    public static partial bool IsWindowVisible(nint hwnd);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

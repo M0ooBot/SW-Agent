@@ -70,6 +70,31 @@ public sealed class DialogReaderTests : IDisposable
     }
 
     [Fact]
+    public void After_three_quick_retries_the_wait_doubles_up_to_eight_seconds()
+    {
+        Assert.Equal([1, 1, 1, 2, 4, 8, 8, 8], Enumerable.Range(1, 8).Select(n => DialogReader.RetryAfter(n).TotalSeconds));
+        Assert.Equal(DialogReader.MaxRetry, DialogReader.RetryAfter(int.MaxValue));
+    }
+
+    [Fact]
+    public async Task A_dialog_that_stays_textless_is_tried_less_and_less_often()
+    {
+        _text.Set(Box, ""); // a box with no static text, the user's own say: each try is a UI Automation walk
+        for (var reads = 1; reads <= 5; reads++)
+        {
+            _ = _reader.TextFor(Box); // due: queued
+            await FakeWorkers.Until(() => _reader.EmptyReadsOf(Box) == reads, Wait, $"empty read {reads}");
+            _time.Advance(DialogReader.RetryAfter(reads) - TimeSpan.FromMilliseconds(1));
+            Assert.Null(_reader.TextFor(Box)); // not due yet: nothing queued
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            Assert.Equal(reads, _text.Reads);
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        // 1, 1, 1, then 2 and 4 s: the fourth and fifth waits were longer than the first three.
+        Assert.Equal(5, _text.Reads);
+    }
+
+    [Fact]
     public async Task A_failed_read_is_logged_and_tried_again()
     {
         _text.Throw = true;
