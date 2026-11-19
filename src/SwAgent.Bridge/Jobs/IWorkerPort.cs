@@ -1,3 +1,4 @@
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 
@@ -14,6 +15,12 @@ internal sealed record WorkerAvailability(bool Ready, bool Waitable, string What
     /// <param name="since">Since when.</param>
     /// <returns>The availability.</returns>
     public static WorkerAvailability ReadyNow(DateTimeOffset since) => new(true, true, "ready", since);
+
+    /// <summary>A SolidWorks dialog holds the running job's call or recovery (SPEC/02 §5.1 rows 4 and 10): calls get <c>sw_modal_dialog</c> with it at once.</summary>
+    public SeenDialog? Dialog { get; init; }
+
+    /// <summary>With <see cref="Dialog"/>: it holds recovery (row 4) rather than a job's call (row 10).</summary>
+    public bool DialogHoldsRecovery { get; init; }
 }
 
 /// <summary>How a worker process ended.</summary>
@@ -27,6 +34,9 @@ internal enum WorkerEndKind
 
     /// <summary>The bridge stopped it for another reason (start timeout, protocol error, shutdown).</summary>
     Stopped,
+
+    /// <summary>The bridge killed it for tray Stop now (SPEC/02 §6): recovery runs as after a deadline kill.</summary>
+    StoppedFromTray,
 }
 
 /// <summary>A worker process ended.</summary>
@@ -62,6 +72,20 @@ internal interface IWorkerPort
 
     /// <summary>Raised when the worker that was running jobs ends.</summary>
     event Action<WorkerEnd>? WorkerEnded;
+
+    /// <summary>Raised for each worker <c>progress</c> line (SPEC/02 §4.1).</summary>
+    event Action<ProgressMessage>? ProgressReceived;
+
+    /// <summary>
+    /// Why a <c>sw_not_running</c> from the worker is so, when the bridge knows more (SPEC/02 §9.3): <c>elevation-mismatch</c>
+    /// when every running SolidWorks is unreachable for that reason; else null.
+    /// </summary>
+    string? NotRunningReason { get; }
+
+    /// <summary>Whether a SolidWorks dialog is up and whether it holds the job's call (SPEC/02 §5.3), now.</summary>
+    /// <param name="jobId">The running job.</param>
+    /// <returns>The hold state.</returns>
+    HoldState HoldOf(JobId jobId);
 
     /// <summary>Sends a job to the ready worker.</summary>
     /// <param name="run">The job.</param>

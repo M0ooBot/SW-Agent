@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -593,16 +595,18 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task While_replay_holds_for_a_dialog_the_busy_answer_names_it()
+    public async Task While_replay_holds_for_a_dialog_calls_get_sw_modal_dialog_naming_it()
     {
         var supervisor = Start("--fake-recovery", "waiting:300,waiting=Save changes?:4000,replaying:300,done");
         await FakeWorkers.Until(() => supervisor.Snapshot().Dialog is not null, Wait, "the dialog hold");
         var snapshot = supervisor.Snapshot();
         Assert.Equal(BridgeState.WaitingForSolidWorks, snapshot.State);
-        Assert.Equal("a SolidWorks dialog is waiting: Save changes?", snapshot.What);
-        var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
-        Assert.True(busy.IsDone);
-        Assert.Equal("a SolidWorks dialog is waiting: Save changes?", busy.Result!.ToJson()["error"]!["what"]!.GetValue<string>());
+        Assert.Equal("a SolidWorks dialog is waiting: “Save changes?”", snapshot.What);
+        Assert.Equal(("4", SlotConnection.ModalDialog), (snapshot.Answer.Row, snapshot.Answer.Connection));
+        var held = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
+        Assert.True(held.IsDone); // at once (SPEC/02 §5.1 row 4)
+        var error = held.Result!.ToJson()["error"]!;
+        Assert.Equal(("sw_modal_dialog", "Save changes?"), (error["code"]!.GetValue<string>(), error["title"]!.GetValue<string>()));
 
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.Recovering, Wait, "replaying");
         Assert.Null(supervisor.Snapshot().Dialog);
@@ -628,6 +632,204 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         await Ready();
         await supervisor.StopAsync();
         Assert.False(supervisor.KilledAtStop);
+    }
+
+    // A clock ahead of the worker's: the calls its heartbeats report look long under way (held as soon as a dialog is
+    // seen), and a heartbeat's age is what the test makes it.
+    private static FakeTimeProvider AheadClock() => new(DateTimeOffset.UtcNow.AddMinutes(1));
+
+    private static SeenDialog Box(FakeTimeProvider clock) => new(0x4321, "SOLIDWORKS", "Rebuild errors occurred.", clock.GetUtcNow());
+
+    [Fact]
+    public async Task On_its_clock_a_hold_ends_when_the_heartbeats_stop_and_a_Stop_now_waiting_for_it_then_kills()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242", "--fake-heartbeats", "3"), clock);
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""", new JobDeadlines(600_000, 600_000));
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242));
+        await FakeWorkers.Until(() => supervisor.HoldOf(job.Id).Held, Wait, "the held call");
+        Assert.Equal(("10", SlotConnection.ModalDialog), (supervisor.Snapshot().Answer.Row, supervisor.Snapshot().Answer.Connection));
+
+        var stopping = supervisor.StopNowAsync(job.Id);
+        await FakeWorkers.Until(() => supervisor.KillWaitsForDialog, Wait, "the kill waiting for the dialog");
+        await Task.Delay(500, TestContext.Current.CancellationToken); // the worker's three heartbeats, 100 ms apart, are all in
+        clock.Advance(TimeSpan.FromSeconds(2.9));
+        Assert.True(supervisor.HoldOf(job.Id).Held); // the last heartbeat is 2.9 s old: still fresh
+        Assert.False(stopping.IsCompleted);
+        Assert.False(_log.Has("worker.kill"));
+
+        clock.Advance(TimeSpan.FromSeconds(0.2));
+        Assert.False(supervisor.HoldOf(job.Id).Held); // 3.1 s: stale, the dialog up or not (SPEC/02 §5.3)
+        Assert.True(_log.Has("worker.holdEnded"));
+        Assert.Null(await stopping.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True(_log.Has("worker.kill"));
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
+    }
+
+    [Fact]
+    public async Task A_deadline_kill_that_finds_the_call_held_waits_for_the_dialog_then_gives_the_job_thirty_seconds_on_its_clock()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242"), clock);
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":120}""", new JobDeadlines(600_000, 600_000));
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242));
+        await FakeWorkers.Until(() => supervisor.HoldOf(job.Id).Held, Wait, "the held call");
+
+        // The scheduler decided the kill a moment before the call was seen held (it tracks holds no further).
+        supervisor.DeadlinePassed(job.Id, "the call ran past its deadline");
+        await FakeWorkers.Until(() => _log.Has("worker.killWaitsForDialog"), Wait, "the kill waiting for the dialog");
+        supervisor.OnWatchdog(new WatchdogReport(null, false, clock.GetUtcNow(), 4242)); // answered
+        await FakeWorkers.Until(() => _log.Has("worker.killAfterDialog"), Wait, "the grace");
+
+        var advanced = TimeSpan.Zero;
+        while (!_log.Has("worker.kill") && advanced < TimeSpan.FromSeconds(40))
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(250));
+            advanced += TimeSpan.FromMilliseconds(250);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Assert.True(_log.Has("worker.kill"));
+        Assert.InRange(advanced, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(35)); // never before the 30 s
+        Assert.Equal(ErrorCode.Timeout, (await Done(job)).Result!.Error);
+    }
+
+    [Fact]
+    public async Task A_deadline_kill_waiting_out_its_grace_does_not_kill_a_job_that_finishes_meanwhile()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242"), clock);
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":5}""", new JobDeadlines(600_000, 600_000));
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242));
+        await FakeWorkers.Until(() => supervisor.HoldOf(job.Id).Held, Wait, "the held call");
+        supervisor.DeadlinePassed(job.Id, "the call ran past its deadline");
+        await FakeWorkers.Until(() => _log.Has("worker.killWaitsForDialog"), Wait, "the kill waiting for the dialog");
+        supervisor.OnWatchdog(new WatchdogReport(null, false, clock.GetUtcNow(), 4242));
+
+        var done = await Done(job); // its 5 s of real time, inside the grace the clock never ends
+        Assert.Null(done.Result!.Error);
+        await FakeWorkers.Until(() => _log.Has("worker.killNotNeeded"), Wait, "the kill dropped");
+        Assert.False(_log.Has("worker.kill"));
+        Assert.Equal(1, Starts);
+    }
+
+    // Advances the clock in steps the worker's heartbeats (100 ms apart, real time) keep up with: a held call stays held.
+    private static async Task AdvanceAsync(FakeTimeProvider clock, TimeSpan by)
+    {
+        for (var advanced = TimeSpan.Zero; advanced < by; advanced += TimeSpan.FromMilliseconds(100))
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task A_stop_with_a_job_in_flight_cancels_it_and_sends_shutdown_only_once_it_has_ended()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error); // its own result: cancelled, not a worker end
+        var lines = _log.Lines.ToList();
+        var cancelled = lines.FindIndex(l => l.StartsWith("worker.stopCancelsJob ", StringComparison.Ordinal));
+        var ended = lines.FindIndex(l => l.StartsWith("worker.stopJobEnded ", StringComparison.Ordinal));
+        var shutdown = lines.FindIndex(l => l.StartsWith("worker.shutdown ", StringComparison.Ordinal));
+        Assert.True(cancelled >= 0 && ended > cancelled && shutdown > ended, string.Join("\n", lines));
+        Assert.False(supervisor.KilledAtStop);
+    }
+
+    [Fact]
+    public async Task On_its_clock_a_stop_kills_a_job_that_outlives_its_cancel_by_thirty_seconds_not_counting_a_dialog_shown_meanwhile()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242", "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(30),
+        }, clock);
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":120}""", new JobDeadlines(600_000, 600_000));
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+
+        var stop = supervisor.StopAsync();
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cancel");
+        await AdvanceAsync(clock, TimeSpan.FromSeconds(20)); // 20 of its 30 s
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242)); // a box in the cancelled call
+        await FakeWorkers.Until(() => supervisor.KillWaitsForDialog, Wait, "the stop waiting for the dialog");
+        await AdvanceAsync(clock, TimeSpan.FromSeconds(15)); // held: not counted
+        Assert.False(_log.Has("worker.kill"));
+        Assert.False(_log.Has("worker.shutdown"));
+        Assert.False(stop.IsCompleted);
+
+        supervisor.OnWatchdog(new WatchdogReport(null, false, clock.GetUtcNow(), 4242)); // answered; the call goes on
+        var advanced = TimeSpan.Zero;
+        while (!_log.Has("worker.kill") && advanced < TimeSpan.FromSeconds(40))
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(250));
+            advanced += TimeSpan.FromMilliseconds(250);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Assert.True(_log.Has("worker.kill"));
+        Assert.InRange(advanced, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(35)); // the 30 s again after the hold
+        await stop.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(supervisor.KilledAtStop);
+        Assert.False(_log.Has("worker.shutdown")); // never sent while the job was in flight
+    }
+
+    [Fact]
+    public async Task A_stop_the_loop_has_taken_is_awaited_with_no_limit_and_one_it_has_not_taken_only_up_to_its_limit()
+    {
+        // Taken: the worker takes far longer to exit than the limit, and the stop still ends only once it has.
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-slow-exit", "2500") with
+        {
+            ShutdownWait = TimeSpan.FromSeconds(20),
+            StopPickupWait = TimeSpan.FromMilliseconds(300),
+        });
+        await Ready();
+        var pid = supervisor.Snapshot().WorkerPid!.Value;
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(ProcessGone(pid), "the stop ended before the worker exited");
+        Assert.True(_log.Has("worker.exited"));
+        Assert.False(_log.Has("worker.stopTimedOut"));
+        Assert.False(supervisor.KilledAtStop);
+    }
+
+    [Fact]
+    public async Task A_stop_the_loop_has_not_taken_gives_up_after_its_limit()
+    {
+        // The loop waits for a worker to connect (it reads no command meanwhile), for longer than the limit.
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-no-connect") with
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(20),
+            StopPickupWait = TimeSpan.FromMilliseconds(500),
+        });
+        await FakeWorkers.Until(() => _log.Has("worker.started"), Wait, "the worker to start");
+        var clock = Stopwatch.StartNew();
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(_log.Has("worker.stopTimedOut"));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"took {clock.Elapsed}");
+    }
+
+    [Fact]
+    public async Task Every_caller_of_stop_gets_the_same_stop_and_a_Stop_now_after_it_is_answered_at_once()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+        var stop = supervisor.StopAsync();
+        Assert.Same(stop, supervisor.StopAsync());
+        Assert.Equal("SW-Agent is shutting down", await supervisor.StopNowAsync(job.Id).WaitAsync(Wait, TestContext.Current.CancellationToken));
+        await stop.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal("SW-Agent is shutting down", await supervisor.StopNowAsync(job.Id).WaitAsync(Wait, TestContext.Current.CancellationToken));
     }
 
     /// <summary>A job object that refuses every process (access denied), as a broken one would.</summary>

@@ -1,5 +1,6 @@
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -14,9 +15,10 @@ public sealed class StatusToolTests
     private static readonly DateTimeOffset When = new(2026, 11, 18, 9, 0, 0, TimeSpan.Zero);
 
     private static SupervisorSnapshot Snapshot(BridgeState state, ConnectionState? connection = null, StateMessage? instance = null, StatusMessage? status = null,
-        string? dialog = null, SelectionMessage? selection = null, InstancesMessage? instances = null, InstanceRef? pinWait = null) =>
+        string? dialog = null, SelectionMessage? selection = null, InstancesMessage? instances = null, InstanceRef? pinWait = null, SeenDialog? held = null) =>
         new(state, When, "the worker exited with code 70", null, 1234, "0.1.0", connection, instance, status,
-            SlotAnswer.For(new SlotSituation(state, connection, connection, dialog, PinWaitingFor: pinWait)), dialog, null, selection, pinWait, instances);
+            SlotAnswer.For(new SlotSituation(state, connection, connection, dialog is null ? null : new SeenDialog(0, dialog, null, When), PinWaitingFor: pinWait, HeldDialog: held)),
+            dialog, null, selection, pinWait, instances);
 
     [Fact]
     public void An_attached_solidworks_is_described_with_its_active_document_for_the_caller()
@@ -109,7 +111,40 @@ public sealed class StatusToolTests
     {
         var snapshot = Snapshot(BridgeState.WaitingForSolidWorks, dialog: "SOLIDWORKS");
         var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, packageLoaded: false, null).ToJson();
-        Assert.StartsWith("waiting_for_solidworks: a SolidWorks dialog is waiting: SOLIDWORKS (since ", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.StartsWith("waiting_for_solidworks: a SolidWorks dialog is waiting: “SOLIDWORKS” (since ", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("modal_dialog", json["connection"]!.GetValue<string>());
+        Assert.Equal("SOLIDWORKS", json["dialog"]!["title"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_dialog_holding_the_running_call_is_modal_dialog_with_its_title_text_and_since()
+    {
+        var held = new SeenDialog(0x1234, "SOLIDWORKS", "Rebuild errors occurred.", When.AddSeconds(-7));
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"), held: held);
+
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null).ToJson();
+
+        Assert.Equal("modal_dialog", json["connection"]!.GetValue<string>());
+        Assert.Equal(("SOLIDWORKS", "Rebuild errors occurred."), (json["dialog"]!["title"]!.GetValue<string>(), json["dialog"]!["text"]!.GetValue<string>()));
+        Assert.Equal(held.Since, DateTimeOffset.Parse(json["dialog"]!["since"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Null(json["userDialog"]);
+        Assert.Equal("SolidWorks dialog waiting: “SOLIDWORKS” (“Rebuild errors occurred.”); SW-Agent's running call waits for the user's answer: tell the user.", json["summary"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void A_dialog_the_user_opened_and_a_hung_window_are_reported_and_change_nothing_else()
+    {
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0")) with { UserDialog = "System Options - General", NotResponding = true };
+
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null).ToJson();
+
+        Assert.Equal("attached", json["connection"]!.GetValue<string>());
+        Assert.Null(json["dialog"]);
+        Assert.Equal("System Options - General", json["userDialog"]!["title"]!.GetValue<string>());
+        Assert.True(json["notResponding"]!.GetValue<bool>());
+        var summary = json["summary"]!.GetValue<string>();
+        Assert.Contains("The user has a SolidWorks dialog open (“System Options - General”)", summary, StringComparison.Ordinal);
+        Assert.Contains("main window is not responding", summary, StringComparison.Ordinal);
     }
 
     [Fact]

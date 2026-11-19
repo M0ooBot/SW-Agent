@@ -7,6 +7,7 @@ using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Status;
 using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
@@ -19,8 +20,8 @@ namespace SwAgent.Bridge;
 /// The bridge without its tray (DESIGN.md §4, SPEC/01 §5, SPEC/02 §3): the agent pipe and its MCP sessions, the
 /// instance slots (each with its worker supervisor and job queue), the knowledge tools, <c>kit_help</c>, the result
 /// cap, the timing log and <c>status.json</c>, wired together. UI-free: the tray shows the <c>user</c> slot's state
-/// and calls <see cref="Retry"/>, <see cref="RestartWorkerAsync"/>, <see cref="PinAsync"/>, <see cref="QuitByUser"/>
-/// and <see cref="StopAsync"/>, the handlers the Debug pipe commands call too; tests build it with a fake worker and
+/// and calls <see cref="Retry"/>, <see cref="StopNowAsync"/>, <see cref="RestartWorkerAsync"/>, <see cref="PinAsync"/>,
+/// <see cref="QuitByUser"/> and <see cref="StopAsync"/>, the handlers the Debug pipe commands call too; tests build it with a fake worker and
 /// their own pipe name. A quit, from whatever asks for it (tray Quit, the quit event, a Debug pipe command), is
 /// raised as <see cref="QuitRequested"/> for the application to end.
 /// </summary>
@@ -33,6 +34,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly WorkerJob? _job; // disposed last: it ends any worker still running
     private readonly KnowledgeService _knowledge;
     private readonly StatusFile _status;
+    private readonly DialogReader _dialogReader; // one MTA thread for every slot's dialogs (SPEC/02 §5.2)
     private readonly int _pid = Environment.ProcessId;
     private readonly DateTimeOffset _processStart = ProcessStart();
     private long _lastCallTicks;
@@ -42,7 +44,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly TimeProvider _time;
     private Task? _pipeTask;
     private Task? _knowledgeLoad;
-    private int _stopped;
+    private readonly Lock _stopGate = new();
+    private Task? _stopTask; // guarded by _stopGate: every caller awaits the one stop
     private int _quitRequested;
 
     /// <summary>Builds the bridge.</summary>
@@ -57,8 +60,10 @@ internal sealed class BridgeHost : IAsyncDisposable
         BridgeElevated = config.BridgeElevated;
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
         Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
+        _dialogReader = new DialogReader(config.DialogText, config.Time, _log);
+        var watching = new SlotWatching(config.Windows, _dialogReader);
         Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
-            slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning))], _log);
+            slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning, watching))], _log);
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
         _knowledge = config.Knowledge;
@@ -173,6 +178,14 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>Tray Retry (the <c>user</c> slot).</summary>
     public void Retry() => Supervisor.Retry();
 
+    /// <summary>
+    /// Tray Stop now (SPEC/02 §6; the Debug <c>stop-now</c> command calls this too): kills the <c>user</c> slot's running
+    /// job's worker, which recovers as after a deadline kill; the job ends <c>cancelled</c>. A dialog holding the call is
+    /// waited for first.
+    /// </summary>
+    /// <returns>Null once the worker has been stopped; else why not.</returns>
+    public Task<string?> StopNowAsync() => UserSlot.StopNowAsync();
+
     /// <summary>Tray Restart worker (SPEC/02 §8; the Debug <c>restart-worker</c> command calls this too): now if idle, else after the running job.</summary>
     /// <returns>Null once the new worker is ready; else why not.</returns>
     public Task<string?> RestartWorkerAsync() => UserSlot.RestartWorkerAsync();
@@ -202,6 +215,9 @@ internal sealed class BridgeHost : IAsyncDisposable
         RequestQuit("tray Quit (quit-by-user.json written)");
     }
 
+    /// <summary>Whether something has asked the bridge to quit (the tray shows Quitting… and offers no Stop now).</summary>
+    public bool Quitting => Volatile.Read(ref _quitRequested) != 0;
+
     /// <summary>Asks the application to quit (raises <see cref="QuitRequested"/> once).</summary>
     /// <param name="why">What asked.</param>
     public void RequestQuit(string why)
@@ -212,12 +228,20 @@ internal sealed class BridgeHost : IAsyncDisposable
         QuitRequested?.Invoke(why);
     }
 
-    /// <summary>Stops sessions, then the worker (asked to shut down, 30 s).</summary>
+    /// <summary>
+    /// Stops sessions, then the worker (asked to shut down, 30 s; a held call's dialog waited for first, SPEC/02 §6).
+    /// Every caller gets the same stop and awaits its end: the application's end (<see cref="DisposeAsync"/>) never runs
+    /// beside a stop still under way.
+    /// </summary>
     /// <returns>A task that ends when stopped.</returns>
-    public async Task StopAsync()
+    public Task StopAsync()
     {
-        if (Interlocked.Exchange(ref _stopped, 1) != 0)
-            return;
+        lock (_stopGate)
+            return _stopTask ??= Task.Run(StopCoreAsync);
+    }
+
+    private async Task StopCoreAsync()
+    {
         _log.Event("bridge.stop");
         await _stop.CancelAsync().ConfigureAwait(false);
         if (_pipeTask is { } pipe)
@@ -257,6 +281,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Changed -= _status.Changed;
         _status.Dispose();
         await Slots.DisposeAsync().ConfigureAwait(false);
+        _dialogReader.Dispose();
         _knowledge.Dispose();
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
@@ -271,6 +296,13 @@ internal sealed class BridgeHost : IAsyncDisposable
         commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
             ? TestCommandOutcome.Ok(after: QuitByUser)
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));
+        commands.Add("stop-now", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("stop-now takes no arguments");
+            var why = await StopNowAsync().WaitAsync(cancel).ConfigureAwait(false);
+            return why is null ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("not stopped: " + why);
+        });
         commands.Add("restart-worker", async (args, cancel) =>
         {
             if (args.Count != 0)
@@ -471,6 +503,12 @@ internal sealed record BridgeConfig(
 
     /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3).</summary>
     public bool BridgeElevated { get; init; }
+
+    /// <summary>The desktop the slots' watchdogs read (SPEC/02 §5.2); tests give recorded windows.</summary>
+    public IWindowSource Windows { get; init; } = new Win32WindowSource();
+
+    /// <summary>What reads a dialog's text on the dialog reader thread (SPEC/02 §5.2); tests give a fake.</summary>
+    public IDialogTextReader DialogText { get; init; } = new Win32DialogTextReader();
 
     /// <summary>Whether a process with that id and start time runs (null: cannot tell): the pin and in-flight checks.</summary>
     public Func<int, DateTimeOffset, bool?> IsRunning { get; init; } = ProcessIdentity.IsRunning;

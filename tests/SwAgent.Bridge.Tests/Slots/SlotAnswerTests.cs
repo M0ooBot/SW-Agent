@@ -1,5 +1,6 @@
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Slots;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -7,28 +8,34 @@ using Xunit;
 
 namespace SwAgent.Bridge.Tests.Slots;
 
-/// <summary>SPEC/02 §5.1's table, every row this batch builds (B4 adds 4's sw_modal_dialog, 10 and 11), first match wins.</summary>
+/// <summary>SPEC/02 §5.1's table, every row, first match wins.</summary>
 public sealed class SlotAnswerTests
 {
     private static readonly DateTimeOffset Since = new(2026, 11, 19, 9, 0, 0, TimeSpan.Zero);
     private static readonly InstanceRef Pin = new(5151, Since);
+    private static readonly SeenDialog Box = new(0x4321, "SOLIDWORKS", "Rebuild errors occurred.", Since);
 
     private static readonly Dictionary<string, (SlotSituation Situation, string Row, SlotConnection? Connection, CallAnswer Call, string What)> Cases = new()
     {
         ["1"] = (new(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached), "1", SlotConnection.Attached, CallAnswer.Busy, "SW-Agent is shutting down"),
+        ["1 with a held call"] = (new(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box), "1", SlotConnection.ModalDialog, CallAnswer.Busy, "SW-Agent is shutting down"),
         ["2"] = (new(BridgeState.StartFailed, null, ConnectionState.Lost), "2", SlotConnection.Lost, CallAnswer.Busy, "worker failed to start"),
         ["3"] = (new(BridgeState.LeftOpen, ConnectionState.Attached, ConnectionState.Attached), "3", SlotConnection.Attached, CallAnswer.Busy, "SolidWorks was left with documents open or settings changed; restart SolidWorks"),
-        ["4 (A's answer until B4)"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached, RecoveryDialog: "SOLIDWORKS"), "4", SlotConnection.ModalDialog, CallAnswer.Busy, "a SolidWorks dialog is waiting: SOLIDWORKS"),
+        ["4"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached, RecoveryDialog: Box), "4", SlotConnection.ModalDialog, CallAnswer.ModalDialog, "a SolidWorks dialog is waiting: “SOLIDWORKS”"),
         ["5, its first 5 s"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached, WaitingWaitable: true), "5", SlotConnection.Unresponsive, CallAnswer.Wait, "waiting for SolidWorks to respond"),
         ["5, later"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached), "5", SlotConnection.Unresponsive, CallAnswer.Busy, "waiting for SolidWorks to respond"),
         ["6"] = (new(BridgeState.Recycling, ConnectionState.Attached, ConnectionState.Attached), "6", SlotConnection.Attached, CallAnswer.Wait, "the SolidWorks worker is restarting"),
         ["7 recovering"] = (new(BridgeState.Recovering, null, ConnectionState.NoSolidWorks), "7", SlotConnection.NoSolidWorks, CallAnswer.Wait, "recovering after a stopped call"),
+        ["7 recovering after a deadline kill"] = (new(BridgeState.Recovering, null, ConnectionState.Attached, UnresponsiveSinceKill: true), "7", SlotConnection.Unresponsive, CallAnswer.Wait, "recovering after a stopped call"),
         ["7 starting"] = (new(BridgeState.Starting, null, null), "7", null, CallAnswer.Wait, "the SolidWorks worker is starting"),
         ["7 not answering"] = (new(BridgeState.NotAnswering, null, null), "7", null, CallAnswer.Busy, "SolidWorks is not answering"),
         ["7a"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, PinWaitingFor: Pin), "7a", SlotConnection.NoSolidWorks, CallAnswer.Busy, "waiting for the pinned SolidWorks (PID 5151) to finish starting"),
         ["8"] = (new(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks), "8", SlotConnection.NoSolidWorks, CallAnswer.Run, "ready"),
         ["8 before any state"] = (new(BridgeState.Ready, null, null), "8", SlotConnection.NoSolidWorks, CallAnswer.Run, "ready"),
         ["9"] = (new(BridgeState.Ready, ConnectionState.Lost, ConnectionState.Lost), "9", SlotConnection.Lost, CallAnswer.Run, "ready"),
+        ["10"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box), "10", SlotConnection.ModalDialog, CallAnswer.ModalDialog, "a SolidWorks dialog is waiting: “SOLIDWORKS”"),
+        ["10 before 11"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box, PastDeadline: true), "10", SlotConnection.ModalDialog, CallAnswer.ModalDialog, "a SolidWorks dialog is waiting: “SOLIDWORKS”"),
+        ["11"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, PastDeadline: true), "11", SlotConnection.Unresponsive, CallAnswer.Busy, "SolidWorks is not responding"),
         ["12"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached), "12", SlotConnection.Attached, CallAnswer.Run, "ready"),
     };
 
@@ -44,9 +51,19 @@ public sealed class SlotAnswerTests
     }
 
     [Fact]
-    public void The_table_has_every_row_of_this_batch()
+    public void A_stop_waiting_for_a_held_calls_dialog_names_it_while_calls_are_told_SW_Agent_is_shutting_down()
     {
-        Assert.Equal(["1", "2", "3", "4", "5", "6", "7", "7a", "8", "9", "12"], Cases.Values.Select(c => c.Row).Distinct());
+        var answer = SlotAnswer.For(new SlotSituation(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box));
+        Assert.Equal(Box, answer.Dialog); // sw_status's and status.json's dialog (SPEC/02 §6: ModalDialog meanwhile)
+        var availability = answer.ToAvailability(Since);
+        Assert.Equal((false, false, (SeenDialog?)null, "SW-Agent is shutting down"), (availability.Ready, availability.Waitable, availability.Dialog, availability.What)); // sw_busy, not sw_modal_dialog
+        Assert.Null(SlotAnswer.For(new SlotSituation(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached)).Dialog);
+    }
+
+    [Fact]
+    public void The_table_has_every_row()
+    {
+        Assert.Equal(["1", "2", "3", "4", "5", "6", "7", "7a", "8", "9", "10", "11", "12"], Cases.Values.Select(c => c.Row).Distinct());
     }
 
     [Fact]
@@ -62,6 +79,22 @@ public sealed class SlotAnswerTests
         Assert.Equal(WorkerAvailability.ReadyNow(Since), new SlotAnswer("12", SlotConnection.Attached, CallAnswer.Run, "ready").ToAvailability(Since));
         Assert.Equal(new WorkerAvailability(false, true, "x", Since), new SlotAnswer("6", null, CallAnswer.Wait, "x").ToAvailability(Since));
         Assert.Equal(new WorkerAvailability(false, false, "y", Since), new SlotAnswer("1", null, CallAnswer.Busy, "y").ToAvailability(Since));
+    }
+
+    [Fact]
+    public void Rows_4_and_10_carry_their_dialog_to_the_scheduler_which_answers_sw_modal_dialog_with_title_and_text()
+    {
+        var held = SlotAnswer.For(new SlotSituation(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, HeldDialog: Box)).ToAvailability(Since.AddMinutes(-1));
+        Assert.Equal((false, false, Box, false, Box.Since), (held.Ready, held.Waitable, held.Dialog, held.DialogHoldsRecovery, held.Since));
+        var recovery = SlotAnswer.For(new SlotSituation(BridgeState.WaitingForSolidWorks, null, null, RecoveryDialog: Box)).ToAvailability(Since);
+        Assert.True(recovery.DialogHoldsRecovery);
+
+        var json = JobResults.ModalDialog(Box, recovery: false).ToJson();
+        Assert.Equal("sw_modal_dialog", json["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(("SOLIDWORKS", "Rebuild errors occurred."), (json["error"]!["title"]!.GetValue<string>(), json["error"]!["text"]!.GetValue<string>()));
+        Assert.Contains("never answers", json["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        var pending = JobResults.ModalDialog(Box with { Text = null }, recovery: true).ToJson();
+        Assert.Null(pending["error"]!["text"]); // the reader has not read it yet
     }
 
     [Fact]

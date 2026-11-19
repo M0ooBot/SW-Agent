@@ -18,6 +18,9 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="InlineWindow">How long a SolidWorks call waits for its job before answering <c>pending</c>.</param>
 internal sealed record DispatcherOptions(TimeSpan InlineWindow)
 {
+    /// <summary>The longest time between two MCP progress notifications of a call that has a progress token (SPEC/02 §10.6).</summary>
+    public TimeSpan ProgressKeepAlive { get; init; } = JobProgress.KeepAlive;
+
     /// <summary>The spec's 20 s.</summary>
     public static DispatcherOptions Default { get; } = new(TimeSpan.FromSeconds(20));
 }
@@ -53,6 +56,9 @@ internal sealed record DispatcherServices(
 
     /// <summary>Called at the start of every tool call (<c>status.json</c>'s <c>lastCallAt</c>).</summary>
     public Action? Called { get; init; }
+
+    /// <summary>The clock (the progress keep-alive).</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
 /// <summary>
@@ -73,14 +79,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     /// <param name="session">The calling session.</param>
     /// <param name="request">The call.</param>
     /// <param name="cancellationToken">The request's cancellation (the client cancelled or went away); a job keeps running.</param>
+    /// <param name="progress">Where MCP progress goes when the call carries <c>_meta.progressToken</c> (SPEC/02 §10.6); null: none is sent.</param>
     /// <returns>The MCP result: the JSON result as text, <c>isError</c> when not ok.</returns>
-    public async Task<CallToolResult> CallAsync(AgentSession session, CallToolRequestParams request, CancellationToken cancellationToken)
+    public async Task<CallToolResult> CallAsync(AgentSession session, CallToolRequestParams request, CancellationToken cancellationToken, IProgressSink? progress = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(request);
         var clock = Stopwatch.StartNew();
         services.Called?.Invoke();
-        var answer = await AnswerAsync(session, request, cancellationToken).ConfigureAwait(false);
+        var answer = await AnswerAsync(session, request, progress, cancellationToken).ConfigureAwait(false);
         var text = answer.Result.ToJsonString();
         Log(session, request.Name, answer, text.Length, clock.ElapsedMilliseconds);
         return new CallToolResult
@@ -90,7 +97,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         };
     }
 
-    private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, CancellationToken cancellationToken)
+    private async Task<Answer> AnswerAsync(AgentSession session, CallToolRequestParams request, IProgressSink? progress, CancellationToken cancellationToken)
     {
         if (services.Catalog.Find(request.Name) is not { } tool)
             return new(ToolResult.Failure(ErrorCode.NotFound, $"SW-Agent has no tool '{request.Name}'."));
@@ -122,20 +129,20 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     slot = named;
                 }
                 var timeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
             case ToolCatalog.TestSleepTool:
                 // The synthetic long job holds the worker on purpose; its deadline is its length plus the usual 30 s.
                 var seconds = args.Int("seconds", 180);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), new JobDeadlines((seconds + 30) * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), new JobDeadlines((seconds + 30) * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case ToolCatalog.TestJobTool:
                 // SPEC/02 §7.3: run {kind: "test", tool: null, payload: {what, args}}, queued and deadlined as any job.
                 var testTimeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_change":
-                return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), cancellationToken).ConfigureAwait(false);
+                return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
                 return Cancel(session, args.String("id")!);
             case "kit_help":
@@ -164,14 +171,17 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return new(services.Cut.Apply(result, JobId.New().Value, session.Caller));
     }
 
-    private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines, CancellationToken cancellationToken)
+    private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
+        IProgressSink? progress, CancellationToken cancellationToken)
     {
         var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines));
-        await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
+        var following = Follow(job, progress);
+        await using (following.ConfigureAwait(false))
+            await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
         return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null) with { Slot = slot.Id };
     }
 
-    private async Task<Answer> ChangeAsync(string id, int waitSeconds, CancellationToken cancellationToken)
+    private async Task<Answer> ChangeAsync(string id, int waitSeconds, IProgressSink? progress, CancellationToken cancellationToken)
     {
         if (!JobId.TryParse(id.Trim(), out var jobId))
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
@@ -179,9 +189,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             return new(ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {jobId}: it never existed, or finished more than an hour ago (SW-Agent may have restarted since it was started)."));
 
         var job = found.Job;
-        await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
+        var following = Follow(job, progress); // sw_change's long poll sends progress the same way (SPEC/02 §10.6)
+        await using (following.ConfigureAwait(false))
+            await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
         return Outcome(job, "", job.Request.Tool) with { Slot = found.Slot.Id };
     }
+
+    // MCP progress for a call that has a progress token; nothing to dispose of otherwise.
+    private IAsyncDisposable Follow(Job job, IProgressSink? progress) =>
+        progress is null ? NoProgress.Instance : new JobProgress(job, progress, services.Time, services.Options.ProgressKeepAlive);
 
     // The stage is read once: a job that finishes between two reads is never answered as pending
     // with stage "done".
@@ -202,11 +218,24 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return new(result, found?.Job, JobTool: found?.Job.Request.Tool, Slot: found?.Slot.Id);
     }
 
-    private static ToolResult Pending(Job job, JobStage stage, string still) => ToolResult.Success(
-        $"{still}: poll sw_change(\"{job.Id}\") for the result.",
-        ("pending", true),
-        ("id", job.Id.Value),
-        ("stage", stage.ToWire()));
+    // SPEC/02 §5.4: a held call's pending answer names the dialog that holds it.
+    private static ToolResult Pending(Job job, JobStage stage, string still)
+    {
+        if (stage == JobStage.WaitingForDialog && job.HeldDialog is { } dialog)
+        {
+            return ToolResult.Success(
+                $"{still}: SolidWorks is showing “{dialog.Title}” and the call waits for the user's answer (SW-Agent never answers it); tell the user, then poll sw_change(\"{job.Id}\") for the result.",
+                ("pending", true),
+                ("id", job.Id.Value),
+                ("stage", stage.ToWire()),
+                ("dialog", new System.Text.Json.Nodes.JsonObject { ["title"] = dialog.Title, ["text"] = dialog.Text }));
+        }
+        return ToolResult.Success(
+            $"{still}: poll sw_change(\"{job.Id}\") for the result.",
+            ("pending", true),
+            ("id", job.Id.Value),
+            ("stage", stage.ToWire()));
+    }
 
     // Waits until the job is done (untilDone) or changes stage, or the time is up.
     private static async Task WaitAsync(Job job, TimeSpan timeout, bool untilDone, CancellationToken cancellationToken)
@@ -257,4 +286,11 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null, SlotId? Slot = null);
+
+    private sealed class NoProgress : IAsyncDisposable
+    {
+        public static NoProgress Instance { get; } = new();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }
