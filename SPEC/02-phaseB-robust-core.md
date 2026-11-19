@@ -496,7 +496,12 @@ So that one path runs in every session, not only after a drop (review r10 #25):
   start will come, answered at once (§10.4); when a start is under way (a trigger in the last 30 s, a
   reconnect after a drop, an update), the call **waits for the connection up to 20 s** and is then
   relayed as it is (no check against the shim's catalog: Debug tools such as `test_job` are not in it);
-  else, and after the 20 s, `bridge_unavailable`.
+  else, and after the 20 s, `bridge_unavailable`. Each waiting call keeps its own deadline (also through
+  failed connects); waiting calls and lines buffered while connecting form **one ordered queue**,
+  relayed in the client's order at connect; a waiting call is answered early as soon as nothing is under
+  way any more (quit-by-user appears, a hello is refused, the task is found missing); a
+  `notifications/cancelled` for a queued call drops both. A task that reports *Running* with no pipe
+  counts as a start under way for at most 30 s, then the normal interval applies (as built in B2).
 - **Hello, protocol 2** (`resumed: true` after a drop, §10.5). A **refused** hello (protocol, A§11) is
   not retried: *no bridge* with that reason for the rest of the session. A pipe owned by another user or
   elevation (A's `PipeNotOwned`) is retried every 30 s.
