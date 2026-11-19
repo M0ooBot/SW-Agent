@@ -124,8 +124,8 @@ As A§5.1, framed the same way. New:
 | `heartbeat` | worker → bridge | `jobId`, `inComCallSince?` | every second while a job runs (§4.2) |
 | `progress` | worker → bridge | `jobId`, `line` | a log line for the job's caller; in Phase B only the worker's own stage notes (a long open, a replay hold), since `ctx.Log` arrives with scripts |
 | `instances` | worker → bridge | `list: [{pid, start?, exeVersion?, inRot, revision?, startupDone?, usable, reason?, certain?, title?}]`, `asOf` | the SolidWorks processes the worker can see (§9.1), on change and at most every 2 s |
-| `selectionResult` | worker → bridge | `applied` (bool), `reason?`, `attached? {pid, start}` | the outcome of each `selection` change, once it has been applied or refused (§9.2: refused while the current instance has outstanding entries or a dialog holds replay); the tray and the Debug `pin`/`allow` commands wait for it |
-| `selection` | bridge → worker | `pinned?: {pid, start}`, `excluded: [{pid, start}]`, `allowedOnly?: [{pid, start}]` (Debug only, §2; absent = no limit, `[]` = nothing allowed) | a **change** of the slot's instance choice (§9), applied between jobs. The choice at start comes on the worker's command line (below), so it holds before the first ranking or bind |
+| `selectionResult` | worker → bridge | `seq`, `applied` (bool), `reason?`, `attached? {pid, start}` | the outcome of each `selection` change, once it has been applied or refused (§9.2: refused while the current instance has outstanding entries or a dialog holds replay); the tray and the Debug `pin`/`allow` commands wait for it |
+| `selection` | bridge → worker | `pinned?: {pid, start}`, `excluded: [{pid, start}]`, `allowedOnly?: [{pid, start}]` (Debug only, §2; absent = no limit, `[]` = nothing allowed), `seq` (echoed by `selectionResult`, so an answer is paired by number, never by order) | a **change** of the slot's instance choice (§9), applied between jobs. The choice at start comes on the worker's command line (below), so it holds before the first ranking or bind |
 
 Changed:
 
