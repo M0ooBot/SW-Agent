@@ -317,6 +317,116 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal(ExitCodes.ProtocolError, await ExitCodeAsync());
     }
 
+    [Fact]
+    public async Task Heartbeats_come_while_a_job_runs_and_none_after_its_result()
+    {
+        await StartAsync(configure: s => s with { HeartbeatInterval = TimeSpan.FromMilliseconds(50) });
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        var run = Tool("sleep_400");
+        await SendAsync(run);
+
+        var heartbeats = 0;
+        IpcMessage message;
+        while ((message = await ReceiveAsync()) is not ResultMessage)
+        {
+            if (message is HeartbeatMessage heartbeat && heartbeat.JobId == run.JobId)
+                heartbeats++;
+        }
+        Assert.True(heartbeats >= 3, $"{heartbeats} heartbeats before the result");
+
+        var next = _bridge!.ReceiveAsync(Ct);
+        await Task.WhenAny(next, Task.Delay(300, Ct));
+        Assert.False(next.IsCompleted, "a message followed the result");
+        await SendAsync(new ShutdownMessage());
+        Assert.Equal(ExitCodes.Ok, await ExitCodeAsync());
+        await _client.DisposeAsync();
+        await DrainAfterAsync(next);
+    }
+
+    [Fact]
+    public async Task A_selection_that_excludes_the_attached_instance_lets_it_go_and_attaches_by_the_new_choice()
+    {
+        var first = FakeFinder.Instance(4242);
+        var second = FakeFinder.Instance(4343);
+        _finder.Next(first);
+        await StartAsync();
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+
+        _finder.Next(second);
+        await SendAsync(new SelectionMessage([new InstanceRef(first.Pid, first.Started)]));
+
+        Assert.Equal(ConnectionState.NoSolidWorks, (await NextStateAsync()).State);
+        var attached = await NextStateAsync();
+        Assert.Equal((ConnectionState.Attached, second.Pid), (attached.State, attached.SwPid));
+        Assert.True(_log.Has("attach.left"));
+        Assert.True(_log.Has("selection.changed"));
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_pin_switches_between_jobs_and_clearing_it_ranks_again()
+    {
+        var first = FakeFinder.Instance(4242);
+        var pinned = FakeFinder.Instance(4343);
+        _finder.Next(first);
+        await StartAsync();
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+
+        _finder.Next(pinned);
+        await SendAsync(new SelectionMessage([], new InstanceRef(pinned.Pid, pinned.Started)));
+        Assert.Equal(ConnectionState.NoSolidWorks, (await NextStateAsync()).State);
+        Assert.Equal(pinned.Pid, (await NextStateAsync()).SwPid);
+
+        _finder.Next(first);
+        await SendAsync(SelectionMessage.None);
+        Assert.Equal(ConnectionState.NoSolidWorks, (await NextStateAsync()).State);
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_switch_is_refused_while_the_instance_still_has_journal_entries()
+    {
+        var first = FakeFinder.Instance(4242);
+        _finder.Next(first);
+        var replayer = new FakeReplayer(true, ReplayOutcome.Incomplete);
+        await StartAsync(replayer: replayer, configure: s => s with { RecoveryLimits = new() { ReplayLimit = TimeSpan.FromMilliseconds(200), ReplayRetry = TimeSpan.FromMilliseconds(50) } });
+        Assert.Equal(RecoveryStage.LeftOpen, (await ReceiveRecoveryUntilAsync(RecoveryStage.LeftOpen)).Stage);
+        var passes = replayer.Replays;
+
+        _finder.Next(FakeFinder.Instance(4343));
+        await SendAsync(new SelectionMessage([new InstanceRef(first.Pid, first.Started)]));
+
+        Assert.True(SpinWait.SpinUntil(() => _log.Has("selection.switchRefused"), Generous));
+        Assert.Equal(passes + 1, replayer.Replays); // its entries were tried once more first
+        Assert.Equal(first.Pid, _connection.Instance?.Pid);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task An_allow_list_is_refused_unless_test_features_are_on()
+    {
+        await StartAsync();
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        await SendAsync(new SelectionMessage([], AllowedOnly: []));
+        Assert.True(SpinWait.SpinUntil(() => _log.Has("selection.refused"), Generous));
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Test_jobs_are_refused_unless_test_features_are_on()
+    {
+        await StartAsync();
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        var run = new RunMessage(JobId.New(), JobKind.Test, JsonSerializer.SerializeToElement(new { what = "setCommandInProgress", args = new { holdMs = 0 } }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+        await SendAsync(run);
+        var (_, result) = await ResultOfAsync(run.JobId);
+        Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
+        await ShutdownAsync();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_bridge is not null)
@@ -331,7 +441,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private async Task StartAsync(InstanceStateProvider? states = null, QueryCache? queries = null, TimeSpan? warmWait = null, IJournalReplayer? replayer = null, FakeDialogs? dialogs = null, bool recovering = false)
+    private async Task StartAsync(InstanceStateProvider? states = null, QueryCache? queries = null, TimeSpan? warmWait = null, IJournalReplayer? replayer = null, FakeDialogs? dialogs = null, bool recovering = false, Func<WorkerServices, WorkerServices>? configure = null)
     {
         await Task.WhenAll(_server.WaitForConnectionAsync(Ct), _client.ConnectAsync(Ct));
         var dataRoot = new DataRoot(_root);
@@ -345,6 +455,11 @@ public sealed class WorkerHostTests : IAsyncDisposable
                 return new JsonObject { ["summary"] = "not cancelled" };
             }),
             new FeatureTreeTool(),
+            new FakeTool("sleep_400", false, _ =>
+            {
+                Thread.Sleep(400);
+                return new JsonObject { ["summary"] = "slept" };
+            }),
         }.ToDictionary(t => t.Name);
         var services = new WorkerServices(_sta, _connection, states ?? new InstanceStateProvider(dataRoot, _log, TimeProvider.System), tools, _log, TimeProvider.System, dataRoot, "0.1.0")
         {
@@ -359,7 +474,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
             StartTimeOf = pid => pid == FakeFinder.Instance().Pid ? FakeFinder.Instance().Started : null,
             IsRunning = (_, _) => true,
         };
-        _worker = new WorkerHost(services).RunAsync(_client, Ct);
+        _worker = new WorkerHost(configure is null ? services : configure(services)).RunAsync(_client, Ct);
         _bridge = new FramedChannel(_server, leaveOpen: true);
     }
 
@@ -400,6 +515,40 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     private Task SendAsync(IpcMessage message) => _bridge!.SendAsync(message, Ct);
+
+    // The next state message; status, heartbeat and other messages meanwhile are passed over.
+    private async Task<StateMessage> NextStateAsync()
+    {
+        while (true)
+        {
+            if (await ReceiveAsync() is StateMessage state)
+                return state;
+        }
+    }
+
+    private async Task<RecoveryMessage> ReceiveRecoveryUntilAsync(RecoveryStage stage)
+    {
+        while (true)
+        {
+            if (await ReceiveAsync() is RecoveryMessage recovery && recovery.Stage == stage)
+                return recovery;
+        }
+    }
+
+    // Finishes a read already started, then drains what is left, as the bridge does.
+    private async Task DrainAfterAsync(Task<IpcMessage?> pending)
+    {
+        try
+        {
+            if (await pending.WaitAsync(Generous, Ct) is null)
+                return;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or IpcProtocolException)
+        {
+            return;
+        }
+        await DrainAsync();
+    }
 
     // The next recovery message; status and state messages the loops send meanwhile are passed over.
     private async Task<RecoveryMessage> ReceiveRecoveryAsync()
