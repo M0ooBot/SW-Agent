@@ -545,6 +545,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         WorkerProcess? worker;
         lock (_gate)
         {
+            // As StopNowAsync: once a stop is asked, nothing will answer a recycle waiter (the loop ends, or has ended, its
+            // waiters). Checked under the gate the loop's EndWaiters takes, so a waiter added before the stop is always ended.
+            if (_stopRequested)
+                return Task.FromResult<string?>(ShuttingDown);
             var state = EffectiveStateLocked();
             // Once the old worker has gone, the recycle's request is cleared when the new worker is launched, but the
             // recycle is under way until that worker is ready (the state stays recycling): a caller then joins it too,

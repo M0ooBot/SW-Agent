@@ -1044,6 +1044,21 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Restart_worker_asked_after_a_stop_that_came_as_the_old_worker_exited_is_answered_at_once()
+    {
+        // A reviewer's finding: the stop came right after the recycled worker exited, so the loop ended with the state
+        // still recycling; a Restart worker asked then joined "the recycle under way" and waited forever.
+        var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "1500");
+        await Ready();
+        var recycled = supervisor.RecycleAsync("test");
+        await FakeWorkers.Until(() => _log.Has("worker.recycle"), Wait, "the recycle to stop the old worker");
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal("SW-Agent is shutting down", await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
+
+        Assert.Equal("SW-Agent is shutting down", await supervisor.RecycleAsync("after the stop").WaitAsync(Wait, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task Restart_worker_asked_twice_recycles_once()
     {
         var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "600");
