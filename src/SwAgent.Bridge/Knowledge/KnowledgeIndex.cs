@@ -4,11 +4,13 @@ using Microsoft.Data.Sqlite;
 namespace SwAgent.Bridge.Knowledge;
 
 /// <summary>
-/// The package's search index (SPEC/01 §9): an SQLite FTS5 database at
+/// The package's search index (SPEC/01 §9, SPEC/03 §8.3, §13.1): an SQLite FTS5 database at
 /// <c>&lt;data root&gt;\index\&lt;version&gt;.db</c>, outside the package folder, which stays
-/// byte-identical. Built when missing (or unreadable, or from an older index format), into a
-/// temporary file that replaces the index only when complete. Each search opens its own read-only
-/// connection, so concurrent sessions can search at once.
+/// byte-identical. Its tables and ranking queries are the package's <c>search.sql</c>; a one-row
+/// table records the SHA-256 of the indexed package's <c>package.json</c>. Built when missing,
+/// unreadable, of an older index format or of another package (a different hash, even at the same
+/// version), into a temporary file that replaces the index only when complete. Each search opens
+/// its own read-only connection, so concurrent sessions can search at once.
 /// </summary>
 internal sealed class KnowledgeIndex : IDisposable
 {
@@ -16,27 +18,20 @@ internal sealed class KnowledgeIndex : IDisposable
     /// The index format, kept in <c>PRAGMA user_version</c>. Bump it when the tables or what goes
     /// into them change, so an index built by an older bridge is rebuilt.
     /// </summary>
-    internal const int FormatVersion = 1;
+    internal const int FormatVersion = 2;
 
-    internal const string CreateEntries = "CREATE VIRTUAL TABLE entries USING fts5(id UNINDEXED, title, answers, keywords, api, body)";
-    internal const string CreateGotchas = "CREATE VIRTUAL TABLE gotchas USING fts5(number UNINDEXED, title, body)";
-
-    /// <summary>The ranking query and weights of SPEC/01 §9 (they move to the package's <c>search.sql</c> in v2.0.0).</summary>
-    internal const string SearchEntriesSql =
-        "SELECT id, bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0) AS r FROM entries WHERE entries MATCH $q ORDER BY r LIMIT $k;";
-
-    /// <summary>
-    /// Topic search over the gotchas. SPEC/01 §9 gives no weights for this table; the title weighs
-    /// as the entries' title does against their body (8 : 1).
-    /// </summary>
-    internal const string SearchGotchasSql =
-        "SELECT number, bm25(gotchas, 0, 8.0, 1.0) AS r FROM gotchas WHERE gotchas MATCH $q ORDER BY r LIMIT $k;";
+    /// <summary>The one-row table holding the indexed package's <c>package.json</c> SHA-256.</summary>
+    internal const string PackageTable = "swagent_package";
 
     private readonly string _readConnectionString;
+    private readonly string _searchEntriesSql;
+    private readonly string _searchGotchasSql;
 
-    private KnowledgeIndex(string path)
+    private KnowledgeIndex(string path, KnowledgePackage package)
     {
         Path = path;
+        _searchEntriesSql = package.Search.EntriesSearch;
+        _searchGotchasSql = package.Search.GotchasSearch;
         _readConnectionString = new SqliteConnectionStringBuilder
         {
             DataSource = path,
@@ -70,24 +65,24 @@ internal sealed class KnowledgeIndex : IDisposable
         ArgumentNullException.ThrowIfNull(replace);
         path = System.IO.Path.GetFullPath(path);
         if (IsCurrent(path, package))
-            return new KnowledgeIndex(path);
+            return new KnowledgeIndex(path, package);
         var built = Build(path, package, replace);
-        return new KnowledgeIndex(path) { Built = built };
+        return new KnowledgeIndex(path, package) { Built = built };
     }
 
-    /// <summary>The best-ranked entry ids for a MATCH expression (<see cref="FtsQuery.Build"/>).</summary>
+    /// <summary>The best-ranked entry ids for a MATCH expression (<see cref="FtsQuery.Build"/>), by the package's <c>entries.search</c>.</summary>
     /// <param name="match">The MATCH expression.</param>
     /// <param name="limit">At most this many.</param>
     /// <returns>Entry ids, best first.</returns>
     public IReadOnlyList<string> SearchEntries(string match, int limit) =>
-        Search(SearchEntriesSql, match, limit, r => r.GetString(0));
+        Search(_searchEntriesSql, match, limit, r => r.GetString(0));
 
-    /// <summary>The best-ranked gotcha numbers for a MATCH expression.</summary>
+    /// <summary>The best-ranked gotcha numbers for a MATCH expression, by the package's <c>gotchas.search</c>.</summary>
     /// <param name="match">The MATCH expression.</param>
     /// <param name="limit">At most this many.</param>
     /// <returns>Gotcha numbers, best first.</returns>
     public IReadOnlyList<int> SearchGotchas(string match, int limit) =>
-        Search(SearchGotchasSql, match, limit, r => r.GetInt32(0));
+        Search(_searchGotchasSql, match, limit, r => r.GetInt32(0));
 
     /// <summary>Closes the pooled connections, so the file can be replaced or deleted.</summary>
     public void Dispose()
@@ -115,7 +110,7 @@ internal sealed class KnowledgeIndex : IDisposable
 
     /// <summary>
     /// Whether the file is an index this bridge built for this package: readable, of the current
-    /// format, with one row per entry and per gotcha.
+    /// format, recording this package's <c>package.json</c> hash, with one row per entry and per gotcha.
     /// </summary>
     private static bool IsCurrent(string path, KnowledgePackage package)
     {
@@ -132,6 +127,8 @@ internal sealed class KnowledgeIndex : IDisposable
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
             return Scalar(connection, "PRAGMA user_version") == FormatVersion
+                && Text(connection, $"SELECT sha256 FROM {PackageTable}") == package.PackageJsonSha256
+                && Scalar(connection, $"SELECT count(*) FROM {PackageTable}") == 1
                 && Scalar(connection, "SELECT count(*) FROM entries") == package.Entries.Count
                 && Scalar(connection, "SELECT count(*) FROM gotchas") == package.Gotchas.Count;
         }
@@ -140,6 +137,13 @@ internal sealed class KnowledgeIndex : IDisposable
             // Not a database, a missing table, a locked file: rebuild it.
             return false;
         }
+    }
+
+    private static string? Text(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar() as string;
     }
 
     private static long Scalar(SqliteConnection connection, string sql)
@@ -169,10 +173,17 @@ internal sealed class KnowledgeIndex : IDisposable
             {
                 connection.Open();
                 using var transaction = connection.BeginTransaction();
-                Execute(connection, CreateEntries);
-                Execute(connection, CreateGotchas);
+                Execute(connection, package.Search.EntriesCreate);
+                Execute(connection, package.Search.GotchasCreate);
                 InsertEntries(connection, package.Entries);
                 InsertGotchas(connection, package.Gotchas);
+                Execute(connection, $"CREATE TABLE {PackageTable} (sha256 TEXT NOT NULL)");
+                using (var insert = connection.CreateCommand())
+                {
+                    insert.CommandText = $"INSERT INTO {PackageTable} (sha256) VALUES ($sha256)";
+                    insert.Parameters.AddWithValue("$sha256", package.PackageJsonSha256);
+                    insert.ExecuteNonQuery();
+                }
                 Execute(connection, $"PRAGMA user_version = {FormatVersion}");
                 transaction.Commit();
             }
@@ -209,6 +220,7 @@ internal sealed class KnowledgeIndex : IDisposable
         }
     }
 
+    /// <summary>Entries in manifest order: id, title and answers as written, keywords and api joined with one space, the body as SPEC/03 §8.3 cuts it.</summary>
     private static void InsertEntries(SqliteConnection connection, IEnumerable<KnowledgeEntry> entries)
     {
         using var command = connection.CreateCommand();
@@ -231,6 +243,7 @@ internal sealed class KnowledgeIndex : IDisposable
         }
     }
 
+    /// <summary>Gotchas in number order: the number as an integer, the title from gotchas.json, the body cut as an entry's.</summary>
     private static void InsertGotchas(SqliteConnection connection, IEnumerable<Gotcha> gotchas)
     {
         using var command = connection.CreateCommand();
@@ -242,7 +255,7 @@ internal sealed class KnowledgeIndex : IDisposable
         {
             number.Value = gotcha.Number;
             title.Value = gotcha.Title;
-            body.Value = gotcha.Text;
+            body.Value = gotcha.Body;
             command.ExecuteNonQuery();
         }
     }

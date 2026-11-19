@@ -46,7 +46,7 @@ jobs:
       - name: Win32 unit tests
         run: dotnet test --project tests/SwAgent.Win32.Tests/SwAgent.Win32.Tests.csproj -c Release --no-build
 
-      # The real-package knowledge tests skip here: CI does not build the pinned package.
+      # The real-package knowledge tests skip here: SWAGENT_KNOWLEDGE_ZIP is not set (C2 downloads the pinned package).
       - name: Bridge unit tests
         run: dotnet test --project tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Release --no-build
 

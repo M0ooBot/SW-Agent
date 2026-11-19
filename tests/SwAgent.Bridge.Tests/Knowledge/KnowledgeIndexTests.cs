@@ -1,11 +1,12 @@
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
 
-/// <summary>The index of SPEC/01 §9: where it goes, its schema, when it is (re)built.</summary>
+/// <summary>The index of SPEC/01 §9 and SPEC/03 §8.3, §13.1: where it goes, its schema, when it is (re)built.</summary>
 public sealed class KnowledgeIndexTests : IDisposable
 {
     private readonly TempFolder _temp = new();
@@ -15,8 +16,7 @@ public sealed class KnowledgeIndexTests : IDisposable
 
     public KnowledgeIndexTests()
     {
-        _packageDir = Path.Combine(_temp.Path, "skills", TestPaths.FixtureVersion);
-        TempFolder.Copy(TestPaths.FixturePackage, _packageDir);
+        _packageDir = TestPackageBuilder.Standard(TestPaths.FixtureVersion).WriteFolder(Path.Combine(_temp.Path, "skills", TestPaths.FixtureVersion));
         _indexPath = Path.Combine(_temp.Path, "index", TestPaths.FixtureVersion + ".db");
         _package = KnowledgePackage.Load(_packageDir);
     }
@@ -41,21 +41,71 @@ public sealed class KnowledgeIndexTests : IDisposable
     }
 
     [Fact]
-    public void The_tables_are_the_specs()
+    public void The_tables_are_the_packages_and_hold_what_SPEC_03_says()
     {
         using (KnowledgeIndex.OpenOrBuild(_indexPath, _package))
         {
         }
 
         using var connection = Open(_indexPath);
-        Assert.Equal(KnowledgeIndex.CreateEntries, Scalar(connection, "SELECT sql FROM sqlite_master WHERE name = 'entries'"));
-        Assert.Equal(KnowledgeIndex.CreateGotchas, Scalar(connection, "SELECT sql FROM sqlite_master WHERE name = 'gotchas'"));
+        Assert.Equal(_package.Search.EntriesCreate.TrimEnd(';'), Scalar(connection, "SELECT sql FROM sqlite_master WHERE name = 'entries'"));
+        Assert.Equal(_package.Search.GotchasCreate.TrimEnd(';'), Scalar(connection, "SELECT sql FROM sqlite_master WHERE name = 'gotchas'"));
         Assert.Equal((long)KnowledgeIndex.FormatVersion, Scalar(connection, "PRAGMA user_version"));
+        Assert.Equal(_package.PackageJsonSha256, Scalar(connection, $"SELECT sha256 FROM {KnowledgeIndex.PackageTable}"));
+        Assert.Equal(TestPackageBuilder.Sha256(File.ReadAllBytes(Path.Combine(_packageDir, "package.json"))), _package.PackageJsonSha256);
         Assert.Equal(4L, Scalar(connection, "SELECT count(*) FROM entries"));
         Assert.Equal(6L, Scalar(connection, "SELECT count(*) FROM gotchas"));
+        Assert.Equal(
+            ["reading-01-read-the-title", "files-01-convert-step", "features-01-fillet", "connect-01-attach"],
+            Column(connection, "SELECT id FROM entries ORDER BY rowid"));
+        Assert.Equal(["1", "2", "3", "4", "5", "10"], Column(connection, "SELECT number FROM gotchas ORDER BY rowid"));
+        Assert.Equal(6L, Scalar(connection, "SELECT count(*) FROM gotchas WHERE typeof(number) = 'integer'"));
+        Assert.Equal("Read an open document's title", Scalar(connection, "SELECT title FROM entries WHERE id = 'reading-01-read-the-title'"));
+        Assert.Equal("How do I get the title of an open document?", Scalar(connection, "SELECT answers FROM entries WHERE id = 'reading-01-read-the-title'"));
         Assert.Equal("title GetTitle document name", Scalar(connection, "SELECT keywords FROM entries WHERE id = 'reading-01-read-the-title'"));
         Assert.Equal("IModelDoc2.GetTitle", Scalar(connection, "SELECT api FROM entries WHERE id = 'reading-01-read-the-title'"));
-        Assert.StartsWith("\n# Read an open document's title", (string)Scalar(connection, "SELECT body FROM entries WHERE id = 'reading-01-read-the-title'")!, StringComparison.Ordinal);
+        Assert.Equal("\n# Read an open document's title\n\nCall `GetTitle` on the `IModelDoc2`.\n", Scalar(connection, "SELECT body FROM entries WHERE id = 'reading-01-read-the-title'"));
+        Assert.Equal("A body's name", Scalar(connection, "SELECT title FROM gotchas WHERE number = 5"));
+        Assert.Equal("\n`IBody2.Name` is the body's own name, which a knit selects by.\n", Scalar(connection, "SELECT body FROM gotchas WHERE number = 5"));
+    }
+
+    [Fact]
+    public void Another_package_of_the_same_version_is_reindexed()
+    {
+        using (KnowledgeIndex.OpenOrBuild(_indexPath, _package))
+        {
+        }
+
+        // Same version, same counts, another package.json: the hash tells them apart.
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        builder.Entries[2] = builder.Entries[2] with { Title = "Round the edges with a zigzag" };
+        var other = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "other")));
+        Assert.NotEqual(_package.PackageJsonSha256, other.PackageJsonSha256);
+
+        using (var index = KnowledgeIndex.OpenOrBuild(_indexPath, other))
+        {
+            Assert.True(index.Built);
+            Assert.Equal(["features-01-fillet"], index.SearchEntries(FtsQuery.Build("zigzag")!, 5));
+        }
+
+        using var back = KnowledgeIndex.OpenOrBuild(_indexPath, _package);
+        Assert.True(back.Built);
+        Assert.Empty(back.SearchEntries(FtsQuery.Build("zigzag")!, 5));
+    }
+
+    [Fact]
+    public void Searches_run_the_packages_queries()
+    {
+        // A package that ranks by id alone: search.sql, not the bridge, decides the order.
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        builder.SearchSql = builder.SearchSql.Replace("ORDER BY bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0), id", "ORDER BY id", StringComparison.Ordinal);
+        var package = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "body-first")));
+
+        using var index = KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, "index", "body-first.db"), package);
+
+        Assert.Equal(["files-01-convert-step", "reading-01-read-the-title"], index.SearchEntries(FtsQuery.Build("title")!, 5));
+        using var standard = KnowledgeIndex.OpenOrBuild(_indexPath, _package);
+        Assert.Equal(["reading-01-read-the-title", "files-01-convert-step"], standard.SearchEntries(FtsQuery.Build("title")!, 5));
     }
 
     [Fact]
@@ -73,9 +123,13 @@ public sealed class KnowledgeIndexTests : IDisposable
     }
 
     [Theory]
-    [InlineData("PRAGMA user_version = 0")]
+    [InlineData("PRAGMA user_version = 1")]
     [InlineData("DELETE FROM entries WHERE id = 'features-01-fillet'")]
     [InlineData("DROP TABLE gotchas")]
+    [InlineData("UPDATE swagent_package SET sha256 = 'another'")]
+    [InlineData("DELETE FROM swagent_package")]
+    [InlineData("INSERT INTO swagent_package SELECT sha256 FROM swagent_package")]
+    [InlineData("DROP TABLE swagent_package")]
     public void An_index_of_another_format_or_content_is_rebuilt(string damage)
     {
         using (KnowledgeIndex.OpenOrBuild(_indexPath, _package))
@@ -174,6 +228,17 @@ public sealed class KnowledgeIndexTests : IDisposable
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false }.ToString());
         connection.Open();
         return connection;
+    }
+
+    private static List<string> Column(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var values = new List<string>();
+        while (reader.Read())
+            values.Add(Convert.ToString(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture)!);
+        return values;
     }
 
     private static object? Scalar(SqliteConnection connection, string sql)

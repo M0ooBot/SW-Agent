@@ -150,11 +150,11 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case "db_search":
                 return await OffThread(() => services.Knowledge.DbSearch(args.String("query"), args.Int("k", KnowledgeTools.DefaultK)), session, cancellationToken).ConfigureAwait(false);
             case "db_entry":
-                return await OffThread(() => services.Knowledge.DbEntry(args.String("id"), session.Caller), session, cancellationToken).ConfigureAwait(false);
+                return await OffThread(() => services.Knowledge.DbEntry(args.String("id"), args.String("section"), session.Caller), session, cancellationToken).ConfigureAwait(false);
             case "api_status":
                 return await OffThread(() => services.Knowledge.ApiStatus(args.String("member")), session, cancellationToken).ConfigureAwait(false);
             case "gotchas_for":
-                return await OffThread(() => services.Knowledge.GotchasFor(args.Strings("members"), args.String("topic")), session, cancellationToken).ConfigureAwait(false);
+                return await OffThread(() => services.Knowledge.GotchasFor(args.Strings("members"), args.String("topic"), args.String("language")), session, cancellationToken).ConfigureAwait(false);
             case "scripts_list":
                 return await OffThread(services.Knowledge.ScriptsList, session, cancellationToken).ConfigureAwait(false);
             default:

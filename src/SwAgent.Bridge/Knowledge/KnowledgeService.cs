@@ -77,7 +77,7 @@ internal sealed class KnowledgeService : IDisposable
     public ToolResult DbSearch(string? query, int k = KnowledgeTools.DefaultK) => Run(t => t.DbSearch(query, k));
 
     /// <inheritdoc cref="KnowledgeTools.DbEntry"/>
-    public ToolResult DbEntry(string? id, CallerInfo caller) => Run(t => t.DbEntry(id, caller));
+    public ToolResult DbEntry(string? id, string? section, CallerInfo caller) => Run(t => t.DbEntry(id, section, caller));
 
     /// <inheritdoc cref="KnowledgeTools.ScriptsList"/>
     public ToolResult ScriptsList() => Run(t => t.ScriptsList());
@@ -86,7 +86,7 @@ internal sealed class KnowledgeService : IDisposable
     public ToolResult ApiStatus(string? member) => Run(t => t.ApiStatus(member));
 
     /// <inheritdoc cref="KnowledgeTools.GotchasFor"/>
-    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic) => Run(t => t.GotchasFor(members, topic));
+    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic, string? language) => Run(t => t.GotchasFor(members, topic, language));
 
     /// <summary>Closes the index's pooled connections.</summary>
     public void Dispose()

@@ -7,14 +7,15 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Knowledge;
 
 /// <summary>
-/// The knowledge tools of SPEC/01 §7.2 over one loaded package and its index: <c>db_search</c>,
-/// <c>db_entry</c>, <c>scripts_list</c>, <c>api_status</c> and <c>gotchas_for</c>. Each returns a
-/// <see cref="ToolResult"/> in the DESIGN.md §10.1 shape; the MCP wiring is the bridge's. Thread-safe:
-/// the package is immutable and every search opens its own connection.
+/// The knowledge tools of DESIGN.md §10.3 and SPEC/03 §12 over one loaded schema-2 package and its
+/// index: <c>db_search</c>, <c>db_entry</c>, <c>scripts_list</c>, <c>api_status</c> and
+/// <c>gotchas_for</c>. Each returns a <see cref="ToolResult"/> in the DESIGN.md §10.1 shape; the MCP
+/// wiring is the bridge's. Thread-safe: the package is immutable and every search opens its own
+/// connection.
 /// </summary>
 internal sealed class KnowledgeTools
 {
-    /// <summary>The note <c>db_entry</c> carries on a schema-1 package (DESIGN.md §10.3).</summary>
+    /// <summary>The note <c>db_entry(section: "recipe")</c> carries for an entry without a C# recipe (SPEC/03 §12.2).</summary>
     public const string NoRecipeNote = "no C# recipe; translation needed";
 
     /// <summary>The <c>db_search</c> default for <c>k</c>.</summary>
@@ -29,18 +30,27 @@ internal sealed class KnowledgeTools
     /// <summary>How many gotchas a topic search returns.</summary>
     public const int TopicLimit = 5;
 
-    /// <summary>The <c>gotchas_for(topic: "always")</c> answer until package v2 (SPEC/01 §9).</summary>
-    public const string AlwaysListMessage = "the always-list arrives with package v2";
+    /// <summary><c>db_entry</c>'s sections: the C# recipe (the default), or the entry and its recipe.</summary>
+    public const string RecipeSection = "recipe";
 
-    private static readonly string[] SearchColumns = ["id", "title", "status", "verified_on", "answers"];
-    private static readonly string[] ScriptColumns = ["id", "title", "params", "effects", "irreversible", "status"];
-    private static readonly string[] GotchaColumns = ["number", "title", "text"];
-    private static readonly string[] LedgerColumns = ["section", "member", "status", "purpose"];
-    private static readonly string[] LedgerColumnsWithOn = ["section", "member", "status", "purpose", "on"];
+    /// <summary><c>db_entry</c>'s whole-entry section.</summary>
+    public const string FullSection = "full";
+
+    /// <summary><c>gotchas_for</c>'s default binding.</summary>
+    public const string DefaultLanguage = "csharp";
+
+    /// <summary><c>gotchas_for</c>'s bindings: a gotcha is kept when its languages hold the one given or <c>all</c>; <c>any</c> keeps every gotcha.</summary>
+    public static readonly IReadOnlyList<string> Languages = ["csharp", "pywin32", "late-bound", "any"];
+
+    private static readonly string[] SearchColumns = ["id", "title", "status", "majors", "language", "recipe", "answers"];
+    private static readonly string[] ScriptColumns = ["id", "title", "params", "effects", "irreversible", "status", "majors", "openTargets"];
+    private static readonly string[] GotchaColumns = ["number", "title", "always", "languages", "text"];
+    private static readonly string[] LedgerColumns = ["section", "interface", "members", "form", "status", "note", "purpose", "on", "majors", "provenance"];
 
     private readonly KnowledgePackage _package;
     private readonly KnowledgeIndex _index;
     private readonly IPathSystem? _drives;
+    private readonly Dictionary<int, Gotcha> _gotchasByNumber;
 
     /// <summary>Tools over a package and its index.</summary>
     /// <param name="package">The package.</param>
@@ -54,15 +64,16 @@ internal sealed class KnowledgeTools
         _package = package ?? throw new ArgumentNullException(nameof(package));
         _index = index ?? throw new ArgumentNullException(nameof(index));
         _drives = drives;
+        _gotchasByNumber = package.Gotchas.ToDictionary(g => g.Number);
     }
 
     /// <summary>The package version the tools answer from.</summary>
     public string PackageVersion => _package.Version;
 
-    /// <summary><c>db_search(query, k = 5)</c>: the best-matching entries by BM25.</summary>
+    /// <summary><c>db_search(query, k = 5)</c>: the best-matching entries, ranked by the package's <c>entries.search</c>.</summary>
     /// <param name="query">Free text.</param>
     /// <param name="k">How many entries, 1 to <see cref="MaxK"/>.</param>
-    /// <returns>Columns id, title, status, verified_on, answers; best first.</returns>
+    /// <returns>Columns id, title, status, majors, language, recipe (the C# recipe's status, or null), answers; best first.</returns>
     public ToolResult DbSearch(string? query, int k = DefaultK)
     {
         if (CheckText(query, "query") is { } refused)
@@ -75,7 +86,7 @@ internal sealed class KnowledgeTools
         var rows = ids
             .Select(id => _package.FindEntry(id))
             .OfType<KnowledgeEntry>()
-            .Select(e => new JsonNode?[] { e.Id, e.Title, e.Status, e.VerifiedOn, e.Answers })
+            .Select(e => new JsonNode?[] { e.Id, e.Title, e.Status, Ints(e.Majors), Strings(e.Language), e.Recipe?.Status, e.Answers })
             .ToList();
         var summary = rows.Count switch
         {
@@ -88,133 +99,249 @@ internal sealed class KnowledgeTools
     }
 
     /// <summary>
-    /// <c>db_entry(id)</c>: the whole entry file (a schema-1 package has no C# recipes). Past the
-    /// result cap the markdown is cut at a heading or paragraph boundary (<see cref="ResultText"/>),
-    /// with <c>truncated: true</c> and <c>fullResultPath</c>, the entry's file in the package
-    /// rendered for the caller (SPEC/01 §7.1).
+    /// <c>db_entry(id, section = "recipe" | "full")</c> (SPEC/03 §12.2). <c>recipe</c>: the entry's C#
+    /// recipe (its <c>.csx</c> sidecar, header parsed), or, without one, the whole entry marked
+    /// <see cref="NoRecipeNote"/>. <c>full</c>: the whole entry, plus the recipe's code when there is
+    /// one. Past the result cap the long text (the recipe's code, or the entry's markdown) is cut at a
+    /// boundary (<see cref="ResultText"/>), with <c>truncated: true</c> and <c>fullResultPath</c>, its
+    /// file in the installed package rendered for the caller (SPEC/01 §7.1).
     /// </summary>
     /// <param name="id">An entry id from <c>db_search</c>.</param>
+    /// <param name="section"><c>recipe</c> (also when null) or <c>full</c>.</param>
     /// <param name="caller">Who asks, for rendering <c>fullResultPath</c>.</param>
-    /// <returns>The entry's id, title, status, verified_on, path, the note, its markdown, and the cut fields when cut.</returns>
-    public ToolResult DbEntry(string? id, CallerInfo caller)
+    /// <returns>The entry or recipe fields, and the cut fields when cut.</returns>
+    public ToolResult DbEntry(string? id, string? section, CallerInfo caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
+        section ??= RecipeSection;
+        if (section is not (RecipeSection or FullSection))
+            return Invalid($"section must be \"{RecipeSection}\" or \"{FullSection}\" (got '{section}').");
         if (string.IsNullOrWhiteSpace(id))
             return Invalid("id is required: an entry id from db_search.");
         if (_package.FindEntry(id.Trim()) is not { } entry)
             return ToolResult.Failure(ErrorCode.NotFound, $"No entry has the id '{id.Trim()}'. db_search finds entry ids.");
 
-        var fullPath = PathTranslator.ToCaller(_package.EntryFilePath(entry), caller, _drives);
+        if (section == RecipeSection && entry.Recipe is { } recipe)
+            return Recipe(entry, recipe, caller);
+        return Entry(entry, section == FullSection, caller);
+    }
+
+    private ToolResult Recipe(KnowledgeEntry entry, EntryRecipe recipe, CallerInfo caller)
+    {
+        var fullPath = PathTranslator.ToCaller(_package.SkillFilePath(recipe.Path), caller, _drives);
+        return ResultText.Fit(recipe.Code, (code, truncated) =>
+        {
+            var summary = $"C# recipe for {OneLine(entry.Id)} ({OneLine(recipe.Status)}).";
+            List<(string, JsonNode?)> fields =
+            [
+                ("id", entry.Id),
+                ("title", entry.Title),
+                ("recipe_status", recipe.Status),
+                ("recipe_majors", Ints(recipe.Majors)),
+                ("effects", recipe.Effects),
+                ("params", new JsonArray([.. recipe.Params.Select(p => (JsonNode?)new JsonObject
+                {
+                    ["name"] = p.Name,
+                    ["type"] = p.Type,
+                    ["required"] = p.Required,
+                    ["description"] = p.Description,
+                })])),
+                ("code", code),
+                ("path", recipe.Path),
+                ("entryPath", entry.Path),
+            ];
+            if (truncated)
+                summary += Cut(fields, code.Length, recipe.Code.Length, "recipe", fullPath);
+            return ToolResult.Success(summary, fields);
+        }).Result;
+    }
+
+    private ToolResult Entry(KnowledgeEntry entry, bool full, CallerInfo caller)
+    {
+        var fullPath = PathTranslator.ToCaller(_package.SkillFilePath(entry.Path), caller, _drives);
         return ResultText.Fit(entry.Markdown, (markdown, truncated) =>
         {
-            var summary = $"Entry {OneLine(entry.Id)}: {OneLine(entry.Title)} ({OneLine(entry.Status)}); {NoRecipeNote}.";
+            var summary = $"Entry {OneLine(entry.Id)}: {OneLine(entry.Title)} ({OneLine(entry.Status)}"
+                + (entry.SupersededBy is { } by ? $" by {OneLine(by)}" : "")
+                + (full
+                    ? entry.Recipe is { } r ? $"); with its C# recipe ({OneLine(r.Status)})." : "); no C# recipe."
+                    : $"); {NoRecipeNote}.");
             List<(string, JsonNode?)> fields =
             [
                 ("id", entry.Id),
                 ("title", entry.Title),
                 ("status", entry.Status),
                 ("verified_on", entry.VerifiedOn),
+                ("majors", Ints(entry.Majors)),
+                ("language", Strings(entry.Language)),
                 ("path", entry.Path),
-                ("note", NoRecipeNote),
-                ("markdown", markdown),
             ];
+            if (!full)
+                fields.Add(("note", NoRecipeNote));
+            fields.Add(("markdown", markdown));
+            if (full && entry.Recipe is { } recipe)
+                fields.Add(("recipe", recipe.Code));
             if (truncated)
-            {
-                summary += string.Create(CultureInfo.InvariantCulture, $" Cut to {markdown.Length} of {entry.Markdown.Length} characters; the whole entry is at fullResultPath.");
-                fields.Add(("truncated", true));
-                fields.Add(("fullResultPath", fullPath));
-            }
+                summary += Cut(fields, markdown.Length, entry.Markdown.Length, "entry", fullPath);
             return ToolResult.Success(summary, fields);
         }).Result;
     }
 
+    /// <summary>Adds the cut fields and returns the summary's sentence about the cut.</summary>
+    private static string Cut(List<(string, JsonNode?)> fields, int shown, int whole, string what, string fullPath)
+    {
+        fields.Add(("truncated", true));
+        fields.Add(("fullResultPath", fullPath));
+        return string.Create(CultureInfo.InvariantCulture, $" Cut to {shown} of {whole} characters; the whole {what} is at fullResultPath.");
+    }
+
     /// <summary><c>scripts_list()</c>: the packaged scripts.</summary>
-    /// <returns>Columns id, title, params, effects, irreversible, status.</returns>
+    /// <returns>Columns id, title, params, effects, irreversible, status, majors (from <c>package.json</c>), openTargets.</returns>
     public ToolResult ScriptsList()
     {
         var rows = _package.Scripts
-            .Select(s => new JsonNode?[] { s.Id, s.Title, s.Params?.DeepClone(), s.Effects, s.Irreversible, s.Status })
+            .Select(s => new JsonNode?[] { s.Id, s.Title, s.Params?.DeepClone(), s.Effects, s.Irreversible, s.Status, Ints(s.Majors), s.OpenTargets })
             .ToList();
         var summary = rows.Count == 1 ? "1 packaged script." : $"{rows.Count} packaged scripts.";
         return ToolResult.List(summary, ScriptColumns, rows);
     }
 
-    /// <summary><c>api_status(member)</c>: the API ledger rows for one member.</summary>
-    /// <param name="member"><c>Member</c> or <c>Interface.Member</c>; matched on the member part, whole and case-insensitively.</param>
-    /// <returns>Columns section, member (the call form), status, purpose, and on when a row has it.</returns>
+    /// <summary>
+    /// <c>api_status(member)</c>: the API ledger rows for one member (SPEC/03 §12.3): rows whose
+    /// members have the query's member part; a named interface narrows them to the rows carrying it
+    /// when there are any, else all are returned with a note.
+    /// </summary>
+    /// <param name="member"><c>Member</c> or <c>Interface.Member</c>; names compare case-insensitively.</param>
+    /// <returns>Columns section, interface, members, form, status, note, purpose, on, majors, provenance; in ledger order.</returns>
     public ToolResult ApiStatus(string? member)
     {
-        if (!ApiIdentifiers.TryParseMemberQuery(member, out var name))
+        if (!ApiIdentifiers.TryParseMemberQuery(member, out var query))
             return Invalid($"member must be a member name or Interface.Member, such as GetTitle or IModelDoc2.GetTitle (got '{member}').");
 
-        var rows = _package.Ledger.Find(name);
-        if (rows.Count == 0)
-            return ToolResult.Failure(ErrorCode.NotFound, $"API-LEDGER.md has no row for '{name}'. The ledger lists only members used in the database; db_search may still find entries about it.");
+        var match = ApiIdentifiers.Match(_package.Ledger, query, r => r.Names, r => r.Interface);
+        if (match.Rows.Count == 0)
+            return ToolResult.Failure(ErrorCode.NotFound, $"The API ledger has no row for '{query.Member}'. The ledger lists only members used in the database; db_search may still find entries about it.");
 
-        var withOn = rows.Any(r => r.On is not null);
-        var columns = withOn ? LedgerColumnsWithOn : LedgerColumns;
-        var table = rows.Select(r => withOn
-            ? new JsonNode?[] { r.Section, r.Member, r.Status, r.Purpose, r.On }
-            : new JsonNode?[] { r.Section, r.Member, r.Status, r.Purpose });
-        var summary = rows.Count == 1 ? $"1 ledger row for {name}." : $"{rows.Count} ledger rows for {name}.";
-        return ToolResult.List(summary, columns, table, ("member", name));
+        var table = match.Rows.Select(r => new JsonNode?[]
+        {
+            r.Section, r.Interface, Strings(r.Members), r.Form, r.Status, r.Note, r.Purpose, r.On, Ints(r.Majors), r.Provenance,
+        });
+        var count = match.Rows.Count == 1 ? "1 ledger row" : $"{match.Rows.Count} ledger rows";
+        List<(string, JsonNode?)> extra = [("member", query.ToString())];
+        string summary;
+        if (match.InterfaceUnmatched)
+        {
+            var note = ApiIdentifiers.InterfaceUnmatchedNote(query);
+            extra.Add(("note", note));
+            summary = $"{count} for {query.Member}; {note}.";
+        }
+        else
+        {
+            summary = $"{count} for {query}.";
+        }
+        return ToolResult.List(summary, LedgerColumns, table, [.. extra]);
     }
 
-    /// <summary><c>gotchas_for(members?, topic?)</c>: the gotchas naming any of the members, or matching a topic.</summary>
+    /// <summary>
+    /// <c>gotchas_for(members | topic, language = "csharp")</c> (SPEC/03 §12.4): the gotchas tagged
+    /// with any of the members (by <c>api_status</c>'s rule; in number order), the best 5 for a topic,
+    /// or, for <c>topic: "always"</c>, the always-list in number order. <paramref name="language"/>
+    /// keeps the gotchas whose languages hold it or <c>all</c> (<c>any</c> keeps every one); the
+    /// always-list ignores it, being one list, the same as the skill's.
+    /// </summary>
     /// <param name="members">Member names (<c>Member</c> or <c>Interface.Member</c>); exactly one of this and <paramref name="topic"/>.</param>
-    /// <param name="topic">Free text; <c>always</c> is reserved for the always-list of package v2.</param>
-    /// <returns>Columns number, title, text: by number for members, best first for a topic.</returns>
-    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic)
+    /// <param name="topic">Free text, or <c>always</c>.</param>
+    /// <param name="language"><c>csharp</c> (also when null), <c>pywin32</c>, <c>late-bound</c> or <c>any</c>.</param>
+    /// <returns>Columns number, title, always, languages, text.</returns>
+    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic, string? language)
     {
         if ((members is null) == (topic is null))
             return Invalid("Give exactly one of members (an array of member names) or topic (text).");
-        return members is not null ? GotchasForMembers(members) : GotchasForTopic(topic!);
+        language ??= DefaultLanguage;
+        if (!Languages.Contains(language, StringComparer.Ordinal))
+            return Invalid($"language must be one of {string.Join(", ", Languages)} (got '{language}').");
+        return members is not null ? GotchasForMembers(members, language) : GotchasForTopic(topic!, language);
     }
 
-    private ToolResult GotchasForMembers(IReadOnlyList<string> members)
+    private ToolResult GotchasForMembers(IReadOnlyList<string> members, string language)
     {
         if (members.Count == 0)
             return Invalid("members is empty: name at least one member, such as OpenDoc6 or IModelDoc2.GetTitle.");
-        var names = new List<string>(members.Count);
+        var queries = new List<ApiName>(members.Count);
         foreach (var member in members)
         {
-            if (!ApiIdentifiers.TryParseMemberQuery(member, out var name))
+            if (!ApiIdentifiers.TryParseMemberQuery(member, out var query))
                 return Invalid($"members: '{member}' is not a member name or Interface.Member, such as GetTitle or IModelDoc2.GetTitle.");
-            names.Add(name);
+            queries.Add(query);
         }
 
-        var matches = _package.Gotchas.Where(g => names.Any(g.Mentions)).ToList();
-        var summary = matches.Count switch
+        // The language filter first, so a named interface narrows among the gotchas that apply.
+        var applicable = _package.Gotchas.Where(g => Applies(g, language)).ToList();
+        var found = new HashSet<int>();
+        var notes = new List<string>();
+        foreach (var query in queries)
         {
-            0 => $"No gotcha names {string.Join(", ", names)}.",
-            1 => $"1 gotcha names {string.Join(", ", names)}.",
-            _ => $"{matches.Count} gotchas name {string.Join(", ", names)}.",
+            var match = ApiIdentifiers.Match(applicable, query, g => g.Members, _ => null);
+            found.UnionWith(match.Rows.Select(g => g.Number));
+            if (match.InterfaceUnmatched)
+                notes.Add(ApiIdentifiers.InterfaceUnmatchedNote(query, "gotcha"));
+        }
+        var rows = applicable.Where(g => found.Contains(g.Number)).ToList();
+
+        var names = string.Join(", ", queries);
+        var summary = rows.Count switch
+        {
+            0 => $"No {LanguageWords(language)}gotcha is tagged with {names}.",
+            1 => $"1 {LanguageWords(language)}gotcha is tagged with {names}.",
+            _ => $"{rows.Count} {LanguageWords(language)}gotchas are tagged with {names}.",
         };
-        return ToolResult.List(summary, GotchaColumns, matches.Select(GotchaRow));
+        if (notes.Count == 0)
+            return ToolResult.List(summary, GotchaColumns, rows.Select(GotchaRow));
+        var note = string.Join("; ", notes);
+        return ToolResult.List($"{summary} Note: {note}.", GotchaColumns, rows.Select(GotchaRow), ("note", note));
     }
 
-    private ToolResult GotchasForTopic(string topic)
+    private ToolResult GotchasForTopic(string topic, string language)
     {
         if (CheckText(topic, "topic") is { } refused)
             return refused;
         if (string.Equals(topic.Trim(), "always", StringComparison.OrdinalIgnoreCase))
-            return ToolResult.Failure(ErrorCode.NotFound, AlwaysListMessage);
+        {
+            var always = _package.Gotchas.Where(g => g.Always).ToList();
+            var count = always.Count == 1 ? "1 gotcha" : $"{always.Count} gotchas";
+            return ToolResult.List($"The always-list: {count} to keep in mind in all SolidWorks API code.", GotchaColumns, always.Select(GotchaRow));
+        }
 
+        // The whole ranking, filtered, then the best few: the language filter never leaves fewer
+        // than TopicLimit while more gotchas match.
         var match = FtsQuery.Build(topic);
-        IReadOnlyList<int> numbers = match is null ? [] : _index.SearchGotchas(match, TopicLimit);
-        var byNumber = _package.Gotchas.ToDictionary(g => g.Number);
-        var matches = numbers.Select(n => byNumber.GetValueOrDefault(n)).OfType<Gotcha>().ToList();
+        IReadOnlyList<int> numbers = match is null || _package.Gotchas.Count == 0 ? [] : _index.SearchGotchas(match, _package.Gotchas.Count);
+        var matches = numbers
+            .Select(n => _gotchasByNumber.GetValueOrDefault(n))
+            .OfType<Gotcha>()
+            .Where(g => Applies(g, language))
+            .Take(TopicLimit)
+            .ToList();
         var summary = matches.Count switch
         {
             0 when match is null => "The topic has no words to search for; no gotchas.",
-            0 => "No gotchas match the topic.",
-            1 => "1 gotcha matches the topic.",
-            _ => $"{matches.Count} gotchas match the topic, best first.",
+            0 => $"No {LanguageWords(language)}gotchas match the topic.",
+            1 => $"1 {LanguageWords(language)}gotcha matches the topic.",
+            _ => $"{matches.Count} {LanguageWords(language)}gotchas match the topic, best first.",
         };
         return ToolResult.List(summary, GotchaColumns, matches.Select(GotchaRow));
     }
 
-    private static JsonNode?[] GotchaRow(Gotcha g) => [g.Number, g.Title, g.Text];
+    private static bool Applies(Gotcha gotcha, string language) =>
+        language == "any" || gotcha.Languages.Any(l => l == "all" || l == language);
+
+    private static string LanguageWords(string language) => language == "any" ? "" : language + " ";
+
+    private static JsonNode?[] GotchaRow(Gotcha g) => [g.Number, g.Title, g.Always, Strings(g.Languages), g.Body.Trim()];
+
+    private static JsonArray Ints(IReadOnlyList<int> values) => new([.. values.Select(v => (JsonNode?)v)]);
+
+    private static JsonArray Strings(IReadOnlyList<string> values) => new([.. values.Select(v => (JsonNode?)v)]);
 
     /// <summary>Package text made fit for a one-line summary: each line break becomes a space.</summary>
     internal static string OneLine(string text) =>

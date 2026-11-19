@@ -1,38 +1,9 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace SwAgent.Bridge.Knowledge;
-
-/// <summary>One entry of the package manifest, with its file's text.</summary>
-/// <param name="Id">The entry id, such as <c>reading-01-walk-the-feature-tree</c>.</param>
-/// <param name="Title">Its title.</param>
-/// <param name="Path">Its path inside the skill folder, such as <c>entries/reading/01-….md</c>.</param>
-/// <param name="Status">The entry-level status (schema 1: one per entry).</param>
-/// <param name="VerifiedOn">Free text naming what it was verified on, or null.</param>
-/// <param name="Answers">The question it answers.</param>
-/// <param name="Keywords">Its keywords.</param>
-/// <param name="Api">The API members it uses.</param>
-/// <param name="Markdown">The entry file, as it is in the package.</param>
-internal sealed record KnowledgeEntry(
-    string Id,
-    string Title,
-    string Path,
-    string Status,
-    string? VerifiedOn,
-    string Answers,
-    IReadOnlyList<string> Keywords,
-    IReadOnlyList<string> Api,
-    string Markdown);
-
-/// <summary>One packaged script, from its <c>script.json</c>.</summary>
-/// <param name="Id">The script id.</param>
-/// <param name="Title">Its title.</param>
-/// <param name="Params">Its <c>params</c> array as written, or null.</param>
-/// <param name="Effects">Its declared effects, such as <c>writes-new-files</c>.</param>
-/// <param name="Irreversible">Whether it is irreversible.</param>
-/// <param name="Status">Its status.</param>
-internal sealed record PackagedScript(string Id, string? Title, JsonNode? Params, string? Effects, bool? Irreversible, string? Status);
 
 /// <summary>The package cannot be read; the message says which file and why.</summary>
 internal sealed class KnowledgePackageException : Exception
@@ -49,10 +20,12 @@ internal sealed class KnowledgePackageException : Exception
 }
 
 /// <summary>
-/// An extracted schema-1 SW-Macro-Database package (SPEC/01 §9), read once into memory. Layout:
-/// <c>package.json</c>; <c>skills/sw-macro-database/</c> with <c>manifest.json</c>,
-/// <c>API-LEDGER.md</c>, <c>GOTCHAS.md</c> and <c>entries/</c>; <c>scripts/&lt;id&gt;/script.json</c>.
-/// Nothing is ever written into the package folder.
+/// An extracted schema-2 SW-Macro-Database package (SPEC/03 §8, §11), read once into memory:
+/// <c>package.json</c>; in <c>skills/sw-macro-database/</c> the <c>manifest.json</c> and the entry files
+/// and recipe sidecars it names, <c>gotchas.json</c> and the gotcha files it names,
+/// <c>api-ledger.json</c> and <c>search.sql</c>; <c>scripts/&lt;id&gt;/script.json</c>. Metadata comes from
+/// JSON only (the bridge reads no front matter; bodies are cut as SPEC/03 §8.3 says). Files are not
+/// re-hashed here: hashes are checked at install. Nothing is ever written into the package folder.
 /// </summary>
 internal sealed class KnowledgePackage
 {
@@ -60,55 +33,64 @@ internal sealed class KnowledgePackage
     public const string SkillFolder = "skills/sw-macro-database";
 
     /// <summary>The package schema this bridge reads.</summary>
-    public const int SupportedSchema = 1;
+    public const int SupportedSchema = 2;
+
+    /// <summary>The <c>manifest.json</c> schema this bridge reads.</summary>
+    public const int SupportedManifestSchema = 2;
+
+    /// <summary>The <c>gotchas.json</c> schema this bridge reads.</summary>
+    public const int SupportedGotchasSchema = 1;
 
     private readonly Dictionary<string, KnowledgeEntry> _entriesById;
 
-    private KnowledgePackage(
-        string root,
-        string version,
-        IReadOnlyList<KnowledgeEntry> entries,
-        ApiLedger ledger,
-        IReadOnlyList<Gotcha> gotchas,
-        IReadOnlyList<PackagedScript> scripts)
+    private KnowledgePackage(string root)
     {
         Root = root;
-        Version = version;
-        Entries = entries;
-        Ledger = ledger;
-        Gotchas = gotchas;
-        Scripts = scripts;
-        _entriesById = entries.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase);
+        _entriesById = new Dictionary<string, KnowledgeEntry>(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>The package folder.</summary>
     public string Root { get; }
 
-    /// <summary>The version from <c>package.json</c>, such as <c>0.0.0+ddb14e8</c>.</summary>
-    public string Version { get; }
+    /// <summary>The SHA-256 of <c>package.json</c>'s bytes, 64 lower-case hex digits: the package's identity (the index records it).</summary>
+    public string PackageJsonSha256 { get; private init; } = "";
+
+    /// <summary><c>package.json</c>'s <c>version</c>, such as <c>2.0.0</c>.</summary>
+    public string Version { get; private init; } = "";
+
+    /// <summary><c>package.json</c>'s <c>builtFrom</c>: the database commit.</summary>
+    public string BuiltFrom { get; private init; } = "";
+
+    /// <summary><c>package.json</c>'s <c>minKit</c>: the oldest <c>Kit</c> the package's recipes need.</summary>
+    public string MinKit { get; private init; } = "";
+
+    /// <summary><c>package.json</c>'s <c>files</c>: every file in the package but <c>package.json</c>.</summary>
+    public IReadOnlyList<PackageFile> Files { get; private init; } = [];
 
     /// <summary>The manifest's entries, in manifest order.</summary>
-    public IReadOnlyList<KnowledgeEntry> Entries { get; }
+    public IReadOnlyList<KnowledgeEntry> Entries { get; private init; } = [];
 
-    /// <summary>The parsed <c>API-LEDGER.md</c>.</summary>
-    public ApiLedger Ledger { get; }
+    /// <summary>The gotchas, in number order.</summary>
+    public IReadOnlyList<Gotcha> Gotchas { get; private init; } = [];
 
-    /// <summary>The parsed <c>GOTCHAS.md</c>, in file order.</summary>
-    public IReadOnlyList<Gotcha> Gotchas { get; }
+    /// <summary>The API ledger's rows, in file order.</summary>
+    public IReadOnlyList<LedgerRow> Ledger { get; private init; } = [];
 
     /// <summary>The packaged scripts, by id.</summary>
-    public IReadOnlyList<PackagedScript> Scripts { get; }
+    public IReadOnlyList<PackagedScript> Scripts { get; private init; } = [];
+
+    /// <summary>The index's definitions and queries.</summary>
+    public SearchSql Search { get; private init; } = null!;
 
     /// <summary>An entry by id (case-insensitive), or null.</summary>
     /// <param name="id">The entry id.</param>
     /// <returns>The entry, or null.</returns>
     public KnowledgeEntry? FindEntry(string id) => _entriesById.GetValueOrDefault(id);
 
-    /// <summary>The full path of an entry's file in the package.</summary>
-    /// <param name="entry">One of <see cref="Entries"/>.</param>
+    /// <summary>The full path of a file in the skill folder.</summary>
+    /// <param name="skillPath">A path inside the skill folder, such as an entry's <see cref="KnowledgeEntry.Path"/>.</param>
     /// <returns>The file path.</returns>
-    public string EntryFilePath(KnowledgeEntry entry) =>
-        System.IO.Path.Combine(Root, SkillFolder.Replace('/', System.IO.Path.DirectorySeparatorChar), entry.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+    public string SkillFilePath(string skillPath) => FullPath(Root, SkillFolder + "/" + skillPath);
 
     /// <summary>Reads a package folder.</summary>
     /// <param name="root">The extracted package (the folder holding <c>package.json</c>).</param>
@@ -117,95 +99,211 @@ internal sealed class KnowledgePackage
     public static KnowledgePackage Load(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        root = System.IO.Path.GetFullPath(root);
+        root = Path.GetFullPath(root);
         if (!Directory.Exists(root))
             throw new KnowledgePackageException($"The knowledge package folder '{root}' does not exist.");
 
-        var package = ReadJson(root, "package.json");
-        var schema = Int(package, "schema", "package.json");
+        const string packagePath = "package.json";
+        var packageBytes = ReadBytes(root, packagePath);
+        var package = ParseObject(packageBytes, packagePath);
+        var schema = Int(package, "schema", packagePath);
         if (schema != SupportedSchema)
-            throw new KnowledgePackageException($"package.json: schema {schema} is not supported (this bridge reads schema {SupportedSchema}).");
-        var version = Text(package, "version", "package.json");
+            throw new KnowledgePackageException($"{packagePath}: schema {schema} is not supported; this bridge reads schema {SupportedSchema}.");
 
-        var manifestPath = SkillFolder + "/manifest.json";
-        var manifest = ReadJson(root, manifestPath);
-        if (manifest["entries"] is not JsonArray entryArray)
-            throw new KnowledgePackageException($"{manifestPath}: 'entries' must be an array.");
-        var entries = new List<KnowledgeEntry>(entryArray.Count);
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var node in entryArray)
+        var scriptMeta = ScriptMetadata(package, packagePath);
+        var entries = LoadEntries(root);
+        var result = new KnowledgePackage(root)
         {
-            var where = $"{manifestPath} entry {entries.Count + 1}";
-            if (node is not JsonObject e)
-                throw new KnowledgePackageException($"{where}: not an object.");
-            var id = Text(e, "id", where);
-            if (!ids.Add(id))
-                throw new KnowledgePackageException($"{manifestPath}: entry id '{id}' appears twice.");
-            var path = Text(e, "path", where);
-            entries.Add(new KnowledgeEntry(
-                id,
-                Text(e, "title", where),
-                path,
-                Text(e, "status", where),
-                OptionalText(e, "verified_on", where),
-                Text(e, "answers", where),
-                TextList(e, "keywords", where),
-                TextList(e, "api", where),
-                ReadText(root, SkillFolder + "/" + CheckRelative(path, where))));
-        }
-
-        ApiLedger ledger;
-        IReadOnlyList<Gotcha> gotchas;
-        try
-        {
-            ledger = ApiLedger.Parse(ReadText(root, SkillFolder + "/API-LEDGER.md"));
-            gotchas = GotchasFile.Parse(ReadText(root, SkillFolder + "/GOTCHAS.md"));
-        }
-        catch (FormatException ex)
-        {
-            throw new KnowledgePackageException(ex.Message, ex);
-        }
-
-        return new KnowledgePackage(root, version, entries, ledger, gotchas, LoadScripts(root));
+            PackageJsonSha256 = Convert.ToHexStringLower(SHA256.HashData(packageBytes)),
+            Version = Text(package, "version", packagePath),
+            BuiltFrom = Text(package, "builtFrom", packagePath),
+            MinKit = Text(package, "minKit", packagePath),
+            Files = LoadFiles(package, packagePath),
+            Entries = entries,
+            Gotchas = LoadGotchas(root),
+            Ledger = LoadLedger(root),
+            Scripts = LoadScripts(root, scriptMeta),
+            Search = SearchSql.Parse(ReadText(root, SkillFolder + "/search.sql"), SkillFolder + "/search.sql"),
+        };
+        foreach (var entry in entries)
+            result._entriesById.Add(entry.Id, entry);
+        return result;
     }
 
-    private static List<PackagedScript> LoadScripts(string root)
+    private static List<PackageFile> LoadFiles(JsonObject package, string where)
     {
-        var scripts = new List<PackagedScript>();
-        var folder = System.IO.Path.Combine(root, "scripts");
-        if (!Directory.Exists(folder))
-            return scripts;
-        foreach (var dir in Directory.GetDirectories(folder).Order(StringComparer.Ordinal))
+        var files = new List<PackageFile>();
+        foreach (var (item, at) in Objects(package, "files", "file", where))
+            files.Add(new PackageFile(Text(item, "path", at), Text(item, "sha256", at), Long(item, "size", at)));
+        return files;
+    }
+
+    private static Dictionary<string, (string Sha256, IReadOnlyList<int> Majors)> ScriptMetadata(JsonObject package, string where)
+    {
+        var scripts = new Dictionary<string, (string, IReadOnlyList<int>)>(StringComparer.Ordinal);
+        foreach (var (item, at) in Objects(package, "scripts", "script", where))
         {
-            var rel = $"scripts/{System.IO.Path.GetFileName(dir)}/script.json";
-            var json = ReadJson(root, rel);
-            scripts.Add(new PackagedScript(
-                OptionalText(json, "id", rel) ?? System.IO.Path.GetFileName(dir),
-                OptionalText(json, "title", rel),
-                json["params"]?.DeepClone(),
-                OptionalText(json, "effects", rel),
-                json["irreversible"] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null,
-                OptionalText(json, "status", rel)));
+            var id = Text(item, "id", at);
+            if (!scripts.TryAdd(id, (Text(item, "sha256", at), IntList(item, "majors", at))))
+                throw new KnowledgePackageException($"{where}: script '{id}' appears twice in 'scripts'.");
         }
         return scripts;
     }
 
-    /// <summary>A manifest path must stay inside the skill folder.</summary>
-    private static string CheckRelative(string path, string where)
+    private static List<KnowledgeEntry> LoadEntries(string root)
+    {
+        const string manifestPath = SkillFolder + "/manifest.json";
+        var manifest = ReadJson(root, manifestPath);
+        var schema = Int(manifest, "schema", manifestPath);
+        if (schema != SupportedManifestSchema)
+            throw new KnowledgePackageException($"{manifestPath}: schema {schema} is not supported; this bridge reads schema {SupportedManifestSchema}.");
+
+        var entries = new List<KnowledgeEntry>();
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (e, where) in Objects(manifest, "entries", "entry", manifestPath))
+        {
+            var id = Text(e, "id", where);
+            if (!ids.Add(id))
+                throw new KnowledgePackageException($"{manifestPath}: entry id '{id}' appears twice.");
+            var path = SkillPath(Text(e, "path", where), where, "path");
+            entries.Add(new KnowledgeEntry(
+                id,
+                Text(e, "title", where),
+                path,
+                Text(e, "answers", where),
+                TextList(e, "keywords", where),
+                TextList(e, "api", where),
+                TextList(e, "language", where),
+                Text(e, "status", where),
+                NullableText(e, "verified_on", where),
+                IntList(e, "majors", where),
+                LoadRecipe(root, e, where),
+                NullableText(e, "superseded_by", where),
+                ReadText(root, SkillFolder + "/" + path)));
+        }
+        return entries;
+    }
+
+    private static EntryRecipe? LoadRecipe(string root, JsonObject entry, string where)
+    {
+        if (!entry.ContainsKey("recipe"))
+            throw new KnowledgePackageException($"{where}: 'recipe' is missing (an object or null).");
+        if (entry["recipe"] is null)
+            return null;
+        if (entry["recipe"] is not JsonObject recipe)
+            throw new KnowledgePackageException($"{where}: 'recipe' must be an object or null.");
+        var at = where + " recipe";
+        var path = SkillPath(Text(recipe, "path", at), at, "path");
+        if (!path.EndsWith(".csx", StringComparison.Ordinal))
+            throw new KnowledgePackageException($"{at}: 'path' must name a .csx file (got '{path}').");
+        var code = ReadText(root, SkillFolder + "/" + path);
+        var (effects, parameters) = RecipeHeader.Parse(code, SkillFolder + "/" + path);
+        return new EntryRecipe(path, Text(recipe, "status", at), IntList(recipe, "majors", at), effects, parameters, code);
+    }
+
+    private static List<Gotcha> LoadGotchas(string root)
+    {
+        const string gotchasPath = SkillFolder + "/gotchas.json";
+        var json = ReadJson(root, gotchasPath);
+        var schema = Int(json, "schema", gotchasPath);
+        if (schema != SupportedGotchasSchema)
+            throw new KnowledgePackageException($"{gotchasPath}: schema {schema} is not supported; this bridge reads schema {SupportedGotchasSchema}.");
+
+        var gotchas = new List<Gotcha>();
+        var numbers = new HashSet<int>();
+        foreach (var (g, where) in Objects(json, "gotchas", "gotcha", gotchasPath))
+        {
+            var number = Int(g, "number", where);
+            if (!numbers.Add(number))
+                throw new KnowledgePackageException($"{gotchasPath}: gotcha {number} appears twice.");
+            var path = SkillPath(Text(g, "path", where), where, "path");
+            gotchas.Add(new Gotcha(
+                number,
+                Text(g, "id", where),
+                Text(g, "title", where),
+                Bool(g, "always", where),
+                [.. TextList(g, "members", where).Select(ApiName.FromTag)],
+                TextList(g, "languages", where),
+                path,
+                Markdown.WithoutFrontMatter(ReadText(root, SkillFolder + "/" + path))));
+        }
+        return [.. gotchas.OrderBy(g => g.Number)];
+    }
+
+    private static List<LedgerRow> LoadLedger(string root)
+    {
+        const string ledgerPath = SkillFolder + "/api-ledger.json";
+        var json = ReadJson(root, ledgerPath);
+        var rows = new List<LedgerRow>();
+        foreach (var (r, where) in Objects(json, "rows", "row", ledgerPath))
+        {
+            rows.Add(new LedgerRow(
+                Text(r, "section", where),
+                NullableText(r, "interface", where),
+                TextList(r, "members", where),
+                Text(r, "form", where),
+                PlainText(r, "purpose", where),
+                NullableText(r, "on", where),
+                Text(r, "status", where),
+                NullableText(r, "note", where),
+                NullableText(r, "provenance", where),
+                IntList(r, "majors", where)));
+        }
+        return rows;
+    }
+
+    private static List<PackagedScript> LoadScripts(string root, Dictionary<string, (string Sha256, IReadOnlyList<int> Majors)> listed)
+    {
+        var scripts = new List<PackagedScript>();
+        var folder = Path.Combine(root, "scripts");
+        if (Directory.Exists(folder))
+        {
+            foreach (var dir in Directory.GetDirectories(folder).Order(StringComparer.Ordinal))
+            {
+                var name = Path.GetFileName(dir);
+                var rel = $"scripts/{name}/script.json";
+                var json = ReadJson(root, rel);
+                var id = Text(json, "id", rel);
+                if (id != name)
+                    throw new KnowledgePackageException($"{rel}: 'id' is '{id}', not its folder's name '{name}'.");
+                if (!listed.TryGetValue(id, out var meta))
+                    throw new KnowledgePackageException($"package.json: 'scripts' does not list the script '{id}'.");
+                scripts.Add(new PackagedScript(
+                    id,
+                    Text(json, "title", rel),
+                    json["params"]?.DeepClone(),
+                    Text(json, "effects", rel),
+                    Bool(json, "irreversible", rel),
+                    Text(json, "status", rel),
+                    json.ContainsKey("openTargets") && Bool(json, "openTargets", rel),
+                    meta.Majors,
+                    meta.Sha256));
+            }
+        }
+        var unknown = listed.Keys.Where(id => scripts.All(s => s.Id != id)).Order(StringComparer.Ordinal).ToList();
+        if (unknown.Count > 0)
+            throw new KnowledgePackageException($"package.json: 'scripts' lists {string.Join(", ", unknown)}, which has no scripts/<id>/script.json.");
+        return scripts;
+    }
+
+    /// <summary>A manifest or gotchas.json path must stay inside the skill folder.</summary>
+    private static string SkillPath(string path, string where, string name)
     {
         var segments = path.Split('/');
-        if (path.Length == 0 || System.IO.Path.IsPathRooted(path) || path.Contains('\\', StringComparison.Ordinal) || path.Contains(':', StringComparison.Ordinal)
+        if (Path.IsPathRooted(path) || path.Contains('\\', StringComparison.Ordinal) || path.Contains(':', StringComparison.Ordinal)
             || segments.Any(s => s is "" or "." or ".."))
-            throw new KnowledgePackageException($"{where}: path '{path}' must be a relative path inside the package.");
+            throw new KnowledgePackageException($"{where}: '{name}' '{path}' must be a relative path inside the skill folder.");
         return path;
     }
 
-    private static string ReadText(string root, string relative)
+    private static string FullPath(string root, string relative) =>
+        Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+
+    private static byte[] ReadBytes(string root, string relative)
     {
-        var full = System.IO.Path.Combine(root, relative.Replace('/', System.IO.Path.DirectorySeparatorChar));
         try
         {
-            return File.ReadAllText(full);
+            return File.ReadAllBytes(FullPath(root, relative));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -213,36 +311,82 @@ internal sealed class KnowledgePackage
         }
     }
 
-    private static JsonObject ReadJson(string root, string relative)
+    private static string ReadText(string root, string relative)
     {
-        var text = ReadText(root, relative);
         try
         {
-            return JsonNode.Parse(text) as JsonObject
-                ?? throw new KnowledgePackageException($"{relative}: must be a JSON object.");
+            return File.ReadAllText(FullPath(root, relative));
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new KnowledgePackageException($"{relative}: not valid JSON ({ex.Message}).", ex);
+            throw new KnowledgePackageException($"{relative}: cannot be read ({ex.Message}).", ex);
         }
     }
 
+    private static JsonObject ReadJson(string root, string relative) => ParseObject(ReadBytes(root, relative), relative);
+
+    private static JsonObject ParseObject(byte[] bytes, string where)
+    {
+        try
+        {
+            return JsonNode.Parse(bytes) as JsonObject
+                ?? throw new KnowledgePackageException($"{where}: must be a JSON object.");
+        }
+        catch (JsonException ex)
+        {
+            throw new KnowledgePackageException($"{where}: not valid JSON ({ex.Message}).", ex);
+        }
+    }
+
+    /// <summary>The objects of an array, each with its place for messages (<c>manifest.json entry 3</c>).</summary>
+    private static IEnumerable<(JsonObject Item, string Where)> Objects(JsonObject obj, string name, string singular, string where)
+    {
+        if (obj[name] is not JsonArray array)
+            throw new KnowledgePackageException($"{where}: '{name}' must be an array.");
+        for (var i = 0; i < array.Count; i++)
+        {
+            var at = $"{where} {singular} {i + 1}";
+            yield return (array[i] as JsonObject ?? throw new KnowledgePackageException($"{at}: not an object."), at);
+        }
+    }
+
+    /// <summary>A required, non-empty string.</summary>
     private static string Text(JsonObject obj, string name, string where) =>
-        OptionalText(obj, name, where) is { Length: > 0 } value
+        NullableText(obj, name, where) is { Length: > 0 } value
             ? value
             : throw new KnowledgePackageException($"{where}: '{name}' must be a non-empty string.");
 
-    private static string? OptionalText(JsonObject obj, string name, string where) => obj[name] switch
+    /// <summary>A required string, which may be empty.</summary>
+    private static string PlainText(JsonObject obj, string name, string where) =>
+        NullableText(obj, name, where) ?? throw new KnowledgePackageException($"{where}: '{name}' must be a string.");
+
+    /// <summary>A key that must be present, holding a string or null.</summary>
+    private static string? NullableText(JsonObject obj, string name, string where)
     {
-        null => null,
-        JsonValue v when v.TryGetValue<string>(out var s) => s,
-        _ => throw new KnowledgePackageException($"{where}: '{name}' must be a string."),
-    };
+        if (!obj.TryGetPropertyValue(name, out var node))
+            throw new KnowledgePackageException($"{where}: '{name}' is missing.");
+        return node switch
+        {
+            null => null,
+            JsonValue v when v.TryGetValue<string>(out var s) => s,
+            _ => throw new KnowledgePackageException($"{where}: '{name}' must be a string."),
+        };
+    }
 
     private static int Int(JsonObject obj, string name, string where) =>
         obj[name] is JsonValue v && v.TryGetValue<int>(out var i)
             ? i
             : throw new KnowledgePackageException($"{where}: '{name}' must be an integer.");
+
+    private static long Long(JsonObject obj, string name, string where) =>
+        obj[name] is JsonValue v && v.TryGetValue<long>(out var i) && i >= 0
+            ? i
+            : throw new KnowledgePackageException($"{where}: '{name}' must be a non-negative integer.");
+
+    private static bool Bool(JsonObject obj, string name, string where) =>
+        obj[name] is JsonValue v && v.TryGetValue<bool>(out var b)
+            ? b
+            : throw new KnowledgePackageException($"{where}: '{name}' must be true or false.");
 
     private static string[] TextList(JsonObject obj, string name, string where)
     {
@@ -251,5 +395,14 @@ internal sealed class KnowledgePackage
         return [.. array.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s)
             ? s
             : throw new KnowledgePackageException($"{where}: '{name}' must hold strings."))];
+    }
+
+    private static int[] IntList(JsonObject obj, string name, string where)
+    {
+        if (obj[name] is not JsonArray array)
+            throw new KnowledgePackageException($"{where}: '{name}' must be an array.");
+        return [.. array.Select(n => n is JsonValue v && v.TryGetValue<int>(out var i)
+            ? i
+            : throw new KnowledgePackageException($"{where}: '{name}' must hold integers."))];
     }
 }

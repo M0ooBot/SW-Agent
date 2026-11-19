@@ -5,35 +5,24 @@ namespace SwAgent.Bridge.Tests.Knowledge;
 
 public sealed class ApiIdentifiersTests
 {
-    [Fact]
-    public void Code_spans_follow_backtick_run_lengths() =>
-        Assert.Equal(["x", "y`z", "w"], ApiIdentifiers.CodeSpans("a `x` b ``y`z`` c ``` unmatched `w`"));
-
-    [Fact]
-    public void Fenced_code_blocks_open_no_spans() =>
-        Assert.Equal(["before", "after"], ApiIdentifiers.CodeSpans("`before`\n```vb\nx = `inside`\n```\n`after`"));
-
-    [Fact]
-    public void The_identifier_that_starts_each_span_is_taken() =>
-        Assert.Equal(
-            ["SaveAs", "IFace2.GetBox", "UseSheetScale", "Equation", "Name"],
-            ApiIdentifiers.BacktickedIdentifiers("`SaveAs(path, 0, 1 | 2)` `IFace2.GetBox` `UseSheetScale = True` `Equation[i]` `(null, 3)` `0x80010105` `Name`"));
-
-    [Fact]
-    public void Interface_members_in_plain_text_are_found() =>
-        Assert.Equal(
-            ["Select4", "GetTitle"],
-            ApiIdentifiers.QualifiedMembers("Use IEntity.Select4 here, then IModelDoc2.GetTitle. Not swApp.OpenDoc6, harness.py or a.IBody2.Name."));
+    private static readonly (string Name, string? Interface, string[] Members)[] Rows =
+    [
+        ("a", "IModelDoc2", ["GetTitle"]),
+        ("b", null, ["GetTitle"]),
+        ("c", null, ["IDrawingDoc.GetTitle", "IModelDoc2.Save3"]),
+        ("d", null, ["GetTitle2"]),
+        ("e", "IModelDoc2", ["Save3"]),
+    ];
 
     [Theory]
-    [InlineData("GetTitle", "GetTitle")]
-    [InlineData("IModelDoc2.GetTitle", "GetTitle")]
-    [InlineData("  `IModelDoc2.GetTitle` ", "GetTitle")]
-    [InlineData("_private2", "_private2")]
-    public void A_member_query_is_a_member_or_Interface_dot_member(string text, string member)
+    [InlineData("GetTitle", null, "GetTitle")]
+    [InlineData("IModelDoc2.GetTitle", "IModelDoc2", "GetTitle")]
+    [InlineData("  `IModelDoc2.GetTitle` ", "IModelDoc2", "GetTitle")]
+    [InlineData("_private2", null, "_private2")]
+    public void A_member_query_is_a_member_or_Interface_dot_member(string text, string? iface, string member)
     {
         Assert.True(ApiIdentifiers.TryParseMemberQuery(text, out var parsed));
-        Assert.Equal(member, parsed);
+        Assert.Equal(new ApiName(iface, member), parsed);
     }
 
     [Theory]
@@ -45,6 +34,42 @@ public sealed class ApiIdentifiersTests
     [InlineData("Get Title")]
     [InlineData("2GetTitle")]
     [InlineData("IModelDoc2.")]
+    [InlineData(".GetTitle")]
     public void Anything_else_is_not_a_member_query(string? text) =>
         Assert.False(ApiIdentifiers.TryParseMemberQuery(text, out _));
+
+    [Theory]
+    [InlineData("SelectByID2", null, "SelectByID2")]
+    [InlineData("IModelDocExtension.SelectByID2", "IModelDocExtension", "SelectByID2")]
+    [InlineData("swconst.swDocumentTypes_e.swDocPART", "swconst.swDocumentTypes_e", "swDocPART")]
+    public void A_tag_splits_at_its_last_dot(string tag, string? iface, string member)
+    {
+        Assert.Equal(new ApiName(iface, member), ApiName.FromTag(tag));
+        Assert.Equal(tag, ApiName.FromTag(tag).ToString());
+    }
+
+    [Theory]
+    [InlineData("GetTitle", "a b c", false)]
+    [InlineData("gettitle", "a b c", false)]
+    [InlineData("IModelDoc2.GetTitle", "a", false)]
+    [InlineData("IDrawingDoc.GetTitle", "c", false)]
+    [InlineData("idrawingdoc.gettitle", "c", false)]
+    [InlineData("IPartDoc.GetTitle", "a b c", true)]
+    [InlineData("IModelDoc2.Save3", "c e", false)]
+    [InlineData("IDrawingDoc.Save3", "c e", true)]
+    [InlineData("Title", "", false)]
+    [InlineData("IModelDoc2.Title", "", false)]
+    public void A_named_interface_narrows_to_the_rows_carrying_it_when_there_are_any(string query, string expected, bool unmatched)
+    {
+        Assert.True(ApiIdentifiers.TryParseMemberQuery(query, out var name));
+        var match = ApiIdentifiers.Match(Rows, name, r => [.. r.Members.Select(ApiName.FromTag)], r => r.Interface);
+        Assert.Equal(expected, string.Join(' ', match.Rows.Select(r => r.Name)));
+        Assert.Equal(unmatched, match.InterfaceUnmatched);
+    }
+
+    [Fact]
+    public void The_note_names_the_interface_and_the_member() =>
+        Assert.Equal(
+            "no row names IPartDoc; rows for GetTitle on other or unnamed interfaces",
+            ApiIdentifiers.InterfaceUnmatchedNote(new ApiName("IPartDoc", "GetTitle")));
 }

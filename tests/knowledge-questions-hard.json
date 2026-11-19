@@ -1,5 +1,5 @@
 {
-  "description": "Natural questions whose entry the SPEC/01 section 9 ranking does not put in the top 5 with the pinned package: the question's words are missing from the entry's title, answers and keywords, or are common across many entries. Not gating: KnowledgeQuestionsTests reports how many are found as a metric. Each is a keyword gap to fix in SW-Macro-Database; when a fix lands and the pin moves, move the question to knowledge-questions.json.",
+  "description": "Natural questions whose entry the package's ranking (search.sql, SPEC/03 section 8.3) does not put in the top 5: the question's words are missing from the entry's title, answers and keywords, or are common across many entries. Not gating: RealPackageTests reports how many are found as a metric. Each is a keyword gap to fix in SW-Macro-Database; when a fix lands, move the question to that repository's search-tests.json (SPEC/03 section 8.5), which gates.",
   "questions": [
     {
       "question": "are there clashing parts in this assembly",
