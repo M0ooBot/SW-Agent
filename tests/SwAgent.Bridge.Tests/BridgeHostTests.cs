@@ -196,7 +196,7 @@ public sealed class BridgeHostTests
     }
 
     [Theory]
-    [InlineData(2, ClientRole.Agent, "newer than the bridge")]
+    [InlineData(3, ClientRole.Agent, "newer than the bridge")]
     [InlineData(HelloLine.ProtocolVersion, ClientRole.Monitor, "'monitor' role")]
     public async Task A_hello_the_bridge_cannot_serve_is_refused_with_a_reason(int protocol, ClientRole role, string reason)
     {

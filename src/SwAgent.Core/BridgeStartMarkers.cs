@@ -130,7 +130,7 @@ public static class BridgeStartMarkers
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = ResultJson.Options.Encoder }))
             write(writer);
         if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } directory)
             Directory.CreateDirectory(directory);

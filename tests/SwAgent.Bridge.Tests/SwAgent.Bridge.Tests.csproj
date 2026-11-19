@@ -26,6 +26,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The versions the shim negotiates and replays (SPEC/02 §10.2): the bridge's SDK must accept each unchanged. -->
+    <Compile Include="..\..\src\SwAgent.Shim\McpProtocolVersions.cs" Link="Shim\McpProtocolVersions.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The hand-made fixture package, copied byte for byte (its API-LEDGER.md keeps CRLF). -->
     <None Update="Knowledge\Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -19,7 +19,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
 {
     private readonly TempFolder _temp = new();
 
-    private BridgeUnderTest(TimeSpan inlineWindow, TimeSpan queueWait, string? kitXml, string[] workerArgs)
+    private BridgeUnderTest(TimeSpan inlineWindow, TimeSpan queueWait, string? kitXml, string[] workerArgs, bool testCommands = false, Action<DataRoot>? beforeStart = null)
     {
         DataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
         TempFolder.Copy(TestPaths.FixturePackage, DataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
@@ -38,8 +38,14 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             null,
             TimeProvider.System,
             new SchedulerOptions(queueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)),
-            new DispatcherOptions(inlineWindow)));
+            new DispatcherOptions(inlineWindow),
+            TestCommands: testCommands));
+        Host.QuitRequested += why => QuitRequests.Enqueue(why);
+        beforeStart?.Invoke(DataRoot);
     }
+
+    /// <summary>What asked the bridge to quit, in order (the application would end on the first).</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<string> QuitRequests { get; } = new();
 
     public MemoryLog Log { get; } = new();
 
@@ -49,24 +55,36 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
 
     public BridgeHost Host { get; }
 
-    public static async Task<BridgeUnderTest> StartAsync(TimeSpan? inlineWindow = null, TimeSpan? queueWait = null, string? kitXml = null, params string[] workerArgs)
+    public static Task<BridgeUnderTest> StartAsync(TimeSpan? inlineWindow = null, TimeSpan? queueWait = null, string? kitXml = null, params string[] workerArgs) =>
+        StartAsync(inlineWindow, queueWait, kitXml, testCommands: false, beforeStart: null, workerArgs);
+
+    /// <summary>Starts a bridge with the Debug pipe commands on, or with files placed in its data root before it starts.</summary>
+    public static async Task<BridgeUnderTest> StartAsync(TimeSpan? inlineWindow, TimeSpan? queueWait, string? kitXml, bool testCommands, Action<DataRoot>? beforeStart, params string[] workerArgs)
     {
-        var bridge = new BridgeUnderTest(inlineWindow ?? TimeSpan.FromSeconds(20), queueWait ?? TimeSpan.FromSeconds(5), kitXml, workerArgs);
+        var bridge = new BridgeUnderTest(inlineWindow ?? TimeSpan.FromSeconds(20), queueWait ?? TimeSpan.FromSeconds(5), kitXml, workerArgs, testCommands, beforeStart);
         _ = bridge.Host.Start();
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().State == BridgeState.Ready, TimeSpan.FromSeconds(30), "the worker to be ready");
         return bridge;
     }
 
     /// <summary>Connects a fake shim and opens an MCP client session over the pipe.</summary>
-    public async Task<Client> ConnectAsync(string? sessionId = null)
+    public async Task<Client> ConnectAsync(string? sessionId = null, bool? resumed = null)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var pipe = await HelloAsync(FakeShim.Hello(sessionId) with { Resumed = resumed });
+        var mcp = await McpClient.CreateAsync(new StreamClientTransport(pipe, pipe), cancellationToken: ct);
+        return new Client(pipe, mcp);
+    }
+
+    /// <summary>Connects, sends a hello and checks it was accepted; the pipe is at the first byte after the reply.</summary>
+    public async Task<NamedPipeClientStream> HelloAsync(AgentHello hello)
     {
         var ct = TestContext.Current.CancellationToken;
         var pipe = await FakeShim.ConnectAsync(PipeName, ct);
-        await HelloLine.WriteAsync(pipe, FakeShim.Hello(sessionId), ct);
+        await HelloLine.WriteAsync(pipe, hello, ct);
         var reply = await HelloLine.ReadReplyAsync(pipe, ct);
         Assert.True(reply.Ok, reply.Reason);
-        var mcp = await McpClient.CreateAsync(new StreamClientTransport(pipe, pipe), cancellationToken: ct);
-        return new Client(pipe, mcp);
+        return pipe;
     }
 
     public async ValueTask DisposeAsync()

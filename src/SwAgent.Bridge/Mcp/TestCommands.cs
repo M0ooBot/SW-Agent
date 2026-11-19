@@ -91,7 +91,7 @@ internal sealed class TestCommands
     internal static byte[] AnswerJson(TestCommandOutcome outcome)
     {
         var buffer = new ArrayBufferWriter<byte>();
-        using (var w = new Utf8JsonWriter(buffer))
+        using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = Core.ResultJson.Options.Encoder }))
         {
             w.WriteStartObject();
             w.WriteBoolean("ok", outcome.Error is null);
