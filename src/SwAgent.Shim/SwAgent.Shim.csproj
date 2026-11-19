@@ -19,6 +19,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Report each trim/AOT warning where it arises, not one summary line per assembly. -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <!-- The Task Scheduler trigger uses source-generated COM interop (SPEC/02 §11.2); a JIT build refuses the
+         built-in COM interop as Native AOT does, so no test can pass by using it. -->
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
   </PropertyGroup>
 
   <ItemGroup>
@@ -33,6 +36,8 @@
       dump-tools, build step 5).
     -->
     <EmbeddedResource Include="..\Shared\mcp-tools.json" LogicalName="SwAgent.Shim.mcp-tools.json" Link="mcp-tools.json" />
+    <!-- The server instructions the shim answers initialize with when tools.json is missing (SPEC/02 §10.2); the bridge embeds the same file. -->
+    <EmbeddedResource Include="..\Shared\mcp-instructions.md" LogicalName="SwAgent.Shim.mcp-instructions.md" Link="mcp-instructions.md" />
   </ItemGroup>
 
   <ItemGroup>

@@ -7,8 +7,11 @@ namespace SwAgent.Core.Ipc;
 /// </summary>
 public static class HelloLine
 {
-    /// <summary>The protocol version this build speaks. The bridge also accepts the previous one (DESIGN.md §6.2).</summary>
-    public const int ProtocolVersion = 1;
+    /// <summary>
+    /// The protocol version this build speaks. The bridge also accepts the previous one (DESIGN.md §6.2).
+    /// 2 (SPEC/02 §10.5): the hello may say <c>resumed</c>, and the <c>test</c> role exists.
+    /// </summary>
+    public const int ProtocolVersion = 2;
 
     /// <summary>The longest hello or reply line accepted, newline included.</summary>
     public const int MaxLineBytes = 4096;

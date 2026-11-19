@@ -5,7 +5,7 @@ namespace SwAgent.Shim;
 /// <summary>What <see cref="LineReader.ReadAsync"/> found.</summary>
 internal enum LineKind
 {
-    /// <summary>A complete line (the last one may have no newline).</summary>
+    /// <summary>A complete line, its newline arrived.</summary>
     Line,
 
     /// <summary>A line longer than the limit, skipped up to its newline.</summary>
@@ -23,6 +23,8 @@ internal readonly record struct LineRead(LineKind Kind, byte[] Bytes);
 /// <summary>
 /// Splits a byte stream into newline-delimited lines, the framing of MCP's stdio transport. A line
 /// longer than the limit is skipped rather than buffered, so a runaway client cannot exhaust memory.
+/// A line is only ever returned once its <c>\n</c> has arrived (SPEC/02 §10.1): a partial line left when the
+/// stream ends is dropped, never passed on.
 /// </summary>
 /// <param name="stream">The stream.</param>
 /// <param name="maxLineBytes">The longest line kept, in bytes, newline excluded.</param>
@@ -58,9 +60,10 @@ internal sealed class LineReader(Stream stream, int maxLineBytes)
             var read = await stream.ReadAsync(_buffer, cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
+                // A partial line at the end is dropped.
                 _ended = true;
-                if (_overlong || _line.WrittenCount > 0)
-                    return TakeLine();
+                _overlong = false;
+                _line.ResetWrittenCount();
                 return new LineRead(LineKind.End, []);
             }
             _end = read;

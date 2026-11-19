@@ -19,6 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The repository root, for the shared tool list and instructions under src/Shared. -->
+    <AssemblyMetadata Include="RepoRoot" Value="$(RepoRoot)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SwAgent.Shim\SwAgent.Shim.csproj" />
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />
   </ItemGroup>

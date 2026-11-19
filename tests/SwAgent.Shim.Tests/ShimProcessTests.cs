@@ -38,7 +38,7 @@ public sealed class ShimProcessTests
         Assert.SkipUnless(DebugShim, "The process tests need a Debug shim: --instance is a Debug-only test switch (SPEC/01 §2).");
 
     [Fact]
-    public async Task Without_a_bridge_a_session_lists_the_tools_and_gets_bridge_unavailable()
+    public async Task Without_a_bridge_or_a_task_initialize_is_answered_at_once_and_calls_say_no_start_is_possible()
     {
         RequireDebugShim();
         using var deadline = Deadline();
@@ -48,7 +48,8 @@ public sealed class ShimProcessTests
         await shim.SendAsync(Initialize, ct);
         var init = (await shim.ReadJsonAsync(ct)).GetProperty("result");
         Assert.Equal("2025-06-18", init.GetProperty("protocolVersion").GetString());
-        Assert.Equal("SW-Agent is not running. Start it, then /mcp → reconnect.", init.GetProperty("instructions").GetString());
+        Assert.True(init.GetProperty("capabilities").GetProperty("tools").GetProperty("listChanged").GetBoolean());
+        Assert.Equal(ShimCatalog.EmbeddedInstructions, init.GetProperty("instructions").GetString());
 
         await shim.SendAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""", ct);
         await shim.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", ct);
@@ -56,66 +57,76 @@ public sealed class ShimProcessTests
         Assert.Equal(2, list.GetProperty("id").GetInt32());
         Assert.True(JsonElement.DeepEquals(ToolCatalog.LoadEmbedded().ListResult, list.GetProperty("result")));
 
+        // The test instance has no scheduled task: the real COM trigger finds none, so no start is possible.
         await shim.SendAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sw_status","arguments":{}}}""", ct);
         var call = (await shim.ReadJsonAsync(ct)).GetProperty("result");
         Assert.True(call.GetProperty("isError").GetBoolean());
         using (var text = JsonDocument.Parse(call.GetProperty("content")[0].GetProperty("text").GetString()!))
-            Assert.Equal("bridge_unavailable", text.RootElement.GetProperty("error").GetProperty("code").GetString());
-
-        shim.CloseStdin();
-        Assert.Equal(0, await shim.WaitForExitAsync(ct));
-        Assert.Contains("no bridge", shim.Stderr, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task With_a_bridge_the_shim_sends_the_hello_then_relays_byte_for_byte()
-    {
-        RequireDebugShim();
-        using var deadline = Deadline();
-        var ct = deadline.Token;
-        var instance = NewInstance();
-        await using var bridge = new FakeBridge(instance);
-        await using var shim = ShimProcess.Start("--caller", "wsl", "--distro", "Ubuntu-24.04", "--automount", "/mnt/", "--instance", instance);
-
-        var hello = await bridge.AcceptAsync(new HelloReply(true), ct);
-        Assert.Equal(ClientRole.Agent, hello.Role);
-        Assert.Equal(HelloLine.ProtocolVersion, hello.Protocol);
-        Assert.Equal("0.1.0", hello.Client);
-        Assert.True(Guid.TryParse(hello.SessionId, out _));
-        Assert.Equal(new CallerInfo(CallerPlatform.Wsl, "Ubuntu-24.04", "/mnt/"), hello.ToCallerInfo());
-
-        await shim.SendAsync(Initialize, ct);
-        Assert.Equal(Initialize, await StreamText.ReadLineAsync(bridge.Pipe, ct));
-
-        const string answer = """{"jsonrpc":"2.0","id":1,"result":{"from":"the fake bridge"}}""";
-        await StreamText.WriteAsync(bridge.Pipe, answer + "\n", ct);
-        Assert.Equal("the fake bridge", (await shim.ReadJsonAsync(ct)).GetProperty("result").GetProperty("from").GetString());
-
-        shim.CloseStdin();
-        Assert.Equal(AgentSession.ExitAgentClosed, await shim.WaitForExitAsync(ct));
-        Assert.Empty(await StreamText.ReadToEndAsync(bridge.Pipe, ct));
-    }
-
-    [Fact]
-    public async Task When_the_bridge_drops_the_pipe_the_shim_exits()
-    {
-        RequireDebugShim();
-        using var deadline = Deadline();
-        var ct = deadline.Token;
-        var instance = NewInstance();
-        await using var shim = ShimProcess.Start("--caller", "windows", "--instance", instance);
-        await using (var bridge = new FakeBridge(instance))
         {
-            var hello = await bridge.AcceptAsync(new HelloReply(true), ct);
-            Assert.Equal(CallerInfo.Windows, hello.ToCallerInfo());
+            Assert.Equal("bridge_unavailable", text.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal(BridgeUnavailable.NoStartPossible().Message, text.RootElement.GetProperty("error").GetProperty("message").GetString());
         }
 
-        Assert.Equal(AgentSession.ExitBridgeClosed, await shim.WaitForExitAsync(ct));
-        Assert.Contains("pipe closed", shim.Stderr, StringComparison.Ordinal);
+        shim.CloseStdin();
+        Assert.Equal(0, await shim.WaitForExitAsync(ct));
+        Assert.Contains("scheduled task is missing", shim.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task A_refused_hello_falls_back_to_the_no_bridge_server_with_the_reason()
+    public async Task With_a_bridge_the_shim_replays_initialize_relays_and_survives_a_drop()
+    {
+        RequireDebugShim();
+        using var deadline = Deadline();
+        var ct = deadline.Token;
+        var instance = NewInstance();
+        await using var shim = ShimProcess.Start("--caller", "wsl", "--distro", "Ubuntu-24.04", "--automount", "/mnt/", "--instance", instance);
+        AgentHello firstHello;
+        await using (var bridge = new FakeBridge(instance))
+        {
+            await shim.SendAsync(Initialize, ct);
+            Assert.Equal(1, (await shim.ReadJsonAsync(ct)).GetProperty("id").GetInt32()); // the shim's own answer
+
+            firstHello = await bridge.AcceptAsync(new HelloReply(true), ct);
+            Assert.Equal(ClientRole.Agent, firstHello.Role);
+            Assert.Equal(HelloLine.ProtocolVersion, firstHello.Protocol);
+            Assert.Null(firstHello.Resumed);
+            Assert.Equal("0.1.0", firstHello.Client);
+            Assert.True(Guid.TryParse(firstHello.SessionId, out _));
+            Assert.Equal(new CallerInfo(CallerPlatform.Wsl, "Ubuntu-24.04", "/mnt/"), firstHello.ToCallerInfo());
+
+            await AnswerReplayAsync(bridge, ct);
+            Assert.Equal("notifications/tools/list_changed", (await shim.ReadJsonAsync(ct)).GetProperty("method").GetString());
+
+            await shim.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sw_status","arguments":{}}}""", ct);
+            using (var relayed = JsonDocument.Parse((await StreamText.ReadLineAsync(bridge.Pipe, ct))!))
+                Assert.Equal(2, relayed.RootElement.GetProperty("id").GetInt32());
+            await StreamText.WriteAsync(bridge.Pipe, """{"jsonrpc":"2.0","id":2,"result":{"from":"the fake bridge"}}""" + "\n", ct);
+            Assert.Equal("the fake bridge", (await shim.ReadJsonAsync(ct)).GetProperty("result").GetProperty("from").GetString());
+
+            await shim.SendAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"test_sleep","arguments":{}}}""", ct);
+            await StreamText.ReadLineAsync(bridge.Pipe, ct);
+        }
+
+        // The pipe dropped with a call in flight: answered at once, and the shim stays.
+        using (var restarted = JsonDocument.Parse((await shim.ReadJsonAsync(ct)).GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!))
+            Assert.Equal("bridge_restarted", restarted.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+        await using (var again = new FakeBridge(instance))
+        {
+            var hello = await again.AcceptAsync(new HelloReply(true), ct);
+            Assert.Equal(firstHello.SessionId, hello.SessionId);
+            Assert.True(hello.Resumed);
+            await AnswerReplayAsync(again, ct);
+            Assert.Equal("notifications/tools/list_changed", (await shim.ReadJsonAsync(ct)).GetProperty("method").GetString());
+
+            shim.CloseStdin();
+            Assert.Equal(ShimSession.ExitAgentClosed, await shim.WaitForExitAsync(ct));
+            Assert.Null(await StreamText.ReadLineAsync(again.Pipe, ct));
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_hello_gives_the_reason_to_every_call()
     {
         RequireDebugShim();
         using var deadline = Deadline();
@@ -123,17 +134,30 @@ public sealed class ShimProcessTests
         var instance = NewInstance();
         await using var bridge = new FakeBridge(instance);
         await using var shim = ShimProcess.Start("--caller", "windows", "--instance", instance);
+        await shim.SendAsync(Initialize, ct);
+        await shim.ReadJsonAsync(ct);
         await bridge.AcceptAsync(new HelloReply(false, "this session's shim is older than the bridge; restart the agent session"), ct);
 
-        await shim.SendAsync(Initialize, ct);
-        Assert.Contains("older than the bridge", (await shim.ReadJsonAsync(ct)).GetProperty("result").GetProperty("instructions").GetString(), StringComparison.Ordinal);
-
-        await shim.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"db_search","arguments":{"query":"x"}}}""", ct);
-        var call = (await shim.ReadJsonAsync(ct)).GetProperty("result");
-        Assert.Contains("older than the bridge", call.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+        string text;
+        do
+        {
+            await shim.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"db_search","arguments":{"query":"x"}}}""", ct);
+            text = (await shim.ReadJsonAsync(ct)).GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
+        }
+        while (!text.Contains("refused", StringComparison.Ordinal)); // the first call can race the hello's answer
+        Assert.Contains("older than the bridge", text, StringComparison.Ordinal);
 
         shim.CloseStdin();
         Assert.Equal(0, await shim.WaitForExitAsync(ct));
+    }
+
+    private static async Task AnswerReplayAsync(FakeBridge bridge, CancellationToken ct)
+    {
+        using var replay = JsonDocument.Parse((await StreamText.ReadLineAsync(bridge.Pipe, ct))!);
+        var id = replay.RootElement.GetProperty("id").GetString();
+        Assert.StartsWith("swagent-shim-init-", id, StringComparison.Ordinal);
+        Assert.Equal("2025-06-18", replay.RootElement.GetProperty("params").GetProperty("protocolVersion").GetString());
+        await StreamText.WriteAsync(bridge.Pipe, """{"jsonrpc":"2.0","id":""" + "\"" + id + "\"" + ""","result":{"protocolVersion":"2025-06-18"}}""" + "\n", ct);
     }
 
     [Theory]

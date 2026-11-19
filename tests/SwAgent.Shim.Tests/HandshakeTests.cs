@@ -24,7 +24,7 @@ public sealed class HandshakeTests
         // The reply and the bridge's first MCP bytes arrive together; the shim must take only the reply.
         await StreamText.WriteAsync(bridge, "{\"ok\":true}\n{\"jsonrpc\":\"2.0\"}\n", Ct);
 
-        Assert.Null(await handshake);
+        Assert.Equal(ConnectFailure.None, (await handshake).Failure);
         Assert.Equal("{\"jsonrpc\":\"2.0\"}", await StreamText.ReadLineAsync(shim, Ct));
     }
 
@@ -36,10 +36,10 @@ public sealed class HandshakeTests
         await HelloLine.ReadHelloAsync(bridge, Ct);
         await HelloLine.WriteAsync(bridge, new HelloReply(false, "this session's shim is older than the bridge; restart the agent session"), Ct);
 
-        var why = await handshake;
-        Assert.NotNull(why);
-        Assert.Equal("The SW-Agent bridge refused this session.", why.Summary);
-        Assert.Contains("older than the bridge", why.Message, StringComparison.Ordinal);
+        var outcome = await handshake;
+        Assert.Equal(ConnectFailure.Refused, outcome.Failure);
+        Assert.Contains("older than the bridge", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains("older than the bridge", BridgeUnavailable.Refused(outcome.Detail).Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -48,9 +48,9 @@ public sealed class HandshakeTests
         var (shim, bridge) = ChannelStream.CreatePair();
         using (bridge)
         {
-            var why = await BridgeConnector.HandshakeAsync(shim, Hello, TimeSpan.FromMilliseconds(200), Ct);
-            Assert.NotNull(why);
-            Assert.Contains("did not answer the hello", why.Message, StringComparison.Ordinal);
+            var outcome = await BridgeConnector.HandshakeAsync(shim, Hello, TimeSpan.FromMilliseconds(200), Ct);
+            Assert.Equal(ConnectFailure.Failed, outcome.Failure);
+            Assert.Contains("did not answer the hello", outcome.Detail, StringComparison.Ordinal);
         }
     }
 
@@ -66,9 +66,9 @@ public sealed class HandshakeTests
         await bridge.WriteAsync(Encoding.UTF8.GetBytes(reply), Ct);
         bridge.CloseOutput();
 
-        var why = await handshake;
-        Assert.NotNull(why);
-        Assert.Equal("SW-Agent could not be reached.", why.Summary);
+        var outcome = await handshake;
+        Assert.Equal(ConnectFailure.Failed, outcome.Failure);
+        Assert.Contains("not understood", outcome.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -79,26 +79,25 @@ public sealed class HandshakeTests
         await HelloLine.ReadHelloAsync(bridge, Ct);
         bridge.Break();
 
-        var why = await handshake;
-        Assert.NotNull(why);
-        Assert.Contains("broke during the hello", why.Message, StringComparison.Ordinal);
+        var outcome = await handshake;
+        Assert.Equal(ConnectFailure.Failed, outcome.Failure);
+        Assert.Contains("broke during the hello", outcome.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
     public void A_pipe_owned_by_someone_else_names_a_possible_elevation_mismatch()
     {
-        var why = BridgeConnector.PipeNotOwned("Access to the path is denied.");
+        var why = BridgeUnavailable.PipeNotOwned("Access to the path is denied.");
         Assert.Equal("SW-Agent could not be reached.", why.Summary);
-        Assert.Contains("Access to the path is denied.", why.Message, StringComparison.Ordinal);
+        Assert.Contains("Access to the path is denied", why.Message, StringComparison.Ordinal);
         Assert.Contains("different elevation", why.Message, StringComparison.Ordinal);
-        Assert.Contains("different elevation", why.Instructions, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task Connecting_to_a_pipe_nobody_serves_is_not_running()
+    public async Task Connecting_to_a_pipe_nobody_serves_is_unavailable()
     {
-        var link = await BridgeConnector.ConnectAsync("SwAgent-test-nobody-" + Guid.NewGuid().ToString("N"), Hello, Ct);
-        Assert.Null(link.Pipe);
-        Assert.Equal(BridgeUnavailable.NotRunning(), link.Unavailable);
+        var result = await new BridgeConnector("SwAgent-test-nobody-" + Guid.NewGuid().ToString("N")).ConnectAsync(Hello, Ct);
+        Assert.Null(result.Pipe);
+        Assert.Equal(ConnectFailure.Unavailable, result.Failure);
     }
 }

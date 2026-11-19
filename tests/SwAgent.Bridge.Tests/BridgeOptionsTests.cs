@@ -77,6 +77,54 @@ public sealed class BridgeOptionsTests
     }
 
     [Fact]
+    public void Write_tools_json_and_started_by_task_are_accepted_by_every_build()
+    {
+        var options = BridgeOptions.Parse(["--write-tools-json", @"C:\t.json", "--started-by-task"], testSwitchesAllowed: false);
+        Assert.Equal(@"C:\t.json", options.WriteToolsJsonPath);
+        Assert.True(options.StartedByTask);
+    }
+
+    [Theory]
+    [InlineData("--test-commands", null)]
+    [InlineData("--test-crash-after", "70")]
+    public void A_release_build_refuses_the_phase_b_test_switches(string name, string? value)
+    {
+        string[] args = value is null ? [name] : [name, value];
+        Assert.Contains("Release", Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: false)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Test_commands_need_sw_pid_so_a_driven_bridge_attaches_to_nothing_else()
+    {
+        Assert.Contains("--sw-pid", Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(["--instance", "e2e-1", "--test-commands"], testSwitchesAllowed: true)).Message, StringComparison.Ordinal);
+        var options = BridgeOptions.Parse(["--instance", "e2e-1", "--sw-pid", "42", "--test-commands"], testSwitchesAllowed: true);
+        Assert.True(options.TestCommands);
+        Assert.DoesNotContain("--test-commands", options.WorkerArguments());
+    }
+
+    [Fact]
+    public void Dump_tools_and_write_tools_json_are_separate_runs() =>
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(["--dump-tools", "a", "--write-tools-json", "b"], testSwitchesAllowed: false));
+
+    [Fact]
+    public void A_test_bridge_registers_a_restart_only_with_test_crash_after()
+    {
+        Assert.True(new BridgeOptions().RegistersRestart);
+        Assert.True(new BridgeOptions(StartedByTask: true).RegistersRestart);
+        Assert.False(new BridgeOptions(Instance: "e2e-1").RegistersRestart);
+        var crashing = BridgeOptions.Parse(["--instance", "e2e-1", "--test-headless", "--test-crash-after", "70"], testSwitchesAllowed: true);
+        Assert.Equal(TimeSpan.FromSeconds(70), crashing.TestCrashAfter);
+        Assert.True(crashing.RegistersRestart);
+    }
+
+    [Fact]
+    public void The_restart_command_line_is_the_arguments_quoted_for_windows()
+    {
+        Assert.Equal("--started-by-task", BridgeOptions.RestartCommandLine(["--started-by-task"]));
+        Assert.Equal(@"--write-tools-json ""C:\a b\t.json"" """" ""q\""x"" tail\", BridgeOptions.RestartCommandLine(["--write-tools-json", @"C:\a b\t.json", "", "q\"x", "tail\\"]));
+    }
+
+    [Fact]
     public void A_switch_given_twice_is_refused() =>
         Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(["--test-sleep-job", "--test-sleep-job"], testSwitchesAllowed: true));
 }

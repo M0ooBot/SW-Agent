@@ -1,7 +1,9 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Tray;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
@@ -11,10 +13,11 @@ using MessageBox = System.Windows.MessageBox;
 namespace SwAgent.Bridge;
 
 /// <summary>
-/// The bridge's entry point (SPEC/01 §5.1, §11): <c>--dump-tools &lt;file&gt;</c> writes the tool list and
-/// exits before the mutex, the tray or the worker; otherwise the bridge takes its single-instance mutex
-/// (a second bridge exits at once), starts the worker and the agent pipe, and shows the tray icon until
-/// Quit.
+/// The bridge's entry point (SPEC/01 §5.1, §11; SPEC/02 §11): <c>--dump-tools &lt;file&gt;</c> and
+/// <c>--write-tools-json &lt;file&gt;</c> write their file and exit before the mutex, the tray or the worker;
+/// otherwise the bridge takes its single-instance mutex (a second bridge exits at once), creates its quit
+/// event, registers for a restart after a crash, starts the worker and the agent pipe, listens on the quit
+/// event, and shows the tray icon until Quit.
 /// </summary>
 internal static class Program
 {
@@ -37,26 +40,34 @@ internal static class Program
         }
 
         if (options.DumpToolsPath is { } dump)
-        {
-            try
-            {
-                ToolCatalog.Dump(dump);
-                return 0;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-            {
-                Console.Error.WriteLine($"--dump-tools failed: {ex.Message}");
-                return 1;
-            }
-        }
+            return WriteFile("--dump-tools", () => ToolCatalog.Dump(dump));
+        if (options.WriteToolsJsonPath is { } toolsJson)
+            return WriteFile("--write-tools-json", () => ToolsJson.Write(toolsJson, BridgeVersions.Current(string.Empty).Bridge, DateTimeOffset.UtcNow));
 
-        var log = new FileBridgeLog(DataRoot.ForCurrentUser(options.Instance).LogsDir);
-        using var instance = SingleInstance.TryAcquire(Endpoints.BridgeMutexName(CurrentUser.Sid(), options.Instance));
+        var dataRoot = DataRoot.ForCurrentUser(options.Instance);
+        var log = new FileBridgeLog(dataRoot.LogsDir);
+        var sid = CurrentUser.Sid();
+        using var instance = SingleInstance.TryAcquire(Endpoints.BridgeMutexName(sid, options.Instance));
         if (instance is null)
         {
             log.Event("bridge.alreadyRunning", "another bridge holds the mutex; exiting");
             return 0;
         }
+
+        // Right after the mutex: whoever finds the mutex (the dev install, a test) finds the event within moments.
+        QuitEvent quitEvent;
+        try
+        {
+            quitEvent = QuitEvent.Create(Endpoints.BridgeQuitEventName(sid, options.Instance), log);
+        }
+        catch (Exception ex) when (QuitEvent.IsCreateFailure(ex))
+        {
+            log.Event("bridge.failed", "quit event: " + ex);
+            StartFailed(options, dataRoot, log, $"SW-Agent could not create its quit event: {ex.Message}");
+            return 1;
+        }
+        using var quitEventLease = quitEvent;
+        RegisterRestart(options, args, log);
 
         BridgeHost host;
         try
@@ -66,23 +77,24 @@ internal static class Program
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
             log.Event("bridge.failed", ex.ToString());
-            if (!options.TestHeadless) // a headless test bridge never waits on a dialog: the log and the exit code say it
-                MessageBox.Show($"SW-Agent could not start: {ex.Message}", "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
+            StartFailed(options, dataRoot, log, $"SW-Agent could not start: {ex.Message}");
             return 1;
         }
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        host.QuitRequested += _ => app.Dispatcher.BeginInvoke(() => app.Shutdown());
         var pipe = host.Start();
         int exitCode;
-        using (options.TestHeadless ? QuitWhenInputCloses(app, log) : new TrayIcon(host, options.Instance, app.Shutdown))
+        quitEvent.Listen(() => host.RequestQuit("the quit event"));
+        using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser))
+        using (CrashLater(options, log))
         {
             _ = pipe.ContinueWith(
                 t => app.Dispatcher.BeginInvoke(() =>
                 {
                     var why = $"SW-Agent cannot open its agent pipe: {t.Exception?.GetBaseException().Message}. Is another SW-Agent running?";
                     log.Event("bridge.pipeFailed", why);
-                    if (!options.TestHeadless)
-                        MessageBox.Show(why, "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
+                    StartFailed(options, dataRoot, log, why);
                     app.Shutdown(1);
                 }),
                 CancellationToken.None,
@@ -90,6 +102,8 @@ internal static class Program
                 TaskScheduler.Default);
             exitCode = app.Run();
         }
+        quitEvent.StopListening(); // no quit through the event while the host stops
+
 
         // Off the UI thread: the stop awaits work that may post back to it.
         Task.Run(async () => await host.DisposeAsync().ConfigureAwait(false)).GetAwaiter().GetResult();
@@ -97,12 +111,80 @@ internal static class Program
         return exitCode;
     }
 
-    /// <summary>
-    /// <c>--test-headless</c> (Debug builds): no tray icon; the standard input stands in for the tray's
-    /// Quit, so a test that started the bridge stops it cleanly by closing it.
-    /// </summary>
-    private static IDisposable? QuitWhenInputCloses(Application app, FileBridgeLog log)
+    private static int WriteFile(string what, Action write)
     {
+        try
+        {
+            write();
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            Console.Error.WriteLine($"{what} failed: {ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary>
+    /// A start that failed (SPEC/02 §11.6): written to <c>start-failed.json</c>, so shims stop starting a broken
+    /// install, and shown in a message box unless nobody asked for the bridge on screen (the task started it
+    /// for a shim) or it is a headless test bridge.
+    /// </summary>
+    private static void StartFailed(BridgeOptions options, DataRoot dataRoot, FileBridgeLog log, string why)
+    {
+        var path = dataRoot.StartFailedPath;
+        try
+        {
+            BridgeStartMarkers.WriteStartFailed(path, DateTimeOffset.UtcNow, why);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Event("bridge.startFailedNotWritten", $"{path}: {ex.Message}");
+        }
+        if (!options.StartedByTask && !options.TestHeadless)
+            MessageBox.Show(why, "SW-Agent", MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    /// <summary>
+    /// <c>RegisterApplicationRestart</c> (SPEC/02 §11.5): Windows restarts a bridge that crashed after running
+    /// 60 s, with its own arguments; a kill is not a crash. A test instance registers only with
+    /// <c>--test-crash-after</c>.
+    /// </summary>
+    private static void RegisterRestart(BridgeOptions options, string[] args, FileBridgeLog log)
+    {
+        if (!options.RegistersRestart)
+            return;
+        var commandLine = BridgeOptions.RestartCommandLine(args);
+        var hr = BridgeNative.RegisterRestart(commandLine, BridgeNative.RestartNoPatch | BridgeNative.RestartNoReboot);
+        log.Event("bridge.restartRegistered", hr == 0 ? $"args={commandLine}" : $"failed hr=0x{hr:X8}");
+    }
+
+    /// <summary><c>--test-crash-after</c> (Debug builds): fails fast after the given time, so Windows Error Reporting sees a crash.</summary>
+    private static System.Threading.Timer? CrashLater(BridgeOptions options, FileBridgeLog log)
+    {
+        if (options.TestCrashAfter is not { } after)
+            return null;
+        log.Event("bridge.crashScheduled", after.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture) + " s");
+        return new System.Threading.Timer(_ =>
+        {
+            log.Event("bridge.crashing", "--test-crash-after");
+            Environment.FailFast("SW-Agent test crash (--test-crash-after).");
+        }, null, after, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    /// <c>--test-headless</c> (Debug builds): no tray icon. Besides the quit event, the standard input stands in
+    /// for the tray's Quit, so a test that started the bridge stops it by closing it, but only when the bridge
+    /// was started with one (SPEC/02 §11.3): a task-started bridge has none, and in a WinExe
+    /// <c>Console.OpenStandardInput()</c> is then <c>Stream.Null</c>, which would read as an immediate end.
+    /// </summary>
+    private static IDisposable? QuitWhenInputCloses(BridgeHost host, FileBridgeLog log)
+    {
+        if (!BridgeNative.HasStandardInput())
+        {
+            log.Event("bridge.headless", "no standard input: quits on its quit event only");
+            return null;
+        }
         var reader = new Thread(() =>
         {
             try
@@ -118,7 +200,7 @@ internal static class Program
                 // closed: quit as well
             }
             log.Event("bridge.quit", "standard input closed (--test-headless)");
-            app.Dispatcher.BeginInvoke(() => app.Shutdown());
+            host.RequestQuit("standard input closed (--test-headless)");
         })
         {
             IsBackground = true,

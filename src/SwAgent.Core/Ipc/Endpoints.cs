@@ -1,6 +1,6 @@
 namespace SwAgent.Core.Ipc;
 
-/// <summary>Names of the pipes and the mutex (DESIGN.md §4.1, §6.2; SPEC/01 §5.1, §11).</summary>
+/// <summary>Names of the pipes, the mutex, the quit event and the scheduled task (DESIGN.md §4.1, §6.2, §6.4; SPEC/01 §5.1, §11; SPEC/02 §11).</summary>
 public static class Endpoints
 {
     /// <summary>The prefix of the bridge-to-worker pipe names.</summary>
@@ -56,6 +56,28 @@ public static class Endpoints
     /// <returns>The mutex name.</returns>
     public static string BridgeMutexName(string userSid, string? instance = null) =>
         @"Local\SwAgent.Bridge." + CheckSid(userSid) + InstanceName.Suffix(instance);
+
+    /// <summary>
+    /// The bridge's quit event, <c>Local\SwAgent.Bridge.Quit.&lt;SID&gt;[-&lt;instance&gt;]</c> (SPEC/02 §11.3): a named
+    /// event of the user's session that the bridge waits on; setting it quits the bridge as tray Quit does,
+    /// without writing <c>quit-by-user.json</c>.
+    /// </summary>
+    /// <param name="userSid">The user's SID.</param>
+    /// <param name="instance">A test instance name, or null.</param>
+    /// <returns>The event name.</returns>
+    public static string BridgeQuitEventName(string userSid, string? instance = null) =>
+        @"Local\SwAgent.Bridge.Quit." + CheckSid(userSid) + InstanceName.Suffix(instance);
+
+    /// <summary>
+    /// The scheduled task that starts the bridge on demand, <c>SwAgent-Bridge-&lt;SID&gt;[-&lt;instance&gt;]</c> at the
+    /// root folder of Task Scheduler (SPEC/02 §11.1): task names are machine-wide, so the SID keeps two
+    /// Windows users apart.
+    /// </summary>
+    /// <param name="userSid">The user's SID.</param>
+    /// <param name="instance">A test instance name, or null.</param>
+    /// <returns>The task name (without the leading backslash of its path).</returns>
+    public static string BridgeTaskName(string userSid, string? instance = null) =>
+        "SwAgent-Bridge-" + CheckSid(userSid) + InstanceName.Suffix(instance);
 
     /// <summary>A fresh private worker pipe name, <c>SwAgent-worker-&lt;guid&gt;</c>.</summary>
     /// <returns>The pipe name.</returns>
