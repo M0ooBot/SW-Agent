@@ -274,6 +274,7 @@ public sealed class SlotsTests
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup { InlineWindow = TimeSpan.FromMilliseconds(200), WorkerArgs = ["--fake-attached", "4242"] });
         await using var client = await bridge.ConnectAsync();
         var marker = bridge.DataRoot.InflightPath(SlotId.User);
+        await Until(() => bridge.Host.Supervisor.Snapshot().Attached is not null, "the attach after ready"); // a marker is written only while attached
 
         var (pending, _) = await client.CallAsync("sw_query", new { code = "sleep:1500" });
         var id = pending["id"]!.GetValue<string>();
@@ -370,6 +371,7 @@ public sealed class SlotsTests
         await using var client = await bridge.ConnectAsync();
         var supervisor = bridge.Host.Supervisor;
         var marker = bridge.DataRoot.InflightPath(SlotId.User);
+        await Until(() => supervisor.Snapshot().Attached is not null, "the attach after ready"); // a marker is written only while attached
 
         var (hung, _) = await client.CallAsync("sw_query", new { code = "hang", timeoutSeconds = 2 });
         Assert.True(hung["pending"]!.GetValue<bool>());

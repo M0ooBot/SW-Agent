@@ -182,7 +182,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _recycleRequested;
     private bool _recycleQueued; // a Recycle command is in the queue: at most one at a time
     private volatile bool _stopRequested;
-    private readonly List<TaskCompletionSource<string?>> _recycleWaiters = [];
+    private readonly List<(WorkerProcess? Of, TaskCompletionSource<string?> Done)> _recycleWaiters = []; // each with the worker it asked to recycle
     private WorkerProcess? _previous;
     private JobId? _markerJob;
 
@@ -359,7 +359,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var underWay = _recycleRequested is not null || _recycleQueued;
             if (!underWay && (state != BridgeState.Ready || _worker is null))
                 return Task.FromResult<string?>($"the worker is not running and ready ({state.ToWire()}): {state.What()}");
-            _recycleWaiters.Add(done);
+            _recycleWaiters.Add((_worker, done));
             if (underWay)
                 return done.Task; // one recycle at a time: this caller is answered with the one under way
             _recycleQueued = true;
@@ -948,6 +948,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         switch (message)
         {
             case ReadyMessage ready:
+                // A fresh worker has no job: any in-flight marker's job has been recovered (SPEC/02 §4.1). Deleted before
+                // ready shows, so the marker of a job sent the moment the worker is ready is never the one deleted.
+                _inflight?.Delete();
                 TaskCompletionSource readyReceived;
                 lock (_gate)
                 {
@@ -963,8 +966,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
                 _log.Event("worker.ready", $"kit={ready.KitVersion} state={ready.State}");
                 readyReceived.TrySetResult();
-                // A fresh worker has no job: any in-flight marker's job has been recovered (SPEC/02 §4.1).
-                _inflight?.Delete();
                 AnswerAtReady();
                 RaiseChanged();
                 RaiseAvailability();
@@ -1061,8 +1062,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             applied = TakeSelectionWaitersLocked(_launchedVersion);
             _answeredVersion = Math.Max(_answeredVersion, _launchedVersion);
-            recycled = [.. _recycleWaiters];
-            _recycleWaiters.Clear();
+            // Only callers who asked an earlier worker: one who asked this worker the moment it became ready waits for the
+            // one after it.
+            recycled = [.. _recycleWaiters.Where(w => !ReferenceEquals(w.Of, _worker)).Select(w => w.Done)];
+            _recycleWaiters.RemoveAll(w => !ReferenceEquals(w.Of, _worker));
         }
         var result = new SelectionOutcome(true);
         foreach (var waiter in applied)
@@ -1139,7 +1142,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         List<TaskCompletionSource<string?>> waiters;
         lock (_gate)
         {
-            waiters = [.. _recycleWaiters];
+            waiters = [.. _recycleWaiters.Select(w => w.Done)];
             _recycleWaiters.Clear();
         }
         foreach (var waiter in waiters)
