@@ -6,15 +6,19 @@ using Xunit;
 namespace SwAgent.Bridge.Tests.Tray;
 
 /// <summary>
-/// The real tray icon over a bridge of fake workers: created with an icon and shown, and the log saying what Windows did
-/// with it (`tray.shown`). On a desktop with a notification area (a developer's session) the shell must have it; where
-/// there is none (a CI service session) the log must say so instead (`tray.notShown`).
+/// The real tray icon over a bridge of fake workers: shown with SW-Agent's icon, the test instance's name kept in its text
+/// (SPEC/02 §14), and the log saying what Windows did with it (`tray.shown`). Opt-in (SWAGENT_TRAY_LIVE=1, set in CI and
+/// by hand): the icon belongs to the test host, and Windows keeps a record of it per executable path for good (Settings
+/// > Other system tray icons), one more for every build folder a check.cmd run would use.
 /// </summary>
 public sealed class TrayIconTests
 {
+    private static bool Live => Environment.GetEnvironmentVariable("SWAGENT_TRAY_LIVE") == "1";
+
     [Fact]
-    public async Task The_icon_is_created_visible_with_an_icon_and_the_log_says_where_Windows_shows_it()
+    public async Task The_icon_is_shown_with_its_name_and_icon_and_the_log_says_where_Windows_shows_it()
     {
+        Assert.SkipUnless(Live, "Puts a real icon in the notification area: set SWAGENT_TRAY_LIVE=1 to run it (CI does).");
         await using var bridge = await BridgeUnderTest.StartAsync();
         OnSta(() =>
         {
@@ -22,20 +26,22 @@ public sealed class TrayIconTests
             {
                 var icon = tray.NotifyIcon;
                 Assert.True(icon.Visible);
-                Assert.NotNull(icon.Icon);
-                Assert.StartsWith("SW-Agent: ", icon.Text, StringComparison.Ordinal);
+                Assert.StartsWith("SW-Agent (traytest): ", icon.Text, StringComparison.Ordinal);
+                using (var image = icon.Icon!.ToBitmap())
+                    TrayIconImageTests.AssertNode(image.GetPixel(image.Width / 2, image.Height / 2)); // SW-Agent's icon, not the stock one
                 // WinForms still keeps the icon's window and id where TrayPresence reads them.
                 Assert.NotNull(TrayPresence.Identity(icon));
-                if (HasNotificationArea())
+                if (BridgeNative.HasNotificationArea())
                 {
-                    Assert.Equal(TrayPlace.Present, TrayPresence.Find(icon));
+                    Assert.Equal(TrayPlace.Present, TrayPresence.Find(icon).Place);
                     Assert.Contains(bridge.Log.Lines, l => l.StartsWith("tray.shown \"SW-Agent (traytest)\" ", StringComparison.Ordinal));
                     icon.Visible = false;
-                    Assert.Equal(TrayPlace.Absent, TrayPresence.Find(icon)); // the check tells a missing icon apart
+                    Assert.Equal(TrayPlace.Absent, TrayPresence.Find(icon).Place); // the check tells a missing icon apart
                 }
                 else
                 {
-                    Assert.True(bridge.Log.Has("tray.notShown"));
+                    // No taskbar (a service session): absent, and checked again later.
+                    Assert.Contains(bridge.Log.Lines, l => l.StartsWith("tray.notShown \"SW-Agent (traytest)\": not in the notification area yet ", StringComparison.Ordinal));
                 }
             }
         });
@@ -49,10 +55,6 @@ public sealed class TrayIconTests
         Assert.Equal(@"C:\Tools\SwAgent.Bridge.exe", TrayPresence.ExpandKnownFolder(@"C:\Tools\SwAgent.Bridge.exe"));
         Assert.Equal(@"{not a guid}\x.exe", TrayPresence.ExpandKnownFolder(@"{not a guid}\x.exe"));
     }
-
-    private static bool HasNotificationArea() =>
-        System.Diagnostics.Process.GetProcessesByName("explorer").Any(p => p.SessionId == System.Diagnostics.Process.GetCurrentProcess().SessionId)
-        && Environment.UserInteractive;
 
     private static void OnSta(Action action)
     {

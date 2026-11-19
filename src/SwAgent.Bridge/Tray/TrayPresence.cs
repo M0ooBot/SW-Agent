@@ -10,12 +10,17 @@ internal enum TrayPlace
     /// <summary>The icon's identity could not be read (a WinForms that renamed its fields): nothing is known.</summary>
     Unknown,
 
-    /// <summary>The notification area has no such icon: its add failed (Explorer busy or not started yet).</summary>
+    /// <summary>The notification area has no such icon now: its add failed (Explorer busy), or there is no taskbar yet.</summary>
     Absent,
 
     /// <summary>The notification area has it, on the taskbar or under the ^ of hidden icons.</summary>
     Present,
 }
+
+/// <summary>What <see cref="TrayPresence.Find"/> found: where the icon is, and the id the shell knows it by (null when unknown).</summary>
+/// <param name="Place">Where it is.</param>
+/// <param name="Id">Its id, read once with its window.</param>
+internal readonly record struct TrayLookup(TrayPlace Place, uint? Id);
 
 /// <summary>
 /// Reads back what Windows did with the tray icon, so the bridge log says whether it is there and where. WinForms'
@@ -27,7 +32,10 @@ internal enum TrayPlace
 internal static class TrayPresence
 {
     // WinForms keeps the icon's identity private: the hidden window that owns it and the uID it gives Shell_NotifyIcon.
-    // Read by name; TrayIconTests fails when a WinForms update renames them (the log then says Unknown, nothing breaks).
+    // Read by name; TrayIconTests fails when a WinForms update renames them (the log then says Unknown). Any other failure
+    // here is caught by TrayShownCheck: the check is a diagnostic and never takes the tray down. The supported way out,
+    // should tray.notShown ever be seen in the field, is an icon of our own (Shell_NotifyIcon with our own window and id,
+    // which also gives NIM_ADD's result and a retry); WinForms offers no way to read its icon's identity.
     private static readonly FieldInfo? WindowField = typeof(NotifyIcon).GetField("_window", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? IdField = typeof(NotifyIcon).GetField("_id", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -45,17 +53,19 @@ internal static class TrayPresence
     /// <summary>Whether the notification area has the icon now.</summary>
     /// <param name="icon">The icon.</param>
     /// <returns>Where it is.</returns>
-    internal static TrayPlace Find(NotifyIcon icon)
+    internal static TrayLookup Find(NotifyIcon icon)
     {
         if (Identity(icon) is not { } who)
-            return TrayPlace.Unknown;
-        return BridgeNative.NotifyIconRect(who.Window, who.Id) == 0 ? TrayPlace.Present : TrayPlace.Absent;
+            return new(TrayPlace.Unknown, null);
+        return new(BridgeNative.NotifyIconRect(who.Window, who.Id) == 0 ? TrayPlace.Present : TrayPlace.Absent, who.Id);
     }
 
     /// <summary>
     /// Whether the user turned the icon on for the taskbar (Settings &gt; Personalization &gt; Taskbar &gt; Other system tray
     /// icons): Windows 11's record of this executable's icon, matched by path and id. Null when there is no record (Windows
-    /// 10, or Explorer has not written it yet).
+    /// 10, or Explorer has not written it yet). The record is per executable and id, not per process: a product bridge and
+    /// a test instance started from the same executable both have id 1 (WinForms counts ids per process) and share one
+    /// record, as they share Windows' setting, so the answer is the one Explorer applies to both.
     /// </summary>
     /// <param name="exePath">The bridge's executable.</param>
     /// <param name="id">The icon's id.</param>

@@ -14,10 +14,12 @@ namespace SwAgent.Bridge.Tray;
 /// Restart worker (while a worker runs, §8), Open data folder, Quit. A balloon, once per occurrence, says when the
 /// worker failed to start, when SolidWorks was left with documents open, when SolidWorks has not answered for 2
 /// minutes, when a dialog holds a call or a kill waits for one, when a pin was cleared or a switch refused, when a
-/// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated. Windows shows a balloon for
-/// a few seconds and keeps none in the notification centre, so each is logged too (`tray.balloon`), and the log says
-/// whether the notification area has the icon and where (`tray.shown`, or `tray.notShown`; Windows 11 puts a new icon
-/// under the taskbar's ^ until the user turns it on in Settings). Minimal on purpose: the look comes later.
+/// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated; when every SolidWorks is
+/// unreachable for elevation the status line says so too. Windows shows a balloon for a few seconds and keeps none in
+/// the notification centre, so each balloon asked for is logged too (`tray.balloon`: asked for, not necessarily shown;
+/// Windows drops one while the icon is absent or Focus is on), and the log says whether the notification area has the
+/// icon and where (`tray.shown`, or `tray.notShown`, <see cref="TrayShownCheck"/>; Windows 11 puts a new icon under
+/// the taskbar's ^ until the user turns it on in Settings). The icon is SwAgent.ico, the executable's icon too.
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -28,6 +30,8 @@ internal sealed class TrayIcon : IDisposable
     private readonly Action _quit;
     private readonly IBridgeLog _log;
     private readonly NotifyIcon _icon;
+    private readonly Icon _image;
+    private readonly string _title;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _stopNow;
     private readonly ToolStripMenuItem _retry;
@@ -39,6 +43,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly DispatcherTimer _waitingNotice;
     private (BridgeState State, DateTimeOffset Since)? _announced;
     private string? _reportAnnounced;
+    private DispatcherTimer? _recheck;
 
     /// <summary>Shows the icon; call on the UI thread.</summary>
     /// <param name="host">The bridge.</param>
@@ -67,17 +72,21 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add(new ToolStripMenuItem("Open data folder", null, (_, _) => OpenDataFolder()));
         _quitItem = new ToolStripMenuItem("Quit", null, (_, _) => _quit());
         menu.Items.Add(_quitItem);
+        // Test instances keep their name in the icon text (SPEC/02 §14), the status line after it.
+        _title = instance is null ? "SW-Agent" : "SW-Agent (" + instance + ")";
+        _image = TrayIconImage.Load(SystemInformation.SmallIconSize);
+        _dispatcher = Dispatcher.CurrentDispatcher;
         _icon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
-            Text = instance is null ? "SW-Agent" : "SW-Agent (" + instance + ")",
+            Icon = _image,
+            Text = _title,
             ContextMenuStrip = menu,
             Visible = true,
         };
-        LogShown();
+        new TrayShownCheck(_log, _title, () => TrayPresence.Find(_icon),
+            id => Environment.ProcessPath is { } exe ? TrayPresence.Promoted(exe, id) : null, AddAgain, Later).Run();
         // The supervisor raises Changed on its own threads; the icon is refreshed on this one. The
         // 2-minute notice for a silent SolidWorks is a one-shot timer started when that state begins.
-        _dispatcher = Dispatcher.CurrentDispatcher;
         _waitingNotice = new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
         _waitingNotice.Tick += (_, _) =>
         {
@@ -97,30 +106,27 @@ internal sealed class TrayIcon : IDisposable
     /// <summary>The icon, for tests.</summary>
     internal NotifyIcon NotifyIcon => _icon;
 
-    // What Windows did with the icon (WinForms ignores what Shell_NotifyIcon returns): tray.shown with where it is, or
-    // tray.notShown when the notification area has no such icon (Explorer refused the add: busy, or not started yet).
-    private void LogShown()
+    // TrayShownCheck: the icon added once more when the notification area still lacks it.
+    private void AddAgain()
     {
-        var text = _icon.Text;
-        switch (TrayPresence.Find(_icon))
-        {
-            case TrayPlace.Absent:
-                _log.Event("tray.notShown", $"\"{text}\": the notification area has no such icon (Explorer refused the add)");
-                break;
-            case TrayPlace.Unknown:
-                _log.Event("tray.shown", $"\"{text}\" added; whether the notification area has it could not be read");
-                break;
-            default:
-                var promoted = TrayPresence.Identity(_icon) is { } who && Environment.ProcessPath is { } exe ? TrayPresence.Promoted(exe, who.Id) : null;
-                _log.Event("tray.shown", $"\"{text}\" " + (promoted == true
-                    ? "on the taskbar"
-                    : "in the notification area, under the taskbar's ^ (hidden icons) unless turned on in Settings > Personalization > Taskbar > Other system tray icons"));
-                break;
-        }
+        _icon.Visible = false;
+        _icon.Visible = true;
     }
 
-    // Windows shows a balloon for a few seconds (its own setting, whatever timeout is asked) and keeps none in the
-    // notification centre once it is gone: the log keeps each one.
+    // TrayShownCheck: one later check, on this thread, stopped with the icon.
+    private void Later(TimeSpan delay, Action action)
+    {
+        _recheck?.Stop();
+        _recheck = new DispatcherTimer(delay, DispatcherPriority.Background, (_, _) =>
+        {
+            _recheck?.Stop();
+            action();
+        }, _dispatcher);
+    }
+
+    // Windows shows a balloon for a few seconds (its own setting: Windows 10 and later ignore the timeout asked, which is
+    // why every balloon asks for the same 10 s) and keeps none in the notification centre once it is gone: the log keeps
+    // each one asked for.
     private void Balloon(string text, ToolTipIcon kind)
     {
         _log.Event("tray.balloon", text);
@@ -134,8 +140,10 @@ internal sealed class TrayIcon : IDisposable
         _host.Notice -= OnNotice;
         _host.QuitRequested -= OnQuitRequested;
         _waitingNotice.Stop();
+        _recheck?.Stop();
         _icon.Visible = false;
         _icon.Dispose();
+        _image.Dispose();
     }
 
     private void OnChanged() => _dispatcher.BeginInvoke(Refresh);
@@ -245,7 +253,7 @@ internal sealed class TrayIcon : IDisposable
         ScheduleWaitingNotice(snapshot);
         var line = StatusLine(snapshot);
         _status.Text = Fit(line, 120);
-        _icon.Text = Fit("SW-Agent: " + line, 127);
+        _icon.Text = Fit(_title + ": " + line, 127);
         var quitting = _host.Quitting || snapshot.State == BridgeState.Stopping;
         _stopNow.Visible = snapshot.RunningJob is not null;
         _stopNow.Enabled = StopNowEnabled(snapshot, quitting);
