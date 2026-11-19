@@ -1,13 +1,13 @@
 # Spike 5 — Hidden documents and the user
 
-**Status: finished 2026-11-19, with a follow-up re-run proposed (part D, P5-6).** All six questions
+**Status: finished 2026-11-19; the coordinator decided P5-1 to P5-6 the same day; part D (P5-6) is to be scheduled by the coordinator.** All six questions
 are answered. The close rules hold for a user who opens a document SW-Agent holds hidden, or one of
 its references: SolidWorks gives the user the same document object, which turns visible, and the
 product never closes a visible document. The `DocumentVisible` race is **real**: a document the user
 opens while `DocumentVisible` is off loads invisible, stays invisible after visibility is restored,
-and the live sweep's rule would then close it. Proposed fix (P5-1, P5-2), for the coordinator: the
-live sweep closes only the target and its dependencies, as replay does, and any other document that
-appeared invisible during the call is made visible, or else reported. Both need part D first.
+and the live sweep's rule would then close it. Adopted fix (P5-1, P5-2), pending part D: the live
+sweep closes only the target and its dependencies, as replay does, and any other document that
+appeared invisible during the call is made visible, or else reported.
 
 ## Answers
 
@@ -42,7 +42,7 @@ What the decision needs (SPEC/00):
 ## Decision
 
 **Case A and B: the preferred path stands. The race (C): fallback for now** (keep the window as
-short as the open, and document the race), **with a proposed guard** (P5-1, P5-2) to adopt after part D.
+short as the open, and document the race), **with the guard adopted pending part D** (P5-1, P5-2).
 
 ### Is case A already covered by the product? Yes
 
@@ -68,7 +68,7 @@ Verified against `src/SwAgent.Host/Documents/HiddenDoc.cs`:
     Today's tests cover a dragged-in document the user opens
     (`A_document_the_user_opens_during_the_read_is_left_open`) or shows while it is being closed
     (`A_document_that_becomes_visible_while_being_closed_is_the_users_and_is_not_closed`).
-    Proposed: add one (P5-3).
+    One is added with the code change (P5-3, adopted).
 
 ### `DESIGN.md` and SPEC edits made (evidence)
 
@@ -80,14 +80,19 @@ Verified against `src/SwAgent.Host/Documents/HiddenDoc.cs`:
   was off.
 - **§12.1** (profile table): a document "loaded invisible, unreferenced, not the bridge's" may also be
   the user's own, opened during a visibility window.
-- **§19** Phase 0 status (spike 5 row, "4–6" → "4, 6") and the follow-up table (part D, proposed).
+- **§19** Phase 0 status (spike 5 row, "4–6" → "4, 6") and the follow-up table (part D, to be scheduled).
 - **§20** question 3.
-- Every proposal below is written into `DESIGN.md` §8.3, §19 (Phase D acceptance), SPEC/01 §4 and §6,
-  and SPEC/00 spike 5, each marked **Proposed (spike 5, P5-n)**.
+- The decisions below are written into `DESIGN.md` §8.3, §19 (Phase D acceptance), SPEC/01 §4 and §6,
+  and SPEC/00 spike 5, each marked **Decided (spike 5, P5-n)** with its reason.
 
-### Proposed, for the coordinator
+### Decided by the coordinator (2026-11-19)
 
-- **P5-1. The live sweep closes only the open's own scope, the same scope rule as replay.** Scope:
+Each item gives the decision and its reason first, then the proposal as it was made.
+
+- **P5-1. Adopted, pending part D:** the live sweep is limited to the target and its dependencies,
+  the same scope rule as replay. D2 must confirm the scope covers everything a hidden open drags in
+  (an in-context part's context assembly included) before the code change ships. Reason: it is the
+  one rule that tells the read's own documents from the user's newcomers. As proposed: **The live sweep closes only the open's own scope, the same scope rule as replay.** Scope:
   the target and its file-level dependencies, from `GetDocumentDependencies2` as written and as the
   search rules resolve them (the `Dependencies` call replay already uses), read once per hidden
   open. The other conditions stay as they are: not open before, invisible, held by no visible
@@ -103,7 +108,10 @@ Verified against `src/SwAgent.Host/Documents/HiddenDoc.cs`:
   the window, a file that is in the target's scope gets the same document as the read. The sweep
   cannot tell it from the read's own and closes it. Since they never saw it, nothing they edited is
   lost.
-- **P5-2. Any other document that appeared invisible during the call is made visible** after the
+- **P5-2. Adopted, pending part D; not for replay:** other documents that appeared invisible during
+  the call are made visible after the restore if D1 proves `Visible = true` gives a normal window,
+  otherwise reported through the tray. Reason: showing destroys nothing, and a hidden user document
+  holds its file and is lost to them. As proposed: **Any other document that appeared invisible during the call is made visible** after the
   visibility defaults are restored (`IModelDoc2.Visible = true`). This covers documents outside
   the scope, not open before, and held by no visible document. The worker logs it
   (`hidden.shownForUser`), and the tray says once "X opened hidden while SW-Agent was reading Y;
@@ -117,23 +125,28 @@ Verified against `src/SwAgent.Host/Documents/HiddenDoc.cs`:
   a kill the window lasted until replay, and the SW File Manager mutex was abandoned. Strays
   there may be SW File Manager's or an add-in's, so they stay reported, never shown, and the report
   names the possibility that they are the user's.
-- **P5-3. The hard rule, stated and pinned:** never `QuitDoc` a document that is visible in a
+- **P5-3. Adopted now, scheduled with the code change:** the test for the target itself turning
+  visible. Reason: the visible-target check is load-bearing (case A) and nothing pins it for the
+  target. As proposed: **The hard rule, stated and pinned:** never `QuitDoc` a document that is visible in a
   listing read just before the close. It is the rule already (above), and covers case A. The `DESIGN.md`
   §8.3 sentence now gives the reason (spike 5: `QuitDoc` closes the user's window and drops their
   unsaved edits). Add a `HiddenDocTests` case where the user opens the **target** during the work
   (the fake turns the opened document visible, dirty) and assert no `quit` and `hidden.takenByUser`.
-- **P5-4. The read-only surprise: a tray hint (detection in Phase D, the hint in Phase F).** The hint
+- **P5-4. Adopted (detection in Phase D, the hint in Phase F).** Reason: a user who opens a document
+  SW-Agent holds gets a read-only window with no explanation. As proposed: **The read-only surprise: a tray hint.** The hint
   fires when a close finds a document of the call visible (`TakenByUser`) or held by a visible
   document (`HeldByVisible`), **and** that document is open read-only (`IsOpenedReadOnly`;
   in practice the target, since dragged-in references load writable). The tray says once: "X was
   open read-only for SW-Agent when you opened it, so it is read-only in your window: Ctrl+S will
   ask for Save As. Close it and open it again to edit." This matters little while the window is one
   call long, and much more for the later cache.
-- **P5-5. Candidate, after part D: give the document back writable at takeover** (`SetReadOnlyState(false)`
+- **P5-5. Candidate, decided after part D (D4).** Reason: `SetReadOnlyState(false)` on a user's
+  window is untested. As proposed: **give the document back writable at takeover** (`SetReadOnlyState(false)`
   on a document of the call found visible or held by a visible document). The hint of P5-4 is then
   needed only when that fails. Spike 3 proved `SetReadOnlyState(true)`. Its reverse on a
   document the user has in a window is untested (D4).
-- **P5-6. Spike 5 part D (needs the user at the keyboard, before Phase D is specced):**
+- **P5-6. Part D re-run: needs the user; the coordinator schedules it** (before Phase D is specced). Reason: P5-1, P5-2
+  and P5-5 wait for it. As proposed:
   - **D1.** Inside the window, the user opens a part (File > Open) and the spike sets its
     `Visible = true` after the restore. Does a normal, writable, active window appear? Separately,
     with no `Visible` call, does the user's second File > Open of the invisible document show it?
@@ -150,7 +163,7 @@ Verified against `src/SwAgent.Host/Documents/HiddenDoc.cs`:
   - **D5.** The user compares the assembly's graphics before and after `QuitDoc` of a part that
     assembly holds.
 
-What product code would change if P5-1 to P5-5 are adopted (all in `SwAgent.Host`, none today):
+What product code changes (all in `SwAgent.Host`, none yet; P5-1 and P5-2 ship only after part D, P5-5 only if D4 adopts it):
 
 - `HiddenDoc.With` reads the open's scope once (`IHiddenDocHost.Dependencies`, plus external
   references if D2 says so). `Cleanup` → `Sweep(userNames, earlier, scope)` passes it, so

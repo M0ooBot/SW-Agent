@@ -188,8 +188,8 @@ repeated after the user sets the file association to 2026 for the run.
 Decision: whether open-use-close needs extra guards; the shortest safe visibility window; input for
 the later cache (§8.3).
 
-**Finding (2026-11-19):** `docs/spikes/05-hidden-docs.md`. **Follow-up, part D (proposed, P5-6;
-user):** D1 inside the window the user opens a part, and the spike sets `IModelDoc2.Visible = true`
+**Finding (2026-11-19):** `docs/spikes/05-hidden-docs.md`. **Follow-up, part D (P5-6, decided 2026-11-19: needs the
+user; the coordinator schedules it):** D1 inside the window the user opens a part, and the spike sets `IModelDoc2.Visible = true`
 after the restore (a normal, writable, active window?), and separately the user opens the
 invisible document again with File > Open; D2 hidden opens of the in-context part, the assembly and
 the drawing, each newcomer compared with target + `GetDocumentDependencies2` (both search modes)
