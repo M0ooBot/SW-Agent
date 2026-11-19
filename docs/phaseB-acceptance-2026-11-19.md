@@ -8,7 +8,11 @@ was not merged yet, so the three cases that need it wait for it.
 ## `SwAgent.Smoke --acceptance --yes`
 
 Phase A's acceptance through the existing `worker` and `query` suites, then SPEC/02 §16's cases in §17's order,
-each through the real Debug bridge and the real shim (exit code 4: every check passed, cases waited).
+each through the real Debug bridge and the real shim (exit code 4: every check passed, cases waited). Run on the
+branch's final build (`1c8638a`, with the worker fix below), the same as on the run before the fix.
+
+`check.cmd` on that build: Core 467, Win32 28, Host 669, Bridge 383 (+7 skipped), Shim 286 (+2 skipped),
+EndToEnd 18; all passed.
 
 | Section | Result | Checks passed |
 |---|---|---|
