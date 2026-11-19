@@ -76,10 +76,15 @@ keep a step undoable, and undo acts on the document it is called on). `DESIGN.md
   question 3.
 - **§8.4** "Known limitation of the stamp": the fresh-per-edit table (`EditRebuild3` of a clean
   document moves nothing; `ForceRebuild3` dirties a clean one), and the two new blind spots below,
-  marked as the re-run's.
+  marked as the re-run's; with P2-4, the dimension-value hash in the snapshot.
+- **§12.3** (Backup, document profile) and **§12.8** ("What is replaced"): with P2-4, a SaveAs copy
+  of every open document, dirty or not.
 
-**For the coordinator (not adopted; recommendations):**
-- **P2-4. An undo is invisible to the stamp, and after a save to the save flag too.** In S, every
+**Decided by the coordinator (2026-11-18), on the re-run:**
+- **P2-4. An undo is invisible to the stamp, and after a save to the save flag too: adopted** —
+  the document-profile backup takes the SaveAs copy of every open target and closure document,
+  dirty or not, and dimension values join the planned Phase D snapshot (§8.4, §12.3, §12.8 "What is
+  replaced"). The evidence and the recommendation as proposed: In S, every
   `EditUndo2` that reverted the depth left the update stamp where the edit had put it, and after a
   save the undone part read `GetSaveFlag` false while its in-memory depth (20 mm) differed from its
   file (25 mm). Effects: (a) the stamp-diff fallback of §8.4 cannot see a user's undo during act,
@@ -90,7 +95,7 @@ keep a step undoable, and undo acts on the document it is called on). `DESIGN.md
   target and closure document, dirty or not (0.16–0.24 s each in spike 3), rather than trusting
   the save flag; and add a cheap dimension-value hash of the targets to the Phase D snapshot. Whether
   a hand undo (Ctrl+Z) behaves as `EditUndo2` does is the user half's to confirm.
-- **P2-5. A configuration switch empties the undo stack** (five undos changed nothing after a switch
+- **P2-5. A configuration switch empties the undo stack** (recorded only) (five undos changed nothing after a switch
   away and back). Nothing in the design relies on the user's undo stack (P2-1), so no change is
   proposed; it is recorded for SW-Macro-Database and for §12.4's wording if it ever mentions the
   user's own undo.

@@ -1,8 +1,8 @@
 # Spike 8 — WSL filesystem paths
 
 **Status: finished 2026-11-18; follow-up re-run (P8-3) done the same day, and it explains the
-failure.** **Fallback taken (unchanged pending a coordinator decision, P8-4): model files on the WSL
-filesystem are refused.** The re-run, with each location's own fresh fixtures, both host names
+failure.** **Fallback taken, and kept by the coordinator after the re-run (P8-4 not adopted now): model files
+on the WSL filesystem are refused.** The re-run, with each location's own fresh fixtures, both host names
 measured first once and file names that exist nowhere else, shows the failure belongs to the host
 name: **SolidWorks 2026 never resolves a referenced document through a `\\wsl.localhost\…` path**,
 in every order, while **`\\wsl$\…` resolves correctly in every order**. In the first run the
@@ -55,8 +55,13 @@ and nothing in the result tells the agent or the user. `DESIGN.md` edits made:
   `C:\` fixtures were left in place and logged as `sameNamedElsewhere` instead of deleted); the third
   run used unique names. Answers above.
 
-**For the coordinator (not adopted; the re-run reverses the premise of P8-1):**
-- **P8-4. Support WSL files through `\\wsl$\…` instead of refusing them.** Evidence: `\\wsl$`
+**Decided by the coordinator (2026-11-18), on the re-run:**
+- **P8-4. Support WSL files through `\\wsl$\…` instead of refusing them: not adopted now.** Phase
+  A keeps the refusal of P8-1 (simple and safe); its reason is now "`\\wsl.localhost` never resolves
+  references; `\\wsl$` untested in the remaining cases" (§9). P8-4 is recorded in §20 question 3 as
+  an open option for a later phase, with its preconditions: test the same file open under both
+  spellings at once, exports to `\\wsl$\…`, and SolidWorks 2024; then decide. The evidence and the
+  recommendation as proposed: Evidence: `\\wsl$`
   resolved every reference correctly in every run that measured it (the first run's three, last on
   shared fixtures; the re-run's three, first or second on its own fixtures, once with unique names),
   with clean rebuilds and, in the re-run, no IdMismatch, at 1.1–2.3× the time on
@@ -74,7 +79,8 @@ and nothing in the result tells the agent or the user. `DESIGN.md` edits made:
   worker's `\\wsl$` open), exports (STEP, PDF) to `\\wsl$`, and SolidWorks 2024.
 
 **What the re-run changes in `DESIGN.md` (2026-11-18):** §9 states the cause (marked as the re-run's)
-and that the refusal stands pending P8-4; §19's status and follow-up tables; §20 question 3.
+and the refusal's new reason, kept for Phase A; §19's status and follow-up tables; §20 question 3
+(P8-4 as an open option with its preconditions).
 
 ## Evidence
 

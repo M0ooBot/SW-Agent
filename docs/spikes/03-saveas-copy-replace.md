@@ -38,6 +38,7 @@ Both runs (142021 and 145846) gave the same results in every cell.
 **Decided by the coordinator (2026-11-18):**
 - **P3-1. Which toggle: kept neutral.** §12.8 names both `ReloadOrReplace(true, …)` and
   `SetReadOnlyState(true)` and leaves the choice to the implementation. Reason: equal evidence.
+  **Superseded by P3-4 (2026-11-18).**
 - **P3-2. Never write over a file SolidWorks has loaded, even read-only: adopted** (§12.8 order,
   §12.10 file-profile restore). Reason: a read-only open, as every `HiddenDoc` open is, does not
   stop another process overwriting the file, so "the copy succeeded" proves nothing. The one
@@ -63,8 +64,11 @@ Both runs (142021 and 145846) gave the same results in every cell.
   SaveAs copy holds).
 - **§19** Phase 0 status and follow-up table; **§20** question 3.
 
-**For the coordinator (not adopted; recommendations):**
-- **P3-4. Which toggle, now that they differ on a dirty component.** `ReloadOrReplace(true, …,
+**Decided by the coordinator (2026-11-18), on the re-run:**
+- **P3-4. Which toggle, now that they differ on a dirty component: adopted —
+  `SetReadOnlyState(true)` is the release step, and code 16 (`swReadOnlyChanged`) from the
+  keep-changes `ReloadOrReplace` counts as success** (§12.8). The evidence and the recommendation as
+  proposed: `ReloadOrReplace(true, …,
   discard: true)` drops a dirty component's unsaved state at the **release**; `SetReadOnlyState(true)`
   (and `ReloadOrReplace(true, …, discard: false)`, which answers `swReadOnlyChanged` (16), not 0)
   release the file lock while **keeping** the unsaved state until the reload. Both releases let the
@@ -74,7 +78,10 @@ Both runs (142021 and 145846) gave the same results in every cell.
   for the release (it returns a plain bool), keep `ReloadOrReplace(true, …, discard: true)` as the
   fallback, and test "release, then writable again" before the rollback relies on it. An
   implementation that keeps `ReloadOrReplace(…, false, …)` must accept code 16 as success.
-- **P3-5. A restore's "rebuild clean" does not prove the assembly reflects the restored files.** A
+- **P3-5. A restore's "rebuild clean" does not prove the assembly reflects the restored files:
+  an open question for the Phase E2 spec** (what verify must check after a restore; §20 question 3,
+  with the evidence; the user may check visually whether Ctrl+Q re-solves it). The evidence and the
+  recommendation as proposed: A
   mate to a replaced component kept its old solution, with no error, after the reload route and
   after close → replace → reopen alike (step F). Recommendation: §12.8's verify step reads the
   positions of the components mated to a restored file before and after and reports any that did
