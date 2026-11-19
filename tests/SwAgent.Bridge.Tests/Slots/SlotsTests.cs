@@ -7,6 +7,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Journal;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Slots;
@@ -474,15 +475,5 @@ public sealed class SlotsTests
         await bridge.DisposeAsync();
     }
 
-    private static JsonNode? Read(string path)
-    {
-        try
-        {
-            return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
-        }
-        catch (IOException)
-        {
-            return null; // being replaced this moment
-        }
-    }
+    private static JsonNode? Read(string path) => StatusJsonFile.Read(path);
 }

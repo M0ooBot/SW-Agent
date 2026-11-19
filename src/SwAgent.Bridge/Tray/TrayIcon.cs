@@ -291,7 +291,7 @@ internal sealed class TrayIcon : IDisposable
         {
             // What replay left alone on purpose (documents that look stray, entries too old): said once.
             _reportAnnounced = report;
-            Balloon(Fit("After a stopped call SolidWorks was set back; " + report + ".", 250), ToolTipIcon.Info);
+            Balloon(Fit(ReportBalloon(snapshot.State, report), 250), snapshot.State == BridgeState.LeftOpen ? ToolTipIcon.Warning : ToolTipIcon.Info);
             return;
         }
         var waitingLong = snapshot.State == BridgeState.WaitingForSolidWorks && DateTimeOffset.UtcNow - snapshot.Since >= WaitingNotice;
@@ -330,6 +330,19 @@ internal sealed class TrayIcon : IDisposable
             : $"{System.IO.Path.GetFileName(report.KeptAt)} (tray menu, Open data folder)";
         return "When SW-Agent was last quit, SolidWorks may have been left with settings changed or documents open hidden. Details: " + where + ".";
     }
+
+    /// <summary>
+    /// The balloon for what the last recovery reported: after <c>done</c>, SolidWorks was set back and the report says what
+    /// was left alone on purpose; after <c>left_open</c> it was not (or, a dialog having stayed up, there was nothing to
+    /// set back), and the report says why.
+    /// </summary>
+    /// <param name="state">The slot's state.</param>
+    /// <param name="report">The report.</param>
+    /// <returns>The text.</returns>
+    internal static string ReportBalloon(BridgeState state, string report) =>
+        state == BridgeState.LeftOpen
+            ? "Recovery after a stopped call reported: " + report + "."
+            : "After a stopped call SolidWorks was set back; " + report + ".";
 
     /// <summary>The menu's status line: connection and lifecycle, the dialog's title while one holds a call or recovery (SPEC/02 §14).</summary>
     /// <param name="snapshot">The user slot now.</param>

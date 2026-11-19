@@ -25,6 +25,7 @@ public sealed class IpcMessageTests
         { "recovery", Json(new RecoveryMessage(RecoveryStage.LeftOpen, When)) },
         { "recovery", Json(new RecoveryMessage(RecoveryStage.Waiting, When, "SOLIDWORKS")) },
         { "recovery", Json(new RecoveryMessage(RecoveryStage.Done, When, Report: "left open, not provably SW-Agent's: C:\\a.SLDPRT")) },
+        { "recovery", Json(new RecoveryMessage(RecoveryStage.LeftOpen, When, "Options", "a SolidWorks dialog stayed up", LeftOpenCause.DialogStayedUp)) },
         { "run", Json(new RunMessage(Job, JobKind.Query, Element("""{"code":"OpenDocuments()","timeoutSeconds":30}"""), CallerInfo.Wsl("Ubuntu"), new JobDeadlines(30_000, 600_000))) },
         { "run", Json(new RunMessage(Job, JobKind.Tool, Element("""{"file":"/mnt/c/a.sldprt"}"""), CallerInfo.Windows, new JobDeadlines(30_000, 600_000), "sw_feature_tree")) },
         { "cancel", Json(new CancelMessage(Job)) },
@@ -85,6 +86,9 @@ public sealed class IpcMessageTests
         Assert.Equal("left_open", (string?)JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.LeftOpen, When)))!["stage"]);
         Assert.Null(JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.Waiting, When)))!["dialog"]);
         Assert.Equal("Save changes?", (string?)JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.Waiting, When, "Save changes?")))!["dialog"]);
+        var stayedUp = JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.LeftOpen, When, "Options", Cause: LeftOpenCause.DialogStayedUp)))!;
+        Assert.Equal(("dialog_stayed_up", "Options"), ((string?)stayedUp["cause"], (string?)stayedUp["dialog"]));
+        Assert.Equal("unfinished", (string?)JsonNode.Parse(Json(new RecoveryMessage(RecoveryStage.LeftOpen, When, Cause: LeftOpenCause.Unfinished)))!["cause"]);
         Assert.Equal("opening-document", (string?)JsonNode.Parse(Json(new PhaseMessage(Job, JobPhase.OpeningDocument)))!["phase"]);
 
         var failure = JsonNode.Parse(Json(ResultMessage.Failure(Job, new JobError(ErrorCode.SwNotRunning, "no SolidWorks"), JobTiming.Zero)))!;
@@ -145,6 +149,9 @@ public sealed class IpcMessageTests
         { "empty kit version", """{"type":"ready","kitVersion":"","state":"Attached"}""" },
         { "a dialog outside the waiting stage", """{"type":"recovery","stage":"replaying","since":"2026-11-18T08:00:00Z","dialog":"SOLIDWORKS"}""" },
         { "a report before recovery ends", """{"type":"recovery","stage":"waiting","since":"2026-11-18T08:00:00Z","report":"x"}""" },
+        { "a cause outside left_open", """{"type":"recovery","stage":"done","since":"2026-11-18T08:00:00Z","cause":"unfinished"}""" },
+        { "an unknown cause", """{"type":"recovery","stage":"left_open","since":"2026-11-18T08:00:00Z","cause":"bored"}""" },
+        { "a dialog with left_open unfinished", """{"type":"recovery","stage":"left_open","since":"2026-11-18T08:00:00Z","dialog":"SOLIDWORKS","cause":"unfinished"}""" },
     };
 
     [Theory]

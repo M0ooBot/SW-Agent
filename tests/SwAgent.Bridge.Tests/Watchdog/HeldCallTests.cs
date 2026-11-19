@@ -7,6 +7,7 @@ using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tray;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Watchdog;
@@ -32,20 +33,6 @@ public sealed class HeldCallTests
         var text = new FakeDialogText();
         text.Set(FakeWindows.DialogOf(Pid), "Rebuild errors occurred.");
         return (windows, text);
-    }
-
-    // status.json as it is now, or null while it is missing or being replaced (the bridge writes a temp file and moves
-    // it over: a read that meets the move gets a sharing violation).
-    private static string? StatusText(string path)
-    {
-        try
-        {
-            return File.Exists(path) ? File.ReadAllText(path) : null;
-        }
-        catch (IOException)
-        {
-            return null;
-        }
     }
 
     private static string Error(JsonObject result) => result["error"]!["code"]!.GetValue<string>();
@@ -93,7 +80,7 @@ public sealed class HeldCallTests
         Assert.Equal("modal_dialog", status["connection"]!.GetValue<string>());
         Assert.Equal("Rebuild errors occurred.", status["dialog"]!["text"]!.GetValue<string>());
         Assert.StartsWith("SolidWorks dialog waiting: “SOLIDWORKS”", status["summary"]!.GetValue<string>(), StringComparison.Ordinal);
-        await Until(() => StatusText(bridge.DataRoot.StatusJsonPath) is { } json && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
+        await Until(() => StatusJsonFile.ReadText(bridge.DataRoot.StatusJsonPath) is { } json && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
         Assert.Equal("SolidWorks dialog waiting: “SOLIDWORKS”", TrayIcon.StatusLine(slot.Supervisor.Snapshot()));
         Assert.True(bridge.Log.Has("job.heldByDialog"));
 
@@ -249,7 +236,7 @@ public sealed class HeldCallTests
             Assert.Null(snapshot.UserDialog);
             Assert.Equal("SW-Agent will stop its call when you answer “SOLIDWORKS” in SolidWorks", TrayIcon.StatusLine(snapshot));
             Assert.False(TrayIcon.StopNowEnabled(snapshot, quitting: false));
-            await Until(() => StatusText(bridge.DataRoot.StatusJsonPath) is { } json
+            await Until(() => StatusJsonFile.ReadText(bridge.DataRoot.StatusJsonPath) is { } json
                 && json.Contains("\"modal_dialog\"", StringComparison.Ordinal) && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
             Assert.True(bridge.Log.Has("worker.stopCancelsJob"));
             Assert.True(bridge.Log.Has("worker.shutdownWaitsForDialog"));

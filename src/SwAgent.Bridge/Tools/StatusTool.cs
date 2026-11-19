@@ -170,9 +170,11 @@ internal static class StatusTool
         var mismatched = unreachable.Where(i => i.Reason == ElevationClassifier.ElevationMismatch).ToList();
         if (mismatched.Count > 0)
             text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", mismatched.Select(i => i.Pid))} runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally.");
-        var unregistered = unreachable.Where(i => i.Reason == ElevationClassifier.NotRegistered).ToList();
-        if (unregistered.Count > 0)
-            text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", unregistered.Select(i => i.Pid))} runs but never registered for automation (still starting, or broken).");
+        var unregistered = unreachable.Where(i => i.Reason == ElevationClassifier.NotRegistered).ToLookup(i => i.WasRegistered == true);
+        if (unregistered[false].Any())
+            text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", unregistered[false].Select(i => i.Pid))} runs but never registered for automation (still starting, or broken).");
+        if (unregistered[true].Any())
+            text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", unregistered[true].Select(i => i.Pid))} runs but is no longer registered for automation (it was; it withdrew while still running, as when it hangs closing).");
         return text;
     }
 

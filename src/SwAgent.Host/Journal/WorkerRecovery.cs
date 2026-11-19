@@ -424,7 +424,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             {
                 var why = string.Create(CultureInfo.InvariantCulture, $"the SolidWorks dialog '{dialog.Name}' was still up after {_limits.WaitLimit.TotalMinutes:0.#} minutes");
                 if (nothingToReplay)
-                    DialogLeftUp(why);
+                    DialogLeftUp(why, dialog.Name);
                 else
                     LeftOpen(why);
                 return HoldEnd.LeftOpen;
@@ -513,10 +513,12 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     /// held nothing for this SolidWorks).
     /// </summary>
     /// <param name="why">Which dialog, and for how long.</param>
-    private void DialogLeftUp(string why)
+    /// <param name="dialog">The dialog's title.</param>
+    private void DialogLeftUp(string why, string dialog)
     {
         _services.Log.Event("recovery.leftOpen", $"{why}, with nothing to replay: a SolidWorks dialog stayed up. The bridge reports left_open until another SolidWorks attaches, a later replay finishes, or Retry");
-        Send(RecoveryStage.LeftOpen, report: $"a SolidWorks dialog stayed up after a stopped call: {why}; there was nothing to replay; close the dialog, then use Retry");
+        send(new RecoveryMessage(RecoveryStage.LeftOpen, _services.Time.GetUtcNow(), dialog,
+            $"a SolidWorks dialog stayed up after a stopped call: {why}; there was nothing to replay; close the dialog, then use Retry", LeftOpenCause.DialogStayedUp));
     }
 
     private string? ReportText() => _report.Count == 0 ? null : string.Join("; ", _report);

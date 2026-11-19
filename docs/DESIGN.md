@@ -312,8 +312,8 @@ working directory of a WSL-launched exe is unreliable).
 - **At logon:** an `HKCU\…\Run` entry.
 - **On demand:** when the pipe is absent the shim triggers a Task Scheduler task registered at
   install (`SwAgent-Bridge-<SID>` at the root folder: names are machine-wide, and a folder may need
-  elevation; SPEC/02 §11.1). **Quit from the tray is kept** (decided 2026-11-19 by the coordinator, to
-  confirm): it leaves a marker in the data root, and while it is there no shim starts the bridge; the
+  elevation; SPEC/02 §11.1). **Quit from the tray is kept** (decided 2026-11-19 by the coordinator,
+  confirmed by the user the same day): it leaves a marker in the data root, and while it is there no shim starts the bridge; the
   next bridge start, by hand or at logon, removes it. An update's quit leaves none. The bridge is never launched as a child of the shim: a child of a WSL-launched process
   can hold the interop call open and inherit stdio and a UNC working directory. The task is
   registered from explicit XML: runs on battery and keeps running on battery, no execution time
@@ -2063,7 +2063,9 @@ the study instance, nor the reverse; a dialog in the study instance ends its job
 
 ### Phase F — front end
 
-`SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray agent setup
+`SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray notifications as real Windows toast
+notifications that stay in the notification centre (decided 2026-11-19: today's tray balloons vanish after
+about 5 s and are kept nowhere, so a warning such as an elevation mismatch is easy to miss), tray agent setup
 for Claude Code (WSL and Windows) (Codex when it joins, §1), how agent setup installs the stack's other
 servers beside the `sw-agent` plugin (§20 item 7), plugin regeneration and update.
 

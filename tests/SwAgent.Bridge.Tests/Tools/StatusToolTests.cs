@@ -59,6 +59,27 @@ public sealed class StatusToolTests
     }
 
     [Fact]
+    public void A_solidworks_that_withdrew_its_registration_and_still_runs_is_no_longer_registered_not_never()
+    {
+        // SPEC/02 §9.3: the scan saw 8181 registered, then without its moniker past the closing wait; 7171 it never saw registered.
+        var instances = new InstancesMessage(
+        [
+            new InstanceInfo(4242, InRot: true, Usable: true, When, "34.1.0.53", "34.0.0", StartupDone: true),
+            new InstanceInfo(7171, InRot: false, Usable: false, When, "34.1.0.53", Reason: "not-registered", Certain: true),
+            new InstanceInfo(8181, InRot: false, Usable: false, When, "34.1.0.53", Reason: "not-registered", Certain: true, WasRegistered: true),
+        ], When);
+        instances.Validate();
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"), instances: instances);
+
+        var summary = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null, new StatusExtras(1, BridgeElevated: false, Full: false)).ToJson()["summary"]!.GetValue<string>();
+
+        Assert.Contains(" SolidWorks PID 7171 runs but never registered for automation (still starting, or broken).", summary, StringComparison.Ordinal);
+        Assert.Contains(" SolidWorks PID 8181 runs but is no longer registered for automation", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("8181 runs but never", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("7171 runs but is no longer", summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Elevation_sessions_and_with_full_detail_the_instances_are_reported()
     {
         var instances = new InstancesMessage(

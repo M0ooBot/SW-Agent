@@ -30,6 +30,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The tolerant status.json reader the bridge and end-to-end tests share. -->
+    <Compile Include="..\Shared\StatusJsonFile.cs" Link="Shared\StatusJsonFile.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The scheduled task template the dev install fills in; the tests register their own instance's task from it. -->
     <None Include="..\..\tools\lib\bridge-task.xml" Link="bridge-task.xml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

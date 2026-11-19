@@ -59,14 +59,15 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Attached_at_start_sends_the_instance_after_ready()
+    public async Task Attached_at_start_sends_the_instance_before_ready()
     {
         var instance = FakeFinder.Instance();
         _finder.Next(instance);
         await StartAsync();
 
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        // The state first (SPEC/02 §4.1 as built): the bridge never sees a ready, attached worker that has not said which SolidWorks.
         var state = Assert.IsType<StateMessage>(await ReceiveAsync());
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
         Assert.Equal(instance.Pid, state.SwPid);
         Assert.Equal(instance.Started, state.SwStart);
         await ShutdownAsync();
@@ -90,7 +91,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal(RecoveryStage.Waiting, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
         Assert.Equal(RecoveryStage.Replaying, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
         Assert.Equal(RecoveryStage.Done, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        Assert.Equal(instance.Pid, (await AttachedReadyAsync()).SwPid);
         Assert.Equal(["setVisible 1 True"], events);
         Assert.Empty(new JournalStore(dataRoot.JournalPath(SlotId.User)).Load()?.EntriesFor(instance.Pid, instance.Started) ?? []);
         await ShutdownAsync();
@@ -110,7 +111,8 @@ public sealed class WorkerHostTests : IAsyncDisposable
         await Task.Delay(300, Ct);
         Assert.False(first.IsCompleted);
         release.Set();
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await first.WaitAsync(Generous, Ct)).State);
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<StateMessage>(await first.WaitAsync(Generous, Ct)).State);
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
         await ShutdownAsync();
     }
 
@@ -127,7 +129,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Null(waiting.Dialog);
         release.Set();
         Assert.Equal(RecoveryStage.Done, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage); // nothing in the journal
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        await AttachedReadyAsync();
         await ShutdownAsync();
     }
 
@@ -384,8 +386,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var second = FakeFinder.Instance(4343);
         _finder.Next(first);
         await StartAsync();
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         _finder.Next(second);
         await SendAsync(new SelectionMessage([new InstanceRef(first.Pid, first.Started)]));
@@ -401,14 +402,96 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_status_read_from_the_instance_before_a_switch_never_follows_the_new_instances_state()
+    {
+        // B6's acceptance run: after a pin's switch, sw_status showed the pinned SolidWorks with the other one's document.
+        // A status read from the instance before was checked, then posted after the new instance's state. Here the read
+        // is held on the STA with the switch queued behind it, and the moment after the read (its private bytes) is held
+        // until the new instance's state is out: that status must never come after the state.
+        var first = FakeFinder.Instance(4242);
+        var second = FakeFinder.Instance(4343);
+        using var reading = new ManualResetEventSlim(false);
+        using var readRelease = new ManualResetEventSlim(false);
+        using var pastRead = new ManualResetEventSlim(false);
+        using var bytesRelease = new ManualResetEventSlim(false);
+        var holdRead = 0;
+        var holdBytes = 0;
+        _finder.Next(first);
+        await StartAsync(configure: s => s with
+        {
+            ReadStatus = instance =>
+            {
+                if (ReferenceEquals(instance, first) && Interlocked.Exchange(ref holdRead, 0) == 1)
+                {
+                    reading.Set();
+                    readRelease.Wait(Generous);
+                    Volatile.Write(ref holdBytes, 1); // the next private-bytes read is this status's
+                }
+                return ReferenceEquals(instance, first)
+                    ? new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\first.SLDPRT", DocumentKind.Part, "Default"))
+                    : new StatusMessage(0, DateTimeOffset.UtcNow);
+            },
+            PrivateBytes = () =>
+            {
+                if (Interlocked.Exchange(ref holdBytes, 0) == 1)
+                {
+                    pastRead.Set();
+                    bytesRelease.Wait(Generous);
+                }
+                return 1_000_000;
+            },
+        });
+        try
+        {
+            Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
+            Assert.Equal(1, (await NextStatusAsync()).OpenDocuments); // the first one's document, through the stand-in read
+
+            Volatile.Write(ref holdRead, 1);
+            Assert.True(reading.Wait(Generous, Ct), "the held status read");
+            _finder.Block = pastRead; // the switch ranks before it lets the first go: only once the read has returned
+            _finder.Next(second);
+            await SendAsync(new SelectionMessage([], Ref(second)));
+            await LoggedAsync("selection.changed");
+            readRelease.Set();
+
+            // Read until a status the loop sends after the held one (the loop sends one at a time).
+            var seen = new List<IpcMessage>();
+            var afterHeld = false;
+            while (true)
+            {
+                var message = await ReceiveAsync();
+                seen.Add(message);
+                if (message is StatusMessage && afterHeld)
+                    break;
+                if (message is StateMessage { State: ConnectionState.Attached } attached && attached.SwPid == second.Pid)
+                {
+                    bytesRelease.Set(); // the held status goes on now: posted, it would follow this state
+                    afterHeld = true;
+                }
+            }
+            var switched = seen.FindIndex(m => m is StateMessage { State: ConnectionState.Attached });
+            Assert.Equal([ConnectionState.NoSolidWorks, ConnectionState.Attached], seen.OfType<StateMessage>().Select(s => s.State));
+            Assert.DoesNotContain(seen.Skip(switched), m => m is StatusMessage { OpenDocuments: > 0 });
+            Assert.Equal(0, Assert.IsType<StatusMessage>(seen[^1]).OpenDocuments); // the second one's own status
+            Assert.Same(second, _connection.Instance);
+            await ShutdownAsync();
+        }
+        finally
+        {
+            readRelease.Set();
+            pastRead.Set();
+            bytesRelease.Set();
+        }
+    }
+
+    [Fact]
     public async Task A_pin_switches_between_jobs_and_clearing_it_ranks_again()
     {
         var first = FakeFinder.Instance(4242);
         var pinned = FakeFinder.Instance(4343);
         _finder.Next(first);
         await StartAsync();
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         _finder.Next(pinned);
         await SendAsync(new SelectionMessage([], Ref(pinned)));
@@ -432,8 +515,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var pinned = FakeFinder.Instance(4343);
         _finder.Next(first);
         await StartAsync();
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
         _finder.Next(pinned);
         await SendAsync(new SelectionMessage([], Ref(pinned)));
         Assert.Equal(Ref(pinned), (await SelectionResultAsync()).Result.Attached);
@@ -486,8 +568,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var replayer = new FakeReplayer(hasEntries: false, ReplayOutcome.Done) { EntriesGoWhenDone = true };
         var dialogs = new FakeDialogs();
         await StartAsync(replayer: replayer, dialogs: dialogs);
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         replayer.Entries = true; // a change a job could not set back
         dialogs.Show("Save changes?");
@@ -518,8 +599,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var replayer = new FakeReplayer(hasEntries: false, ReplayOutcome.Done) { EntriesGoWhenDone = true };
         var dialogs = new FakeDialogs();
         await StartAsync(replayer: replayer, dialogs: dialogs, configure: s => s with { RecoveryLimits = new() { WaitLimit = TimeSpan.FromMilliseconds(300), DialogPoll = TimeSpan.FromMilliseconds(50) } });
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         replayer.Entries = true;
         dialogs.Show("Save changes?");
@@ -548,8 +628,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var second = FakeFinder.Instance(4343);
         _finder.Next(first);
         await StartAsync();
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         var run = Tool("hold");
         await SendAsync(run);
@@ -583,8 +662,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var second = FakeFinder.Instance(4343);
         _finder.Next(first);
         await StartAsync();
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         var run = Tool("hold");
         await SendAsync(run);
@@ -613,8 +691,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         var replayer = new FakeReplayer(hasEntries: false, ReplayOutcome.Done) { EntriesGoWhenDone = true };
         var dialogs = new FakeDialogs();
         await StartAsync(replayer: replayer, dialogs: dialogs, configure: s => s with { RecoveryLimits = new() { WaitLimit = TimeSpan.FromSeconds(3), DialogPoll = TimeSpan.FromMilliseconds(50) } });
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         var a = Tool("hold");
         await SendAsync(a);
@@ -663,8 +740,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         _finder.Next(first);
         var replayer = new FakeReplayer(hasEntries: false, ReplayOutcome.Done) { EntriesGoWhenDone = true };
         await StartAsync(replayer: replayer);
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         var a = Tool("hold");
         await SendAsync(a);
@@ -717,8 +793,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         _finder.Next(first);
         var replayer = new FakeReplayer(hasEntries: false);
         await StartAsync(replayer: replayer);
-        Assert.IsType<ReadyMessage>(await ReceiveAsync());
-        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+        Assert.Equal(first.Pid, (await AttachedReadyAsync()).SwPid);
 
         var a = Tool("hold");
         await SendAsync(a);
@@ -762,7 +837,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         dialogs.Show(null);
 
         Assert.Equal(RecoveryStage.Done, (await ReceiveRecoveryUntilAsync(RecoveryStage.Done)).Stage);
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        await AttachedReadyAsync();
         var (seen, result) = await SelectionResultAsync();
         Assert.Equal(new SelectionResultMessage(true, Attached: Ref(second)), result);
         Assert.Equal(second.Pid, seen.OfType<StateMessage>().Last().SwPid);
@@ -918,6 +993,25 @@ public sealed class WorkerHostTests : IAsyncDisposable
             if (DateTime.UtcNow > until)
                 throw new TimeoutException($"'{name}' was never logged. The log:\n" + string.Join("\n", _log.Lines));
             await Task.Delay(20, Ct);
+        }
+    }
+
+    // The start's state and ready when it attached: the state that names the instance comes first (SPEC/02 §4.1 as built).
+    private async Task<StateMessage> AttachedReadyAsync()
+    {
+        var state = Assert.IsType<StateMessage>(await ReceiveAsync());
+        Assert.Equal(ConnectionState.Attached, state.State);
+        Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+        return state;
+    }
+
+    // The next status message; other messages meanwhile are passed over.
+    private async Task<StatusMessage> NextStatusAsync()
+    {
+        while (true)
+        {
+            if (await ReceiveAsync() is StatusMessage status)
+                return status;
         }
     }
 

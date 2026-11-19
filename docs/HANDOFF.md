@@ -1,37 +1,33 @@
-# Handoff for the next session (2026-11-19)
+# Handoff for the next session (2026-11-19, evening)
 
-Written at the end of the session that ran Phase 0 and Phase A. Read this first, then `AGENTS.md`,
-`docs/DESIGN.md` (§19 Phases, §20 open questions) and `SPEC/01-phaseA-thin-slice.md` (the spec
-style to follow). Check `git log` for anything newer than this note.
+Read this first, then `AGENTS.md`, `docs/DESIGN.md` (§14 knowledge package, §15 what SW-Agent needs from
+SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the latest spec style). Check
+`git log` for anything newer.
 
 ## Where things stand
 
-- **Phase 0 (spikes): done.** All eight findings are in `docs/spikes/` and folded into DESIGN
-  (§7, §8, §12, §19 status table, §20). The user did every hands-on step on 2026-11-19.
-- **Phase A (thin slice): done** and verified on real SolidWorks 2026: Smoke worker 47/47, query
-  41/41; acceptance 3, 5 and 15 pass. Local test counts at the end: Core 393, Host 591, Bridge 256
-  (+7 skipped), Shim 205 (+2 skipped), EndToEnd 10. CI green on GitHub (incl. the Native AOT shim).
-- **Engineering Harness (2026-11-19):** SW-Agent is the core CAD server of the
-  [Engineering-Harness](https://github.com/MoZ200701/Engineering-Harness) stack. Folded into DESIGN
-  (§1 "In the Engineering Harness", §4.1 instance slots, §19 Phase E3, §20 item 7); handoff branch
-  `spec/sim-server-handoff` merged. Order: B → C → D → E1 → E2 → **E3 (clients and the study
-  instance)** → F → G. Claude only for now (nothing Codex-specific).
-- **Phase B — robust core: `SPEC/02-phaseB-robust-core.md` written and reviewed twice**
-  (`docs/reviews/2026-11-19-r10…`, `r11…`, decisions at the end of each). Being built overnight
-  2026-11-19 in batches B1–B5 (§18); see `git log` and branches `phaseB-b*` for progress. **Do not run the dev install from
-  main between the B1 and B3 merges** (B1 reads only `journal\user.json`; B3 merges Phase A's
-  `journal.json` into it). Decisions marked "to confirm" with the user: tray Quit kept through a quit-by-user marker (§11.3, D§6.4).
+- **Phase 0, A and B: done.** Phase B (robust core) was specced (`SPEC/02`, two review rounds), built in
+  batches B1–B6 (each reviewed and verified by fresh subagents; records in `docs/reviews/2026-11-19-*`),
+  and accepted: `SwAgent.Smoke --acceptance` 170/170 twice on SolidWorks 2026, elevation and `claude -p`
+  checked with the user (`docs/phaseB-acceptance-2026-11-19.md`). Tray Quit kept through a quit-by-user
+  marker: confirmed by the user.
+- **Engineering Harness:** SW-Agent is the core CAD server of the harness stack (DESIGN §1 "In the
+  Engineering Harness"). Order: C → D → E1 → E2 → **E3 (clients and the study instance)** → F → G. Claude
+  only for now; nothing Codex-specific.
+- **Still running in the Phase B session (do not touch):** branch `phaseB-tray` (worktree
+  `../SW-Agent-tray`): whether the tray icon and balloons show; the user may simply have missed them.
+- **Small follow-ups:** a stale comment in `tests/SwAgent.Bridge.Tests/Slots/SlotsTests.cs:128` ("its state
+  follows its ready": the state now comes first).
+- **Disk:** C: (1.9 TB) ran full on 2026-11-19 (11 GB free after deleting old build mirrors). Keep
+  `C:\SwAgentBuild` lean: delete a branch's mirror once it is merged.
 
-## The next job
+## The next job: Phase C (knowledge package)
 
-1. Write `SPEC/02-phaseB-robust-core.md` in the style of SPEC/01, from DESIGN §19 Phase B and the
-   sections it points to (§4.1, §6, §7.3, §7.4, journal, recycle, instance pinning, elevation,
-   shim reconnect, `tools.json`, `RegisterApplicationRestart`, error codes, `status.json`).
-   Pull in what the spike findings decided (spike 1 for §7.3/§7.4, spike 7 for the start path).
-2. Have the spec reviewed by fresh subagents (several review rounds were used for DESIGN; see
-   `docs/reviews/`), fix, commit, push.
-3. Build Phase B in batches, coordinator style (below), with `SwAgent.Smoke` / acceptance runs on
-   real SolidWorks where the acceptance list needs them.
+1. Write `SPEC/03-phaseC-knowledge-package.md` in the style of SPEC/02, from DESIGN §19 Phase C, §14, §15 and
+   `docs/SW-MACRO-DATABASE-PLAN.md` (the database restructure to v2.0.0, done in the public SW-Macro-Database
+   repo). Spec edits are written by the main session itself; subagents only review.
+2. Review it with fresh opus subagents (two rounds were used for B), fold the findings, commit, push.
+3. Build in batches, coordinator style (below).
 
 ## How the user wants the work done (standing)
 

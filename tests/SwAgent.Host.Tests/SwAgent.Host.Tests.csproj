@@ -16,6 +16,12 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Basic.Reference.Assemblies.Net100" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Phase B Smoke's query sizing: plain arithmetic, linked in so it is tested without SolidWorks. -->
+    <Compile Include="..\..\src\SwAgent.Smoke\QuerySizing.cs" Link="Smoke\QuerySizing.cs" />
   </ItemGroup>
 
   <ItemGroup>
