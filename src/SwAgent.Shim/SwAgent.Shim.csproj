@@ -19,6 +19,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Report each trim/AOT warning where it arises, not one summary line per assembly. -->
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <!-- The Task Scheduler trigger uses source-generated COM interop (SPEC/02 §11.2); a JIT build refuses the
+         built-in COM interop as Native AOT does, so no test can pass by using it. -->
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
   </PropertyGroup>
 
   <ItemGroup>

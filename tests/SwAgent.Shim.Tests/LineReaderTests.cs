@@ -26,8 +26,8 @@ public sealed class LineReaderTests
         Assert.Equal(["a", "b", "", "c"], await ReadAll("a\nb\r\n\nc\n"));
 
     [Fact]
-    public async Task A_last_line_without_newline_counts() =>
-        Assert.Equal(["a", "b"], await ReadAll("a\nb"));
+    public async Task A_partial_last_line_is_dropped() =>
+        Assert.Equal(["a"], await ReadAll("a\nb"));
 
     [Fact]
     public async Task Empty_stream_has_no_lines() =>
@@ -35,11 +35,22 @@ public sealed class LineReaderTests
 
     [Fact]
     public async Task Overlong_line_is_skipped_and_reading_goes_on() =>
-        Assert.Equal(["ok", "<overlong>", "next", "<overlong>"], await ReadAll("ok\n" + new string('x', 11) + "\nnext\n" + new string('y', 50), max: 10));
+        Assert.Equal(["ok", "<overlong>", "next"], await ReadAll("ok\n" + new string('x', 11) + "\nnext\n" + new string('y', 50), max: 10));
 
     [Fact]
     public async Task Line_at_the_limit_is_kept() =>
         Assert.Equal([new string('x', 10)], await ReadAll(new string('x', 10) + "\n", max: 10));
+
+    [Fact]
+    public async Task A_line_at_the_16_MiB_limit_is_kept_and_one_byte_more_is_overlong()
+    {
+        var limit = LocalServer.MaxLineBytes;
+        var lines = await ReadAll(new string('a', limit) + "\n" + new string('b', limit + 1) + "\nend\n", max: limit);
+        Assert.Equal(3, lines.Count);
+        Assert.Equal(limit, lines[0].Length);
+        Assert.Equal("<overlong>", lines[1]);
+        Assert.Equal("end", lines[2]);
+    }
 
     [Fact]
     public async Task Lines_spanning_many_reads_are_joined()
