@@ -123,7 +123,8 @@ As A§5.1, framed the same way. New:
 |---|---|---|---|
 | `heartbeat` | worker → bridge | `jobId`, `inComCallSince?` | every second while a job runs (§4.2) |
 | `progress` | worker → bridge | `jobId`, `line` | a log line for the job's caller; in Phase B only the worker's own stage notes (a long open, a replay hold), since `ctx.Log` arrives with scripts |
-| `instances` | worker → bridge | `list: [{pid, start, exeVersion, inRot, revision?, startupDone?, usable, reason?, title?}]`, `asOf` | the SolidWorks processes the worker can see (§9.1), on change and at most every 2 s |
+| `instances` | worker → bridge | `list: [{pid, start?, exeVersion?, inRot, revision?, startupDone?, usable, reason?, certain?, title?}]`, `asOf` | the SolidWorks processes the worker can see (§9.1), on change and at most every 2 s |
+| `selectionResult` | worker → bridge | `applied` (bool), `reason?`, `attached? {pid, start}` | the outcome of each `selection` change, once it has been applied or refused (§9.2: refused while the current instance has outstanding entries or a dialog holds replay); the tray and the Debug `pin`/`allow` commands wait for it |
 | `selection` | bridge → worker | `pinned?: {pid, start}`, `excluded: [{pid, start}]`, `allowedOnly?: [{pid, start}]` (Debug only, §2; absent = no limit, `[]` = nothing allowed) | a **change** of the slot's instance choice (§9), applied between jobs. The choice at start comes on the worker's command line (below), so it holds before the first ranking or bind |
 
 Changed:
@@ -300,11 +301,11 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 |---|---|---|
 | `documentVisible {type, old}` | (A§6) | (A§6) |
 | `hiddenOpen {path, at, openBefore[]}` | (A§6) | (A§6) |
-| `graphics {doc, kind, old}`, `kind` one of `view` (`IModelView.EnableGraphicsUpdate`, for **every** model view of the document: one entry per document, old value per view in order), `featureTree` (`IFeatureManager.EnableFeatureTree`), `featureTreeWindow` (`IFeatureManager.EnableFeatureTreeWindow`) | turning that setting off on a document | set the old value(s) on that document if it is still open (found by path, or title for an unsaved one); a closed document needs nothing |
+| `graphics {doc, target, old}`, `target` one of `view` (`IModelView.EnableGraphicsUpdate`, for **every** model view of the document: one entry per document, old value per view in order), `featureTree` (`IFeatureManager.EnableFeatureTree`), `featureTreeWindow` (`IFeatureManager.EnableFeatureTreeWindow`) | turning that setting off on a document | set the old value(s) on that document if it is still open (found by path, or title for an unsaved one); a closed document needs nothing |
 | `commandInProgress {old}` | setting `ISldWorks.CommandInProgress` | set the old value (spike 6: a killed setter's `true` can stay up to 33 s) |
-| `preference {kind: "toggle" \| "integer" \| "double" \| "string", id, old}` (user preferences) | changing one (`SetUserPreferenceToggle` / `IntegerValue` / `DoubleValue` / `StringValue`) | set the old value and read it back; a value that does not take ends `left_open` like a failed close |
+| `preference {valueType: "toggle" \| "integer" \| "double" \| "string", preference, old}` (user preferences; the JSON names avoid the entry's own `kind` discriminator) | changing one (`SetUserPreferenceToggle` / `IntegerValue` / `DoubleValue` / `StringValue`) | set the old value and read it back; a value that does not take ends `left_open` like a failed close. **A preference entry outlives its instance** (decided 2026-11-19, B1 review #9): user preferences belong to the Windows user, not to one SolidWorks, so when its instance is gone the entry is kept and replayed at the slot's next attach, on whichever instance that is |
 
-- Each entry is removed when the worker sets the state back normally. Replay order:
+- Each entry is removed when the worker sets the state back normally **and has read the value back** (a set-back that does not take keeps the entry). Replay order:
   `commandInProgress`, `preference`, `graphics`, `documentVisible`, then the `hiddenOpen` sweep (A§6),
   so documents are closed with graphics and visibility as the user had them.
 - **Who writes them in Phase B:** nothing in the product (`Kit.Batch`, `Kit.Prefs` and the hold-off
@@ -316,7 +317,7 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
 
 A Debug bridge started with `--test-jobs` adds an MCP tool **`test_job {what, args, timeoutSeconds}`**
 to its catalog (as Phase A's `test_sleep`, never in `--dump-tools` or `tools.json`). It is queued and
-dispatched as a normal job (`run` with `kind: "test"`), so the scheduler, deadlines (`timeoutSeconds`,
+dispatched as a normal job (`run {kind: "test", tool: null, payload: {what, args}}`), so the scheduler, deadlines (`timeoutSeconds`,
 default 30), the watchdog, `sw_modal_dialog`, kills and recovery all apply. A Release worker refuses
 `kind: "test"`. `what`:
 
@@ -600,8 +601,8 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
 ### 11.4 `tools.json` (D§5, D§6.3)
 
 At start the bridge writes `<data root>\tools.json` (temp file and move): `{"schema": 1, "bridge":
-"<version>", "writtenAt": "…", "serverInfo": {…}, "instructions": "…", "tools": <the tools/list result the bridge
-serves>}` (no capabilities: the shim's are a constant, §10.2), i.e. the catalog from `src/Shared/mcp-tools.json` as the
+"<version>", "writtenAt": "…", "serverInfo": {…}, "instructions": "…", "tools": <the whole tools/list result object the
+bridge serves, `{"tools": [...]}`>}` (no capabilities: the shim's are a constant, §10.2), i.e. the catalog from `src/Shared/mcp-tools.json` as the
 bridge serves it (A§11; the Debug-only test tools never appear in it). The shim validates the schema
 number and the shape before using it (else the built-in list, logged). The bridge's
 `--write-tools-json <file>` (beside `--dump-tools`, before the mutex, the tray or the worker) writes
