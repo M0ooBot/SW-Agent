@@ -576,7 +576,7 @@ extracted:
 5. The extracted files are exactly `files` plus `package.json` (nothing unlisted, nothing missing);
    each file's size and SHA-256 match. `scripts` matches the `scripts/` folders and their hashes, and
    each script's `effects`, `irreversible` and `status` equal its `script.json`'s (R12-17).
-6. `KnowledgePackage.Load` succeeds, and the index builds (into `index\<version>.db`, A§9's
+6. `KnowledgePackage.Load` succeeds, and the index builds (into `index\<version>-<sha8>.db`, A§9's
    temporary-file rule).
 
 Then: checks run only once a `current` exists (until then the pinned install of §13.5 runs instead). If
