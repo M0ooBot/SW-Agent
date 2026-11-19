@@ -278,6 +278,11 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   equivalent of a deadline kill, not of `sw_cancel` (which stays cooperative).
 - `Unresponsive` (§5.1 rows 5 and 11) runs from a deadline passing until the new worker's `recovery`
   stage or `ready`.
+- **A recovering worker holds while a dialog of the SolidWorks it waited for is up, even with nothing to
+  replay** (D§7.4 step 3: the state stays `ModalDialog` "until the probe returns and no such dialog is
+  up", a user's dialog included; fixed in B5, 2026-11-19, after Phase A answered `done` at once). It does
+  not hold for a SolidWorks it attached to elsewhere (the awaited one gone, or none awaited). If the dialog
+  outlasts the 30 minutes, the `left_open` report says a dialog stayed up, not "documents open".
 - **The bridge itself restarting after a kill or crash during a job** (D§7.4's first list) is handled by
   the in-flight marker (§4.1): the new bridge's first worker for that slot starts as a recovering one.
 - **Quit with a held call** waits for the dialog too (the same step 2), with no limit: the tray says
