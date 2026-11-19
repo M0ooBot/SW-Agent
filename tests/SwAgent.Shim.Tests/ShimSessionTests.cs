@@ -570,4 +570,16 @@ public sealed class ShimSessionTests
         Assert.Equal(ShimSession.ExitAgentClosed, await rig.Running!.WaitAsync(TimeSpan.FromSeconds(10), Ct));
         await rig.DisposeAsync();
     }
+
+    [Fact]
+    public void The_pump_sleeps_until_woken_with_no_deadline_and_never_waits_forever_on_a_deadline_just_past()
+    {
+        var now = new DateTimeOffset(2026, 11, 19, 12, 0, 0, TimeSpan.Zero);
+        Assert.Equal(Timeout.InfiniteTimeSpan, ShimSession.PumpWait(null, now));
+        Assert.Equal(TimeSpan.FromSeconds(3), ShimSession.PumpWait(now + TimeSpan.FromSeconds(3), now));
+        Assert.Equal(TimeSpan.Zero, ShimSession.PumpWait(now, now));
+        // deadline - now is -1 ms here: Timeout.InfiniteTimeSpan's own value, which must not become an endless wait.
+        Assert.Equal(TimeSpan.Zero, ShimSession.PumpWait(now - TimeSpan.FromMilliseconds(1), now));
+        Assert.Equal(TimeSpan.Zero, ShimSession.PumpWait(now - TimeSpan.FromSeconds(5), now));
+    }
 }

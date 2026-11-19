@@ -392,11 +392,16 @@ internal sealed class ShimSession : IDisposable
                 _gate.Release();
             }
             await _writer.WriteLinesAsync(answers).ConfigureAwait(false);
-            var wait = next is { } deadline ? deadline - _time.GetUtcNow() : Timeout.InfiniteTimeSpan;
-            if (wait == Timeout.InfiniteTimeSpan || wait > TimeSpan.Zero)
-                await _changed.WaitAsync(wait, ct).ConfigureAwait(false);
+            await _changed.WaitAsync(PumpWait(next, _time.GetUtcNow()), ct).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// How long the pump sleeps: until woken when no call has a deadline, else until the earliest one, never less
+    /// than nothing (a deadline 1 ms past is no wait, not <see cref="Timeout.InfiniteTimeSpan"/>'s -1 ms).
+    /// </summary>
+    internal static TimeSpan PumpWait(DateTimeOffset? next, DateTimeOffset now) =>
+        next is { } deadline ? TimeSpan.FromTicks(Math.Max((deadline - now).Ticks, 0)) : Timeout.InfiniteTimeSpan;
 
     /// <summary>Answers the queued calls that wait no more; the caller holds the gate. Returns the earliest deadline left.</summary>
     private DateTimeOffset? ExpireLocked(List<byte[]> answers)
