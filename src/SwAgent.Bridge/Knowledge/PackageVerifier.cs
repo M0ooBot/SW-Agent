@@ -1,0 +1,425 @@
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
+using SwAgent.Core;
+
+namespace SwAgent.Bridge.Knowledge;
+
+/// <summary>The verifier's limits (SPEC/03 §13.2, §13.3); tests make them small.</summary>
+/// <param name="MaxAssetBytes">The largest release asset (64 MiB).</param>
+/// <param name="MaxEntries">The most zip entries (20,000).</param>
+/// <param name="MaxExtractedBytes">The most bytes written by an extraction (256 MiB).</param>
+internal sealed record VerifierLimits(long MaxAssetBytes, int MaxEntries, long MaxExtractedBytes)
+{
+    /// <summary>SPEC/03's limits.</summary>
+    public static readonly VerifierLimits Default = new(64L << 20, 20_000, 256L << 20);
+}
+
+/// <summary>
+/// SPEC/03 §8.2's path rule for every file of a package, which the database's <c>validate</c> and <c>build_package</c>
+/// enforce too, so no release can be built that the bridge refuses: segments of <c>[A-Za-z0-9_-][A-Za-z0-9._-]*</c>, none
+/// ending in <c>.</c> nor a Windows device name, at most 150 characters and 12 segments.
+/// </summary>
+internal static partial class PackagePath
+{
+    /// <summary>The longest path.</summary>
+    public const int MaxLength = 150;
+
+    /// <summary>The most segments.</summary>
+    public const int MaxSegments = 12;
+
+    private static readonly HashSet<string> DeviceNames = new(
+        ["CON", "PRN", "AUX", "NUL", .. Enumerable.Range(0, 10).SelectMany(i => new[] { $"COM{i}", $"LPT{i}" })],
+        StringComparer.OrdinalIgnoreCase);
+
+    [GeneratedRegex(@"\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Segment();
+
+    /// <summary>Why a path breaks the rule, or null when it follows it.</summary>
+    /// <param name="path">A package path, with <c>/</c>.</param>
+    /// <returns>The problem, or null.</returns>
+    public static string? Problem(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        if (path.Length > MaxLength)
+            return $"longer than {MaxLength} characters";
+        var segments = path.Split('/');
+        if (segments.Length > MaxSegments)
+            return $"more than {MaxSegments} segments";
+        foreach (var segment in segments)
+        {
+            if (!Segment().IsMatch(segment))
+                return $"the segment '{segment}' is not letters, digits, '.', '_' and '-' (not starting with '.')";
+            if (segment.EndsWith('.'))
+                return $"the segment '{segment}' ends in '.'";
+            if (DeviceNames.Contains(segment.Split('.')[0]))
+                return $"the segment '{segment}' is a Windows device name";
+        }
+        return null;
+    }
+}
+
+/// <summary>A package extracted and verified into <c>skills.staging\&lt;version&gt;\</c>, its index built.</summary>
+/// <param name="Folder">The extracted package.</param>
+/// <param name="Package">It, loaded.</param>
+internal sealed record VerifiedPackage(string Folder, KnowledgePackage Package);
+
+/// <summary>How a script differs between two packages (SPEC/03 §13.3, §14).</summary>
+internal enum ScriptChangeKind
+{
+    /// <summary>Only in the new package.</summary>
+    Added,
+
+    /// <summary>In both, with another hash.</summary>
+    Changed,
+
+    /// <summary>Only in the installed package.</summary>
+    Removed,
+}
+
+/// <summary>One script that differs.</summary>
+/// <param name="Id">The script id.</param>
+/// <param name="Kind">How.</param>
+internal sealed record ScriptChange(string Id, ScriptChangeKind Kind)
+{
+    /// <summary>
+    /// The scripts that differ between the installed package and a new one, by id and the hash <c>package.json</c>
+    /// lists (SPEC/03 §13.3): none means the new package installs at once; any means it waits for review.
+    /// </summary>
+    /// <param name="installed">The current package, or null (every script is then added).</param>
+    /// <param name="next">The new package.</param>
+    /// <returns>The changes, by id.</returns>
+    public static IReadOnlyList<ScriptChange> Between(KnowledgePackage? installed, KnowledgePackage next)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        var before = (installed?.Scripts ?? []).ToDictionary(s => s.Id, s => s.Sha256, StringComparer.Ordinal);
+        var after = next.Scripts.ToDictionary(s => s.Id, s => s.Sha256, StringComparer.Ordinal);
+        var changes = new List<ScriptChange>();
+        foreach (var id in before.Keys.Union(after.Keys).Order(StringComparer.Ordinal))
+        {
+            var (had, has) = (before.TryGetValue(id, out var old), after.TryGetValue(id, out var now));
+            if (had && has && !string.Equals(old, now, StringComparison.Ordinal))
+                changes.Add(new ScriptChange(id, ScriptChangeKind.Changed));
+            else if (!had)
+                changes.Add(new ScriptChange(id, ScriptChangeKind.Added));
+            else if (!has)
+                changes.Add(new ScriptChange(id, ScriptChangeKind.Removed));
+        }
+        return changes;
+    }
+}
+
+/// <summary>
+/// SPEC/03 §13.3 steps 3–6 on a downloaded (or local) release zip, and steps 4–6 again on a pending package before it is
+/// installed (§13.4). A content problem throws <see cref="KnowledgeRefusedException"/>; a file-system problem throws
+/// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> (transient). On failure the caller deletes
+/// what was extracted.
+/// </summary>
+internal static class PackageVerifier
+{
+    private const string PackageJson = "package.json";
+    private const int SymbolicLink = 0xA000; // S_IFLNK
+    private const int FileTypeMask = 0xF000; // S_IFMT
+
+    /// <summary>Steps 3–6: extracts the zip into <c>skills.staging\&lt;version&gt;\</c> and checks it.</summary>
+    /// <param name="dataRoot">The data root (its staging folder and index folder).</param>
+    /// <param name="zipPath">The zip, its size and digest already checked (step 2) when it came from a release.</param>
+    /// <param name="tagVersion">The version the release's tag names; null for a local zip, whose own <c>package.json</c> version is used.</param>
+    /// <param name="kit">The running Kit version.</param>
+    /// <param name="limits">The limits.</param>
+    /// <returns>The verified package.</returns>
+    public static VerifiedPackage Verify(DataRoot dataRoot, string zipPath, SemanticVersion? tagVersion, SemanticVersion kit, VerifierLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        ArgumentNullException.ThrowIfNull(kit);
+        ArgumentNullException.ThrowIfNull(limits);
+        ZipArchive zip;
+        try
+        {
+            zip = ZipFile.OpenRead(zipPath);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new KnowledgeRefusedException($"the download is not a zip file ({ex.Message})", ex);
+        }
+        string folder;
+        SemanticVersion version;
+        using (zip)
+        {
+            version = tagVersion ?? VersionInZip(zip);
+            folder = Path.Combine(dataRoot.SkillsStagingDir, version.Text);
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, recursive: true);
+            Extract(zip, folder, limits);
+        }
+        return new VerifiedPackage(folder, CheckFolder(dataRoot, folder, version, kit, expectedPackageSha256: null));
+    }
+
+    /// <summary>
+    /// Steps 4–6 on an extracted package folder (after <see cref="Verify"/>'s extraction, or a pending package before
+    /// it is installed, SPEC/03 §13.4: every file's hash checked again).
+    /// </summary>
+    /// <param name="dataRoot">The data root (its index folder).</param>
+    /// <param name="folder">The package folder.</param>
+    /// <param name="version">The version it must be.</param>
+    /// <param name="kit">The running Kit version.</param>
+    /// <param name="expectedPackageSha256">The SHA-256 its <c>package.json</c> must have, or null.</param>
+    /// <returns>The package, loaded, its index built.</returns>
+    public static KnowledgePackage CheckFolder(DataRoot dataRoot, string folder, SemanticVersion version, SemanticVersion kit, string? expectedPackageSha256)
+    {
+        ArgumentNullException.ThrowIfNull(dataRoot);
+        var packageBytes = ReadPackageJson(folder);
+        if (expectedPackageSha256 is not null && !string.Equals(Sha256(packageBytes), expectedPackageSha256, StringComparison.Ordinal))
+            throw new KnowledgeRefusedException("package.json is not the one expected");
+        var packageJson = CheckPackageJson(packageBytes, version, kit);
+        CheckFiles(folder, packageJson);
+        return LoadAndIndex(dataRoot, folder, version);
+    }
+
+    /// <summary>Whether a package's <c>minKit</c> is newer than the Kit (SPEC/03 §13.3 step 4, §13.4's unusable current).</summary>
+    /// <param name="minKit">The package's <c>minKit</c>.</param>
+    /// <param name="kit">The running Kit.</param>
+    /// <returns>The refusal text, or null when the Kit is new enough.</returns>
+    public static string? KitProblem(string minKit, SemanticVersion kit)
+    {
+        ArgumentNullException.ThrowIfNull(kit);
+        if (!SemanticVersion.TryParse(minKit, out var needed))
+            return $"package.json: 'minKit' '{minKit}' is not a SemVer version";
+        return needed!.IsNewerThan(kit) ? $"needs SW-Agent with Kit {needed.Text} or later" : null;
+    }
+
+    /// <summary>The SHA-256 of bytes, 64 lower-case hex digits.</summary>
+    /// <param name="bytes">The bytes.</param>
+    /// <returns>The hash.</returns>
+    public static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    /// <summary>The SHA-256 of a file, 64 lower-case hex digits.</summary>
+    /// <param name="path">The file.</param>
+    /// <returns>The hash.</returns>
+    public static string Sha256File(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
+
+    // A local zip has no tag: its version is its own package.json's, read before anything is extracted.
+    private static SemanticVersion VersionInZip(ZipArchive zip)
+    {
+        var entry = zip.Entries.Where(e => e.FullName == PackageJson).Take(2).ToList();
+        if (entry.Count != 1)
+            throw new KnowledgeRefusedException("the zip has no package.json at its root");
+        if (entry[0].Length > 16 << 20)
+            throw new KnowledgeRefusedException("package.json is too large");
+        using var stream = entry[0].Open();
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        var version = Text(ParseObject(copy.ToArray()), "version");
+        return SemanticVersion.TryParse(version, out var parsed) ? parsed! : throw new KnowledgeRefusedException($"package.json: 'version' '{version}' is not a SemVer version");
+    }
+
+    // Step 3: one entry at a time, counting the bytes actually written.
+    private static void Extract(ZipArchive zip, string folder, VerifierLimits limits)
+    {
+        var entries = zip.Entries;
+        if (entries.Count > limits.MaxEntries)
+            throw new KnowledgeRefusedException($"the zip has {entries.Count} entries, more than {limits.MaxEntries}");
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var files = new List<ZipArchiveEntry>();
+        foreach (var entry in entries)
+        {
+            var name = entry.FullName;
+            if (name.EndsWith('/'))
+                continue; // a directory entry: ignored
+            if (PackagePath.Problem(name) is { } problem)
+                throw new KnowledgeRefusedException($"the zip entry '{name}' breaks the path rule: {problem}");
+            if (!names.Add(name))
+                throw new KnowledgeRefusedException($"the zip has two entries named '{name}' (ignoring case)");
+            if ((int)(((uint)entry.ExternalAttributes >> 16) & FileTypeMask) == SymbolicLink)
+                throw new KnowledgeRefusedException($"the zip entry '{name}' is a symbolic link");
+            files.Add(entry);
+        }
+        // A file named as another's folder ("a" and "a/b") could not be written: the content is wrong.
+        var folders = new HashSet<string>(files.SelectMany(f => Parents(f.FullName)), StringComparer.OrdinalIgnoreCase);
+        if (files.FirstOrDefault(f => folders.Contains(f.FullName)) is { } clash)
+            throw new KnowledgeRefusedException($"the zip entry '{clash.FullName}' is a file and a folder");
+
+        Directory.CreateDirectory(folder);
+        long written = 0;
+        var buffer = new byte[1 << 16];
+        foreach (var entry in files)
+        {
+            var target = Path.Combine(folder, entry.FullName.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            try
+            {
+                using var source = entry.Open();
+                using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    written += read;
+                    if (written > limits.MaxExtractedBytes)
+                        throw new KnowledgeRefusedException($"the zip extracts to more than {limits.MaxExtractedBytes >> 20} MiB");
+                    output.Write(buffer, 0, read);
+                }
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new KnowledgeRefusedException($"the zip entry '{entry.FullName}' cannot be read ({ex.Message})", ex);
+            }
+        }
+    }
+
+    private static IEnumerable<string> Parents(string path)
+    {
+        for (var slash = path.IndexOf('/', StringComparison.Ordinal); slash >= 0; slash = path.IndexOf('/', slash + 1))
+            yield return path[..slash];
+    }
+
+    private static byte[] ReadPackageJson(string folder)
+    {
+        var path = Path.Combine(folder, PackageJson);
+        if (!File.Exists(path))
+            throw new KnowledgeRefusedException("the package has no package.json");
+        return File.ReadAllBytes(path);
+    }
+
+    // Step 4: schema 2, the version the tag names, a minKit the running Kit satisfies.
+    private static JsonObject CheckPackageJson(byte[] bytes, SemanticVersion version, SemanticVersion kit)
+    {
+        var json = ParseObject(bytes);
+        if (json["schema"] is not JsonValue schema || !schema.TryGetValue<int>(out var number))
+            throw new KnowledgeRefusedException("package.json: 'schema' must be an integer");
+        if (number != KnowledgePackage.SupportedSchema)
+            throw new KnowledgeRefusedException($"package.json: schema {number} is not supported; this bridge reads schema {KnowledgePackage.SupportedSchema}");
+        var written = Text(json, "version");
+        if (!string.Equals(written, version.Text, StringComparison.Ordinal))
+            throw new KnowledgeRefusedException($"package.json: 'version' is '{written}', not {version.Text} as the release says");
+        if (KitProblem(Text(json, "minKit"), kit) is { } problem)
+            throw new KnowledgeRefusedException(problem);
+        return json;
+    }
+
+    // Step 5: exactly the files package.json lists, each of its size and hash; its scripts as the folders and their script.json say.
+    private static void CheckFiles(string folder, JsonObject packageJson)
+    {
+        if (packageJson["files"] is not JsonArray files)
+            throw new KnowledgeRefusedException("package.json: 'files' must be an array");
+        var listed = new Dictionary<string, (string Sha256, long Size)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in files)
+        {
+            if (item is not JsonObject file)
+                throw new KnowledgeRefusedException("package.json: 'files' must hold objects");
+            var path = Text(file, "path");
+            if (path == PackageJson || PackagePath.Problem(path) is not null)
+                throw new KnowledgeRefusedException($"package.json: 'files' lists '{path}', which breaks the path rule");
+            var size = file["size"] is JsonValue s && s.TryGetValue<long>(out var bytes) && bytes >= 0
+                ? bytes
+                : throw new KnowledgeRefusedException($"package.json: the size of '{path}' must be a non-negative integer");
+            if (!listed.TryAdd(path, (Text(file, "sha256"), size)))
+                throw new KnowledgeRefusedException($"package.json: 'files' lists '{path}' twice");
+        }
+
+        var extracted = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+            .Select(f => Path.GetRelativePath(folder, f).Replace(Path.DirectorySeparatorChar, '/'))
+            .Where(p => p != PackageJson)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (extracted.Where(p => !listed.ContainsKey(p)).Order(StringComparer.Ordinal).FirstOrDefault() is { } unlisted)
+            throw new KnowledgeRefusedException($"'{unlisted}' is in the package but not in package.json's files");
+        if (listed.Keys.Where(p => !extracted.Contains(p)).Order(StringComparer.Ordinal).FirstOrDefault() is { } missing)
+            throw new KnowledgeRefusedException($"'{missing}' is listed in package.json but not in the package");
+        foreach (var (path, (sha256, size)) in listed.OrderBy(f => f.Key, StringComparer.Ordinal))
+        {
+            var full = Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));
+            if (new FileInfo(full).Length != size)
+                throw new KnowledgeRefusedException($"'{path}' is not the size package.json lists");
+            if (!string.Equals(Sha256File(full), sha256, StringComparison.Ordinal))
+                throw new KnowledgeRefusedException($"'{path}' does not have the SHA-256 package.json lists");
+        }
+        CheckScripts(folder, packageJson, listed.Keys);
+    }
+
+    // R12-17: the scripts package.json lists are exactly the scripts/ folders, with their hashes, and say what their script.json says.
+    private static void CheckScripts(string folder, JsonObject packageJson, IEnumerable<string> paths)
+    {
+        if (packageJson["scripts"] is not JsonArray scripts)
+            throw new KnowledgeRefusedException("package.json: 'scripts' must be an array");
+        var folders = paths.Where(p => p.StartsWith("scripts/", StringComparison.Ordinal))
+            .Select(p => p.Split('/'))
+            .Where(s => s.Length >= 3)
+            .Select(s => s[1])
+            .ToHashSet(StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in scripts)
+        {
+            if (item is not JsonObject script)
+                throw new KnowledgeRefusedException("package.json: 'scripts' must hold objects");
+            var id = Text(script, "id");
+            if (!ids.Add(id))
+                throw new KnowledgeRefusedException($"package.json: 'scripts' lists '{id}' twice");
+            if (!folders.Contains(id))
+                throw new KnowledgeRefusedException($"package.json: 'scripts' lists '{id}', which has no scripts/{id}/ folder");
+            var jsonPath = Path.Combine(folder, "scripts", id, "script.json");
+            var csxPath = Path.Combine(folder, "scripts", id, "script.csx");
+            if (!File.Exists(jsonPath) || !File.Exists(csxPath))
+                throw new KnowledgeRefusedException($"scripts/{id}/ must hold script.json and script.csx");
+            var jsonBytes = File.ReadAllBytes(jsonPath);
+            if (!string.Equals(Sha256([.. jsonBytes, .. File.ReadAllBytes(csxPath)]), Text(script, "sha256"), StringComparison.Ordinal))
+                throw new KnowledgeRefusedException($"package.json: the hash of script '{id}' is not that of its script.json and script.csx");
+            var own = ParseObject(jsonBytes, $"scripts/{id}/script.json");
+            foreach (var key in new[] { "effects", "irreversible", "status" })
+            {
+                if (!JsonNode.DeepEquals(script[key], own[key]))
+                    throw new KnowledgeRefusedException($"package.json: script '{id}' says {key} {script[key]?.ToJsonString() ?? "null"}, its script.json {own[key]?.ToJsonString() ?? "null"}");
+            }
+        }
+        if (folders.Where(f => !ids.Contains(f)).Order(StringComparer.Ordinal).FirstOrDefault() is { } unlistedScript)
+            throw new KnowledgeRefusedException($"scripts/{unlistedScript}/ is not in package.json's scripts");
+    }
+
+    // Step 6: the reader loads it and its index builds (A§9's temporary-file rule, inside KnowledgeIndex).
+    private static KnowledgePackage LoadAndIndex(DataRoot dataRoot, string folder, SemanticVersion version)
+    {
+        try
+        {
+            var package = KnowledgePackage.Load(folder);
+            if (!string.Equals(package.Version, version.Text, StringComparison.Ordinal))
+                throw new KnowledgeRefusedException($"package.json: 'version' is '{package.Version}', not {version.Text}");
+            using (KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(dataRoot, package), package))
+            {
+            }
+            return package;
+        }
+        catch (KnowledgePackageException ex)
+        {
+            throw new KnowledgeRefusedException(ex.Message, ex);
+        }
+        catch (SqliteException ex)
+        {
+            throw new IOException($"the search index could not be built ({ex.Message})", ex);
+        }
+    }
+
+    private static JsonObject ParseObject(byte[] bytes, string where = PackageJson)
+    {
+        if (!System.Text.Unicode.Utf8.IsValid(bytes) || bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+            throw new KnowledgeRefusedException($"{where} is not UTF-8 without a byte-order mark");
+        try
+        {
+            return JsonNode.Parse(bytes) as JsonObject ?? throw new KnowledgeRefusedException($"{where} is not a JSON object");
+        }
+        catch (JsonException ex)
+        {
+            throw new KnowledgeRefusedException($"{where} is not valid JSON ({ex.Message})", ex);
+        }
+    }
+
+    private static string Text(JsonObject json, string name) =>
+        json[name] is JsonValue v && v.TryGetValue<string>(out var text) && text.Length > 0
+            ? text
+            : throw new KnowledgeRefusedException($"package.json: '{name}' must be a non-empty string");
+}

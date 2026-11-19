@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO.Compression;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tools;
@@ -11,58 +10,78 @@ using Xunit;
 namespace SwAgent.Bridge.Tests.Knowledge;
 
 /// <summary>
-/// A real schema-2 SW-Macro-Database package: the release zip named by SWAGENT_KNOWLEDGE_ZIP,
-/// extracted into a temporary folder (nothing is verified here; that is the installer's job), its
-/// index built there too. Every test that needs it is skipped, saying so, when the variable is not set.
+/// The real pinned SW-Macro-Database package (SPEC/03 §18.1): the release asset knowledge.pin names, downloaded by its
+/// direct URL (no API, SPEC/03 §13.5) into <c>artifacts/knowledge/</c> once and reused while its SHA-256 is the pin's, then
+/// verified and extracted with the bridge's own verifier (SPEC/03 §13.3 steps 3–6) and its index built. CI runs these;
+/// a download that fails, or a file whose digest is not the pin's, fails them (it never skips them).
 /// </summary>
 public sealed class RealPackageFixture : IDisposable
 {
-    /// <summary>The environment variable naming a v2 release zip.</summary>
-    public const string ZipVariable = "SWAGENT_KNOWLEDGE_ZIP";
-
     private readonly TempFolder _temp = new();
-    private readonly KnowledgeIndex? _index;
+    private readonly KnowledgeIndex _index;
 
     public RealPackageFixture()
     {
-        if (Environment.GetEnvironmentVariable(ZipVariable) is not { Length: > 0 } zip)
-        {
-            Missing = $"{ZipVariable} is not set: set it to a schema-2 release zip (sw-macro-database-<version>.zip) to run the real-package tests.";
-            return;
-        }
-        if (!File.Exists(zip))
-        {
-            Missing = $"{ZipVariable} names '{zip}', which does not exist.";
-            return;
-        }
-
-        Folder = Path.Combine(_temp.Path, "package");
-        ZipFile.ExtractToDirectory(zip, Folder);
-        Package = KnowledgePackage.Load(Folder);
-        _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(new DataRoot(_temp.Path), Package), Package);
+        var pin = KnowledgePin.Compiled;
+        var zip = PinnedZip(pin);
+        var dataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
+        var verified = PackageVerifier.Verify(dataRoot, zip, pin.Version, BuiltKit.Version, VerifierLimits.Default);
+        Folder = verified.Folder;
+        Package = verified.Package;
+        _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(dataRoot, Package), Package);
         Tools = new KnowledgeTools(Package, _index);
     }
 
-    internal string? Folder { get; }
+    internal string Folder { get; }
 
-    internal KnowledgePackage? Package { get; }
+    internal KnowledgePackage Package { get; }
 
-    internal KnowledgeTools? Tools { get; }
-
-    public string? Missing { get; }
+    internal KnowledgeTools Tools { get; }
 
     public void Dispose()
     {
-        _index?.Dispose();
+        _index.Dispose();
         _temp.Dispose();
     }
 
-    /// <summary>The package and its tools, or the test is skipped saying why.</summary>
-    internal (KnowledgePackage Package, KnowledgeTools Tools) RequirePackage()
+    /// <summary>The package and its tools.</summary>
+    internal (KnowledgePackage Package, KnowledgeTools Tools) RequirePackage() => (Package, Tools);
+
+    /// <summary>
+    /// The pinned asset in <c>artifacts/knowledge/</c>: the file there when its SHA-256 is the pin's, else downloaded from
+    /// the release's direct URL and checked.
+    /// </summary>
+    internal static string PinnedZip(KnowledgePin pin)
     {
-        if (Missing is not null)
-            Assert.Skip(Missing);
-        return (Package!, Tools!);
+        var folder = Path.Combine(TestPaths.RepoRoot, "artifacts", "knowledge");
+        var path = Path.Combine(folder, pin.AssetName);
+        if (File.Exists(path) && PackageVerifier.Sha256File(path) == pin.Sha256)
+            return path;
+        Directory.CreateDirectory(folder);
+        var url = KnowledgeSource.GitHub(pin).PinnedUrl;
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".download";
+        try
+        {
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("SW-Agent-tests/1.0");
+                using var response = http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException($"The pinned package {pin} could not be downloaded from {url}: HTTP {(int)response.StatusCode}. Is {pin.Tag} released?");
+                using var input = response.Content.ReadAsStream();
+                using var output = File.Create(temp);
+                input.CopyTo(output);
+            }
+            var sha256 = PackageVerifier.Sha256File(temp);
+            if (sha256 != pin.Sha256)
+                throw new InvalidOperationException($"{url} has SHA-256 {sha256}, not the pin's {pin.Sha256}.");
+            File.Move(temp, path, overwrite: true);
+            return path;
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
     }
 }
 

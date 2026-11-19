@@ -59,6 +59,9 @@ internal sealed record DispatcherServices(
 
     /// <summary>The clock (the progress keep-alive).</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>The knowledge state for <c>sw_status</c> (<see cref="KnowledgeUpdater.Status"/>); its current version is read live from <see cref="Knowledge"/>.</summary>
+    public Func<KnowledgeStatus> KnowledgeState { get; init; } = () => KnowledgeStatus.None;
 }
 
 /// <summary>
@@ -116,7 +119,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         {
             case "sw_status":
                 var user = services.Slots.User;
-                return new(StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions, services.Knowledge.IsLoaded, services.Drives,
+                return new(StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
+                    services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
                     new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full")));
             case "sw_query":
                 // SPEC/02 §3.2: every SolidWorks tool goes to the user slot; Debug --test-slots lets a query name another (§3.4).
