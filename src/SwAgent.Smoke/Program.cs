@@ -10,7 +10,8 @@ namespace SwAgent.Smoke;
 /// <param name="Instance">For <c>--timing-report</c>: the bridge's test instance whose log to read.</param>
 /// <param name="LogsDir">For <c>--timing-report</c>: a logs folder to read instead.</param>
 /// <param name="Slowest">For <c>--timing-report</c>: how many of the slowest calls to list.</param>
-internal sealed record SmokeOptions(string Command, bool Yes, bool RunBesideExisting, string? WorkerPath, string? Instance = null, string? LogsDir = null, int Slowest = 10);
+/// <param name="Cases">For <c>phase-b</c>: the cases asked for by name (<c>--case</c>), or empty for all.</param>
+internal sealed record SmokeOptions(string Command, bool Yes, bool RunBesideExisting, string? WorkerPath, string? Instance = null, string? LogsDir = null, int Slowest = 10, IReadOnlyList<string>? Cases = null);
 
 /// <summary>
 /// Tests and measurements against a SolidWorks 2026 that Smoke starts itself (SPEC/01 §2, §13),
@@ -19,14 +20,20 @@ internal sealed record SmokeOptions(string Command, bool Yes, bool RunBesideExis
 /// </summary>
 internal static class Program
 {
-    private const string Usage = """
+    private static readonly string Usage = """
         Usage: SwAgent.Smoke worker [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
                SwAgent.Smoke query  [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
+               SwAgent.Smoke phase-b [--yes] [--run-beside-existing-solidworks] [--case <name>]...
+               SwAgent.Smoke --acceptance [--yes] [--run-beside-existing-solidworks] [--worker <SwAgent.Host.exe>]
                SwAgent.Smoke --timing-report [--instance <name> | --logs <folder>] [--slowest <n>]
           worker           the worker (build step 3) against a SolidWorks 2026 Smoke starts and closes itself
           query            sw_query (SPEC/01 §14 item 3) through the worker, and the deadline kill through the real bridge, against Smoke's own SolidWorks 2026
+          phase-b          SPEC/02 §16's cases through the real bridge and shim, in §17's order, against SolidWorks 2026 instances Smoke starts;
+                           --case runs only those named (also one that needs batch B4 when the bridge lacks it): CASES
+          --acceptance     Phase A's acceptance (A§14 through worker and query), then every phase-b case, with one pass/fail table
           --timing-report  per-tool medians and the slowest calls from the bridge's timing log (no SolidWorks)
-        Exit codes: 0 all passed, 1 a check failed (or no timing log), 2 bad arguments, 3 refused (another SolidWorks is running), 130 not confirmed.
+        Exit codes: 0 all passed, 1 a check failed (or no timing log), 2 bad arguments, 3 refused (another SolidWorks is running),
+                    4 every check passed but cases waited (they need batch B4), 130 not confirmed.
         """;
 
     /// <summary>Runs Smoke.</summary>
@@ -42,13 +49,15 @@ internal static class Program
         {
             if (Parse(args) is not { } options)
             {
-                Console.Error.WriteLine(Usage);
+                Console.Error.WriteLine(Usage.Replace("CASES", string.Join(", ", PhaseBSmoke.Cases.Select(c => c.Name)), StringComparison.Ordinal));
                 return 2;
             }
             return options.Command switch
             {
                 "worker" => WorkerSmoke.RunAsync(options).GetAwaiter().GetResult(),
                 "query" => QuerySmoke.RunAsync(options).GetAwaiter().GetResult(),
+                "phase-b" => AcceptanceSmoke.RunPhaseBAsync(options).GetAwaiter().GetResult(),
+                "--acceptance" => AcceptanceSmoke.RunAsync(options).GetAwaiter().GetResult(),
                 "--timing-report" => TimingReport.Run(options.LogsDir ?? DataRoot.ForCurrentUser(options.Instance).LogsDir, options.Slowest),
                 _ => 2,
             };
@@ -61,9 +70,10 @@ internal static class Program
 
     private static SmokeOptions? Parse(string[] args)
     {
-        if (args.Length == 0 || args[0] is not ("worker" or "query" or "--timing-report"))
+        if (args.Length == 0 || args[0] is not ("worker" or "query" or "phase-b" or "--acceptance" or "--timing-report"))
             return null;
         var report = args[0] == "--timing-report";
+        var cases = new List<string>();
         bool yes = false, beside = false;
         string? worker = null, instance = null, logs = null;
         var slowest = 10;
@@ -76,6 +86,9 @@ internal static class Program
                     break;
                 case "--run-beside-existing-solidworks" when !report:
                     beside = true;
+                    break;
+                case "--case" when args[0] == "phase-b" && i + 1 < args.Length && PhaseBSmoke.Cases.Any(c => c.Name == args[i + 1]) && !cases.Contains(args[i + 1]):
+                    cases.Add(args[++i]);
                     break;
                 case "--worker" when !report && i + 1 < args.Length:
                     worker = args[++i];
@@ -94,6 +107,6 @@ internal static class Program
                     return null;
             }
         }
-        return new SmokeOptions(args[0], yes, beside, worker, instance, logs, slowest);
+        return new SmokeOptions(args[0], yes, beside, worker, instance, logs, slowest, cases);
     }
 }

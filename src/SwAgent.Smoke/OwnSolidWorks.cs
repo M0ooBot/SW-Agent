@@ -42,6 +42,9 @@ internal sealed class OwnSolidWorks : IDisposable
     /// <summary>The process id.</summary>
     public int Pid => _process.Id;
 
+    /// <summary>Whether the process has exited.</summary>
+    public bool HasExited => _process.HasExited;
+
     /// <summary>The process start time.</summary>
     public DateTimeOffset Started { get; }
 

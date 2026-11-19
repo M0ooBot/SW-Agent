@@ -7,7 +7,8 @@
     It references the worker for its STA runner and Running Object Table reader (internals
     visible to Smoke), and starts the worker's own executable, built next to it, standing in for the
     bridge. The query command also runs the real bridge (built next to it, with the worker copied
-    to worker\ under it as the dev install lays it out) for the deadline kill, through an MCP session.
+    to worker\ under it as the dev install lays it out) for the deadline kill, through an MCP session;
+    phase-b and acceptance (SPEC/02 §16, §17) run it with the real shim.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -31,6 +32,8 @@
     <ProjectReference Include="..\SwAgent.Host\SwAgent.Host.csproj" />
     <!-- The bridge's executable lands next to Smoke, which starts it as a process. -->
     <ProjectReference Include="..\SwAgent.Bridge\SwAgent.Bridge.csproj" />
+    <!-- The shim's executable lands next to Smoke too: the Phase B cases talk to the bridge through it (SPEC/02 §16). -->
+    <ProjectReference Include="..\SwAgent.Shim\SwAgent.Shim.csproj" />
   </ItemGroup>
 
   <!-- The real worker with everything it runs with, copied to worker\ under Smoke's output: the
