@@ -89,3 +89,48 @@ Branch phaseB-b1 at af1b6d3.
 - 9: decided: `preference` entries are per Windows user, so they outlive their SolidWorks instance and are replayed at the slot's next attach, on any instance (SPEC/02 §7.2).
 - 8: no dev install from main between the B1 and B3 merges (HANDOFF).
 - 14: SPEC/02 updated to the as-built names.
+
+## Verification of the fix pass (4713af6)
+
+**Verdict: fix first.** One problem the fix introduced needs fixing before merge (finding 1). Findings 2 and 3 are small.
+
+I ran `check.cmd` on a fresh copy at 4713af6. The build is clean and every project passes: Core, Win32, Host, Bridge, Shim and EndToEnd.
+
+Findings 2 to 7, 10 to 13 and the finding-9 decision are each correct and proven by their test, apart from the gaps below. I found no problems with threading, lock order, lost answers or Release exposure in the new code. `SelectionResultMessage` is product code. Allow lists and test jobs stay refused in Release.
+
+## Findings
+
+1. **Major: a job sent just after a selection's apply starts can wait behind a replay that holds for a dialog, with no way to cancel it, and then run even when the slot is `left_open`.** `src/SwAgent.Host/WorkerHost.cs:464-471` and `:478`
+   - **The window:** `StartJob` refuses jobs only while `_laterRecovery` runs. The selection's replay is set at `:747`, after a thread-pool start, `later.WaitAsync` and a hop to the STA for `DecideSelection`. A job that arrives in that window is accepted and waits on `selecting`.
+   - **This is the normal order, not a rare race:**
+     - A selection arrives during job A.
+     - Job A's result is posted, and then `:511` starts the apply.
+     - The bridge sends its next queued job as soon as it reads the result, which lands in exactly that window.
+   - **What follows:**
+     - If the instance has entries and a SolidWorks dialog is up, the job waits up to `WaitLimit` (30 min) plus 60 s.
+     - `job.Cancel` is not checked during `await selecting`. So the bridge's deadline cancel does nothing, and the bridge then kills the worker for the deadline (`WorkerSupervisor.cs:583`) in the middle of the hold.
+     - If the replay ends `left_open`, the waiting job then runs anyway. `JobRunner`'s `ReplayRunning` check is false by then, and only the bridge enforces `left_open`. So the job runs against the instance and dialog that the hold exists to protect.
+   - **No test covers it:** the fix report says "a job sent while a selection is being applied waits for it", but no test sends a job during an apply.
+   - **Fix:** let the job wait only for the decide step. If the apply turns into a replay, fail the waiting job with `SwBusy` and `JobRunner.ReplayRunningMessage`, as `StartJob:451-456` already does. In any case, honour `job.Cancel` while waiting. Add a test: a selection arrives during job A, the instance has entries and `FakeDialogs` shows a dialog, and job B is sent right after A's result. B must be refused, or cancellable, and must not run after `left_open`.
+
+2. **Minor (spec and code): preference entries are moved across SolidWorks major versions.** `src/SwAgent.Host/Journal/WorkerJournal.cs:116`, `:131`, `:213`; SPEC/02 §7.2
+   - A journal section is identified only by pid and start time, so it has no revision. `WithAdopted` gives a dead instance's preference entries to whatever instance opens the journal next.
+   - SolidWorks keeps user preferences per Windows user **and per major version** (a separate `HKCU\Software\SolidWorks\SOLIDWORKS <year>` tree for each).
+   - So an entry left by a SW2024 instance would be replayed on SW2026. That overwrites the user's 2026 value with their 2024 one and leaves the changed 2024 value in place. This machine has both versions (dev and tests on 2026, build target 2024).
+   - Nothing in the product writes preference entries yet (only the Debug test job does), but `Kit.Prefs` will rely on this rule.
+   - **Fix:** record the major revision in the instance section (or in the entry). Move entries only to an instance of the same major version, and otherwise keep them until one attaches. Amend the §7.2 "on whichever instance that is" wording.
+
+3. **Minor: a refused switch puts back the whole previous selection, which drops any exclusions the new one added.** `src/SwAgent.Host/WorkerHost.cs:798-800`, via `SelectionState.Restore`
+   - Exclusions are other slots' instances (§3.3), not a choice the tray makes.
+   - After a refused pin, if the attached instance later exits, the next ranking runs on the old exclusion list. It can then bind an instance another slot now owns, which §3.3 forbids.
+   - In Phase B the product's exclusion set is empty, so only test slots reach this.
+   - **Fix:** on refusal, roll back only `pinned` (and `allowedOnly`) and keep `next.Excluded`. At minimum, note it in B3's handoff.
+
+## Checked and fine
+- **Finding 2 (race with ready):** fixed. `_ready` is set and the pending selection started inside one lock, in both `SendReady` and `OnSelection`.
+- **Finding 3 (between jobs):** no apply starts while `_active` is set, and `RunJobAsync` starts it after the result is posted. The new test checks that the result comes before the switch's state messages.
+- **Finding 12 (keep the instance):** `Reattach` and `Find(…, current)` handle the attached instance without binding or releasing it again, and these tests prove it: `The_attached_instance_*` and `Clearing_the_pin_keeps_*`.
+- **Findings 4 and 5:** the new tests invert or cover them correctly.
+- **Findings 6 and 11:** the CI step and the Smoke heartbeat check are correct.
+
+Coordinator: all three fixed before merge; 2 decided: preference entries move only to an instance of the same major version (SPEC/02 §7.2).
