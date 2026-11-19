@@ -802,6 +802,12 @@ internal static class PhaseBSmoke
                         $"{(stillRunning ? "still running" : "done")} when the pin was answered; {Describe(summed)}");
                     (status, _) = await shim.CallAsync("sw_status").ConfigureAwait(false);
                     checks.Check("sw_status: pinned, attached to the first SolidWorks", AttachedPid(status) == first.Pid && status["pinned"]?.GetValue<bool>() == true, Summary(status));
+                    // Right after the switch, and again once the worker's next status has come: never the second's document.
+                    var noneShown = status["openDocuments"] is null || status["openDocuments"]!.GetValue<int>() == 0;
+                    await Task.Delay(TimeSpan.FromSeconds(6)).ConfigureAwait(false); // past the worker's 5 s status tick
+                    var (later, _) = await shim.CallAsync("sw_status").ConfigureAwait(false);
+                    checks.Check("sw_status shows the pinned SolidWorks's documents (none), not the one before's, right after the switch and after its next status",
+                        noneShown && later["openDocuments"]?.GetValue<int>() == 0 && later["activeDocument"] is null, $"{Summary(status)} then {Summary(later)}");
                     var (none, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
                     checks.Check("the next query reads the pinned SolidWorks (no document open)", IsOk(none) && none["value"]?.GetValue<int>() == 0, Describe(none));
                     var settings = File.Exists(bridge.DataRoot.SettingsJsonPath) ? File.ReadAllText(bridge.DataRoot.SettingsJsonPath) : "";

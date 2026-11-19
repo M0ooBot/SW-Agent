@@ -620,9 +620,20 @@ internal sealed class WorkerHost
         }
         try
         {
-            var status = await _services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false);
-            if (ReferenceEquals(_services.Connection.Instance, instance))
-                Post(status with { PrivateBytes = PrivateBytes(), ScriptsLoaded = 0 }); // no packaged scripts before Phase C
+            var status = await _services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false) with
+            {
+                PrivateBytes = PrivateBytes(),
+                ScriptsLoaded = 0, // no packaged scripts before Phase C
+            };
+            // The check and the post under _gate, as the state of a change of instance is posted (after the instance is
+            // set): a status read from the instance before is either posted ahead of that state, which the bridge then
+            // drops it for, or not at all. Checked and posted apart, a switch between the two let it follow the new
+            // instance's state (B6: sw_status showed the pinned SolidWorks with the other one's document).
+            lock (_gate)
+            {
+                if (ReferenceEquals(_services.Connection.Instance, instance))
+                    Post(status);
+            }
         }
 #pragma warning disable CA1031 // Status is best effort: a failed read is logged and the next one tried.
         catch (Exception ex)
