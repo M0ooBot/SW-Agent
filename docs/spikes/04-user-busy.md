@@ -5,8 +5,9 @@ adopted P4-1 (except its owned-window test, P4-8), P4-2, P4-3, P4-4 and P4-6 the
 stays proposed until P4-7(a). Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible to a cheap
 out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a running
 tool, a PropertyManager command and a modal command; only the active-sketch route sees a sketch
-with no tool running; and only the Win32 window list sees **Measure**, which runs as a tool window
-with no command id. A hidden open while the user was mid-command changed nothing any route reads for
+with no tool running; and only the Win32 window list sees **Measure** among the polled routes: it runs as
+a tool window, and although it has a command id (92, `swCommands_Measure`, whose open event
+arrived), `GetRunningCommandInfo` reports -3 while it is open. A hidden open while the user was mid-command changed nothing any route reads for
 a sketch tool or the Extrude PropertyManager. During **Measure** it changed one thing: the Measure
 window lost its document name from its title.
 
@@ -14,18 +15,20 @@ window lost its document name from its title.
 
 | Question | Answer |
 |---|---|
-| Can an active sketch be detected cheaply out of process (`SketchManager.ActiveSketch`)? | **Yes.** `ISketchManager.ActiveSketch` and `IModelDoc2.GetActiveSketch2` were non-null in every poll taken inside a sketch (with no tool, with the Line tool, during an Extrude started from inside the sketch, and while Measure and Tools > Options were open with the sketch still active), and null in every poll outside one (untouched, idle, selection, and the second Measure, opened outside a sketch). The two routes agreed in all 80 polls and 6 before/after reads. `GetActiveSketch2` is the cheap one: **0.7 ms median, 6.9 ms max**, after `ActiveDoc` (5.8 ms median with `GetTitle`). `SketchManager.ActiveSketch` needs two calls (5.4 ms median). |
+| Can an active sketch be detected cheaply out of process (`SketchManager.ActiveSketch`)? | **Yes.** `ISketchManager.ActiveSketch` and `IModelDoc2.GetActiveSketch2` were non-null in every poll taken inside a sketch (with no tool, with the Line tool, during an Extrude started from inside the sketch, and while Measure and Tools > Options were open with the sketch still active), and null in every poll outside one (untouched, idle, selection), and in the reads just before and after the hidden open during the second Measure, which was opened outside a sketch and never polled. The two routes agreed in all 80 polls and 6 before/after reads. `GetActiveSketch2` is the cheap one: **0.7 ms median, 6.9 ms max**, after `ActiveDoc` (5.8 ms median with `GetTitle`). `SketchManager.ActiveSketch` needs two calls (5.4 ms median). |
 | Can a running command be detected (`ISldWorks.GetRunningCommandInfo`)? | **Partly.** It returned the command for the Line tool mid-line (**43**, `swCommands_Line`, PropertyManager title `"Line Properties"`, UI active), the Extrude PropertyManager (**8**, `swCommands_ExtrudedBossBase`, `"Boss-Extrude"`, UI active) and Tools > Options (**342**, `swCommands_Options`, no title, UI not active). It returned **-3** (`swCommands_NoCommand`) for idle, a selection, a sketch with no tool running, and **Measure** (both times). **0.48 ms median, 3.2 ms max**, the cheapest route. `ISldWorks.CommandInProgress` read **false in every state**: it is the API's own flag, not the user's. |
 | Can an open PropertyManager page be detected? | **Yes, three ways that always agreed.** The page title in `GetRunningCommandInfo` (above). `IModelDocExtension.GetActivePropertyManagerPage` returned an internal page name (`"uiLinePropDlg_c"` for Line, `"uiDveEndSpecDlg_c"` for Extrude), and `""` otherwise (3.6 ms median). `IModelViewManager.ActiveFeatureManagerTabIndex` equalled `GetPropertyManagerTabIndex()` exactly in those two states (5.6 ms median). The command info already carries the page title, so the other two add nothing. |
 | ... cheaply? | **Yes.** No call was refused or blocked in any state, including with the Options modal up and the frame disabled. The message filter logged no `RetryRejectedCall` and no `MessagePending`, with its retry window at zero. A full poll of all ten routes took **52.5 ms median, 87 ms max** (14–87 ms over 80 polls). The three COM routes the precheck needs (`GetRunningCommandInfo`, `ActiveDoc`, `GetActiveSketch2`) sum to **7.9 ms median, 18 ms max**. The Win32 window read (frame enabled, the process's visible top-level windows, foreground) took **0.8 ms median, 2.1 ms max**, with no COM call. |
-| Does a hidden open during a user command disturb it? | **No for the Line tool and the Extrude PropertyManager. Partly for Measure.** The product's open-use-close of `part-b` (all types hidden, `OpenDoc6` silent and read-only, visibility restored, read, `QuitDoc`, in one STA work item: **80–124 ms**, `OpenDoc6` itself 42–52 ms, `QuitDoc` 5–9 ms) left every route reading the same before and after, in all three states: command id and page, active sketch, active document, selection count, update stamp and feature count. The frame stayed enabled with the same title, and the foreground window (the user's terminal) did not change. The user carried on with the line and the Extrude normally. **During Measure, the Measure window's title changed from `"Measure - part.SLDPRT"` to `"Measure"`** across the hidden open; nothing else read changed. Afterwards the user got a "cannot move the feature to itself" message, which they think they probably caused themselves. Measure ended (`Exit_Measure`) about 13 s after the hidden open (10 s into that step); whether the user closed it is not recorded. **Caveat:** the user watched from the terminal, with SolidWorks on another monitor, and not looking at it directly ("i was not actively using sw or tabbed into it"). For Measure they gave an empty answer. So "the user saw nothing change" is weak evidence; the before/after reads are the strong evidence. |
+| Does a hidden open during a user command disturb it? | **No for the Line tool and the Extrude PropertyManager. Partly for Measure.** The product's open-use-close of `part-b` (all types hidden, `OpenDoc6` silent and read-only, visibility restored, read, `QuitDoc`, in one STA work item: **80–124 ms**, `OpenDoc6` itself 42–52 ms, `QuitDoc` 5–9 ms) left every route reading the same before and after, in all three states: command id and page, active sketch, active document, selection count, update stamp and feature count. The frame stayed enabled with the same title, and the foreground window (the user's terminal) did not change. The user carried on with the Extrude normally. The Line step was not a clean single-command check: in its carry-on step the user followed all three carry-on instructions (the events show an Extrude 05:24:41 → `PmOK` 05:24:54 and a Measure 05:24:55–05:25:23; "i accidentally pressed okay earlier two tests ago"), and reported "everything seems to work fine still". **During Measure, the Measure window's title changed from `"Measure - part.SLDPRT"` to `"Measure"`** across the hidden open; nothing else read changed. Afterwards the user got a "cannot move the feature to itself" message, which they think they probably caused themselves. Measure ended (`Exit_Measure`) about 13 s after the hidden open (10 s into that step); whether the user closed it is not recorded. **Caveat:** the user watched from the terminal, with SolidWorks on another monitor, and not looking at it directly ("i was not actively using sw or tabbed into it"). For Measure they gave an empty answer. So "the user saw nothing change" is weak evidence; the before/after reads are the strong evidence. |
 
 Further findings the decision needs:
 
-- **Measure has no command id.** It is a modeless tool window owned by the frame (`"Measure -
+- **`GetRunningCommandInfo` does not report Measure.** Measure has a command id (92,
+  `swCommands_Measure`), and its open and close events arrived, but it runs as a modeless tool
+  window owned by the frame (`"Measure -
   part.SLDPRT"`, a generic `Afx:…` class). While it was open, `GetRunningCommandInfo` read -3,
   there was no PropertyManager page, and `CommandInProgress` read false. The owned window is the
-  only polled signal that saw it.
+  only polled signal that saw it (the events are not polled, P4-3).
 - **A modal dialog the user opens does not block the worker's reads.** With Tools > Options open
   (`#32770` `"System Options - General"`, owned by the frame, frame disabled), all ten routes
   answered in every poll, at 15.5 ms median per full poll, the fastest of any state.
@@ -35,7 +38,7 @@ Further findings the decision needs:
   arrived during a step in which the user was acting in SolidWorks. Opens came for Sketch (45),
   Circle (46), Line (43), Delete (16), Extrude (8), Measure (92), Options (342) and the Escape key
   (961). Closes came for Extrude (reason -1 `PmCancel` or -2 `PmOK`), Measure (reason 2961
-  `Exit_Measure`), Options (-3), and the Sketch command. That last one closes at once (-3) when a
+  `Exit_Measure`), Options, Delete and Escape (-3 each), and the Sketch command. That last one closes at once (-3) when a
   sketch is entered, and again with `PmCancel` or `PmOK` when it is left. **Line and Circle sent
   no close event**, so state built from the events would stay "busy" after them.
 - **Not busy-shaped:** `IModelDoc2.IsEditingSelf` read true in every state (a part; in-context
@@ -73,7 +76,7 @@ fallback, the stamp-and-snapshot diff.
      (Measure; Options). Tooltips and shadows have no title: the measure-disturb listing had a
      `tooltips_class32` owned by the frame and an unowned `SysShadow`, and an unowned
      `swBalloonTip` appeared in two states. The test is "owned and titled", not a list of
-     localised titles. Cost: under 2 ms.
+     localised titles. Cost: about 2 ms at most (0.8 ms median, 2.06 ms max).
   2. `GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`). The
      reply names the command (from `swCommands_e` in `SolidWorks.Interop.swcommands`, the same
      values in the 2024 and 2026 interop) and the PropertyManager title.
@@ -121,7 +124,7 @@ fallback, the stamp-and-snapshot diff.
   specced (Phase D needs spike 4, §19):
   - (a) Measure with a result showing, then a hidden open: is the result cleared, and does Measure
     still measure? Done twice, with the user's eyes on SolidWorks.
-  - (b) An Extrude started from a closed sketch (both runs started it from inside the sketch, so
+  - (b) An Extrude started from a closed sketch (all three Extrudes in the run were started from inside a sketch, so
     whether `GetActiveSketch2` reads non-null during a plain Extrude is not known; the command id
     covers it either way).
   - (c) Which signal sees Mass Properties, a dimension's Modify box, an in-place rename in the
@@ -208,7 +211,11 @@ The user's answers (`user.answer`, `user.stepDone`):
 {"what":"measure-disturb-carry-on","report":"i got a random cannot move the feature to itself, im not sure hwo that did it but to be honest im not even sure if it was caused by you, good chance i just accidentally clicked something that caused it"}
 ```
 
-Command events (`event.*`, UTC; `state` is the step the user was in; names from `swCommands_e`):
+Command events, **a partial excerpt: 14 of the 31** (`event.*`, UTC; `state` is the step the user was in;
+names from `swCommands_e`). Not shown, among others: Circle's and Escape's events, Delete (16,
+open and close -3 at 05:19:01/08, `extrude:entering`), and, during the Line step's carry-on, an
+Extrude (open 05:24:41, close `PmOK` 05:24:54, with the Sketch's close `PmOK` 05:24:54) and a Measure
+(open 05:24:55, close `Exit_Measure` 05:25:23):
 
 ```json
 {"t":"05:15:32.160","ev":"open","command":"45 Sketch","state":"sketch:entering"}

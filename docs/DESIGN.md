@@ -556,7 +556,7 @@ the takeover makes it writable (P5-4, P5-5 above).
   stays proposed until P4-8 narrows it): busy if any of these holds, checked in this order:
   1. *Win32, no COM call:* (a) the SolidWorks frame is disabled (a modal dialog, such as Tools >
      Options); or (b), *proposed*, a visible top-level window of the SolidWorks process, owned by
-     the frame, has a non-empty title (a tool window such as **Measure**, which has no command id;
+     the frame, has a non-empty title (a tool window such as **Measure**, for which `GetRunningCommandInfo` reports -3;
      tooltips and shadows have no title), never judged by localised titles. As written, (b) would
      also match a floating PropertyManager, Task Pane, toolbar or CommandManager, or an undocked
      FeatureManager, and block a user who works with that layout for good. That is not acceptable:
@@ -569,7 +569,7 @@ the takeover makes it writable (P5-4, P5-5 above).
      running, the command id is -3 and only this route sees it.
 
   Cost on SolidWorks 2026: about 8 ms median and 18 ms at most for the COM part (with `ActiveDoc`),
-  and under 2 ms for the window list. No call was refused or blocked in any state, a modal dialog
+  and about 2 ms at most for the window list. No call was refused or blocked in any state, a modal dialog
   included. **Not used:** `CommandInProgress` (false in every state: it is the API's own flag);
   `IsEditingSelf`; `SketchManager.ActiveSketch` (the same answer as `GetActiveSketch2`, at about seven
   times the cost); the PropertyManager page routes (they always agreed with the command's
@@ -1565,13 +1565,13 @@ automatic, with the user's consent (spikes 4 and 5's manual steps done by the us
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
 | 2 | `02-undo.md`, partial (user half to do; re-runs done 2026-11-18) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop) and a recording is not one undoable step (§12.8) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
-| 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus under 2 ms of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
+| 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
 | 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target; dragged-in references usually writable, one component loaded read-only in run 234439, D4), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
 | 6 | not run yet (it needs the user at the keyboard) | — |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9); support through `\\wsl$` (P8-4) kept as an option for a later phase (§20) |
 
-Follow-up re-runs, all automatic (no user steps):
+Follow-up re-runs (automatic unless the row says it needs the user):
 
 | Spike | Re-run | When |
 |---|---|---|
