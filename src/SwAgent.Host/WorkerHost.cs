@@ -114,6 +114,18 @@ internal sealed record WorkerServices(
     /// allow list in a <c>selection</c> (SPEC/02 §2). A Release worker refuses both.
     /// </summary>
     public bool TestFeaturesAllowed { get; init; }
+
+    /// <summary>Reads what the attached SolidWorks shows (on the STA thread); null reads it through COM (tests read a stand-in).</summary>
+    public Func<AttachedInstance, StatusMessage>? ReadStatus { get; init; }
+
+    /// <summary>The worker's private bytes, read fresh (SPEC/02 §8's recycle input).</summary>
+    public Func<long> PrivateBytes { get; init; } = ProcessPrivateBytes;
+
+    private static long ProcessPrivateBytes()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        return self.PrivateMemorySize64;
+    }
 }
 
 /// <summary>
@@ -302,10 +314,12 @@ internal sealed class WorkerHost
     {
         lock (_gate)
         {
+            // The state that names the instance goes first (SPEC/02 §4.1 as built), so the bridge's ready always comes
+            // with the SolidWorks it is attached to: a ready, attached slot that does not say which one is never seen.
             var state = _services.Connection.Describe();
-            Post(new ReadyMessage(_services.KitVersion, state.State));
             if (state.State != ConnectionState.NoSolidWorks)
                 Post(state);
+            Post(new ReadyMessage(_services.KitVersion, state.State));
             _ready = true;
 
             // A selection that came before ready (the start already ranked and bound by it) is checked
@@ -620,9 +634,20 @@ internal sealed class WorkerHost
         }
         try
         {
-            var status = await _services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false);
-            if (ReferenceEquals(_services.Connection.Instance, instance))
-                Post(status with { PrivateBytes = PrivateBytes(), ScriptsLoaded = 0 }); // no packaged scripts before Phase C
+            var status = await _services.Sta.RunAsync(() => _services.ReadStatus is { } read ? read(instance) : StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false) with
+            {
+                PrivateBytes = _services.PrivateBytes(),
+                ScriptsLoaded = 0, // no packaged scripts before Phase C
+            };
+            // The check and the post under _gate, as the state of a change of instance is posted (after the instance is
+            // set): a status read from the instance before is either posted ahead of that state, which the bridge then
+            // drops it for, or not at all. Checked and posted apart, a switch between the two let it follow the new
+            // instance's state (B6: sw_status showed the pinned SolidWorks with the other one's document).
+            lock (_gate)
+            {
+                if (ReferenceEquals(_services.Connection.Instance, instance))
+                    Post(status);
+            }
         }
 #pragma warning disable CA1031 // Status is best effort: a failed read is logged and the next one tried.
         catch (Exception ex)
@@ -688,19 +713,12 @@ internal sealed class WorkerHost
     // a status sent here always reaches the bridge while it still thinks the worker is not attached.
     private void PostUnattachedStatus()
     {
-        var bytes = PrivateBytes();
+        var bytes = _services.PrivateBytes();
         lock (_gate)
         {
             if (_ready && _services.Connection.Instance is null)
                 Post(new StatusMessage(0, _services.Time.GetUtcNow(), PrivateBytes: bytes, ScriptsLoaded: 0));
         }
-    }
-
-    // The worker's private bytes (SPEC/02 §8's recycle input), read fresh.
-    private static long PrivateBytes()
-    {
-        using var self = System.Diagnostics.Process.GetCurrentProcess();
-        return self.PrivateMemorySize64;
     }
 
     /// <summary>

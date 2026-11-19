@@ -81,14 +81,8 @@ internal sealed class WorkerDriver : IAsyncDisposable
     /// <summary>Waits for a <c>recovery</c> message the worker sends (all of them are also kept in <see cref="Recovery"/>).</summary>
     public Task<RecoveryMessage> RecoveryAsync(Func<RecoveryMessage, bool> wanted, TimeSpan timeout) => NextAsync(wanted, timeout);
 
-    /// <summary>Waits for <c>ready</c>, and for the <c>state</c> that follows when attached.</summary>
-    public async Task<ReadyMessage> ReadyAsync(TimeSpan timeout)
-    {
-        var ready = await NextAsync<ReadyMessage>(_ => true, timeout).ConfigureAwait(false);
-        if (ready.State == ConnectionState.Attached)
-            await NextAsync<StateMessage>(_ => true, timeout).ConfigureAwait(false);
-        return ready;
-    }
+    /// <summary>Waits for <c>ready</c> (when attached, the <c>state</c> that names the instance came before it, SPEC/02 §4.1).</summary>
+    public Task<ReadyMessage> ReadyAsync(TimeSpan timeout) => NextAsync<ReadyMessage>(_ => true, timeout);
 
     /// <summary>Whether the worker process has ended.</summary>
     public bool HasExited => _process.HasExited;

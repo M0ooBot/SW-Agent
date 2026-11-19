@@ -54,6 +54,8 @@ internal enum CallAnswer
 /// A deadline kill ended the last worker and the next one has not reached its recovery stage or ready yet: the
 /// "as last known" connection is <c>unresponsive</c> meanwhile (SPEC/02 §6).
 /// </param>
+/// <param name="LeftOpenCause">In <c>left_open</c>: why recovery ended so, as the worker said (row 3's text follows from it).</param>
+/// <param name="LeftOpenDialog">In <c>left_open</c> because a dialog stayed up: its title, as the worker named it.</param>
 internal sealed record SlotSituation(
     BridgeState Lifecycle,
     ConnectionState? Worker,
@@ -63,7 +65,9 @@ internal sealed record SlotSituation(
     InstanceRef? PinWaitingFor = null,
     SeenDialog? HeldDialog = null,
     bool PastDeadline = false,
-    bool UnresponsiveSinceKill = false);
+    bool UnresponsiveSinceKill = false,
+    LeftOpenCause LeftOpenCause = LeftOpenCause.Unfinished,
+    string? LeftOpenDialog = null);
 
 /// <summary>
 /// The one table (SPEC/02 §5.1) that maps a slot's situation to its connection state and to what a SolidWorks
@@ -94,7 +98,7 @@ internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAn
             // and the dialog is the one to answer; a call is still told that SW-Agent is shutting down.
             BridgeState.Stopping => new("1", situation.HeldDialog is null ? last : SlotConnection.ModalDialog, CallAnswer.Busy, BridgeState.Stopping.What(), situation.HeldDialog),
             BridgeState.StartFailed => new("2", last, CallAnswer.Busy, BridgeState.StartFailed.What()),
-            BridgeState.LeftOpen => new("3", last, CallAnswer.Busy, BridgeState.LeftOpen.What()),
+            BridgeState.LeftOpen => new("3", last, CallAnswer.Busy, BridgeStates.LeftOpenWhat(situation.LeftOpenCause, situation.LeftOpenDialog)),
             BridgeState.WaitingForSolidWorks when situation.RecoveryDialog is { } dialog =>
                 new("4", SlotConnection.ModalDialog, CallAnswer.ModalDialog, DialogWhat(dialog), dialog),
             BridgeState.WaitingForSolidWorks =>

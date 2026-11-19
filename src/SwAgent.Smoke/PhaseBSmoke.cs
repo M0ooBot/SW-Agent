@@ -787,8 +787,8 @@ internal static class PhaseBSmoke
 
                     // A job running on the second while the pin comes: it finishes there, then the worker switches. Sized
                     // from two timed queries to run about 10 s, so the pin surely arrives mid-job.
-                    var calls = await CallsForAsync(shim, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                    var job = shim.CallToEndAsync("sw_query", new { code = SumQuery(calls), timeoutSeconds = 120 }, TimeSpan.FromMinutes(3));
+                    var calls = await CallsForAsync(shim, TimeSpan.FromSeconds(10), PinJobTimeout).ConfigureAwait(false);
+                    var job = shim.CallToEndAsync("sw_query", new { code = SumQuery(calls), timeoutSeconds = (int)PinJobTimeout.TotalSeconds }, TimeSpan.FromMinutes(3));
                     var during = await WaitStatusAsync(shim, s => s["running"]?["tool"]?.GetValue<string>() == "sw_query" || job.IsCompleted, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                     var running = !job.IsCompleted && during["running"] is JsonObject;
                     checks.Check($"the {calls}-call job is running (sw_status shows it) when the pin is sent", running,
@@ -802,6 +802,12 @@ internal static class PhaseBSmoke
                         $"{(stillRunning ? "still running" : "done")} when the pin was answered; {Describe(summed)}");
                     (status, _) = await shim.CallAsync("sw_status").ConfigureAwait(false);
                     checks.Check("sw_status: pinned, attached to the first SolidWorks", AttachedPid(status) == first.Pid && status["pinned"]?.GetValue<bool>() == true, Summary(status));
+                    // Right after the switch, and again once the worker's next status has come: never the second's document.
+                    var noneShown = status["openDocuments"] is null || status["openDocuments"]!.GetValue<int>() == 0;
+                    await Task.Delay(TimeSpan.FromSeconds(6)).ConfigureAwait(false); // past the worker's 5 s status tick
+                    var (later, _) = await shim.CallAsync("sw_status").ConfigureAwait(false);
+                    checks.Check("sw_status shows the pinned SolidWorks's documents (none), not the one before's, right after the switch and after its next status",
+                        noneShown && later["openDocuments"]?.GetValue<int>() == 0 && later["activeDocument"] is null, $"{Summary(status)} then {Summary(later)}");
                     var (none, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
                     checks.Check("the next query reads the pinned SolidWorks (no document open)", IsOk(none) && none["value"]?.GetValue<int>() == 0, Describe(none));
                     var settings = File.Exists(bridge.DataRoot.SettingsJsonPath) ? File.ReadAllText(bridge.DataRoot.SettingsJsonPath) : "";
@@ -958,10 +964,16 @@ internal static class PhaseBSmoke
     // A query that reads the open documents' count the given number of times and sums it.
     private static string SumQuery(int calls) => string.Create(CultureInfo.InvariantCulture, $"Enumerable.Range(0, {calls}).Sum(i => Read.OpenDocuments().Count)");
 
-    // How many calls make SumQuery run for about the given time: from a 20-call and a 100-call query (their difference
-    // leaves the query's own overhead out; each call is a round trip to SolidWorks, tens of milliseconds), at least
-    // 100, at most 1,000,000.
-    private static async Task<int> CallsForAsync(SmokeShim shim, TimeSpan target)
+    // The pin case's job: its deadline (the job is sized to run well within it).
+    private static readonly TimeSpan PinJobTimeout = TimeSpan.FromSeconds(120);
+
+    // How many calls make SumQuery run for about the given time: from a 20-call and a 100-call query timed after a
+    // warm-up query (the first query of a fresh worker carries the compiler's one-off start-up, which would make the
+    // 20-call one slow and the per-call estimate far too small), their difference leaving each query's own overhead out
+    // (each call is a round trip to SolidWorks, about 15 ms). The estimate per call is at least 2 ms, and the count is
+    // capped so that even at the 100-call query's whole time per call (overhead included) the job stays within half of
+    // its timeout; at least 100.
+    private static async Task<int> CallsForAsync(SmokeShim shim, TimeSpan target, TimeSpan jobTimeout)
     {
         async Task<TimeSpan> Time(int calls)
         {
@@ -971,10 +983,10 @@ internal static class PhaseBSmoke
                 throw new InvalidOperationException($"The {calls}-call query failed: {Describe(result)}");
             return clock.Elapsed;
         }
+        await Time(1).ConfigureAwait(false); // warm-up
         var small = await Time(20).ConfigureAwait(false);
         var large = await Time(100).ConfigureAwait(false);
-        var perCall = (large - small).TotalSeconds / 80;
-        return perCall <= 0 ? 1000 : (int)Math.Clamp(target.TotalSeconds / perCall, 100, 1_000_000);
+        return QuerySizing.CallsFor(target, jobTimeout, small, large);
     }
 
     // Waits until the condition holds or the time is up, looking every 200 ms; returns whether it held.

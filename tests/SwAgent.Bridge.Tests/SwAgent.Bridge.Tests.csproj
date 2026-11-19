@@ -28,6 +28,8 @@
   <ItemGroup>
     <!-- The versions the shim negotiates and replays (SPEC/02 §10.2): the bridge's SDK must accept each unchanged. -->
     <Compile Include="..\..\src\SwAgent.Shim\McpProtocolVersions.cs" Link="Shim\McpProtocolVersions.cs" />
+    <!-- The tolerant status.json reader the bridge and end-to-end tests share. -->
+    <Compile Include="..\Shared\StatusJsonFile.cs" Link="Shared\StatusJsonFile.cs" />
   </ItemGroup>
 
   <ItemGroup>

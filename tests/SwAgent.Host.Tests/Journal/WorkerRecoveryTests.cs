@@ -114,8 +114,11 @@ public sealed class WorkerRecoveryTests : IDisposable
         _dialogs.Show("Options");
         await RunAsync(recovering: true, new FakeReplayer(hasEntries: false), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
 
-        Assert.Equal("Waiting,Waiting=Options,LeftOpen", Stages);
-        // SPEC/02 §6: the report says a dialog stayed up, not that documents may be open or settings changed.
+        Assert.Equal("Waiting,Waiting=Options,LeftOpen=Options", Stages);
+        // SPEC/02 §6: the report says a dialog stayed up, not that documents may be open or settings changed, and the
+        // cause tells the bridge so (its left_open text, B6).
+        lock (_sent)
+            Assert.Equal(LeftOpenCause.DialogStayedUp, _sent[^1].Cause);
         lock (_sent)
             Assert.StartsWith("a SolidWorks dialog stayed up after a stopped call: the SolidWorks dialog 'Options' was still up after ", _sent[^1].Report, StringComparison.Ordinal);
         var leftOpen = Assert.Single(_log.Lines, l => l.StartsWith("recovery.leftOpen", StringComparison.Ordinal));
@@ -131,7 +134,7 @@ public sealed class WorkerRecoveryTests : IDisposable
 
         Assert.Equal("Waiting,Waiting=Save changes?,LeftOpen", Stages);
         lock (_sent)
-            Assert.Null(_sent[^1].Report);
+            Assert.Equal((null, null), (_sent[^1].Report, _sent[^1].Cause)); // unfinished: documents or settings may be left
         Assert.Contains(_log.Lines, l => l.StartsWith("recovery.leftOpen", StringComparison.Ordinal) && l.Contains("documents open or settings changed", StringComparison.Ordinal));
     }
 

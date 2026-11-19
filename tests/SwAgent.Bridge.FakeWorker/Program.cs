@@ -22,6 +22,7 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-recovery &lt;stages&gt;</c>: before ready, send recovery stages, comma-separated
 /// <c>stage:ms</c> (waiting, replaying, left_open, done), each held for ms; <c>waiting=&lt;title&gt;</c>
 /// names a dialog replay holds for, <c>done=&lt;text&gt;</c> and <c>left_open=&lt;text&gt;</c> carry a report;
+/// <c>left_open_dialog=&lt;title&gt;</c> is left_open because that dialog stayed up with nothing to replay;
 /// <c>crash</c> exits with code 3 there.</item>
 /// <item><c>--fake-after-ready &lt;stages&gt;</c>: the same, sent after ready (a replay at a later attach).</item>
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
@@ -36,6 +37,9 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-instances &lt;pid,…&gt;</c>: the SolidWorks it "sees" (all started 2026-11-18 08:00 UTC), reported in
 /// <c>instances</c>; <c>--fake-unusable &lt;pid&gt;</c> reports one of them still starting.</item>
 /// <item><c>--fake-instances-every &lt;ms&gt;</c>: the <c>instances</c> report again at that interval (a scan that saw a change).</item>
+/// <item><c>--fake-ready-delay &lt;ms&gt;</c>: with <c>--fake-attached</c>, the <c>ready</c> that follows the <c>state</c> comes this much later.</item>
+/// <item><c>--fake-direct-switch</c>: a switch to another instance posts the new one's <c>state</c> with no
+/// <c>NoSolidWorks</c> between (Attached to Attached), so the bridge alone must drop the documents of the one before.</item>
 /// <item><c>--fake-refuse-switch</c>: every <c>selection</c> that would switch the attached instance is refused.</item>
 /// <item><c>--fake-private-bytes &lt;n&gt;</c>: a <c>status</c> every 200 ms carrying these private bytes (the recycle input);
 /// with <c>--fake-private-bytes-first-only</c>, only the first start (no line in the starts file before its own) reports them.</item>
@@ -78,6 +82,7 @@ internal static class Program
     private static List<int> _seen = [];
     private static int? _unusable;
     private static bool _refuseSwitch;
+    private static bool _directSwitch;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
     private static bool _ignoreShutdown;
@@ -111,6 +116,7 @@ internal static class Program
         var slowExit = 0;
         var firstOnly = false;
         var instancesEvery = 0;
+        var readyDelay = 0;
         int? shutdownJobWait = null;
         for (var i = 0; i < args.Length; i++)
         {
@@ -136,10 +142,12 @@ internal static class Program
                 case "--fake-instances": _seen = [.. args[++i].Split(',').Select(p => int.Parse(p, CultureInfo.InvariantCulture))]; break;
                 case "--fake-unusable": _unusable = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-refuse-switch": _refuseSwitch = true; break;
+                case "--fake-direct-switch": _directSwitch = true; break;
                 case "--fake-private-bytes": _privateBytes = long.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-slow-exit": slowExit = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-private-bytes-first-only": firstOnly = true; break;
                 case "--fake-instances-every": instancesEvery = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-ready-delay": readyDelay = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-stray-selection-results": _straySelectionResults = true; break;
                 case "--fake-skip-selection-result": _skipSelectionResult = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-answer-late": _answerLate = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -193,10 +201,16 @@ internal static class Program
         {
             lock (Gate)
             {
-                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
+                // As the real worker: the state that names the instance, then ready (SPEC/02 §4.1 as built).
                 if (_attached is { } pid)
                 {
                     Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+                    if (readyDelay > 0)
+                        Thread.Sleep(readyDelay);
+                }
+                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
+                if (_attached is not null)
+                {
                     Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
                 }
                 SendInstances();
@@ -318,11 +332,13 @@ internal static class Program
             {
                 "waiting" => RecoveryStage.Waiting,
                 "replaying" => RecoveryStage.Replaying,
-                "left_open" => RecoveryStage.LeftOpen,
+                "left_open" or "left_open_dialog" => RecoveryStage.LeftOpen,
                 _ => RecoveryStage.Done,
             };
             var text = name.Length > 1 ? name[1] : null;
-            Send(stage == RecoveryStage.Waiting
+            Send(name[0] == "left_open_dialog"
+                ? new RecoveryMessage(stage, DateTimeOffset.UtcNow, text, $"a SolidWorks dialog stayed up after a stopped call: the SolidWorks dialog '{text}' was still up; there was nothing to replay", LeftOpenCause.DialogStayedUp)
+                : stage == RecoveryStage.Waiting
                 ? new RecoveryMessage(stage, DateTimeOffset.UtcNow, text)
                 : new RecoveryMessage(stage, DateTimeOffset.UtcNow, Report: stage == RecoveryStage.Replaying ? null : text));
             if (parts.Length > 1)
@@ -356,7 +372,7 @@ internal static class Program
         _selection = selection;
         if (next != _attached)
         {
-            if (_attached is not null)
+            if (_attached is not null && !_directSwitch)
                 Send(new StateMessage(ConnectionState.NoSolidWorks));
             _attached = next;
             if (next is { } pid)

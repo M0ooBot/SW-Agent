@@ -7,6 +7,7 @@ using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tray;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Watchdog;
@@ -79,7 +80,7 @@ public sealed class HeldCallTests
         Assert.Equal("modal_dialog", status["connection"]!.GetValue<string>());
         Assert.Equal("Rebuild errors occurred.", status["dialog"]!["text"]!.GetValue<string>());
         Assert.StartsWith("SolidWorks dialog waiting: “SOLIDWORKS”", status["summary"]!.GetValue<string>(), StringComparison.Ordinal);
-        await Until(() => File.Exists(bridge.DataRoot.StatusJsonPath) && File.ReadAllText(bridge.DataRoot.StatusJsonPath).Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
+        await Until(() => StatusJsonFile.ReadText(bridge.DataRoot.StatusJsonPath) is { } json && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
         Assert.Equal("SolidWorks dialog waiting: “SOLIDWORKS”", TrayIcon.StatusLine(slot.Supervisor.Snapshot()));
         Assert.True(bridge.Log.Has("job.heldByDialog"));
 
@@ -235,7 +236,7 @@ public sealed class HeldCallTests
             Assert.Null(snapshot.UserDialog);
             Assert.Equal("SW-Agent will stop its call when you answer “SOLIDWORKS” in SolidWorks", TrayIcon.StatusLine(snapshot));
             Assert.False(TrayIcon.StopNowEnabled(snapshot, quitting: false));
-            await Until(() => File.Exists(bridge.DataRoot.StatusJsonPath) && File.ReadAllText(bridge.DataRoot.StatusJsonPath) is { } json
+            await Until(() => StatusJsonFile.ReadText(bridge.DataRoot.StatusJsonPath) is { } json
                 && json.Contains("\"modal_dialog\"", StringComparison.Ordinal) && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
             Assert.True(bridge.Log.Has("worker.stopCancelsJob"));
             Assert.True(bridge.Log.Has("worker.shutdownWaitsForDialog"));

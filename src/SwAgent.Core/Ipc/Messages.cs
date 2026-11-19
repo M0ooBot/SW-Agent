@@ -107,22 +107,31 @@ public sealed record ActiveDocumentInfo(string Path, DocumentKind Type, string? 
 /// <param name="Stage">The stage.</param>
 /// <param name="Since">When the stage began.</param>
 /// <param name="Dialog">
-/// With <see cref="RecoveryStage.Waiting"/> only: the title of the SolidWorks dialog replay is holding
+/// With <see cref="RecoveryStage.Waiting"/>: the title of the SolidWorks dialog replay is holding
 /// for (SPEC/01 §5.4: the bridge then answers "a SolidWorks dialog is waiting: &lt;title&gt;"); null while
-/// SolidWorks itself has not answered.
+/// SolidWorks itself has not answered. With <see cref="RecoveryStage.LeftOpen"/> and
+/// <see cref="LeftOpenCause.DialogStayedUp"/>: the dialog that stayed up.
 /// </param>
 /// <param name="Report">
 /// With <see cref="RecoveryStage.Done"/> or <see cref="RecoveryStage.LeftOpen"/> only: what replay found
 /// and left alone on purpose, for the user (documents that look stray but are not the replayed opens'
 /// own, entries too old to replay); null when there is nothing to tell.
 /// </param>
-public sealed record RecoveryMessage(RecoveryStage Stage, DateTimeOffset Since, string? Dialog = null, string? Report = null) : IpcMessage
+/// <param name="Cause">
+/// With <see cref="RecoveryStage.LeftOpen"/> only: why; null is <see cref="LeftOpenCause.Unfinished"/> (as a Phase A
+/// worker sends it).
+/// </param>
+public sealed record RecoveryMessage(RecoveryStage Stage, DateTimeOffset Since, string? Dialog = null, string? Report = null, LeftOpenCause? Cause = null) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Defined(Stage, "recovery.stage");
-        Wire.Require(Dialog is null || Stage == RecoveryStage.Waiting, "recovery: only the waiting stage names a dialog.");
+        if (Cause is { } cause)
+            Wire.Defined(cause, "recovery.cause");
+        Wire.Require(Cause is null || Stage == RecoveryStage.LeftOpen, "recovery: only the left_open stage carries a cause.");
+        Wire.Require(Dialog is null || Stage == RecoveryStage.Waiting || Cause == LeftOpenCause.DialogStayedUp,
+            "recovery: only the waiting stage, or left_open because a dialog stayed up, names a dialog.");
         Wire.Require(Report is null || Stage is RecoveryStage.Done or RecoveryStage.LeftOpen, "recovery: only the done and left_open stages carry a report.");
     }
 }
@@ -321,6 +330,7 @@ public sealed record InstancesMessage(IReadOnlyList<InstanceInfo> List, DateTime
             Wire.Require(item!.Pid > 0, "instances: pid must be positive.");
             Wire.Require(item.Usable == (item.Reason is null), "instances: an unusable instance says why, a usable one does not.");
             Wire.Require(item.Certain is null || item.Reason is not null, "instances: certain goes with a reason.");
+            Wire.Require(item.WasRegistered is null || (!item.InRot && item.Reason is not null), "instances: wasRegistered goes with an unusable instance without a moniker.");
         }
         Wire.Require(List.Select(i => i.Pid).Distinct().Count() == List.Count, "instances: a pid is listed twice.");
     }
@@ -336,10 +346,16 @@ public sealed record InstancesMessage(IReadOnlyList<InstanceInfo> List, DateTime
 /// <param name="StartupDone">Its <c>StartupProcessCompleted</c>, as the worker's attach last read it.</param>
 /// <param name="Reason">
 /// Why it is not usable: <c>elevation-mismatch</c> or <c>not-registered</c> (SPEC/02 §9.3), <c>still starting</c>,
+/// <c>closing</c> (its moniker left the Running Object Table moments ago, as an exiting SolidWorks's does),
 /// <c>older than 2024</c>, <c>used by another slot</c>, or what the attach found.
 /// </param>
 /// <param name="Certain">With <c>elevation-mismatch</c> or <c>not-registered</c>: whether its elevation was read (false: inferred from a refused token).</param>
 /// <param name="Title">Its main window's caption.</param>
+/// <param name="WasRegistered">
+/// True for one without a moniker that had one while this worker's scan watched (it revoked it, as an exiting SolidWorks
+/// does): <c>closing</c>, then <c>not-registered</c> if it still runs, which is then "no longer", not "never", registered.
+/// Absent otherwise, which includes one that was registered before the scan started (SPEC/02 §9.3).
+/// </param>
 public sealed record InstanceInfo(
     int Pid,
     bool InRot,
@@ -350,7 +366,8 @@ public sealed record InstanceInfo(
     bool? StartupDone = null,
     string? Reason = null,
     bool? Certain = null,
-    string? Title = null);
+    string? Title = null,
+    bool? WasRegistered = null);
 
 /// <summary>A SolidWorks process named by its id and start time (a reused id is not it).</summary>
 /// <param name="Pid">The process id.</param>
@@ -484,6 +501,25 @@ public enum RecoveryStage
     /// <summary>Recovery finished.</summary>
     [JsonStringEnumMemberName("done")]
     Done,
+}
+
+/// <summary>Why recovery ended <see cref="RecoveryStage.LeftOpen"/>; what the bridge tells the user follows from it.</summary>
+[JsonConverter(typeof(StrictStringEnumConverter<LeftOpenCause>))]
+public enum LeftOpenCause
+{
+    /// <summary>
+    /// SolidWorks never answered the attach, or replay did not finish (a dialog that stayed up included): documents may
+    /// be left open or settings changed.
+    /// </summary>
+    [JsonStringEnumMemberName("unfinished")]
+    Unfinished,
+
+    /// <summary>
+    /// A recovering start with nothing to replay held for a SolidWorks dialog past the 30 minutes (SPEC/02 §6): nothing
+    /// was left changed; the dialog is still up.
+    /// </summary>
+    [JsonStringEnumMemberName("dialog_stayed_up")]
+    DialogStayedUp,
 }
 
 /// <summary>What a <see cref="RunMessage"/> runs (Phase A: tools and queries; DESIGN.md §4.1 adds more).</summary>

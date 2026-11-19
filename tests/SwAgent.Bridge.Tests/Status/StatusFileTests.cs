@@ -9,6 +9,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Status;
@@ -46,7 +47,7 @@ public sealed class StatusFileTests : IDisposable
                 using var json = JsonDocument.Parse(File.ReadAllBytes(StatusPath));
                 return json.RootElement.Clone();
             }
-            catch (IOException) when (attempt < 100)
+            catch (Exception ex) when (StatusJsonFile.IsBeingReplaced(ex) && attempt < 100)
             {
                 Thread.Sleep(20);
             }
