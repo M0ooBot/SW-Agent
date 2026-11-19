@@ -284,8 +284,9 @@ working directory of a WSL-launched exe is unreliable).
   and recovered (§12.10), not finished twice. A request that was in flight gets `bridge_restarted`,
   and the skill tells the agent to check `sw_changes_list` before retrying a write.
 - **Never exits because the bridge is missing.** Claude Code skips a failed plugin stdio server
-  for 15 minutes (needs verification) and Codex allows 10 s for start-up. With no bridge the shim answers `initialize`
-  itself from `tools.json` (the bridge's last `initialize` result and `tools/list` response),
+  for 15 minutes (needs verification) and Codex allows 10 s for start-up. **The shim always answers
+  `initialize` itself** (decided 2026-11-19, SPEC/02 §10.2: one path in every session, not only after
+  a drop) and replays the client's request to the bridge at each connect. It answers from `tools.json` (the bridge's last `initialize` result and `tools/list` response),
   negotiating `protocolVersion` against the client's request rather than replaying the stored
   one. The installer writes a first `tools.json`, so the tool list is never empty (the list built
   into the shim stands in when the file is missing or unreadable). `initialize` is answered at
@@ -310,7 +311,10 @@ working directory of a WSL-launched exe is unreliable).
 
 - **At logon:** an `HKCU\…\Run` entry.
 - **On demand:** when the pipe is absent the shim triggers a Task Scheduler task registered at
-  install. The bridge is never launched as a child of the shim: a child of a WSL-launched process
+  install (`SwAgent-Bridge-<SID>` at the root folder: names are machine-wide, and a folder may need
+  elevation; SPEC/02 §11.1). **Quit from the tray is kept** (decided 2026-11-19 by the coordinator, to
+  confirm): it leaves a marker in the data root, and while it is there no shim starts the bridge; the
+  next bridge start, by hand or at logon, removes it. An update's quit leaves none. The bridge is never launched as a child of the shim: a child of a WSL-launched process
   can hold the interop call open and inherit stdio and a UNC working directory. The task is
   registered from explicit XML: runs on battery and keeps running on battery, no execution time
   limit, normal priority (`<Priority>5</Priority>` written explicitly: Task Scheduler's default, 7,
