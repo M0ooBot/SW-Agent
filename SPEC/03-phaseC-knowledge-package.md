@@ -398,7 +398,10 @@ have it, checked). Without FTS5 it exits 2 with "this Python's SQLite has no FTS
 Python 3.9 or later". `--self-test` runs `search-tests.json`. `--json` prints `{"format": 1, "query": "…", "results": [{"id": "…",
 "status": "…", "title": "…", "rank": 1}]}` (gotchas: `"number"` for `"id"`). Exit codes: 0 answered
 (results or none), 1 self-test failure, 2 no FTS5, 3 the package cannot be read, 4 bad arguments.
-`--root <folder>` names the skill folder to read (default: the script's own folder).
+`--root <folder>` names the skill folder to read (default: the script's own folder, or, in a clone of the
+repository where nothing is beside it, the repository root); `search.sql` and `search-tests.json` are read
+from the root when it has them. Gotcha results carry no `status`. The package holds UTF-8 text only; a
+binary file (an image) needs a spec change first.
 
 ### 8.7 `kit.version` and `minKit`
 
