@@ -1,11 +1,16 @@
 # Spike 2 — Undo
 
-**Status: partial (2026-11-18).** The API half ran (`--edits api`): recordings, undo, the undo-list
-search, and the stamp table with the API standing in for the user. **Follow-up re-run done the same
-day** (P2-3, §19): parts S and T with a rebuilt dimension change as the recorded step, part U on a
-freshly opened part per edit, and the 2026 interop searched for undo-list members; its answers are
-marked "re-run" below. **Not done:** the user-edit half (the user making the edits by hand); reading
-SolidWorks' own undo list is no longer needed (P2-1).
+**Status: partial (2026-11-19).** Three runs are in. The API half (`--edits api`, 2026-11-18):
+recordings, undo, the undo-list search, and the stamp table with the API standing in for the user.
+Its **follow-up re-run** the same day (P2-3, §19): parts S and T with a rebuilt dimension change as
+the recorded step, part U on a freshly opened part per edit, and the 2026 interop searched for
+undo-list members; its answers are marked "re-run". **The user half** (`--parts R,U --edits user`,
+2026-11-19): the user made the edits by hand, each on the part freshly opened from disk, and read
+SolidWorks' undo list; its answers are marked "user". Every question SPEC/00 lists for spike 2 is
+answered. **Two small user follow-ups stay open** ("Still to answer"): a hand dimension change
+committed **without** a rebuild (in the run the user never left the PropertyManager, so nothing was
+committed), and a hand Ctrl+Z after a save (P2-4). Neither can change the fallback or what the
+Phase D snapshot compares (P2-6).
 
 ## Answers
 
@@ -13,8 +18,8 @@ SolidWorks' own undo list is no longer needed (P2-1).
 |---|---|
 | Do `StartRecordingUndoObject` / `FinishRecordingUndoObject2` (named) from an out-of-process client give one undo step that `EditUndo2` reverts? | **No.** `FinishRecordingUndoObject2` returned **false** around a rename and around a custom-property change (nothing recorded), true around a dimension change, a sketch with a boss, and all of them together. But one `EditUndo2(1)` never reverted a recorded group: around sketch + boss it removed the boss and **left the sketch**; around everything at once it removed only the boss, and 4 more undos changed nothing (the dimension stayed at 25 mm, the rename and property stayed). The unrecorded control behaved the same or better: the dimension change alone reverts with one undo whether recorded or not, and unrecorded "all" got the dimension back at the second undo, which the recorded run never did. |
 | Does recording survive updates off (`EnableGraphicsUpdate`, `EnableFeatureTree` false) and `CommandInProgress`? | **No difference either way:** all four modes (plain, updates off, `CommandInProgress`, both) gave the same `Finish` results and the same undo behaviour as each other. With recording itself not grouping, there is nothing for those modes to break. |
-| Can the undo list (names) be read out of process? | **No, in 2024 nor in 2026.** The 2024 interop (32.5, the build target) has no member that returns undo history: only `EditUndo`/`EditUndo2`, `EditRedo`/`EditRedo2`, `ClearUndoList`, `SketchUndo`, `ViewOrientationUndo`, `Start`/`FinishRecordingUndoObject(2)`, `SetApiUndoObject` and the `Undo`/`RedoPre`/`PostNotify` document events (`VersionHistory` is the file's save history, not undo). The running 2026's own type information could not be read (`GetTypeInfo` failed, `0x8002802B` / `0x8002000B`, again in the re-run). **Re-run:** SolidWorks 2026's own interop (`SOLIDWORKS (3)\api\redist`, `SolidWorks.Interop.sldworks` 34.0.0.5070, 14,017 interface members against 2024's 13,825) has **the same 74 undo/redo/history members as 2024 and no new one**; the members `ISldWorks`, `IModelDoc2`, `IModelDocExtension` and `IFeatureManager` gained since 2024 are `ISldWorks.ShadedEdgeThickness`, `IModelDocExtension.ExtractImageData` / `GetAnnotationsByType` / `GetMBDSTEP242Data` / `PublishSTEP242File2` / `ReloadWithReferences` / `ReorderFeature2` and `IFeatureManager.CutListFolderLocation`: none reads undo history. |
-| Which edits move the update stamp, feature count and save flag | **API stand-in only** (table below; **re-run** on a freshly opened, clean part per edit). The **update stamp** moves on suppress (+2), unsuppress (+3), a dimension change **with** rebuild (+10), `ForceRebuild3` (+30) and a new sketch (+2); it does **not** move on a rename, a custom property, a dimension change **without** rebuild, `EditRebuild3` of a clean part, a selection, clearing it, or rotating the view (the first run's +10 for `EditRebuild3` was the rebuild of the dimension changed just before it). The **feature count** moves only when a feature is added (sketch: +1). The **save flag** is set by a rename, suppress, unsuppress, a dimension change **with or without** rebuild, `ForceRebuild3` (on a clean part) and a new sketch; it is **not** set by a custom property through `Add3`, `EditRebuild3` of a clean part, a selection, clearing it, or rotating the view. **An undo depends on whether the step was recorded** (re-run, part S): undoing an **unrecorded** change (the case closest to the user's own Ctrl+Z) moves the stamp **+10** and leaves the part dirty, also after a save (`save.unrecorded`: 158 → 168, flag false → **true**); undoing a step recorded through `StartRecordingUndoObject` / `FinishRecordingUndoObject2` moves **no** stamp number, and after a save leaves the flag **false**, so the part reads clean while its in-memory state (the old depth) differs from its file. The user's own edits: **not done**. |
+| Can the undo list (names) be read out of process? | **No, in 2024 nor in 2026.** The 2024 interop (32.5, the build target) has no member that returns undo history: only `EditUndo`/`EditUndo2`, `EditRedo`/`EditRedo2`, `ClearUndoList`, `SketchUndo`, `ViewOrientationUndo`, `Start`/`FinishRecordingUndoObject(2)`, `SetApiUndoObject` and the `Undo`/`RedoPre`/`PostNotify` document events (`VersionHistory` is the file's save history, not undo). The running 2026's own type information could not be read (`GetTypeInfo` failed, `0x8002802B` / `0x8002000B`, again in the re-run). **Re-run:** SolidWorks 2026's own interop (`SOLIDWORKS (3)\api\redist`, `SolidWorks.Interop.sldworks` 34.0.0.5070, 14,017 interface members against 2024's 13,825) has **the same 74 undo/redo/history members as 2024 and no new one**; the members `ISldWorks`, `IModelDoc2`, `IModelDocExtension` and `IFeatureManager` gained since 2024 are `ISldWorks.ShadedEdgeThickness`, `IModelDocExtension.ExtractImageData` / `GetAnnotationsByType` / `GetMBDSTEP242Data` / `PublishSTEP242File2` / `ReloadWithReferences` / `ReorderFeature2` and `IFeatureManager.CutListFolderLocation`: none reads undo history. **User (2026-11-19): on screen only.** SolidWorks' own undo list (the arrow by the Undo button) showed a recorded group as **one** entry under its recording name: after a recording named `SW-Agent: spike 2 look` around rename, dimension, sketch + boss and property, the user read a single entry (typed back as "SW agent: spike 2 look"; the difference in case and hyphen is the retyping). Yet one `EditUndo2(1)` right after removed only the boss (37 → 36 features, stamp 151 → 155), and four more changed nothing, as in the matrix. |
+| Which edits move the update stamp, feature count and save flag | **User (2026-11-19; second table below; each on the part freshly opened from disk, clean):** the hand edits agree with the API stand-ins on the **stamp** and the **feature count**, and on the **save flag** but for one edit: a custom property added by hand (File > Properties) **sets** the flag, where `Add3` does not. Every committed hand edit set the flag: rename, custom property, suppress, unsuppress, a dimension change (Edit Feature, Enter, Ctrl+B), a new sketch, Ctrl+Q. Rotating the view and selecting a face (then Esc) set nothing. The stamp moved on suppress (+2), unsuppress (+3), the dimension change (+11, against the API's +10), the sketch (+2) and Ctrl+Q (+30), not on the rename or the property; the feature count only on the sketch (+1). **Not answered: a hand dimension change committed without a rebuild.** The user typed 30 and pressed Enter in Boss-Extrude1's PropertyManager (Edit Feature) but did not click OK, and was still in the PropertyManager when the spike read: the edit was never committed. That read (stamp +1, flag still false, tree unchanged) is an open, uncommitted edit, not a dimension change without rebuild. A hand Ctrl+Z after a save was not in this run (follow-up). **API stand-in, 2026-11-18** (first table below; **re-run** on a freshly opened, clean part per edit). The **update stamp** moves on suppress (+2), unsuppress (+3), a dimension change **with** rebuild (+10), `ForceRebuild3` (+30) and a new sketch (+2); it does **not** move on a rename, a custom property, a dimension change **without** rebuild, `EditRebuild3` of a clean part, a selection, clearing it, or rotating the view (the first run's +10 for `EditRebuild3` was the rebuild of the dimension changed just before it). The **feature count** moves only when a feature is added (sketch: +1). The **save flag** is set by a rename, suppress, unsuppress, a dimension change **with or without** rebuild, `ForceRebuild3` (on a clean part) and a new sketch; it is **not** set by a custom property through `Add3`, `EditRebuild3` of a clean part, a selection, clearing it, or rotating the view. **An undo depends on whether the step was recorded** (re-run, part S): undoing an **unrecorded** change (the case closest to the user's own Ctrl+Z) moves the stamp **+10** and leaves the part dirty, also after a save (`save.unrecorded`: 158 → 168, flag false → **true**); undoing a step recorded through `StartRecordingUndoObject` / `FinishRecordingUndoObject2` moves **no** stamp number, and after a save leaves the flag **false**, so the part reads clean while its in-memory state (the old depth) differs from its file. The user's own edits: above. |
 | Do save, rebuild or a configuration switch clear the undo stack? | **Re-run: save and rebuilds do not; a configuration switch does.** After a rebuilt dimension change (20 → 25 mm), recorded or not, one `EditUndo2(1)` got the part back after nothing (the control), after `EditRebuild3`, after `ForceRebuild3` and after `Save3`. After a switch to a second configuration and back (`ShowConfiguration2`, both true), five undos changed nothing: the depth stayed at 25 mm. (The first run's S recorded a rename, which no undo reverts, and answered nothing.) |
 | Can recordings be open on several documents at once? | **Re-run: yes, and undo acts on the document it is called on.** With recordings open on the part and part-b at once around a rebuilt dimension change on each, both `FinishRecordingUndoObject2` calls returned true; `EditUndo2(1)` called on either document reverted that document only, whether it was the active one or not (part-b active throughout; no `ActivateDoc3` needed), and the other stayed changed until its own undo. The unrecorded control behaved the same. (The first run recorded a rename and answered nothing.) |
 
@@ -37,6 +42,47 @@ a SaveAs copy with the cut suppressed; API as the user's stand-in):
 
 The first run made these edits in a row on one part, which the rename left dirty; its numbers for the
 stamp agree with these except `EditRebuild3`'s +10, which was the pending dimension change's rebuild.
+
+User table (part U, **user**, 2026-11-19: the user's own hands, each edit on the part freshly opened
+from disk, clean; "unsuppress" on the SaveAs copy with the cut suppressed; read before the prompt and
+after the user's answer):
+
+| Edit | What the user did | Update stamp | Feature count | Save flag | Against the API stand-in |
+|---|---|---|---|---|---|
+| nothing | looked at the model | 138 → 138 | 35 → 35 | false → false | same |
+| rotate the view | middle-mouse drag | 138 → 138 | 35 → 35 | false → false | same |
+| select | clicked a face, then Esc | 138 → 138 | 35 → 35 | false → false | same (plane select, clear) |
+| rename | F2 on Cut-Extrude3 in the tree, "new name", Enter | 138 → 138 | 35 → 35 | false → **true** | same |
+| custom property | File > Properties, Custom, `UserTest` = 1, OK | 138 → 138 | 35 → 35 | false → **true** | **differs:** `Add3` leaves the flag false |
+| suppress | right-click Cut-Extrude4, Suppress | 138 → **140** | 35 → 35 | false → **true** | same |
+| unsuppress (suppressed copy) | right-click Cut-Extrude4, Unsuppress | 140 → **143** | 35 → 35 | false → **true** | same |
+| dimension, "no rebuild" (**not committed**) | Edit Feature on Boss-Extrude1, 30, Enter; **PropertyManager left open** | 138 → **139** | 35 → 35 | false → false | not comparable |
+| dimension, with rebuild | Edit Feature, 30, Enter (cleared the field), Enter (applied 30), Ctrl+B | 138 → **149** | 35 → 35 | false → **true** | +11 against +10 |
+| add a sketch | Front Plane, Sketch, a circle, exit the sketch | 138 → **140** | 35 → **36** | false → **true** | same |
+| Ctrl+Q | pressed it (busy cursor for about a second) | 138 → **168** | 35 → 35 | false → **true** | same as `ForceRebuild3` |
+
+The feature tree saw what the stamp missed: the rename as `Cut-Extrude3` removed and `new name` added;
+suppress and unsuppress as a suppression change; the sketch as `Sketch9` added. The property is not in
+the tree. How the dimension steps went:
+- The prompt said to double-click Boss-Extrude1 in the tree and then its depth dimension. **Double-clicking
+  the feature in the tree did not show its dimensions** for the user, so in both dimension steps they
+  used Edit Feature (the Boss-Extrude PropertyManager) instead.
+- "No rebuild": typed 30, pressed Enter once, did not click OK ("I am still in the boss extrude like
+  editor right now"). The spike read while the PropertyManager was open. Nothing was committed, so the
+  save flag stayed false; the stamp's +1 came with the open Edit Feature alone. Whether a **committed**
+  dimension change without a rebuild (the Modify box, with the model not regenerated) moves the stamp,
+  as the API's does not, stays open.
+- "With rebuild": the first Enter cleared the value, the second applied it (30 mm visible), then Ctrl+B.
+  A PropertyManager commit rebuilds the feature by itself, so this is the rebuilt case either way; the
+  extra +1 against the API's +10 matches the +1 of the open Edit Feature above.
+
+SolidWorks' undo list read by the user **after the last hand edit** (`U-undo-list`): "none, the arrow
+is greyed out". It was read on `part.SLDPRT` straight after the user's Ctrl+Q, still open, dirty and at
+stamp 168: the spike reopens the part before each edit, not after the last one (the step text said it
+would reopen, the code does not), and its stop closed that one document. A freshly opened document
+starts with an empty undo list, so the answer means **a forced rebuild by hand adds no undo entry**:
+the document reads dirty with nothing to undo. It says nothing about the other hand edits, each on its
+own fresh open and closed unread.
 
 ## Decision
 
@@ -102,18 +148,74 @@ keep a step undoable, and undo acts on the document it is called on). `DESIGN.md
   proposed; it is recorded for SW-Macro-Database and for §12.4's wording if it ever mentions the
   user's own undo.
 
-## Still to answer (the user-edit half, and the re-runs)
+**What the user half changes (2026-11-19).** The fallback stands: nothing in the user half bears on
+the undo route. The on-screen undo list adds a reason for P2-1: it shows a recording as one entry
+under its name, while `EditUndo2(1)` does not revert it as one (what a click on that entry reverts
+was not tried). What changes is how §8.4 states change detection for the user's hand edits, and one
+reading of §12.6. `DESIGN.md` edits made, all **proposed** for the coordinator:
+- **§8.4** "Known limitation of the stamp": the hand-edit results, and P2-6.
+- **§12.6** (Document profile, "another document became dirty"): P2-7.
+- **§19** Phase 0 status row 2 and a spike 2 follow-up row (needs the user); **§20** question 3.
 
-1. **(user)** Make by hand: rename a feature, change a custom property (File > Properties),
-   suppress a feature, change a dimension (with and without the rebuild), add a sketch; record
-   update stamp, feature count and save flag before and after each, **on a fresh document per
-   edit**, so the save flag is seen for each.
+**Proposed (2026-11-19), for the coordinator:**
+- **P2-6. Change detection for the user's hand edits, per signal (§8.4).**
+  1. On a document that was **clean** before act, the **save flag** catches every hand edit tried:
+     each committed edit set it, a property through File > Properties included. Only rotating the
+     view and selecting, which change nothing, left it alone. The flag's property blind spot is
+     `Add3`'s, so it concerns scripts and add-ins, not the user's hands.
+  2. On a document **already dirty** (every target once act has edited it) the flag says nothing.
+     There the **stamp** sees suppress, unsuppress, a rebuilt dimension change, a new sketch and a
+     rebuild; the **feature count** a new sketch or feature; and the **snapshot's feature names and
+     property hash** the rename and the property, which the stamp misses by hand as it does through
+     the API. That is the snapshot P2-2 and P2-4 already planned: the user half adds nothing to it and
+     takes nothing out.
+  3. **Any stamp move is a change, and its size is never read for meaning:** the same rebuilt
+     dimension change moved it +10 through the API and +11 by hand, an open Edit Feature alone +1.
+  4. **An uncommitted PropertyManager edit shows only as a stamp move** (+1; flag clean, tree
+     unchanged). By 3 the diff reports it as a change though nothing is committed, and the flag would
+     not. What the user is doing then is the precheck's to see: an open PropertyManager is a running
+     command (§8.4 rule 2; spike 4 saw a new Extrude's as command 8; that Edit Feature on an existing
+     one reads the same was not checked). Once the user commits it, it is an ordinary hand edit.
+  5. A hand Ctrl+Q dirties a clean document (stamp +30) with nothing in the undo list and nothing in
+     the tree changed. The diff reports it as a change; it is one (the document no longer matches
+     its file's state as loaded), and the report need not guess that it was "only a rebuild".
+
+  Reason: the user half shows the planned snapshot covers every hand edit tried, so §8.4 can state the
+  rule per signal instead of "hand edits are spike 2's user half". Open within it: a dimension change
+  committed without a rebuild (follow-up 1); the dimension-value hash (P2-4) covers it whatever the
+  stamp does.
+- **P2-7. A hand edit dirties another document exactly as the job would (§12.6).** §12.6 fails a
+  document-profile change when "another document became dirty" that is neither a target nor
+  references one. Every committed hand edit sets that flag too, and the user can edit while act runs
+  once they end the hold-off (Esc Esc, Stop: P6-3), when it could not be put on, or through
+  SolidWorks' tool windows that stay live under it (§8.4). Proposed: when the hold-off did not cover
+  the whole of act, such a document is listed under `changedDuringJob` ("became dirty while the
+  user could edit"), not failed; while it covered the whole of act, the failure stands. Trade-off: a
+  script that dirtied an unrelated document in that window is listed, not failed. Reason: failing the
+  agent's change for the user's own edit misreports who did it, and the flag cannot tell them apart.
+
+## Still to answer (follow-ups for the user)
+
+1. ~~**(user)** Make by hand: rename a feature, change a custom property, suppress a feature, change a
+   dimension (with and without the rebuild), add a sketch, on a fresh document per edit~~: **done
+   2026-11-19** (user table), except the dimension change **without** a rebuild, which was never
+   committed. Still to do **(user)**: show Boss-Extrude1's dimensions in the graphics area (double-clicking
+   the feature in the tree did not show them for the user; double-clicking its face in the model, or
+   Instant3D, may), double-click the depth, type 30, click the Modify box's green check (not its
+   rebuild button), no Ctrl+B; the model should show the rebuild marker. Read stamp, count and flag,
+   and the dimension's value through the API. The step's text should say to click OK or the check
+   and leave no PropertyManager open, and the spike should log `GetRunningCommandInfo` with each read,
+   so an open command is logged instead of inferred.
 2. ~~(user) What SolidWorks' undo list shows for a recorded step~~: no longer needed, since act
-   records no undo step (P2-1).
+   records no undo step (P2-1); answered anyway on 2026-11-19 (one entry under the recording's name).
 3. ~~Re-run S and T with a dimension change as the step (P2-3)~~: done 2026-11-18 (answers above).
 4. ~~Reflect over the 2026 interop for undo-list members~~: done 2026-11-18, none found.
 5. **(user)** Whether a hand undo (Ctrl+Z) after a save sets the save flag and moves the stamp, as
-   an unrecorded `EditUndo2` does (P2-4); one step to add to the user half.
+   an unrecorded `EditUndo2` does (P2-4). **Not in the 2026-11-19 run;** still open: a rebuilt hand
+   dimension change, Ctrl+S, then Ctrl+Z, reading stamp, flag and depth after each.
+6. Harness nit for that re-run: the `U-undo-list` question is asked on the last edit's document
+   (the Ctrl+Q one), while each U step's text promises a fresh reopen afterwards. Either say so in the
+   question or reopen first, and log which document and state the list was read on.
 
 ## Evidence
 
@@ -124,6 +226,15 @@ keep a step undoable, and undo acts on the document it is called on). `DESIGN.md
 - Run used: `C:\SwAgentSpikes\runs\20261118-143239-spike02\` (`spike02.jsonl`,
   `spike02-summary.json`), parts R, U, T, S, outcome `completed`. Spike code:
   `spikes/Spike02.Undo`.
+- **User half, 2026-11-19, 00:53–01:11 local** (05:53–06:11 UTC), SolidWorks **2026 SP0 (34.0.0)
+  Student**, interop 32.5.0.48: `C:\SwAgentSpikes\runs\20261119-005308-spike02\` (`spike02.jsonl`,
+  `spike02-summary.json`; `--parts R,U --edits user`, `"edits":"User","userInvolved":true`, outcome
+  `completed`). **The user did the manual steps**, with the coordinator relaying the spike's prompts
+  and the user's answers (`user.answer`, `user.stepDone` `report`). The spike started its own
+  SolidWorks, closed it at the end (exit code 0, `run.solidWorksLeftRunning: []`), and touched no
+  user document. The R matrix (25 scenarios through the API, the user's hands off) ran again in
+  this run and **reproduced the first run's results** (`finished`, stamps, undos to get back) case
+  for case.
 - **Re-run, 2026-11-18**, automatic (builder agent, with the user's standing consent), no manual
   steps: `C:\SwAgentSpikes\runs\20261118-182019-spike02\` (`--edits api --parts U,T,S`, outcome
   `completed`; the spike started and closed its own SolidWorks 2026), with the S and T steps on a
@@ -204,13 +315,38 @@ The 2026 interop:
 {"interop2026":{"interop":{"assembly":"SolidWorks.Interop.sldworks, Version=34.0.0.5070","interfaceMembers":14017,"unreadable":[],"members":["… the same 74 as 2024"]},"comparedWith":"SolidWorks.Interop.sldworks, Version=32.5.0.48","matchingNotInComparedWith":[],"watchedMembersNotInComparedWith":{"ISldWorks":["ISldWorks.ShadedEdgeThickness [Property]"],"IModelDoc2":[],"IModelDocExtension":["…ExtractImageData","…GetAnnotationsByType","…GetMBDSTEP242Data","…PublishSTEP242File2","IModelDocExtension.ReloadWithReferences(Boolean ReadOnly, Boolean DiscardChanges, Object ReferencesToReload) : Int32","…ReorderFeature2"],"IFeatureManager":["IFeatureManager.CutListFolderLocation(Object QueryObj) : Object"]}}}
 ```
 
+User half (`20261119-005308-spike02`). `spike02-summary.json`, `R.look` (the recorded group the user
+looked at; trees reduced to their count):
+
+```json
+{"recording":{"name":"SW-Agent: spike 2 look","before":{"stamp":{"updateStamp":138,"featureCount":35,"dirty":false},"probeMm":20},"after":{"stamp":{"updateStamp":151,"featureCount":37,"dirty":true},"probeMm":25,"marker":"R"},"finished":true},"undoListSeenByUser":"SW agent: spike 2 look","undo":{"undosToGetBack":null,"steps":[{"undo":1,"back":false,"diff":{"added":["SwAgentRenamed (ICE)","Sketch9 (ProfileFeature)"],"removed":["Boss-Extrude4 (ICE)"]},"probeMm":25,"stamp":{"updateStamp":155,"featureCount":36,"dirty":true}},"… undos 2 to 5 the same"]}}
+```
+
+`spike02.jsonl`, the `U.edit` events (`by: "user"`; `detail.report` is the user's own words, shortened
+here):
+
+```json
+{"edit":"rename","by":"user","stampMoved":false,"featureCountMoved":false,"saveFlagMoved":true,"treeDiff":{"added":["new name (ICE)"],"removed":["Cut-Extrude3 (ICE)"]},"before":{"updateStamp":138,"featureCount":35,"dirty":false},"after":{"updateStamp":138,"featureCount":35,"dirty":true}}
+{"edit":"customProperty","by":"user","stampMoved":false,"featureCountMoved":false,"saveFlagMoved":true,"treeDiff":{"same":true},"before":{"updateStamp":138,"dirty":false},"after":{"updateStamp":138,"dirty":true}}
+{"edit":"suppress","by":"user","stampMoved":true,"saveFlagMoved":true,"treeDiff":{"suppressionChanged":["Cut-Extrude4 (ICE): False -> True"]},"before":{"updateStamp":138,"dirty":false},"after":{"updateStamp":140,"dirty":true}}
+{"edit":"unsuppress","by":"user","stampMoved":true,"saveFlagMoved":true,"treeDiff":{"suppressionChanged":["Cut-Extrude4 (ICE): True -> False"]},"before":{"updateStamp":140,"dirty":false},"after":{"updateStamp":143,"dirty":true},"detail":{"file":"part-suppressed.SLDPRT"}}
+{"edit":"dimensionWithoutRebuild","by":"user","stampMoved":true,"featureCountMoved":false,"saveFlagMoved":false,"treeDiff":{"same":true},"before":{"updateStamp":138,"dirty":false},"after":{"updateStamp":139,"dirty":false},"detail":{"report":"so double click in the tree doesnt open it, so i used left click edit feature to open it, i entered 30 then pressed enter. I did not press okay so i am still in the boss extrude like editor right now"}}
+{"edit":"dimensionWithRebuild","by":"user","stampMoved":true,"saveFlagMoved":true,"before":{"updateStamp":138,"dirty":false},"after":{"updateStamp":149,"dirty":true},"detail":{"report":"… left clicked edit feature, inserted 30 then press enter once which only clears the 30 number, then i pressed enter a second time which made the extrude dimension change … then i pressed control B … the 30 dimension did get applied visually"}}
+{"edit":"addSketch","by":"user","stampMoved":true,"featureCountMoved":true,"saveFlagMoved":true,"treeDiff":{"added":["Sketch9 (ProfileFeature)"]},"before":{"updateStamp":138,"featureCount":35,"dirty":false},"after":{"updateStamp":140,"featureCount":36,"dirty":true}}
+{"edit":"rebuild","by":"user","stampMoved":true,"saveFlagMoved":true,"treeDiff":{"same":true},"before":{"updateStamp":138,"dirty":false},"after":{"updateStamp":168,"dirty":true},"detail":{"report":"i think the control Q went through because i could see the loading icon around my mouse for a second …"}}
+```
+
+(`nothing`, `rotateView` and `select`: all three `false`, 138 → 138, clean, tree the same.) The two undo-list
+answers (`user.answer`): `R-undo-list` "SW agent: spike 2 look"; `U-undo-list`, read on the part right
+after the Ctrl+Q step, "none, the arrow is greyed out".
+
 ## Surprises (for SW-Macro-Database gotchas)
 
 1. **`Feature.Name = …` from the API is not undoable**: `EditUndo2` never reverts it, and a
    recording around it finishes false.
 2. **`CustomPropertyManager.Add3` neither moves the update stamp nor sets the save flag**, and
    undo does not revert it. A document whose only change is a property set through the API can be
-   closed "clean". (Whether a property changed by hand behaves the same is the user half.)
+   closed "clean". By hand it does set the flag (user, surprise 10).
 3. **`FinishRecordingUndoObject2` returns false when nothing undoable was recorded**, and true
    does not mean one undo step: a recorded sketch + boss is undone one feature at a time (and the
    sketch not at all), and a recorded multi-edit can leave earlier edits **less** undoable than
@@ -230,4 +366,16 @@ The 2026 interop:
 8. **`EditUndo2` acts on the document it is called on**, not the active one (re-run, part T); and
    named recordings can be open on several documents at once.
 9. **`ForceRebuild3` sets the save flag of a clean part** (and moves the stamp by 30); `EditRebuild3`
-   of a clean part changes nothing (re-run, fresh part per edit).
+   of a clean part changes nothing (re-run, fresh part per edit). By hand, **Ctrl+Q does the same
+   (+30, dirty) and adds no undo entry** (user): a document can read dirty with nothing to undo.
+10. **A custom property added by hand (File > Properties) sets the save flag; `Add3` does not**
+    (user). Neither moves the update stamp.
+11. **SolidWorks' undo list shows a recording (`FinishRecordingUndoObject2`) as one entry under its
+    name, though `EditUndo2(1)` does not revert it as one** (user): the list promises a single step
+    the API's undo does not deliver.
+12. **Double-clicking a feature in the FeatureManager tree did not show its dimensions** for the user
+    in SolidWorks 2026 (they used Edit Feature); and in the Extrude PropertyManager's depth field the
+    first Enter cleared the typed value and the second applied it, as the user reported it. A step
+    that says "type, press Enter" can leave the user inside the PropertyManager, uncommitted.
+13. **An open Edit Feature with an uncommitted value moves the update stamp by 1 and leaves the save
+    flag clean** (user): a stamp read during a user's PropertyManager is not a committed change.

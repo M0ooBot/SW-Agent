@@ -673,7 +673,7 @@ the takeover makes it writable (P5-4, P5-5 above).
     within 33 s. The journal reset (§7.5) stays.
 - **Known limitation of the stamp** (spike 2): the update stamp does not move on a rename, a
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
-  the API (`Add3`) does not even set the save flag (hand edits are spike 2's user half). So the
+  the API (`Add3`) does not even set the save flag (by hand it does: spike 2's user half). So the
   stamp diff behind the hold-off also compares a cheap snapshot taken before and after act (feature names and
   count, a hash of the custom properties, and a hash of the targets' dimension values); the
   snapshot's design is Phase D work. *(Spike 2 re-run, 2026-11-18, added:)* undoing an
@@ -686,6 +686,28 @@ the takeover makes it writable (P5-4, P5-5 above).
   an add-in or macro recorded and the user undid after a save; SW-Agent itself records none, P2-1.)
   *(Spike 4, 2026-11-19:)* entering a sketch adds a feature (35 → 36) without moving the stamp, so
   the snapshot's feature count is what sees a sketch the user started during act.
+  *(Spike 2 user half, 2026-11-19: hand edits, each on a part freshly opened, clean.)* By hand, the
+  stamp moves on suppress (+2), unsuppress (+3), a rebuilt dimension change (+11), a new sketch (+2)
+  and Ctrl+Q (+30), not on a rename or a custom property (File > Properties); the feature count only on
+  the sketch; the save flag on **every** committed hand edit tried, the property included, and not on
+  rotating the view or selecting. An open Edit Feature with a typed, uncommitted value moved the stamp
+  +1 and left the flag clean. A hand dimension change committed **without** a rebuild was not
+  observed (follow-up, §19). *Proposed (P2-6, `docs/spikes/02-undo.md`), the rule per signal:*
+  - on a document that was clean before act, the **save flag** catches every hand edit tried; its one
+    blind spot, a property set through `Add3`, is the API's, not the user's;
+  - on a document already dirty (every target once act has edited it) the flag says nothing: the
+    **stamp** sees suppress, unsuppress, a rebuilt dimension change, a new feature and a rebuild; the
+    **feature count** a new sketch or feature; the snapshot's **feature names** and **property hash**
+    a rename and a property; the **dimension-value hash** (P2-4) a dimension change whatever the
+    stamp does. The user half adds nothing to the planned snapshot and takes nothing out;
+  - **any stamp move is a change**, and its size is never read for meaning (the same rebuilt dimension
+    change: +10 through the API, +11 by hand; an open Edit Feature: +1);
+  - **an uncommitted PropertyManager edit shows only as a stamp move** (+1; flag clean, tree
+    unchanged), which the diff reports as a change though nothing is committed; what the user is
+    doing then is the precheck's to see (rule 2 above), and once committed it is an ordinary hand
+    edit;
+  - a hand Ctrl+Q dirties a clean document with no other change and no undo entry; the diff reports
+    it as a change.
 
 ### 8.5 Several agents
 
@@ -1186,7 +1208,12 @@ The dialog is a WPF window from the tray app:
   `entries/assemblies/12-rebuild-scope-and-the-save-flag.md`) and are listed under
   `dirtiedReferencing`, not failed, as long as their feature count and update stamp match the
   baseline; a feature added to or removed from one of them (a mate added in the user's assembly) is
-  a failure.
+  a failure. *Proposed (P2-7, spike 2 user half):* every committed hand edit sets the save flag just
+  as the job would, so when the input hold-off did not cover the whole of act (ended by the user,
+  P6-3, or never put on), another document that became dirty is listed under `changedDuringJob`
+  ("became dirty while the user could edit"), not failed; while the hold-off covered the whole of act
+  the failure stands. Trade-off: a script that dirtied an unrelated document in that window is
+  listed, not failed.
 - A failure is reported in full. Nothing is rolled back automatically.
 
 ### 12.7 Report and change record
@@ -1619,13 +1646,13 @@ spikes 1–7 are in.
 | 7 | Bridge start and shim life from WSL | Does a WSL-launched shim start the bridge through the scheduled task, detached, with the right token, without holding the interop call or its stdio? Which trigger works under Native AOT? Does the Windows shim exit when its WSL client dies? | COM trigger from the shim (§6.4) | Detached `schtasks /run`; failing that, Run key only, and `bridge_unavailable` tells the user to start SW-Agent |
 | 8 | WSL filesystem paths | Does SolidWorks open and save model files under `\\wsl.localhost\` correctly? | Supported, with the note of §9 | Refused in preflight, with advice to work under a Windows drive |
 
-**Status (2026-11-18; spikes 4, 5 and 6 on 2026-11-19)**, findings in `docs/spikes/`; all runs on SolidWorks 2026 (34.0.0),
-automatic, with the user's consent (spikes 4, 5 and 6's manual steps done by the user):
+**Status (2026-11-18; spikes 4, 5 and 6 and spike 2's user half on 2026-11-19)**, findings in `docs/spikes/`; all runs on SolidWorks 2026 (34.0.0),
+automatic, with the user's consent (spikes 4, 5 and 6's manual steps, and spike 2's user half, done by the user):
 
 | # | Finding | Outcome |
 |---|---|---|
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
-| 2 | `02-undo.md`, partial (user half to do; re-runs done 2026-11-18) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop) and a recording is not one undoable step (§12.8) |
+| 2 | `02-undo.md`, partial (re-runs done 2026-11-18; user half done 2026-11-19, two user follow-ups below) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop; SolidWorks shows it on screen only, a recording as one entry that `EditUndo2(1)` does not revert as one) and a recording is not one undoable step (§12.8). By hand, every committed edit tried sets the save flag; rename and custom property leave the stamp; the planned snapshot covers them (§8.4, P2-6 and P2-7 proposed) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
 | 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target; dragged-in references usually writable, one component loaded read-only in run 234439, D4), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
@@ -1639,6 +1666,7 @@ Follow-up re-runs (automatic unless the row says it needs the user):
 |---|---|---|
 | 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | **done 2026-11-18**: save and rebuilds keep the step, a configuration switch empties the stack; recordings on several documents work, undo acts on the document it is called on |
 | 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | **done 2026-11-18**: none |
+| 2 | **(needs the user)** The two steps the 2026-11-19 user half left open (finding 02, "Still to answer"): a hand dimension change **committed without a rebuild** (the Modify box's check, no Ctrl+B; in the run the user stayed in the PropertyManager, so nothing was committed); a hand Ctrl+Z after a save (stamp, flag, depth; P2-4). The prompts say to click OK and leave no PropertyManager open, and the spike logs `GetRunningCommandInfo` with each read | before Phase D is specced (the snapshot's design) |
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
 | 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | before Phase D is specced |
 | 5 | **Part D (P5-6; needs the user; the coordinator schedules it):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | before Phase D is specced |
@@ -1925,7 +1953,14 @@ file name from the user's machine in it.
      lands now against today's code; **P5-4** (tray hint for a read-only takeover) adopted; **P5-5** (`SetReadOnlyState(false)`
      at takeover) a candidate, decided after D4. Still open: **P5-6**, the part D re-run (needs the
      user; the coordinator schedules it);
-   - spike 2's user half: which hand edits move the stamp, count and save flag;
+   - **spike 2's user half, done 2026-11-19** (`02-undo.md`): by hand, every committed edit tried
+     sets the save flag (a property through File > Properties too, unlike `Add3`); the stamp misses a
+     rename and a property, which the planned snapshot's names and property hash see; an uncommitted
+     PropertyManager edit shows only as a stamp move (+1), the open command being the precheck's. **Proposed:** **P2-6**
+     (§8.4, change detection per signal; no change to the snapshot's content) and **P2-7** (§12.6,
+     another document turning dirty is `changedDuringJob`, not a failure, when the hold-off did not
+     cover all of act). **Open:** the user re-run of §19 (a hand dimension change committed without
+     a rebuild; a hand Ctrl+Z after a save);
    - ~~the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0~~ (done 2026-11-18).
      Decided by the coordinator the same day: **P2-4** (SaveAs copies of every open document)
      adopted, then **reverted** after a review corrected the evidence (only a recorded step's undo
