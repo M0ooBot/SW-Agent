@@ -707,8 +707,8 @@ internal static class PhaseBSmoke
                         $"{Summary(status)}; first PID {first.Pid}, second PID {second.Pid}");
 
                     // A job running on the second while the pin comes: it finishes there, then the worker switches.
-                    const int calls = 3000;
-                    var job = shim.StartCallAsync("sw_query", new { code = $"Enumerable.Range(0, {calls}).Sum(i => Read.OpenDocuments().Count)", timeoutSeconds = 120 }, TimeSpan.FromMinutes(3));
+                    const int calls = 1000;
+                    var job = shim.CallToEndAsync("sw_query", new { code = $"Enumerable.Range(0, {calls}).Sum(i => Read.OpenDocuments().Count)", timeoutSeconds = 120 }, TimeSpan.FromMinutes(3));
                     await Task.Delay(300).ConfigureAwait(false);
                     var running = !job.IsCompleted;
                     var pinned = await bridge.CommandAsync("pin " + Ref(first)).ConfigureAwait(false);

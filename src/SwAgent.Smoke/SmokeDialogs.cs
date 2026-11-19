@@ -75,21 +75,48 @@ internal static partial class SmokeDialogs
 
     /// <summary>
     /// The second-session journal box (<see cref="SecondSessionJournalBox"/>) when it is up in this SolidWorks, or null.
-    /// Read with Win32 only (a <c>#32770</c> owned by the process, its static text read with <c>WM_GETTEXT</c> under
-    /// <c>SMTO_ABORTIFHUNG</c>, 100 ms).
+    /// Read with Win32 only: a shown top-level <c>#32770</c> of the process (its owner, the frame being made, is not shown
+    /// yet, so the replay rule does not see it), its static text read with <c>WM_GETTEXT</c> under
+    /// <c>SMTO_ABORTIFHUNG</c>, 100 ms.
     /// </summary>
     /// <param name="swPid">A SolidWorks Smoke started.</param>
-    /// <returns>The box, or null.</returns>
-    public static SolidWorksDialog? FindSecondSessionJournalBox(int swPid)
+    /// <returns>The box's handle, or 0.</returns>
+    public static nint FindSecondSessionJournalBox(int swPid)
     {
-        if (new Win32DialogDetector().FindModal(swPid) is not { ClassName: "#32770" } box)
-            return null;
-        for (var child = FindWindowEx(box.Hwnd, 0, "Static", null); child != 0; child = FindWindowEx(box.Hwnd, child, "Static", null))
+        foreach (var box in Win32DialogDetector.Snapshot().Where(w => w.Pid == swPid && w.Visible && w.ClassName == "#32770"))
         {
-            if (Text(child).StartsWith(SecondSessionJournalBox, StringComparison.Ordinal))
-                return box;
+            for (var child = FindWindowEx(box.Hwnd, 0, "Static", null); child != 0; child = FindWindowEx(box.Hwnd, child, "Static", null))
+            {
+                if (Text(child).StartsWith(SecondSessionJournalBox, StringComparison.Ordinal))
+                    return box.Hwnd;
+            }
         }
-        return null;
+        return 0;
+    }
+
+    /// <summary>
+    /// Presses a dialog's button by its caption: the dialog is posted <c>WM_COMMAND(BN_CLICKED)</c> from the button, with
+    /// the button's own control id (the second-session journal box's OK is id 2, so <c>WM_COMMAND(IDOK)</c> does not
+    /// close it). No keyboard, no mouse, no activation. Waits for the dialog to go.
+    /// </summary>
+    /// <param name="hwnd">The dialog.</param>
+    /// <param name="caption">The button's caption, such as "OK".</param>
+    /// <param name="timeout">How long to wait for it to close.</param>
+    /// <returns>Whether it closed.</returns>
+    public static async Task<bool> PressButtonAsync(nint hwnd, string caption, TimeSpan timeout)
+    {
+        var button = FindWindowEx(hwnd, 0, "Button", caption);
+        if (button == 0)
+            return false;
+        PostMessage(hwnd, WmCommand, GetDlgCtrlID(button), button); // BN_CLICKED is 0: the high word stays 0
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (IsWindow(hwnd))
+        {
+            if (clock.Elapsed > timeout)
+                return false;
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+        return true;
     }
 
     private static unsafe string Text(nint hwnd)
@@ -106,6 +133,9 @@ internal static partial class SmokeDialogs
 
     [LibraryImport("user32.dll", EntryPoint = "FindWindowExW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint FindWindowEx(nint parent, nint childAfter, string? className, string? windowName);
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetDlgCtrlID(nint hwnd);
 
     [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     private static partial nint SendMessageTimeout(nint hwnd, uint message, nint wParam, nint lParam, uint flags, uint timeoutMs, out nint result);
