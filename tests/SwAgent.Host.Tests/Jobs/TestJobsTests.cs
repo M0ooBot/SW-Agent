@@ -88,6 +88,26 @@ public sealed class TestJobsTests : IDisposable
     }
 
     [Fact]
+    public void A_preference_whose_set_back_does_not_read_back_keeps_its_entry()
+    {
+        var set = 0;
+        _settings.Snapshot = () =>
+        {
+            if (++set == 1) // the change took; from now on the preference ignores sets, so the set back does not take
+                _settings.Sticky.Add(123);
+            return "";
+        };
+
+        var failure = Assert.Throws<InvalidOperationException>(() => Run("setPreference", new { kind = "toggle", id = 123, value = false, holdMs = 0 }));
+
+        Assert.Contains("kept for the replay", failure.Message, StringComparison.Ordinal);
+        var entry = Assert.IsType<PreferenceEntry>(Assert.Single(OnDisk()));
+        Assert.Equal(123, entry.Preference);
+        Assert.True(entry.Old.GetBoolean()); // the user's value, for the replay
+        Assert.False(_settings.GetPreference(PreferenceType.Toggle, 123).GetBoolean());
+    }
+
+    [Fact]
     public void Set_graphics_turns_every_view_off_and_back()
     {
         _settings.OpenDocument(Part, views: 3);

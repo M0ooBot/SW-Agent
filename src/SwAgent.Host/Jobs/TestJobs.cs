@@ -83,7 +83,11 @@ internal static class TestJobs
         var entry = journal.BeforePreference(type, id, old);
         Change(() => settings.SetPreference(type, id, value), holdMs, () =>
         {
+            // The entry is the only record of the user's value: it goes only once the value reads back (SPEC/02 §7.2).
             settings.SetPreference(type, id, old);
+            var now = settings.GetPreference(type, id);
+            if (!PreferenceEntry.SameValue(type, now, old))
+                throw new InvalidOperationException($"{type} preference {id} reads {now.GetRawText()} after it was set back to {old.GetRawText()}; its journal entry is kept for the replay.");
             journal.Restored(entry);
         }, cancel);
         return new JsonObject
