@@ -117,6 +117,16 @@ internal sealed class WorkerDriver : IAsyncDisposable
     public Task<T> MessageAsync<T>(Func<T, bool> wanted, TimeSpan timeout)
         where T : IpcMessage => NextAsync(wanted, timeout);
 
+    /// <summary>Passes over every message received so far, for a check that wants only what the worker sends from now on.</summary>
+    /// <returns>How many were passed over.</returns>
+    public int SkipReceived()
+    {
+        var skipped = 0;
+        while (_received.Reader.TryRead(out _))
+            skipped++;
+        return skipped;
+    }
+
     /// <summary>Sends one <c>sw_query</c> job, as the bridge does (payload <c>{code}</c>), without waiting for it.</summary>
     public async Task<JobId> SendQueryAsync(string code, CallerInfo caller, int computeMs = 30_000)
     {

@@ -299,14 +299,18 @@ internal static class WorkerSmoke
         if (dialog is null)
             return;
 
+        // Only heartbeats sent once the box is up count: those received before it was seen are passed
+        // over, and so is the next one, which may have been on its way already. Every later one is held.
+        var skipped = worker.SkipReceived();
+        await worker.MessageAsync<HeartbeatMessage>(h => h.JobId == job, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         var beats = new List<HeartbeatMessage>();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromSeconds(4))
             beats.Add(await worker.MessageAsync<HeartbeatMessage>(h => h.JobId == job, TimeSpan.FromSeconds(5)).ConfigureAwait(false));
         var held = beats.Where(h => h.InComCallSince is not null).ToList();
-        checks.Check("heartbeats every second carry inComCallSince while the call waits behind the box",
-            beats.Count >= 3 && held.Count >= 2 && held.All(h => h.InComCallSince <= DateTimeOffset.UtcNow),
-            $"{beats.Count} heartbeats in {clock.Elapsed.TotalSeconds:0.0} s, {held.Count} held; since {string.Join(", ", held.Select(h => h.InComCallSince!.Value.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)))}");
+        checks.Check("every heartbeat sent while the call waits behind the box carries inComCallSince",
+            beats.Count >= 3 && held.Count == beats.Count && held.All(h => h.InComCallSince <= DateTimeOffset.UtcNow),
+            $"{beats.Count} heartbeats in {clock.Elapsed.TotalSeconds:0.0} s after the box was seen ({skipped} earlier messages passed over), {held.Count} held; since {string.Join(", ", held.Select(h => h.InComCallSince!.Value.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)))}");
 
         var answered = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         var (result, _) = await worker.ResultAsync(job, JobTimeout).ConfigureAwait(false);
