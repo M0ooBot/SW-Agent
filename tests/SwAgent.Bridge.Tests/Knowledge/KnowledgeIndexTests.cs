@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Core;
 using SwAgent.Tests.Shared;
 using Xunit;
 
@@ -96,14 +97,14 @@ public sealed class KnowledgeIndexTests : IDisposable
     [Fact]
     public void A_same_version_package_with_other_content_gets_its_own_file_beside_an_open_index()
     {
-        var indexDir = Path.Combine(_temp.Path, "index");
-        using var first = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(indexDir, _package), _package);
+        var dataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
+        using var first = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(dataRoot, _package), _package);
         Assert.NotEmpty(first.SearchEntries(FtsQuery.Build("fillet")!, 5)); // a pooled connection holds the file open
 
         var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
         builder.Entries[2] = builder.Entries[2] with { Title = "Round the edges with a zigzag" };
         var other = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "other")));
-        using var second = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(indexDir, other), other);
+        using var second = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(dataRoot, other), other);
 
         Assert.True(second.Built);
         Assert.NotEqual(first.Path, second.Path);
@@ -123,7 +124,7 @@ public sealed class KnowledgeIndexTests : IDisposable
 
         Assert.Equal(
             "package.json: version '2.0.0:x' cannot name an index file.",
-            Assert.Throws<KnowledgePackageException>(() => KnowledgeIndex.PathFor(_temp.Path, package)).Message);
+            Assert.Throws<KnowledgePackageException>(() => KnowledgeIndex.PathFor(new DataRoot(_temp.Path), package)).Message);
     }
 
     [Theory]
@@ -131,6 +132,9 @@ public sealed class KnowledgeIndexTests : IDisposable
     [InlineData("SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY bm25(gotchas, 0, 8.0, 1.0), number LIMIT $k;", "SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY missing LIMIT $k;", "gotchas.search fails (")]
     [InlineData("api, body, tokenize", "api, tokenize", "entries.create does not make the table SPEC/03 §8.3 describes (")]
     [InlineData("CREATE VIRTUAL TABLE gotchas USING fts5(", "CREATE VIRTUAL TABLE gotchas USING nothing(", "gotchas.create does not make the table SPEC/03 §8.3 describes (")]
+    [InlineData("SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY bm25(gotchas, 0, 8.0, 1.0), number LIMIT $k;", "SELECT title FROM gotchas WHERE gotchas MATCH $q LIMIT $k;", "gotchas.search answers 0, which is not a gotcha number for the words of the title 'The unversioned ProgID can point at the wrong SolidWorks'.")]
+    [InlineData("SELECT id FROM entries WHERE entries MATCH $q ORDER BY bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0), id LIMIT $k;", "SELECT rowid FROM entries WHERE entries MATCH $q LIMIT $k;", "entries.search answers '1', which is not an entry id for the words of the title 'Read an open document's title'.")]
+    [InlineData("SELECT id FROM entries WHERE entries MATCH $q ORDER BY bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0), id LIMIT $k;", "SELECT id FROM entries WHERE entries MATCH $q AND 0 LIMIT $k;", "entries.search answers nothing for the words of the title 'Read an open document's title'.")]
     public void A_broken_search_sql_fails_the_load_naming_its_block(string from, string to, string message)
     {
         var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);

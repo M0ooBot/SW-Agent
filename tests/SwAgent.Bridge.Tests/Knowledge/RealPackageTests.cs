@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tools;
+using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Tests.Shared;
 using Xunit;
@@ -38,7 +39,7 @@ public sealed class RealPackageFixture : IDisposable
         Folder = Path.Combine(_temp.Path, "package");
         ZipFile.ExtractToDirectory(zip, Folder);
         Package = KnowledgePackage.Load(Folder);
-        _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(Path.Combine(_temp.Path, "index"), Package), Package);
+        _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(new DataRoot(_temp.Path), Package), Package);
         Tools = new KnowledgeTools(Package, _index);
     }
 

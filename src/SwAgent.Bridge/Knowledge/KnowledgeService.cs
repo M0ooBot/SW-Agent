@@ -22,7 +22,7 @@ internal sealed class KnowledgeService : IDisposable
     private readonly string _packageDir;
     private readonly string _skillsDir;
     private readonly string _cloneDir;
-    private readonly string _indexDir;
+    private readonly DataRoot _dataRoot;
     private readonly string? _instance;
     private readonly IPathSystem? _drives;
     private KnowledgeTools? _tools;
@@ -42,7 +42,7 @@ internal sealed class KnowledgeService : IDisposable
         _skillsDir = dataRoot.SkillsDir;
         _cloneDir = Path.Combine(dataRoot.CacheDir, "SW-Macro-Database");
         _instance = dataRoot.Instance;
-        _indexDir = dataRoot.IndexDir;
+        _dataRoot = dataRoot;
     }
 
     /// <summary>The package version this service reads.</summary>
@@ -141,7 +141,7 @@ internal sealed class KnowledgeService : IDisposable
                 problem = $"The knowledge package at {_packageDir} is version {package.Version} (its package.json), not {PackageVersion} as this bridge expects (knowledge.pin). {InstallHint(replace: true)}";
                 return null;
             }
-            _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_indexDir, package), package);
+            _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_dataRoot, package), package);
             return _tools = new KnowledgeTools(package, _index, _drives);
         }
         catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)

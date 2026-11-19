@@ -176,7 +176,7 @@ internal sealed class KnowledgeTools
                         ? "); no C# recipe."
                         : withRecipeCode
                             ? $"); with its C# recipe ({OneLine(recipe.Status)})."
-                            : $"); its C# recipe ({OneLine(recipe.Status)}) is too long to show beside the entry: it is at recipePath, and db_entry(section: \"recipe\") returns it."
+                            : $"); its C# recipe ({OneLine(recipe.Status)}) does not fit beside the entry: it is at recipePath, and db_entry(section: \"recipe\") returns it."
                     : $"); {NoRecipeNote}.");
             List<(string, JsonNode?)> fields =
             [

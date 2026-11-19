@@ -258,6 +258,24 @@ public sealed class KnowledgePackageTests : IDisposable
             Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message);
     }
 
+    [Theory]
+    [InlineData("\"title\": \"Convert STEP files to parts\"", "\"title\": \"Convert STEP~ files to parts\"")]
+    [InlineData("\"title\": \"Convert STEP files to parts\"", "\"ti~tle\": \"Convert STEP files to parts\"")]
+    public void A_JSON_file_that_is_not_UTF_8_is_refused(string from, string to)
+    {
+        var dir = Write(TestPackageBuilder.Standard());
+        var path = Path.Combine(dir, "skills", "sw-macro-database", "manifest.json");
+        var text = File.ReadAllText(path);
+        Assert.Contains(from, text, StringComparison.Ordinal);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text.Replace(from, to, StringComparison.Ordinal));
+        bytes[Array.IndexOf(bytes, (byte)'~')] = 0xE9; // a Latin-1 é: not UTF-8, in a string value or in a key
+        File.WriteAllBytes(path, bytes);
+
+        Assert.Equal(
+            "skills/sw-macro-database/manifest.json: not valid UTF-8.",
+            Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message);
+    }
+
     [Fact]
     public void A_text_file_that_is_not_UTF_8_is_refused()
     {

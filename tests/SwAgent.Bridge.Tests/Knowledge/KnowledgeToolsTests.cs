@@ -39,7 +39,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.Null(problem);
         Assert.True(_service.IsLoaded);
         var package = KnowledgePackage.Load(_dataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
-        var index = KnowledgeIndex.PathFor(_dataRoot.IndexDir, package);
+        var index = KnowledgeIndex.PathFor(_dataRoot, package);
         Assert.Equal($"{TestPaths.FixtureVersion}-{package.PackageJsonSha256[..8]}.db", Path.GetFileName(index));
         Assert.Equal([index], Directory.GetFiles(_dataRoot.IndexDir));
     }
@@ -278,11 +278,35 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.False(json.ContainsKey("truncated"));
         Assert.Equal("entries/reading/01-read-the-title.csx", (string?)json["recipePath"]);
         Assert.EndsWith("Call `GetTitle` on the `IModelDoc2`.\n", (string?)json["markdown"], StringComparison.Ordinal);
-        Assert.Contains("is at recipePath, and db_entry(section: \"recipe\") returns it", (string?)json["summary"], StringComparison.Ordinal);
+        Assert.Contains("(verified) does not fit beside the entry: it is at recipePath, and db_entry(section: \"recipe\") returns it.", (string?)json["summary"], StringComparison.Ordinal);
 
         // The recipe section still returns it, cut at the cap and pointing at the sidecar.
         var alone = Ok(service.DbEntry("reading-01-read-the-title", "recipe", CallerInfo.Windows));
         Assert.True((bool)alone["truncated"]!);
+    }
+
+    [Fact]
+    public void Db_entry_full_of_an_entry_too_long_on_its_own_leaves_out_its_short_recipe_and_cuts_the_markdown()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        var sections = Enumerable.Range(1, 40).Select(i => $"## Section {i}\n\n" + string.Concat(Enumerable.Repeat("A line of text.\n", 40)) + "\n");
+        builder.Entries[0] = builder.Entries[0] with { Body = builder.Entries[0].Body + string.Concat(sections) };
+        TestPackages.Install(root, builder);
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        var result = service.DbEntry("reading-01-read-the-title", "full", CallerInfo.Windows);
+        var json = Ok(result);
+
+        Assert.True(result.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.False(json.ContainsKey("recipe"));
+        Assert.Equal("entries/reading/01-read-the-title.csx", (string?)json["recipePath"]);
+        Assert.True((bool)json["truncated"]!);
+        Assert.StartsWith(
+            "Entry reading-01-read-the-title: Read an open document's title (verified); its C# recipe (verified) does not fit beside the entry: it is at recipePath, and db_entry(section: \"recipe\") returns it. Cut to ",
+            (string?)json["summary"],
+            StringComparison.Ordinal);
     }
 
     [Fact]

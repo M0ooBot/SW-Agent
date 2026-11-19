@@ -150,10 +150,21 @@ public sealed class DataRoot
     /// <returns>The folder path.</returns>
     public string SkillsVersionDir(string version) => Path.Combine(SkillsDir, CheckVersion(version));
 
-    /// <summary><c>index\&lt;version&gt;.db</c>: the search index of one package.</summary>
+    /// <summary>
+    /// <c>index\&lt;version&gt;-&lt;sha8&gt;.db</c>: the search index of one package, named by its version and
+    /// the first 8 hex digits of its <c>package.json</c> SHA-256 (SPEC/03 §13.1), so a same-version
+    /// package with other content gets its own file.
+    /// </summary>
     /// <param name="version">The package version.</param>
+    /// <param name="packageSha256">The SHA-256 of the package's <c>package.json</c>, in hex (at least its first 8 digits).</param>
     /// <returns>The file path.</returns>
-    public string IndexPath(string version) => Path.Combine(IndexDir, CheckVersion(version) + ".db");
+    public string IndexPath(string version, string packageSha256)
+    {
+        ArgumentNullException.ThrowIfNull(packageSha256);
+        if (packageSha256.Length < 8 || !packageSha256[..8].All(char.IsAsciiHexDigit))
+            throw new ArgumentException($"'{packageSha256}' does not start with 8 hex digits.", nameof(packageSha256));
+        return Path.Combine(IndexDir, $"{CheckVersion(version)}-{packageSha256[..8].ToLowerInvariant()}.db");
+    }
 
     private static string CheckSlot(SlotId slot) =>
         slot.Value ?? throw new ArgumentException("The default SlotId is not a slot.", nameof(slot));

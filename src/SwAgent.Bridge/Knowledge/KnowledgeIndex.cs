@@ -1,5 +1,6 @@
 using System.IO;
 using Microsoft.Data.Sqlite;
+using SwAgent.Core;
 
 namespace SwAgent.Bridge.Knowledge;
 
@@ -46,19 +47,23 @@ internal sealed class KnowledgeIndex : IDisposable
     /// <summary>The index file.</summary>
     public string Path { get; }
 
-    /// <summary>The index file of a package: <c>&lt;folder&gt;\&lt;version&gt;-&lt;first 8 hex of the package.json SHA-256&gt;.db</c> (SPEC/03 §13.1).</summary>
-    /// <param name="indexDir">The index folder, <c>&lt;data root&gt;\index</c>.</param>
+    /// <summary>The index file of a package under a data root: <see cref="DataRoot.IndexPath"/> (SPEC/03 §13.1).</summary>
+    /// <param name="dataRoot">The data root.</param>
     /// <param name="package">The package.</param>
     /// <returns>The file path.</returns>
     /// <exception cref="KnowledgePackageException">The package version cannot name a file.</exception>
-    public static string PathFor(string indexDir, KnowledgePackage package)
+    public static string PathFor(DataRoot dataRoot, KnowledgePackage package)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(indexDir);
+        ArgumentNullException.ThrowIfNull(dataRoot);
         ArgumentNullException.ThrowIfNull(package);
-        var version = package.Version;
-        if (version is "." or ".." || version.AsSpan().IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
-            throw new KnowledgePackageException($"package.json: version '{version}' cannot name an index file.");
-        return System.IO.Path.Combine(indexDir, $"{version}-{package.PackageJsonSha256[..8]}.db");
+        try
+        {
+            return dataRoot.IndexPath(package.Version, package.PackageJsonSha256);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new KnowledgePackageException($"package.json: version '{package.Version}' cannot name an index file.", ex);
+        }
     }
 
     /// <summary>Whether <see cref="OpenOrBuild(string, KnowledgePackage)"/> built the file (rather than finding a current one, or one another process built).</summary>
@@ -98,29 +103,43 @@ internal sealed class KnowledgeIndex : IDisposable
     }
 
     /// <summary>
-    /// Runs both of the package's search statements once, reading their column as the tools do, so a
-    /// statement that names a missing column or selects the wrong type fails here (SPEC/03 §13.3 step 6).
+    /// Runs both of the package's search statements once with the words of the first entry's and the
+    /// first gotcha's title, reading their column as the tools do, so a statement that fails, finds
+    /// nothing for words that are there, or selects something other than entry ids or gotcha numbers
+    /// (SQLite converts types quietly) fails here, not at every lookup (SPEC/03 §13.3 step 6).
     /// </summary>
-    /// <exception cref="KnowledgePackageException">A search statement fails.</exception>
+    /// <exception cref="KnowledgePackageException">A search statement fails or answers wrongly.</exception>
     private void Probe(KnowledgePackage package)
     {
-        // Words of the first title, so the statement returns a row whose column is read.
-        var entries = FtsQuery.Build(package.Entries.Count > 0 ? package.Entries[0].Title : "") ?? "\"a\"*";
-        var gotchas = FtsQuery.Build(package.Gotchas.Count > 0 ? package.Gotchas[0].Title : "") ?? "\"a\"*";
-        ProbeOne(SearchSql.EntriesSearchBlock, () => SearchEntries(entries, 1));
-        ProbeOne(SearchSql.GotchasSearchBlock, () => SearchGotchas(gotchas, 1));
+        if (package.Entries.Count > 0)
+        {
+            var title = package.Entries[0].Title;
+            ProbeOne(SearchSql.EntriesSearchBlock, title, () => SearchEntries(FtsQuery.Build(title) ?? "\"a\"*", 1),
+                id => package.FindEntry(id) is not null ? null : $"'{id}', which is not an entry id");
+        }
+        if (package.Gotchas.Count > 0)
+        {
+            var title = package.Gotchas[0].Title;
+            ProbeOne(SearchSql.GotchasSearchBlock, title, () => SearchGotchas(FtsQuery.Build(title) ?? "\"a\"*", 1),
+                number => package.Gotchas.Any(g => g.Number == number) ? null : $"{number}, which is not a gotcha number");
+        }
     }
 
-    private static void ProbeOne(string block, Action search)
+    /// <summary>Runs one probe: the search must succeed and its first row must name a known item (<paramref name="wrong"/> says why not, or null).</summary>
+    private static void ProbeOne<T>(string block, string title, Func<IReadOnlyList<T>> search, Func<T, string?> wrong)
     {
+        IReadOnlyList<T> found;
         try
         {
-            search();
+            found = search();
         }
         catch (Exception ex) when (ex is SqliteException or InvalidCastException or FormatException or OverflowException)
         {
             throw new KnowledgePackageException($"{KnowledgePackage.SkillFolder}/search.sql: {block} fails ({ex.Message}).", ex);
         }
+        var problem = found.Count == 0 ? "nothing" : wrong(found[0]);
+        if (problem is not null)
+            throw new KnowledgePackageException($"{KnowledgePackage.SkillFolder}/search.sql: {block} answers {problem} for the words of the title '{title}'.");
     }
 
     /// <summary>The best-ranked entry ids for a MATCH expression (<see cref="FtsQuery.Build"/>), by the package's <c>entries.search</c>.</summary>

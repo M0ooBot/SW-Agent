@@ -340,9 +340,16 @@ internal sealed class KnowledgePackage
 
     private static JsonObject ReadJson(string root, string relative) => ParseObject(ReadBytes(root, relative), relative);
 
+    /// <summary>
+    /// Parses a JSON file's bytes after checking they are strict UTF-8: System.Text.Json accepts invalid
+    /// UTF-8 inside a string and throws <see cref="InvalidOperationException"/> only when the string is
+    /// read (or, in a key, while parsing), so the bytes are checked first (SPEC/03 §8.3).
+    /// </summary>
+
     private static JsonObject ParseObject(byte[] bytes, string where)
     {
-        // The JSON reader refuses invalid UTF-8 itself, so JSON files decode as strictly as the text files.
+        if (!System.Text.Unicode.Utf8.IsValid(bytes))
+            throw new KnowledgePackageException($"{where}: not valid UTF-8.");
         try
         {
             return JsonNode.Parse(bytes) as JsonObject

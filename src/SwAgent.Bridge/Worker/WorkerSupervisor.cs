@@ -546,10 +546,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         lock (_gate)
         {
             var state = EffectiveStateLocked();
-            var underWay = _recycleRequested is not null || _recycleQueued;
+            // Once the old worker has gone, the recycle's request is cleared when the new worker is launched, but the
+            // recycle is under way until that worker is ready (the state stays recycling): a caller then joins it too,
+            // and is answered at that ready (a waiter of no worker), as one who asked while the old worker exited is.
+            var starting = _recycleRequested is null && !_recycleQueued && state == BridgeState.Recycling;
+            var underWay = _recycleRequested is not null || _recycleQueued || starting;
             if (!underWay && (state != BridgeState.Ready || _worker is null))
                 return Task.FromResult<string?>($"the worker is not running and ready ({state.ToWire()}): {state.What()}");
-            _recycleWaiters.Add((_worker, done));
+            _recycleWaiters.Add((starting ? null : _worker, done));
             if (underWay)
                 return done.Task; // one recycle at a time: this caller is answered with the one under way
             _recycleQueued = true;
