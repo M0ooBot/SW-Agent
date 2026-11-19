@@ -4,21 +4,25 @@
 a real edit, SaveAs-copied (step E); a parent's own unsaved edits through a reload of its component
 (step F); a component whose own window is open and dirty under `ReloadOrReplace` (step G). Preferred
 path holds: dirty-document backup by SaveAs copy, close → replace → reopen, and `ReloadOrReplace`
-with a read-only toggle replaces a component's file without closing the user's assembly. One new
-caveat (F): a mate the user added, unsaved, to a reloaded component keeps its old solution.
+with a read-only toggle replaces a component's file without closing the user's assembly. One open
+point (F): after a component's file was replaced, a mate to it seemed to keep its old solution; the
+read was of the part document's own geometry, not the assembly's, so the cause (stale geometry the
+assembly caches for the component is the likeliest) needs one more re-run (P3-5).
 
 ## Answers
+
+(The rows without "Re-run" are the first run's, steps A–D: both of its runs, 142021 and 145846, gave
+the same results in every cell.)
 
 | Question | Answer |
 |---|---|
 | Does a silent SaveAs copy (`SaveAs3`, `swSaveAsOptions_Copy \| swSaveAsOptions_Silent`) of a dirty part, assembly, drawing and untitled document leave its path, title, dirty flag and references untouched? | **Yes, for all four** (the drawing: re-run). Each returned true with errors 0, warnings 0, in 0.16–0.24 s; path, title, `GetSaveFlag` and the reference list read the same before and after (untitled: title `Part1`, empty path, still dirty), no fixture file on disk changed, and each copy reopened holding the in-memory state (the marker property; the part's dimension at the unsaved 25 mm). The first run's drawing was not dirty (a custom property does not set a drawing's save flag). **Re-run (step E):** on the drawing freshly opened each time, `InsertNote` and `Sheet.SetScale` (1:5 → 1:7) set the save flag; a custom property (`Add3`) and moving a view (`View.Position` + 10 mm, which did move it) did not; `SetSaveFlag` did, without any edit. The drawing dirtied by a note: `SaveAs3` copy true, errors 0, warnings 0, 0.16 s; title, path, save flag (true) and references the same before and after; no model file changed; the copy reopened (hidden, read-only) holds the note and the marker. |
 | Can an open document's file be overwritten or deleted? | **Overwrite: only when SolidWorks has it open read-only. Delete: never.** Open normally, or loaded only as a component of an assembly opened normally: overwrite and delete both fail with `0x80070020` (sharing violation). Open read-only, visibly or hidden as `HiddenDoc` does: **overwrite succeeds**, delete still fails `0x80070020`. (The overwrite used a byte-identical copy, so it shows the file can be written under the open document, not what SolidWorks then does.) |
 | After close → replace → reopen, do referencing assemblies and drawings accept the replaced file? | **Yes.** Part, assembly and drawing closed; the part's file replaced by its earlier copy (20 mm instead of the saved 30 mm); all three reopened with errors 0, warnings 0; the part reads 20 mm, the assembly's three components resolve to the same paths, `EditRebuild3` true and `GetWhatsWrong` empty for all three. |
-| **Re-run (step G):** a component whose own window is open and dirty, under `ReloadOrReplace`: does its unsaved state survive, and what happens to its window? | **The window stays open throughout and the reload completes, but the unsaved state survives only in the pre-restore SaveAs copy.** The part was opened first (its own visible window), then the assembly (which used it as its component), then the part was dirtied in its window (depth 20 → 23 mm, a marker property), SaveAs-copied, released, its file replaced and reloaded. **`ReloadOrReplace(true, same, discard: true, force)`** (the route §12.8 takes): code 0, the part read-only and **clean, already reading the disk file** (the unsaved 23 mm gone at the release; 1.3 s with a window, 0.03 s without). **`ReloadOrReplace(true, same, discard: false, force)`**: code 16, `swReadOnlyChanged`, the part read-only but **still dirty, holding 23 mm**. **`SetReadOnlyState(true)`**: true, the same as "keep" (read-only, dirty, 23 mm). Every release left the file writable (the copy over it succeeded), and every reload (`ReloadOrReplace(false, same, discard: true, force)`, code 0) loaded the new file (probe = the source's depth), with the part's window still listed, the part writable and clean, the assembly open, visible and dirty, and its rebuild clean. Each pre-restore copy reopened with 23 mm and its marker. (In a first attempt the part was opened after the assembly: `OpenDoc6` answered `AlreadyOpen` (warning 128) and opened **no window**; the three releases behaved the same there.) |
-| **Re-run (step F):** a parent's own unsaved edits that depend on the reloaded component (§12.8 "Parents") | **The unsaved edits survive the reload; a mate to the replaced component keeps its old solution.** With only the assembly open, it got edits of its own, unsaved: a custom property, and a coincident mate between the far face of the part's first extrude (at the depth, 20 mm) and part-b's Front plane, which moved part-b (floating) from z = −17.5 to 20 mm (`AddMate5` no error, rebuild clean). The part was then released, its file replaced by the 30 mm version and reloaded (codes 0). Afterwards the assembly was still open, visible and **dirty**, its property and **its new mate were there, with no error**, and `GetWhatsWrong` was empty, through `EditRebuild3`, `ForceRebuild3(true)` and `ForceRebuild3(false)`. But **part-b stayed at z = 20 mm** while the part's face was now at 30 mm: right after the reload the mate's entity read the new face (z = 0.03 m), and after any rebuild it read 0.02 m again. **The control** (the same mate saved in an assembly of its own, reopened, part at 30 mm and part-b at 30 mm; then the 20 mm file reloaded): the same, part-b stayed at 30 mm; and **closing it and reopening it from disk** after the replace (warning 32, `NeedsRegen`) and rebuilding left part-b at 30 mm too, with no error. So it is not the reload route's doing, nor the mate's being unsaved: in these runs SolidWorks did not re-solve a mate against a component's replaced geometry, by any route, and said nothing. Whether the user would see the same in the window (the session was minimised), and whether the user's Ctrl+Q moves part-b, is not known. | |
 | Can `ReloadOrReplace` with a read-only toggle replace a component's file without closing the user's assembly? | **Yes, by either toggle.** With only the assembly open (visible, dirty), the part loaded as its component: `ReloadOrReplace(readOnly: true, same file)` → code 0, part read-only → file replaced → `ReloadOrReplace(false, same file, discard, force)` → code 0; the part now reads the new file (20 → 30 mm), the assembly stayed open and visible, rebuilt with no errors. The same with `SetReadOnlyState(true)` as the toggle (30 → 20 mm), code 0 again. |
+| **Re-run (step G):** a component whose own window is open and dirty, under `ReloadOrReplace`: does its unsaved state survive, and what happens to its window? | **The window stays open throughout and the reload completes, but the unsaved state survives only in the pre-restore SaveAs copy.** The part was opened first (its own visible window), then the assembly (which used it as its component), then the part was dirtied in its window (depth 20 → 23 mm, a marker property), SaveAs-copied, released, its file replaced and reloaded. **`ReloadOrReplace(true, same, discard: true, force)`** (the route §12.8 takes): code 0, the part read-only and **clean, already reading the disk file** (the unsaved 23 mm gone at the release; 1.3 s with a window, 0.03 s without). **`ReloadOrReplace(true, same, discard: false, force)`**: code 16, `swReadOnlyChanged`, the part read-only but **still dirty, holding 23 mm**. **`SetReadOnlyState(true)`**: true, the same as "keep" (read-only, dirty, 23 mm). Every release left the file writable (the copy over it succeeded), and every reload (`ReloadOrReplace(false, same, discard: true, force)`, code 0) loaded the new file (probe = the source's depth), with the part's window still listed, the part writable and clean, the assembly open, visible and dirty, and its rebuild clean. Each pre-restore copy reopened with 23 mm and its marker. (In a first attempt the part was opened after the assembly: `OpenDoc6` answered `AlreadyOpen` (warning 128) and opened **no window**; the three releases behaved the same there.) |
+| **Re-run (step F):** a parent's own unsaved edits that depend on the reloaded component (§12.8 "Parents") | **The unsaved edits survive the reload; whether a mate to the replaced component follows the new geometry is not settled.** With only the assembly open, it got edits of its own, unsaved: a custom property, and a coincident mate between the far face of the part's first extrude (at the depth, 20 mm) and part-b's Front plane, which moved part-b (floating) from z = −17.5 to 20 mm (`AddMate5` no error, rebuild clean). The part was then released, its file replaced by the 30 mm version and reloaded (codes 0). Afterwards the assembly was still open, visible and **dirty**, its property and **its new mate were there, with no error**, and `GetWhatsWrong` was empty, through `EditRebuild3`, `ForceRebuild3(true)` and `ForceRebuild3(false)`. But **part-b stayed at z = 20 mm**, while the **part document's own geometry** (read through the component's `GetModelDoc2`, in part coordinates) had its face at 30 mm: right after the reload the mate's entity read z = 0.03 m, and after any rebuild 0.02 m again. **The control** (the same mate saved in an assembly of its own, reopened, part at 30 mm and part-b at 30 mm; then the 20 mm file reloaded, and the same three rebuilds): the same, part-b stayed at 30 mm; and **closing it and reopening it from disk** after the replace (warning 32, `NeedsRegen`), with `EditRebuild3` only, left part-b at 30 mm too, with no error. **Reading:** the face was never read in assembly space, and the mate's entity going back to the old depth after each rebuild suggests the assembly kept solving against stale geometry it caches for the component, not that mates ignore a replaced file; so this does not yet show what the user would see. Next re-run step (P3-5): read the face in assembly space (`Component2.GetCorresponding` → `GetClosestPointOn`) and the component's suppression / lightweight state after each step. Whether the user would see the same in the window (the session was minimised), and whether Ctrl+Q moves part-b, is not known. |
 
-Both runs (142021 and 145846) gave the same results in every cell.
 
 ## Decision
 
@@ -57,8 +61,8 @@ Both runs (142021 and 145846) gave the same results in every cell.
 **What the re-run changes (2026-11-18).** The preferred path stands. `DESIGN.md` edits made:
 - **§12.3** (Backup, document profile): the SaveAs copy is proven for drawings too (dirtied by a note).
 - **§12.8** "Parents": a parent that stays open through a reload keeps its own unsaved edits (a
-  property, a mate on the reloaded component) and its dirty flag; and the caveat below, as a known
-  limitation of the restore's verification.
+  property, a mate on the reloaded component) and its dirty flag; and the caveat below, as a possible
+  limitation of the restore's verification, not yet settled (P3-5).
 - **§12.8** "Discarded unsaved state": tested for a reloaded component with its own dirty window
   (the window stays open; the release with discard drops the unsaved state, which the pre-restore
   SaveAs copy holds).
@@ -78,12 +82,15 @@ Both runs (142021 and 145846) gave the same results in every cell.
   for the release (it returns a plain bool), keep `ReloadOrReplace(true, …, discard: true)` as the
   fallback, and test "release, then writable again" before the rollback relies on it. An
   implementation that keeps `ReloadOrReplace(…, false, …)` must accept code 16 as success.
-- **P3-5. A restore's "rebuild clean" does not prove the assembly reflects the restored files:
+- **P3-5. A restore's "rebuild clean" may not prove the assembly reflects the restored files:
   an open question for the Phase E2 spec** (what verify must check after a restore; §20 question 3,
-  with the evidence; the user may check visually whether Ctrl+Q re-solves it). The evidence and the
-  recommendation as proposed: A
-  mate to a replaced component kept its old solution, with no error, after the reload route and
-  after close → replace → reopen alike (step F). Recommendation: §12.8's verify step reads the
+  with the evidence; the user may check visually whether Ctrl+Q re-solves it). **Before it is
+  specified** (review, 2026-11-18): the next re-run reads the mated face in assembly space
+  (`GetCorresponding` → `GetClosestPointOn`) and the component's suppression / lightweight state,
+  since step F read the new geometry only in the part document and the mate's entity suggests stale
+  cached component geometry. The evidence and the recommendation as proposed: a mate to a replaced
+  component kept its old solution, with no error, after the reload route and after close → replace →
+  reopen alike (step F). Recommendation: §12.8's verify step reads the
   positions of the components mated to a restored file before and after and reports any that did
   not move as "may need a rebuild in SolidWorks (Ctrl+Q)"; and a user check of what the window
   shows (and whether Ctrl+Q re-solves it) before Phase E2 relies on the reload route for
@@ -196,7 +203,9 @@ mate's part-1 entity a point and normal in metres):
    (`swReadOnlyChanged`), not 0**, and makes it read-only keeping its unsaved changes;
    `SetReadOnlyState(true)` does the same and returns true; with `discard: true` the release itself
    reloads the disk file. A document's own window survives all three and the reload (re-run, G).
-10. **A mate to a component whose file was replaced (reloaded in place, or closed and reopened)
-    kept its old solution, with no error, through `EditRebuild3` and `ForceRebuild3`**; the mate's
-    entity read the new face right after the reload and the old one after any rebuild (re-run, F;
-    out of process, SolidWorks minimised).
+10. **Not yet a gotcha, to confirm:** a mate to a component whose file was replaced (reloaded in
+    place: through `EditRebuild3` and `ForceRebuild3(true/false)`; closed and reopened: through
+    `EditRebuild3`) kept its old solution, with no error; the mate's entity read the new face right
+    after the reload and the old one after any rebuild. The new geometry was read in the part
+    document only, so stale geometry the assembly caches for the component may be the cause (re-run,
+    F; out of process, SolidWorks minimised).

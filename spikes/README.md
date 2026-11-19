@@ -164,7 +164,7 @@ for external references", the Referenced Documents folders, "exclude active fold
 every open names its load warnings (`warningNames`, and an `open.idMismatch` event for each IdMismatch), and each
 location's `location.begin` lists the other folders under the fixtures root and `--wsl-root` that hold files named like
 its components (`sameNamedElsewhere`). With `--fixtures per-location` a run builds three fixture sets and starts SolidWorks
-six times: plan 25–40 minutes. The WSL distro must be running for the whole run (it is, while a WSL terminal
+six times: plan about 8–10 minutes (the three re-runs took 8, 8 and 7.5). The WSL distro must be running for the whole run (it is, while a WSL terminal
 is open).
 
 What it does: builds the fixtures (light ones: the heavy part is a single 20 x 20 pattern) on C:\ and then, in a fresh

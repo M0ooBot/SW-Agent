@@ -62,6 +62,7 @@ public sealed class WslFileSystemRefusalTests : IDisposable
 
         Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
         Assert.Contains("is on the WSL file system", result.Error!.Message, StringComparison.Ordinal);
+        Assert.Contains(@"SolidWorks does not resolve references reliably on the WSL file system (through \\wsl.localhost not at all", result.Error.Message, StringComparison.Ordinal);
         Assert.Contains("Copy the files to a Windows drive", result.Error.Message, StringComparison.Ordinal);
         Assert.Contains(caller == "wsl" ? "/mnt/c/" : @"C:\", result.Error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(_log.Lines, l => l.StartsWith("hidden.", StringComparison.Ordinal));

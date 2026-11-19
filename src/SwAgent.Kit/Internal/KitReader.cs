@@ -421,10 +421,11 @@ internal static class KitReader
 internal static class KitPaths
 {
     /// <summary>
-    /// Refuses a SolidWorks document on the WSL file system (DESIGN.md §9, spike 8): an assembly
-    /// opened from <c>\\wsl.localhost\…</c> loaded its components from same-named files in another
-    /// folder and a save re-pointed its references there, so no document there is opened, read or
-    /// saved, before anything is asked of SolidWorks. The path counts as written and as what it leads
+    /// Refuses a SolidWorks document on the WSL file system (DESIGN.md §9, spike 8): SolidWorks does
+    /// not resolve references reliably there (through <c>\\wsl.localhost\…</c> never, after which it
+    /// may load same-named files from another folder, and a save re-points the references there;
+    /// <c>\\wsl$\…</c> is untested in some cases), so no document there is opened, read or saved,
+    /// before anything is asked of SolidWorks. The path counts as written and as what it leads
     /// to (a mapped or <c>subst</c> drive, a link); when where it leads cannot be verified, even by the
     /// gate's fresh probe, it is refused too. Kit's path resolution calls this for every path argument
     /// that becomes a document, and the worker's hidden open again as a backstop.
@@ -451,8 +452,8 @@ internal static class KitPaths
             case WslCheckOutcome.OnWsl:
                 var leadsThere = string.Equals(check.Location, path.WindowsPath, StringComparison.OrdinalIgnoreCase) ? "" : $" (it leads to '{check.Location}')";
                 throw new KitArgumentException(
-                    $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks resolves references wrongly there " +
-                    "(an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
+                    $"'{path.ToString(caller)}' is on the WSL file system{leadsThere}. SolidWorks does not resolve references reliably on the WSL file system " +
+                    @"(through \\wsl.localhost not at all: an assembly can load its components from other folders, and a save re-points them), so SW-Agent does not open, " +
                     $"read or save SolidWorks documents on it. Copy the files to a Windows drive (for example under {windowsDrive}) and use that path.",
                     nameof(path));
             case WslCheckOutcome.Unverified:
