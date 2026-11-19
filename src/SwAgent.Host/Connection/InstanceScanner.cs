@@ -33,6 +33,19 @@ internal sealed class InstanceScanner : IDisposable
     /// <summary>The reason given for a SolidWorks older than 2024.</summary>
     public const string TooOld = "older than 2024";
 
+    /// <summary>
+    /// The reason given for a SolidWorks whose moniker has just left the Running Object Table (SolidWorks revokes it as it
+    /// exits, seconds before the process ends), for <see cref="ExitWait"/>: only one still running after that is unreachable.
+    /// </summary>
+    public const string Closing = "closing";
+
+    /// <summary>
+    /// How long a SolidWorks that had a moniker and lost it is reported <see cref="Closing"/> before the elevation
+    /// classifier judges it (SPEC/02 §9.3): an exiting SolidWorks is gone well within it, so it is never reported
+    /// <c>not-registered</c> on its way out.
+    /// </summary>
+    public static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(10);
+
     private readonly InstanceScanSources _sources;
     private readonly SelectionState _selection;
     private readonly ProbeFacts _facts;
@@ -44,6 +57,8 @@ internal sealed class InstanceScanner : IDisposable
     private Thread? _thread;
     private IReadOnlyList<InstanceInfo>? _last;
     private string? _lastProblem;
+    private readonly HashSet<(int Pid, DateTimeOffset? Start)> _registered = [];
+    private readonly Dictionary<(int Pid, DateTimeOffset? Start), DateTimeOffset> _leftRot = [];
 
     /// <summary>Creates the scan; it runs once <see cref="Start"/> is called.</summary>
     /// <param name="sources">Where the facts come from (the real ones by default).</param>
@@ -103,7 +118,8 @@ internal sealed class InstanceScanner : IDisposable
         }
         _lastProblem = null;
         var now = _time.GetUtcNow();
-        var list = Build(processes, inRot, titles, _facts, _selection.Current, _sources.SelfElevated, now);
+        TrackRegistrations(processes, inRot, now);
+        var list = Build(processes, inRot, titles, _facts, _selection.Current, _sources.SelfElevated, now, _leftRot);
         if (_last is { } last && last.SequenceEqual(list))
             return null;
         _last = list;
@@ -117,8 +133,9 @@ internal sealed class InstanceScanner : IDisposable
     /// usable unless its revision (as the attach read it, else its executable's version) is older
     /// than 2024, it said it is still starting, or it did not answer the attach; one without a moniker
     /// is <see cref="StillStarting"/> for its first 30 s, then unreachable by the elevation classifier
-    /// (SPEC/02 §9.3). Another slot's instance is listed, not usable; with a Debug allow list, only the
-    /// listed instances appear.
+    /// (SPEC/02 §9.3); one whose moniker left the table less than <see cref="ExitWait"/> ago is <see cref="Closing"/>
+    /// (an exiting SolidWorks revokes it first). Another slot's instance is listed, not usable; with a Debug allow list,
+    /// only the listed instances appear.
     /// </summary>
     /// <param name="processes">The SolidWorks processes of the session.</param>
     /// <param name="inRot">The process ids with a moniker in the Running Object Table.</param>
@@ -127,6 +144,7 @@ internal sealed class InstanceScanner : IDisposable
     /// <param name="selection">The slot's instance choice.</param>
     /// <param name="selfElevated">Whether the worker runs elevated.</param>
     /// <param name="now">Now.</param>
+    /// <param name="leftRot">When each process (by id and start time) that had a moniker was first seen without it; null: none.</param>
     /// <returns>The list, by process id.</returns>
     public static IReadOnlyList<InstanceInfo> Build(
         IReadOnlyList<ProcessFacts> processes,
@@ -135,7 +153,8 @@ internal sealed class InstanceScanner : IDisposable
         ProbeFacts facts,
         InstanceSelection selection,
         bool selfElevated,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        IReadOnlyDictionary<(int Pid, DateTimeOffset? Start), DateTimeOffset>? leftRot = null)
     {
         ArgumentNullException.ThrowIfNull(processes);
         ArgumentNullException.ThrowIfNull(inRot);
@@ -149,7 +168,8 @@ internal sealed class InstanceScanner : IDisposable
                 continue; // a Debug allow list: the scan sees nothing else (SPEC/02 §2)
             var registered = inRot.Contains(process.Pid);
             var probe = registered ? facts.For(process.Pid, process.Start) : null;
-            var (usable, reason, certain) = Judge(process, registered, probe, selection, selfElevated, now);
+            var leftAt = leftRot is not null && leftRot.TryGetValue((process.Pid, process.Start), out var at) ? at : (DateTimeOffset?)null;
+            var (usable, reason, certain) = Judge(process, registered, probe, selection, selfElevated, now, leftAt);
             list.Add(new InstanceInfo(
                 process.Pid,
                 registered,
@@ -174,10 +194,12 @@ internal sealed class InstanceScanner : IDisposable
             _stop.Dispose();
     }
 
-    private static (bool Usable, string? Reason, bool? Certain) Judge(ProcessFacts process, bool registered, ProbeFact? probe, InstanceSelection selection, bool selfElevated, DateTimeOffset now)
+    private static (bool Usable, string? Reason, bool? Certain) Judge(ProcessFacts process, bool registered, ProbeFact? probe, InstanceSelection selection, bool selfElevated, DateTimeOffset now, DateTimeOffset? leftRot)
     {
         if (process.Start is { } start && selection.Excluded.Contains(new InstanceRef(process.Pid, start)))
             return (false, OtherSlot, null);
+        if (!registered && leftRot is { } left && now - left < ExitWait)
+            return (false, Closing, null);
         if (!registered)
         {
             return ElevationClassifier.Classify(process, inRot: false, selfElevated, now) is { } unreachable
@@ -192,6 +214,28 @@ internal sealed class InstanceScanner : IDisposable
         if (probe?.Problem is { } problem)
             return (false, "did not answer: " + problem, null);
         return (true, null, null);
+    }
+
+    // Which processes have a moniker now, and since when each that had one is without it (SPEC/02 §9.3: an exiting
+    // SolidWorks revokes its moniker seconds before it ends). Processes no longer running are forgotten.
+    private void TrackRegistrations(IReadOnlyList<ProcessFacts> processes, IReadOnlySet<int> inRot, DateTimeOffset now)
+    {
+        var running = processes.Select(p => (p.Pid, p.Start)).ToHashSet();
+        _registered.RemoveWhere(key => !running.Contains(key));
+        foreach (var key in _leftRot.Keys.Where(key => !running.Contains(key)).ToList())
+            _leftRot.Remove(key);
+        foreach (var key in running)
+        {
+            if (inRot.Contains(key.Pid))
+            {
+                _registered.Add(key);
+                _leftRot.Remove(key);
+            }
+            else if (_registered.Contains(key))
+            {
+                _leftRot.TryAdd(key, now);
+            }
+        }
     }
 
     private void Loop()
