@@ -326,7 +326,12 @@ public sealed class SlotsTests
         {
             WorkerArgs = ["--fake-attached", "4242", "--fake-private-bytes", "5000", "--fake-private-bytes-first-only"],
             BeforeStart = root => File.WriteAllText(root.SettingsJsonPath, """{"worker": {"recycle": {"privateBytes": 1000}}}"""),
+            Supervisor = o => o with { StableUptime = TimeSpan.FromSeconds(1.5) },
         });
+
+        // Not within StableUptime of its ready: its status says 5000 bytes every 200 ms, and it is left alone that long.
+        await Task.Delay(700, TestContext.Current.CancellationToken);
+        Assert.Single(bridge.Starts);
 
         await Until(() => bridge.Starts.Count == 2 && bridge.Host.Supervisor.Snapshot().State == BridgeState.Ready, "the recycled worker");
         Assert.Contains(bridge.Log.Lines, l => l.StartsWith("worker.recycle ", StringComparison.Ordinal) && l.Contains("MB private", StringComparison.Ordinal));
@@ -334,6 +339,80 @@ public sealed class SlotsTests
         await Task.Delay(800, TestContext.Current.CancellationToken);
         Assert.Equal(2, bridge.Starts.Count); // the new worker is lean: no second recycle
         Assert.Null(bridge.Host.Supervisor.Snapshot().Problem);
+    }
+
+    [Fact]
+    public async Task A_worker_still_past_its_threshold_after_a_recycle_is_recycled_no_more_and_it_is_logged()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-private-bytes", "5000"], // every worker starts above it
+            BeforeStart = root => File.WriteAllText(root.SettingsJsonPath, """{"worker": {"recycle": {"privateBytes": 1000}}}"""),
+            Supervisor = o => o with { StableUptime = TimeSpan.FromMilliseconds(300) },
+        });
+
+        await Until(() => bridge.Log.Has("worker.recycleGaveUp"), "the recycle given up");
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.Equal(2, bridge.Starts.Count); // one recycle, then none
+        Assert.Single(bridge.Log.Lines, l => l.StartsWith("worker.recycleGaveUp ", StringComparison.Ordinal)); // said once
+        Assert.Equal(BridgeState.Ready, bridge.Host.Supervisor.Snapshot().State);
+    }
+
+    [Fact]
+    public async Task After_a_deadline_kill_the_in_flight_marker_is_deleted_at_the_next_workers_ready()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InlineWindow = TimeSpan.FromMilliseconds(300),
+            KillEnabled = true,
+            WorkerArgs = ["--fake-attached", "4242"],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var supervisor = bridge.Host.Supervisor;
+        var marker = bridge.DataRoot.InflightPath(SlotId.User);
+
+        var (hung, _) = await client.CallAsync("sw_query", new { code = "hang", timeoutSeconds = 2 });
+        Assert.True(hung["pending"]!.GetValue<bool>());
+        Assert.True(File.Exists(marker)); // written before the run went out
+        await Until(() => supervisor.Snapshot().State != BridgeState.Ready, "the deadline kill");
+
+        // The killed worker sent no result: the marker goes when its successor is ready (SPEC/02 §4.1).
+        await Until(() => supervisor.Snapshot().State == BridgeState.Ready, "the recovering worker's ready");
+        Assert.False(File.Exists(marker));
+        Assert.Contains(bridge.Starts, l => l.Contains(" recovering", StringComparison.Ordinal));
+        Assert.False(bridge.Log.Has("inflight.notDeleted"));
+    }
+
+    [Fact]
+    public async Task Exclusions_from_slots_reporting_at_once_are_applied_in_order()
+    {
+        // SPEC/02 §3.3: two slots' state messages arrive on their own threads. Each list is applied to its slot under the
+        // lock that computes it, so no slot is left with an older list than the newest (which nothing would correct).
+        using var temp = new TempFolder();
+        var log = new MemoryLog();
+        var root = new DataRoot(temp.Path);
+        InstanceSlot Slot(SlotId id) => new(new SlotConfig(id, FakeWorkers.Options(false) with { Launch = FakeWorkers.Options(false).Launch with { Slot = id } }),
+            root, null, log, TimeProvider.System, new SwAgent.Bridge.Tools.ResultCut(Path.Combine(temp.Path, "results"), null), null,
+            new SwAgent.Bridge.Jobs.SchedulerOptions(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)), null, (_, _) => true);
+        await using var slots = new BridgeSlots([Slot(SlotId.User), Slot(SlotId.Test(1))], log);
+        StateMessage On(int pid) => new(ConnectionState.Attached, pid, Started, "34.0.0");
+        int[] pids = [4242, 4343, 5005];
+
+        for (var round = 0; round < 20; round++)
+        {
+            using var go = new Barrier(2);
+            Task Report(SlotId id, int offset, int last) => Task.Run(() =>
+            {
+                go.SignalAndWait(TestContext.Current.CancellationToken);
+                for (var i = 0; i < 200; i++)
+                    slots.OnState(id, i % 7 == 0 ? new StateMessage(ConnectionState.NoSolidWorks) : On(pids[(i + offset) % pids.Length]));
+                slots.OnState(id, On(last));
+            }, TestContext.Current.CancellationToken);
+            await Task.WhenAll(Report(SlotId.User, 0, 4242), Report(SlotId.Test(1), 1, 5005));
+
+            Assert.Equal([new InstanceRef(5005, Started)], slots.User.Excluded);
+            Assert.Equal([new InstanceRef(4242, Started)], slots.Find(SlotId.Test(1))!.Excluded);
+        }
     }
 
     [Fact]

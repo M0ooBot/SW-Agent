@@ -41,6 +41,9 @@ internal sealed class InstanceSlot : IAsyncDisposable
     private readonly InflightMarker _inflight;
     private readonly Func<int, DateTimeOffset, bool?> _isRunning;
     private readonly RecycleThresholds _recycle;
+    private readonly TimeProvider _time;
+    private int? _recycledByThreshold; // the worker (pid) last recycled for a threshold
+    private bool _recycleGaveUp; // a recycle did not bring the worker under the threshold: no more until it is under
     private InstanceRef? _pinned;
     private IReadOnlyList<InstanceRef> _excluded = [];
     private IReadOnlyList<InstanceRef>? _allowedOnly;
@@ -66,6 +69,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
         _settings = config.PersistsPin ? settings : null;
         _isRunning = isRunning ?? throw new ArgumentNullException(nameof(isRunning));
         _recycle = config.Recycle ?? RecycleThresholds.Default;
+        _time = time ?? throw new ArgumentNullException(nameof(time));
         _pinned = config.PinRefused is null ? config.Pinned : null;
         _allowedOnly = config.AllowedOnly;
         _inflight = new InflightMarker(dataRoot.InflightPath(config.Id), log);
@@ -170,22 +174,46 @@ internal sealed class InstanceSlot : IAsyncDisposable
 
     /// <summary>The instances other slots own (SPEC/02 §3.3): never ranked, never bound by this slot's worker. Kept at once, sent in the background.</summary>
     /// <param name="excluded">The instances.</param>
-    public void Exclude(IReadOnlyList<InstanceRef> excluded)
+    public void Exclude(IReadOnlyList<InstanceRef> excluded) => AfterExclusion(SetExclusion(excluded));
+
+    /// <summary>The exclusions as the slot has them now (what its next <c>selection</c> carries).</summary>
+    public IReadOnlyList<InstanceRef> Excluded
+    {
+        get
+        {
+            lock (_gate)
+                return _excluded;
+        }
+    }
+
+    /// <summary>
+    /// The first half of <see cref="Exclude"/>: keeps the list at once, never blocking (the caller holds the lock that
+    /// orders exclusions between slots, SPEC/02 §3.3). <see cref="AfterExclusion"/> does the rest outside it.
+    /// </summary>
+    /// <param name="excluded">The instances.</param>
+    /// <returns>What <see cref="AfterExclusion"/> has to do: null when nothing changed.</returns>
+    internal ExclusionChange? SetExclusion(IReadOnlyList<InstanceRef> excluded)
     {
         ArgumentNullException.ThrowIfNull(excluded);
-        var pinDropped = false;
         lock (_gate)
         {
             if (_excluded.SequenceEqual(excluded))
-                return;
+                return null;
             _excluded = [.. excluded];
-            if (_pinned is { } pin && _excluded.Contains(pin))
-            {
-                _pinned = null; // another slot owns it now: exclusions win over a pin
-                pinDropped = true;
-            }
+            if (_pinned is not { } pin || !_excluded.Contains(pin))
+                return new ExclusionChange(false);
+            _pinned = null; // another slot owns it now: exclusions win over a pin
+            return new ExclusionChange(true);
         }
-        if (pinDropped)
+    }
+
+    /// <summary>The second half of <see cref="Exclude"/>: the dropped pin written and told, the choice sent in the background.</summary>
+    /// <param name="change">What <see cref="SetExclusion"/> returned.</param>
+    internal void AfterExclusion(ExclusionChange? change)
+    {
+        if (change is null)
+            return;
+        if (change.PinDropped)
         {
             _settings?.SetPinned(Id, null);
             Tell("The pinned SolidWorks is used by another slot; back to Automatic");
@@ -231,13 +259,39 @@ internal sealed class InstanceSlot : IAsyncDisposable
         }
     }
 
-    // SPEC/02 §8: an idle worker past a threshold is recycled.
+    // SPEC/02 §8: an idle worker past a threshold is recycled. Not within StableUptime of its ready (a fresh worker is
+    // never recycled for what it starts with), once per worker, and once only when the recycle did not help: a worker
+    // that is still past the threshold after one is left alone, logged, until a status under it.
     private void OnStatus(StatusMessage status)
     {
-        if (!_recycle.Due(status.PrivateBytes, status.ScriptsLoaded) || !Scheduler.IsIdle || Supervisor.Snapshot().State != BridgeState.Ready)
+        var due = _recycle.Due(status.PrivateBytes, status.ScriptsLoaded);
+        var snapshot = Supervisor.Snapshot();
+        bool giveUp;
+        lock (_gate)
+        {
+            if (!due)
+            {
+                _recycledByThreshold = null;
+                _recycleGaveUp = false;
+                return;
+            }
+            if (_recycleGaveUp || !Scheduler.IsIdle || snapshot.State != BridgeState.Ready || snapshot.WorkerPid is not { } pid
+                || snapshot.ReadyAt is not { } readyAt || _time.GetUtcNow() - readyAt < Config.Supervisor.StableUptime
+                || _recycledByThreshold == pid)
+                return;
+            giveUp = _recycledByThreshold is not null; // the last recycle's new worker is past it too
+            if (giveUp)
+                _recycleGaveUp = true;
+            else
+                _recycledByThreshold = pid;
+        }
+        var what = string.Create(CultureInfo.InvariantCulture, $"{status.PrivateBytes / (1024 * 1024)} MB private and {status.ScriptsLoaded} scripts loaded (thresholds {_recycle.PrivateBytes / (1024 * 1024)} MB, {_recycle.ScriptsLoaded})");
+        if (giveUp)
+        {
+            _log.Event("worker.recycleGaveUp", $"{Id}: the worker is past its threshold again after a recycle ({what}); not recycled again until it is under it");
             return;
-        var why = string.Create(CultureInfo.InvariantCulture, $"idle with {status.PrivateBytes / (1024 * 1024)} MB private and {status.ScriptsLoaded} scripts loaded (thresholds {_recycle.PrivateBytes / (1024 * 1024)} MB, {_recycle.ScriptsLoaded})");
-        _ = Supervisor.RecycleAsync(why);
+        }
+        _ = Supervisor.RecycleAsync("idle with " + what);
     }
 
     // SPEC/02 §9.2: a pin is to a process; when it exits, the pin goes.
@@ -312,3 +366,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     private SelectionMessage BuildLocked() =>
         new([.. _excluded], _pinned is { } pin && _excluded.Contains(pin) ? null : _pinned, _allowedOnly is null ? null : [.. _allowedOnly]);
 }
+
+/// <summary>What a slot's exclusions changing leaves to do outside the lock that orders them (<see cref="InstanceSlot.AfterExclusion"/>).</summary>
+/// <param name="PinDropped">The pin was to an instance another slot now owns, and was dropped.</param>
+internal sealed record ExclusionChange(bool PinDropped);

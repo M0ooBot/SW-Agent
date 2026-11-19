@@ -90,9 +90,9 @@ internal sealed class BridgeSlots : IAsyncDisposable
     }
 
     // SPEC/02 §3.3: who owns which instance (the first to attach), and what each slot must therefore leave alone.
-    private void OnState(SlotId slot, StateMessage state)
+    internal void OnState(SlotId slot, StateMessage state)
     {
-        var changed = new List<(InstanceSlot Slot, IReadOnlyList<InstanceRef> Excluded)>();
+        var changed = new List<(InstanceSlot Slot, ExclusionChange? Change)>();
         lock (_gate)
         {
             var now = state is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
@@ -123,12 +123,14 @@ internal sealed class BridgeSlots : IAsyncDisposable
                 var before = _excluded.GetValueOrDefault(each.Id) ?? [];
                 if (!before.SequenceEqual(excluded))
                 {
+                    // Applied to the slot here, under this lock, so two slots reporting at once on their own threads
+                    // can never leave a slot with an older list than _excluded holds (it would never be corrected).
                     _excluded[each.Id] = excluded;
-                    changed.Add((each, excluded));
+                    changed.Add((each, each.SetExclusion(excluded)));
                 }
             }
         }
-        foreach (var (each, excluded) in changed)
-            each.Exclude(excluded);
+        foreach (var (each, change) in changed)
+            each.AfterExclusion(change); // the settings write, the notice and the send, outside the lock
     }
 }
