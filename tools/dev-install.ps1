@@ -637,7 +637,9 @@ if ($Start -or ($bridgeWasRunning -and $taskRegistered)) {
 Write-Step 'Done'
 foreach ($line in $script:summary) { Write-Note $line }
 if (-not $started) {
-    $startHint = if ($Instance) { "& '$bridgeExe' --instance $Instance" } else { "& '$bridgeExe' (or sign out and in)" }
+    $startHint = if ($taskRegistered) { "Start-ScheduledTask -TaskName '$taskName' (an agent session's first SolidWorks call does the same)" }
+                 elseif ($Instance) { "& '$bridgeExe' --instance $Instance" }
+                 else { "& '$bridgeExe' (or sign out and in)" }
     Write-Note "SW-Agent was not started. Starting it attaches it to a running SolidWorks: $startHint"
 }
 Write-Note 'New Claude Code sessions load the plugin; a running session needs /reload-plugins or a restart.'
