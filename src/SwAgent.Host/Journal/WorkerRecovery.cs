@@ -57,6 +57,13 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     private readonly WorkerServices _services = services;
     private readonly RecoveryLimits _limits = services.RecoveryLimits;
     private readonly List<string> _report = [];
+    private const int AttachQueued = 0;
+    private const int AttachRunning = 1;
+    private const int AttachGivenUp = 2;
+
+    /// <summary>How long a bind still under way when recovery's wait runs out may take to end before it counts as not answering.</summary>
+    private static readonly TimeSpan LateAttachGrace = TimeSpan.FromSeconds(1);
+
     private TimeSpan _waited;
     private TimeSpan _replayed;
     private bool _announced;
@@ -249,10 +256,28 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             int? only = stillRunning.Count > 0 ? stillRunning[0].Pid : null;
             var started = _services.Time.GetTimestamp();
             var attached = false;
+            var turn = AttachQueued;
+            var attach = _services.Sta.RunAsync(() => Interlocked.CompareExchange(ref turn, AttachRunning, AttachQueued) == AttachQueued && _services.Connection.TryAttach(only));
             try
             {
-                attached = await _services.Sta.RunAsync(() => _services.Connection.TryAttach(only))
-                    .WaitAsync(Remaining(_limits.WaitLimit, _waited), _services.Time, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    attached = await attach.WaitAsync(Remaining(_limits.WaitLimit, _waited), _services.Time, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException) when (Interlocked.CompareExchange(ref turn, AttachGivenUp, AttachQueued) == AttachRunning)
+                {
+                    // The wait ran out while the bind was under way: one that ends within moments is taken
+                    // as any other (an attach elsewhere is let go below); one that does not, did not answer.
+                    attached = await attach.WaitAsync(LateAttachGrace, _services.Time, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (TimeoutException) when (Volatile.Read(ref turn) == AttachGivenUp)
+            {
+                // The wait ran out before the attach had its turn on the STA: nothing was asked of
+                // SolidWorks, and the attach is not made (the recovery that asked for it is over).
+                _waited = _limits.WaitLimit;
+                LeftOpen(string.Create(CultureInfo.InvariantCulture, $"{(only is { } pid ? $"SolidWorks PID {pid} still runs but" : "no SolidWorks")} could not be attached within {_limits.WaitLimit.TotalMinutes:0.#} minutes"));
+                return false;
             }
             catch (TimeoutException)
             {

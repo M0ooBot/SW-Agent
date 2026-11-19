@@ -321,6 +321,7 @@ public sealed class WorkerRecoveryTests : IDisposable
         _finder.AnswerFor = _ => other;
 
         await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) }, predecessor: (42, Start));
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct); // an attach queued when the wait ran out has had its turn
 
         Assert.Equal("Waiting,LeftOpen", Stages);
         Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
