@@ -56,6 +56,26 @@ public sealed class TrayStatusLineTests
     }
 
     [Fact]
+    public void Every_SolidWorks_unreachable_for_elevation_is_said_in_the_status_line_as_sw_status_says_it()
+    {
+        static InstanceInfo Elevated(int pid) => new(pid, InRot: false, Usable: false, When, "34.1.0.53", Reason: "elevation-mismatch", Certain: true);
+        var none = new SupervisorSnapshot(BridgeState.Ready, When, null, null, 77, "0.1.0", ConnectionState.NoSolidWorks, new StateMessage(ConnectionState.NoSolidWorks), null,
+            SlotAnswer.For(new SlotSituation(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks)));
+        Assert.Equal("Ready; no SolidWorks running", TrayIcon.StatusLine(none));
+
+        var elevated = none with { Instances = new InstancesMessage([Elevated(6161)], When) };
+        Assert.Equal("SolidWorks PID 6161 runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally", TrayIcon.StatusLine(elevated));
+        Assert.Equal("SolidWorks PID 6161, 6262 runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally",
+            TrayIcon.StatusLine(none with { Instances = new InstancesMessage([Elevated(6161), Elevated(6262)], When) }));
+        Assert.Equal("SolidWorks PID 6161 runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally",
+            TrayIcon.StatusLine(elevated with { ConnectionState = ConnectionState.Lost, Connection = new StateMessage(ConnectionState.Lost) }));
+
+        // Not every one: another SolidWorks still starting may yet be reached, so the line stays as it was.
+        var mixed = none with { Instances = new InstancesMessage([Elevated(6161), new InstanceInfo(7171, InRot: false, Usable: false, When, Reason: "not-registered", Certain: true)], When) };
+        Assert.Equal("Ready; no SolidWorks running", TrayIcon.StatusLine(mixed));
+    }
+
+    [Fact]
     public void A_hung_main_window_is_added_and_changes_nothing_else()
     {
         Assert.Equal("Attached to SolidWorks 34.0.0 (PID 4242) · SolidWorks is not responding", TrayIcon.StatusLine(Snapshot() with { NotResponding = true }));

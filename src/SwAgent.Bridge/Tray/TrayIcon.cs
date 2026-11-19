@@ -265,8 +265,7 @@ internal sealed class TrayIcon : IDisposable
         {
             if (instance.Reason != Win32.Processes.ElevationClassifier.ElevationMismatch || !_unreachableAnnounced.Add(instance.Pid))
                 continue;
-            Balloon(Fit(string.Create(CultureInfo.InvariantCulture,
-                $"SolidWorks PID {instance.Pid} and SW-Agent run at different elevation (one as administrator); restart SolidWorks normally"), 250), ToolTipIcon.Warning);
+            Balloon(Fit(ElevationNotes.Mismatched([instance.Pid]), 250), ToolTipIcon.Warning);
         }
     }
 
@@ -363,9 +362,12 @@ internal sealed class TrayIcon : IDisposable
             return $"SolidWorks dialog waiting: “{dialog.Title}”";
         if (snapshot.State != BridgeState.Ready || snapshot.PinWaitingFor is not null)
             return Capitalised(snapshot.What);
-        return snapshot.Connection is { State: Core.Ipc.ConnectionState.Attached } attached
-            ? $"Attached to SolidWorks {attached.Revision} (PID {attached.SwPid})"
-            : snapshot.ConnectionState == Core.Ipc.ConnectionState.Lost ? "SolidWorks went away; waiting for it" : "Ready; no SolidWorks running";
+        if (snapshot.Connection is { State: Core.Ipc.ConnectionState.Attached } attached)
+            return $"Attached to SolidWorks {attached.Revision} (PID {attached.SwPid})";
+        // SPEC/02 §9.3: every SolidWorks running is unreachable for elevation; the same words as sw_status.
+        if (ElevationNotes.EveryoneMismatched(snapshot.Instances))
+            return ElevationNotes.Mismatched(ElevationNotes.MismatchedPids(snapshot.Instances));
+        return snapshot.ConnectionState == Core.Ipc.ConnectionState.Lost ? "SolidWorks went away; waiting for it" : "Ready; no SolidWorks running";
     }
 
     private void OpenDataFolder()

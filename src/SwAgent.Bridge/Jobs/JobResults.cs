@@ -50,7 +50,7 @@ internal static class JobResults
             if (error.Code == ErrorCode.SwNotRunning && notRunningReason == ElevationClassifier.ElevationMismatch)
             {
                 return ToolResult.Failure(ErrorCode.SwNotRunning,
-                    "SolidWorks and SW-Agent run at different elevation (one as administrator); restart SolidWorks normally.", [("reason", ElevationClassifier.ElevationMismatch)]);
+                    Worker.ElevationNotes.NotRunning, [("reason", ElevationClassifier.ElevationMismatch)]);
             }
             return ToolResult.Failure(error.Code, error.Message);
         }
