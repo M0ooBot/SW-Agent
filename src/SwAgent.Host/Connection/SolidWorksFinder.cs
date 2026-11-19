@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Host.Logging;
@@ -24,18 +22,36 @@ internal interface ISolidWorksFinder
 }
 
 /// <summary>
-/// The real finder (SPEC/01 §5.2): reads the SolidWorks monikers in the Running Object Table, binds
-/// and probes each (process id, <c>RevisionNumber</c>, start-up completed, active document, process start time),
-/// ranks them with <see cref="InstanceRanking"/>, keeps the chosen one and releases the rest. With
-/// a pinned process id only that moniker is bound: no other instance is ever asked anything.
+/// The real finder (SPEC/01 §5.2, SPEC/02 §9): reads the SolidWorks monikers in the Running Object
+/// Table, decides from the slot's selection which of them may be bound at all
+/// (<see cref="InstanceRanking.ToBind"/>: never another slot's instance, never one outside a Debug
+/// allow list, only the pinned one while a pin holds), binds and probes those (process id,
+/// <c>RevisionNumber</c>, start-up completed, active document, process start time), ranks them with
+/// <see cref="InstanceRanking"/>, keeps the chosen one and releases the rest. With a pinned process
+/// id only that moniker is bound: no other instance is ever asked anything. What each probe read is
+/// kept in <see cref="ProbeFacts"/> for the instances scan.
 /// </summary>
-internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
+/// <param name="log">The worker log.</param>
+/// <param name="selection">The slot's instance choice; null for none.</param>
+/// <param name="facts">Where probes are recorded; null records nowhere.</param>
+/// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell); null asks Windows.</param>
+internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection = null, ProbeFacts? facts = null, Func<int, DateTimeOffset, bool?>? isRunning = null) : ISolidWorksFinder
 {
+    private readonly SelectionState _selection = selection ?? new SelectionState();
+    private readonly Func<int, DateTimeOffset, bool?> _isRunning = isRunning ?? Core.Processes.ProcessIdentity.IsRunning;
+    private string? _lastNote;
+
     /// <inheritdoc/>
     public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
     {
         var entries = RunningObjectTable.SolidWorksEntries();
-        var wanted = pinnedPid is { } pin ? entries.Where(e => e.Pid == pin).ToList() : entries.ToList();
+        var plan = InstanceRanking.ToBind([.. entries.Select(e => (e.Pid, StartTimeOf(e.Pid)))], _selection.Current, pinnedPid, _isRunning);
+        if (plan.Note != _lastNote && plan.Note is not null)
+            log.Event("attach.selection", plan.Note);
+        _lastNote = plan.Note;
+        if (plan.WaitingReason is { } waiting)
+            return (null, waiting);
+        var wanted = entries.Where(e => plan.Pids.Contains(e.Pid)).ToList();
 
         var candidates = new List<InstanceCandidate>(wanted.Count);
         var apps = new Dictionary<int, ISldWorks>();
@@ -45,12 +61,13 @@ internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
             {
                 var (candidate, app) = Probe(entry);
                 candidates.Add(candidate);
+                facts?.Record(candidate);
                 if (app is not null)
                     apps[entry.Pid] = app;
                 log.Event("attach.candidate", $"moniker '{entry.DisplayName}' pid={candidate.Pid} revision={candidate.Revision ?? "-"} activeDocument={candidate.HasActiveDocument} stillStarting={candidate.StillStarting} started={candidate.Started:O} problem={candidate.Problem ?? "-"}");
             }
 
-            var choice = InstanceRanking.Choose(candidates, pinnedPid);
+            var choice = InstanceRanking.Choose(candidates, plan.PinnedPid, plan.PinnedBy);
             if (choice.Chosen is not { } chosen || !apps.Remove(chosen.Pid, out var chosenApp))
                 return (null, choice.Reason);
             log.Event("attach.chosen", $"pid={chosen.Pid} revision={chosen.Revision} ({choice.Reason})");
@@ -118,17 +135,10 @@ internal sealed class SolidWorksFinder(IWorkerLog log) : ISolidWorksFinder
         return (new InstanceCandidate(pid, revision, hasActive, startTimeOf(pid)), app);
     }
 
-    /// <summary>The process start time, or null when the process is gone or not readable (elevated).</summary>
-    internal static DateTimeOffset? StartTimeOf(int pid)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(pid);
-            return new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
-        {
-            return null;
-        }
-    }
+    /// <summary>
+    /// The process start time, or null when the process is gone or not readable. Read on a
+    /// <c>PROCESS_QUERY_LIMITED_INFORMATION</c> handle, so an elevated SolidWorks's is readable too, in
+    /// the form <c>Process.StartTime</c> gives (the journal's keys).
+    /// </summary>
+    internal static DateTimeOffset? StartTimeOf(int pid) => Win32.Processes.ProcessScan.StartTimeOf(pid);
 }

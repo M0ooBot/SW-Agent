@@ -385,7 +385,7 @@ public sealed class WorkerRecoveryTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private JournalStore Store => new(new DataRoot(_root).JournalPath);
+    private JournalStore Store => new(new DataRoot(_root).JournalPath(SlotId.User));
 
     private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, (int, DateTimeOffset)? predecessor = null) =>
         Recovery(replayer, limits, pinned).RunAsync(recovering, predecessor, Ct).WaitAsync(Generous, Ct);

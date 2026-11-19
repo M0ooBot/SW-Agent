@@ -159,7 +159,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         JournalDocument? journal;
         try
         {
-            journal = new JournalStore(_services.DataRoot.JournalPath).Load();
+            journal = new JournalStore(_services.States.JournalPath).Load();
         }
         catch (IOException ex)
         {
@@ -178,7 +178,11 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         return found;
     }
 
-    /// <summary>The SolidWorks in the Running Object Table (only <c>--sw-pid</c>'s when pinned), with their start times; nothing is bound.</summary>
+    /// <summary>
+    /// The SolidWorks in the Running Object Table (only <c>--sw-pid</c>'s when pinned), with their start
+    /// times, that the slot's selection admits (never another slot's, never one outside a Debug allow
+    /// list, SPEC/02 §3.3, §2); nothing is bound.
+    /// </summary>
     private async Task<List<(int Pid, DateTimeOffset Start)>> RunningSolidWorksAsync(CancellationToken cancellationToken)
     {
         IReadOnlyList<int> pids;
@@ -196,7 +200,7 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         {
             if (_services.PinnedPid is { } pinned && pid != pinned)
                 continue;
-            if (_services.StartTimeOf(pid) is { } start)
+            if (_services.StartTimeOf(pid) is { } start && _services.Selection.Current.Admits(pid, start))
                 running.Add((pid, start));
         }
         return running;

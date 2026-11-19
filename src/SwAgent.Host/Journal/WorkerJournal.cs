@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Processes;
 using SwAgent.Host.Logging;
@@ -23,7 +24,7 @@ internal interface IWorkerJournal
 }
 
 /// <summary>
-/// <c>journal.json</c> as one attached SolidWorks (process id and start time) writes it, over
+/// The slot's journal file (<c>journal\&lt;slot&gt;.json</c>) as one attached SolidWorks (process id and start time) writes it, over
 /// <see cref="JournalStore"/>: this instance's entries are added and removed; other instances'
 /// entries are kept as they are while their instance runs, and dropped once it does not
 /// (DESIGN.md §7.5). Used on the STA thread only.
@@ -31,21 +32,25 @@ internal interface IWorkerJournal
 /// <remarks>
 /// Opening one keeps the entries an earlier worker left for this instance and logs them; the
 /// worker replays them (<see cref="JournalReplayer{TDoc}"/>) before it reports ready, or at a later
-/// attach to that instance.
+/// attach to that instance. Each kind of state has a <c>Before…</c> (write the entry, then change the
+/// state) and <c>Restored…</c> (the state is back: remove the entry) pair (SPEC/02 §7.2); later
+/// <c>Kit</c> code calls them, and in Phase B the Debug test jobs do.
 /// </remarks>
 internal sealed class WorkerJournal : IWorkerJournal
 {
     private readonly JournalStore _store;
     private readonly int _swPid;
     private readonly DateTimeOffset _swStart;
+    private readonly TimeProvider _time;
     private JournalDocument _document;
 
-    private WorkerJournal(JournalStore store, int swPid, DateTimeOffset swStart, JournalDocument document)
+    private WorkerJournal(JournalStore store, int swPid, DateTimeOffset swStart, JournalDocument document, TimeProvider time)
     {
         _store = store;
         _swPid = swPid;
         _swStart = swStart;
         _document = document;
+        _time = time;
     }
 
     /// <summary>This instance's entries now in the journal, oldest first.</summary>
@@ -119,7 +124,53 @@ internal sealed class WorkerJournal : IWorkerJournal
         var pending = document.EntriesFor(swPid, swStart);
         if (pending.Count > 0)
             log.Event("journal.pending", $"{pending.Count} entries left by an earlier worker for this instance ({string.Join(", ", pending.Select(e => e.GetType().Name))}); kept for the replay");
-        return new WorkerJournal(store, swPid, swStart, document);
+        return new WorkerJournal(store, swPid, swStart, document, time);
+    }
+
+    /// <summary>Records a graphics or FeatureManager setting about to be turned off on a document.</summary>
+    /// <param name="doc">The document's path, or its title when it was never saved.</param>
+    /// <param name="target">The setting.</param>
+    /// <param name="old">Its values now (one per model view for <see cref="GraphicsTarget.View"/>).</param>
+    /// <returns>The entry, for <see cref="Restored"/>.</returns>
+    /// <exception cref="IOException">The journal could not be written; change nothing.</exception>
+    public GraphicsEntry BeforeGraphics(string doc, GraphicsTarget target, IReadOnlyList<bool> old) =>
+        Write(new GraphicsEntry(JournalEntry.NewId(), _time.GetUtcNow(), doc, target, [.. old]));
+
+    /// <summary>Records <c>CommandInProgress</c> about to be set.</summary>
+    /// <param name="old">Its value now.</param>
+    /// <returns>The entry, for <see cref="Restored"/>.</returns>
+    /// <exception cref="IOException">The journal could not be written; change nothing.</exception>
+    public CommandInProgressEntry BeforeCommandInProgress(bool old) =>
+        Write(new CommandInProgressEntry(JournalEntry.NewId(), _time.GetUtcNow(), old));
+
+    /// <summary>Records a user preference about to be changed.</summary>
+    /// <param name="type">Its type.</param>
+    /// <param name="preference">Its id.</param>
+    /// <param name="old">Its value now.</param>
+    /// <returns>The entry, for <see cref="Restored"/>.</returns>
+    /// <exception cref="ArgumentException"><paramref name="old"/> is not a value of <paramref name="type"/>.</exception>
+    /// <exception cref="IOException">The journal could not be written; change nothing.</exception>
+    public PreferenceEntry BeforePreference(PreferenceType type, int preference, JsonElement old)
+    {
+        if (!PreferenceEntry.IsValueOf(type, old))
+            throw new ArgumentException($"{old.GetRawText()} is not a {type} preference value.", nameof(old));
+        return Write(new PreferenceEntry(JournalEntry.NewId(), _time.GetUtcNow(), type, preference, old.Clone()));
+    }
+
+    /// <summary>The state an entry describes is back as it was: the entry goes.</summary>
+    /// <param name="entry">The entry a <c>Before…</c> call returned.</param>
+    /// <exception cref="IOException">The journal could not be written (the entry stays, and replay sets the state again, which is harmless).</exception>
+    public void Restored(JournalEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        Remove([entry.Id]);
+    }
+
+    private T Write<T>(T entry)
+        where T : JournalEntry
+    {
+        Append([entry]);
+        return entry;
     }
 
     /// <inheritdoc/>

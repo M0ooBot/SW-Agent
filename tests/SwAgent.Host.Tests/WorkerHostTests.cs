@@ -73,7 +73,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
     {
         var instance = FakeFinder.Instance();
         var dataRoot = new DataRoot(_root);
-        new JournalStore(dataRoot.JournalPath).Save(JournalDocument.Empty
+        new JournalStore(dataRoot.JournalPath(SlotId.User)).Save(JournalDocument.Empty
             .WithEntry(instance.Pid, instance.Started, new DocumentVisibleEntry("left", instance.Started, 1, true)));
         var events = new List<string>();
         var host = new FakeHiddenDocHost(events);
@@ -88,7 +88,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal(RecoveryStage.Done, Assert.IsType<RecoveryMessage>(await ReceiveAsync()).Stage);
         Assert.Equal(ConnectionState.Attached, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
         Assert.Equal(["setVisible 1 True"], events);
-        Assert.Empty(new JournalStore(dataRoot.JournalPath).Load()?.EntriesFor(instance.Pid, instance.Started) ?? []);
+        Assert.Empty(new JournalStore(dataRoot.JournalPath(SlotId.User)).Load()?.EntriesFor(instance.Pid, instance.Started) ?? []);
         await ShutdownAsync();
     }
 

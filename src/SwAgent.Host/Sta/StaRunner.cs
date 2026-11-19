@@ -21,7 +21,10 @@ namespace SwAgent.Host.Sta;
 /// start the next item; that waits until the current one returns. Items run one at a time, in the
 /// order they were queued.</para>
 /// <para>The message filter (<see cref="ComMessageFilter"/>) is registered when the thread starts and
-/// restored when it ends.</para>
+/// restored when it ends. The thread also owns a message-only window (SPEC/02 §4.2): the heartbeat
+/// thread posts <see cref="HeartbeatSignal.Message"/> to it, so COM calls <c>MessagePending</c> while an
+/// outgoing call waits (a window message survives a modal loop that would drop a thread message); the
+/// pump hands the message to the window procedure while the thread is idle.</para>
 /// </remarks>
 internal sealed class StaRunner : IDisposable
 {
@@ -33,6 +36,7 @@ internal sealed class StaRunner : IDisposable
     private readonly Thread _thread;
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();
+    private static readonly ConcurrentDictionary<nint, HeartbeatSignal> Windows = new();
     private volatile bool _stopping;
 
     /// <summary>Starts the thread, registers the filter and waits until both are done.</summary>
@@ -151,9 +155,25 @@ internal sealed class StaRunner : IDisposable
             return;
         }
 
+        MessageWindow window;
+        try
+        {
+            window = MessageWindow.Create();
+        }
+#pragma warning disable CA1031 // Reported to the constructor, which rethrows it.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _ = CoRegisterMessageFilter(previous, out _);
+            _started.TrySetException(ex);
+            return;
+        }
+
         var handleAdded = false;
         try
         {
+            Windows[window.Handle] = Filter.Heartbeat;
+            Filter.Heartbeat.Window = window.Handle;
             _wake.SafeWaitHandle.DangerousAddRef(ref handleAdded);
             _started.TrySetResult();
             Loop(_wake.SafeWaitHandle.DangerousGetHandle());
@@ -161,9 +181,76 @@ internal sealed class StaRunner : IDisposable
         finally
         {
             Abandon();
+            Filter.Heartbeat.Window = 0;
+            Windows.TryRemove(window.Handle, out _);
+            window.Dispose();
             if (handleAdded)
                 _wake.SafeWaitHandle.DangerousRelease();
             _ = CoRegisterMessageFilter(previous, out _);
+        }
+    }
+
+    // The message-only window's procedure: the heartbeat's message, taken while the thread is idle.
+    [UnmanagedCallersOnly]
+    private static nint WindowProcedure(nint hwnd, uint message, nint wParam, nint lParam)
+    {
+        if (message == HeartbeatSignal.Message)
+        {
+            if (Windows.TryGetValue(hwnd, out var signal))
+                signal.OnWindowMessage();
+            return 0;
+        }
+        return DefWindowProc(hwnd, message, wParam, lParam);
+    }
+
+    /// <summary>A message-only window of the calling thread, with a window class of its own; destroyed on that thread.</summary>
+    private sealed class MessageWindow : IDisposable
+    {
+        private readonly nint _className;
+        private readonly nint _module;
+
+        private MessageWindow(nint className, nint module, nint handle)
+        {
+            _className = className;
+            _module = module;
+            Handle = handle;
+        }
+
+        public nint Handle { get; }
+
+        public static unsafe MessageWindow Create()
+        {
+            var module = GetModuleHandle(0);
+            var className = Marshal.StringToHGlobalUni("SwAgentSta_" + Guid.NewGuid().ToString("N"));
+            var windowClass = new WndClassEx
+            {
+                Size = (uint)sizeof(WndClassEx),
+                WndProc = (nint)(delegate* unmanaged<nint, uint, nint, nint, nint>)&WindowProcedure,
+                Instance = module,
+                ClassName = className,
+            };
+            if (RegisterClassEx(in windowClass) == 0)
+            {
+                var error = Marshal.GetLastPInvokeError();
+                Marshal.FreeHGlobal(className);
+                throw new Win32Exception(error, "RegisterClassEx failed for the STA thread's message-only window.");
+            }
+            var handle = CreateWindowEx(0, className, 0, 0, 0, 0, 0, 0, HwndMessage, 0, module, 0);
+            if (handle == 0)
+            {
+                var error = Marshal.GetLastPInvokeError();
+                UnregisterClass(className, module);
+                Marshal.FreeHGlobal(className);
+                throw new Win32Exception(error, "CreateWindowEx failed for the STA thread's message-only window.");
+            }
+            return new MessageWindow(className, module, handle);
+        }
+
+        public void Dispose()
+        {
+            DestroyWindow(Handle);
+            UnregisterClass(_className, _module);
+            Marshal.FreeHGlobal(_className);
         }
     }
 

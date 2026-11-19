@@ -5,8 +5,10 @@ using SwAgent.Core.Ipc;
 namespace SwAgent.Host;
 
 /// <summary>
-/// The worker's command line (SPEC/01 §2, §5.1, §5.4): <c>--pipe &lt;name&gt;</c>, the private pipe the
-/// bridge created, and <c>--recovering</c> when the bridge starts it after its predecessor was
+/// The worker's command line (SPEC/01 §2, §5.1, §5.4; SPEC/02 §4.1): <c>--pipe &lt;name&gt;</c>, the private pipe the
+/// bridge created; <c>--slot &lt;id&gt;</c>, required, the instance slot it serves (its journal file);
+/// <c>--selection &lt;json&gt;</c>, the slot's instance choice at start (a pin, other slots' instances,
+/// and in Debug builds an allow list); and <c>--recovering</c> when the bridge starts it after its predecessor was
 /// killed or crashed while running a job or a replay. Debug builds also take the test switches the
 /// bridge forwards, which Release builds refuse: <c>--instance &lt;name&gt;</c>, <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>,
 /// <c>--test-delay-open &lt;s&gt;</c>, <c>--test-sleep-job</c>.
@@ -32,9 +34,15 @@ internal sealed record WorkerOptions(
     bool Recovering = false,
     (int Pid, DateTimeOffset Start)? RecoveringInstance = null)
 {
+    /// <summary>The instance slot the worker serves (<c>--slot</c>, required).</summary>
+    public SlotId Slot { get; init; } = SlotId.User;
+
+    /// <summary>The slot's instance choice at start (<c>--selection</c>); <see cref="SelectionMessage.None"/> when absent.</summary>
+    public SelectionMessage Selection { get; init; } = SelectionMessage.None;
+
     /// <summary>The usage text.</summary>
     public const string Usage =
-        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid> [--recovering [--recovering-instance <pid>@<start ticks>]]\n" +
+        "Usage: SwAgent.Host --pipe SwAgent-worker-<guid> --slot <user|test-n> [--selection <json>] [--recovering [--recovering-instance <pid>@<start ticks>]]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job]\n" +
         "The worker is started by SwAgent.Bridge; it is not meant to be run by hand.";
 
@@ -61,6 +69,8 @@ internal sealed record WorkerOptions(
         var sleep = false;
         var recovering = false;
         (int Pid, DateTimeOffset Start)? recoveringInstance = null;
+        SlotId? slot = null;
+        SelectionMessage? selection = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < args.Count; i++)
@@ -68,7 +78,7 @@ internal sealed record WorkerOptions(
             var name = args[i];
             if (!seen.Add(name))
                 throw new ArgumentException($"{name} is given twice.");
-            if (name is not ("--pipe" or Endpoints.WorkerRecoveringSwitch or Endpoints.WorkerRecoveringInstanceSwitch) && !testSwitchesAllowed)
+            if (name is not ("--pipe" or WorkerSwitches.Slot or WorkerSwitches.Selection or Endpoints.WorkerRecoveringSwitch or Endpoints.WorkerRecoveringInstanceSwitch) && !testSwitchesAllowed)
                 throw new ArgumentException($"{name} is not accepted by a Release build (test switches exist in Debug builds only).");
             switch (name)
             {
@@ -78,6 +88,25 @@ internal sealed record WorkerOptions(
                         || pipe.Length == Endpoints.WorkerPipePrefix.Length
                         || !pipe[Endpoints.WorkerPipePrefix.Length..].All(char.IsAsciiHexDigit))
                         throw new ArgumentException($"--pipe must be {Endpoints.WorkerPipePrefix}<hex guid> (got '{pipe}').");
+                    break;
+                case WorkerSwitches.Slot:
+                    var slotText = Value(args, ref i, name);
+                    slot = SlotId.TryParse(slotText, out var parsedSlot) ? parsedSlot : throw new ArgumentException($"{name} must be user or test-<n> (got '{slotText}').");
+                    if (parsedSlot.IsTest && !testSwitchesAllowed)
+                        throw new ArgumentException($"{name} {slotText}: test slots exist in Debug builds only.");
+                    break;
+                case WorkerSwitches.Selection:
+                    var selectionText = ValueAllowingDashes(args, ref i, name);
+                    try
+                    {
+                        selection = SelectionMessage.FromCommandLine(selectionText);
+                    }
+                    catch (IpcProtocolException ex)
+                    {
+                        throw new ArgumentException($"{name}: {ex.Message}", ex);
+                    }
+                    if (selection.AllowedOnly is not null && !testSwitchesAllowed)
+                        throw new ArgumentException($"{name}: allowedOnly is accepted by Debug builds only (SPEC/02 §2).");
                     break;
                 case "--instance":
                     instance = Value(args, ref i, name);
@@ -118,9 +147,23 @@ internal sealed record WorkerOptions(
 
         if (pipe is null)
             throw new ArgumentException("--pipe is required.");
+        if (slot is null)
+            throw new ArgumentException($"{WorkerSwitches.Slot} is required.");
         if (recoveringInstance is not null && !recovering)
             throw new ArgumentException($"{Endpoints.WorkerRecoveringInstanceSwitch} is given only with {Endpoints.WorkerRecoveringSwitch}.");
-        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering, recoveringInstance);
+        return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering, recoveringInstance)
+        {
+            Slot = slot.Value,
+            Selection = selection ?? SelectionMessage.None,
+        };
+    }
+
+    // A JSON value may begin with anything but "--" in practice; it is taken as it is.
+    private static string ValueAllowingDashes(IReadOnlyList<string> args, ref int i, string name)
+    {
+        if (i + 1 >= args.Count)
+            throw new ArgumentException($"{name} needs a value.");
+        return args[++i];
     }
 
     private static string Value(IReadOnlyList<string> args, ref int i, string name)

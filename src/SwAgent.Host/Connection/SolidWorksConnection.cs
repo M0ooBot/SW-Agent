@@ -230,6 +230,34 @@ internal sealed class SolidWorksConnection : IDisposable
         }
     }
 
+    /// <summary>
+    /// Lets go of the attached instance and reports <see cref="ConnectionState.NoSolidWorks"/>: the slot's
+    /// instance choice changed (SPEC/02 §9.2, §3.3) and the worker attaches by the new choice next. Does
+    /// nothing unless attached. STA thread only.
+    /// </summary>
+    /// <param name="why">Why, for the log.</param>
+    public void Leave(string why)
+    {
+        RequireSta();
+        AttachedInstance? instance;
+        IDisposable? watch;
+        lock (_gate)
+        {
+            if (_state != ConnectionState.Attached || _instance is null)
+                return;
+            instance = _instance;
+            watch = _exitWatch;
+            _instance = null;
+            _exitWatch = null;
+            _state = ConnectionState.NoSolidWorks;
+        }
+        watch?.Dispose();
+        ComObjects.ReleaseFinal(instance.App);
+        _lastReason = null;
+        _log.Event("attach.left", $"pid={instance.Pid}: {why}");
+        Raise(Message(ConnectionState.NoSolidWorks, null));
+    }
+
     /// <summary>Releases the connection without reporting a state change (the worker is exiting). STA thread only.</summary>
     public void Detach()
     {

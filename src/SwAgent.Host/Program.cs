@@ -44,7 +44,7 @@ internal static class Program
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var log = new FileWorkerLog(dataRoot.LogsDir);
-        log.Event("worker.start", $"pipe={options.PipeName} instance={options.Instance ?? "-"} swPid={options.SwPid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} recovering={options.Recovering} debug={WorkerOptions.TestSwitchesAllowed}");
+        log.Event("worker.start", $"pipe={options.PipeName} slot={options.Slot} instance={options.Instance ?? "-"} swPid={options.SwPid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} recovering={options.Recovering} debug={WorkerOptions.TestSwitchesAllowed}");
         if (options.TestCrashAtStart)
         {
             log.Event("worker.testCrash", "--test-crash-at-start");
@@ -82,13 +82,16 @@ internal static class Program
         // worker ends (and, being started inside the bridge's job, with the bridge's job too).
         using var compiler = new QueryCompiler();
         using var queries = new QueryCache(compiler);
-        using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter());
-        using var connection = new SolidWorksConnection(sta, new SolidWorksFinder(log), options.SwPid, log);
         var time = TimeProvider.System;
+        using var sta = new StaRunner("SwAgent SolidWorks STA", new ComMessageFilter(heartbeat: new HeartbeatSignal(time)));
+        // The slot's instance choice holds from here: before the first ranking, bind or replay (SPEC/02 §4.1).
+        var selection = new SelectionState(new InstanceSelection(options.Selection));
+        var probes = new ProbeFacts();
+        using var connection = new SolidWorksConnection(sta, new SolidWorksFinder(log, selection, probes), options.SwPid, log);
         var services = new WorkerServices(
             sta,
             connection,
-            new InstanceStateProvider(dataRoot, log, time),
+            new InstanceStateProvider(dataRoot, log, time, slot: options.Slot),
             ReadTools.Create(options.TestSleepJob),
             log,
             time,
@@ -100,6 +103,11 @@ internal static class Program
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,
             PinnedPid = options.SwPid,
+            Slot = options.Slot,
+            Selection = selection,
+            Probes = probes,
+            Scan = new InstanceScanSources(),
+            TestFeaturesAllowed = WorkerOptions.TestSwitchesAllowed,
         };
         return new WorkerHost(services).RunAsync(pipe, CancellationToken.None).GetAwaiter().GetResult();
     }
