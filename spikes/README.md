@@ -196,7 +196,8 @@ redirected, and stops if the input ends, since an ended input is never taken for
 powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike05
 ```
 
-Options: `--parts A,B,C` (default all), `--race-seconds S` (default 30). The terminal shows only instructions and
+Options: `--parts A,B,C,D` (default `A,B,C`; part D runs only when named), `--race-seconds S` (default 30),
+`--busy-seconds S` (default 10, part D3). The terminal shows only instructions and
 questions; the JSON log goes to `C:\SwAgentSpikes\runs\<run>\spike05.jsonl`, the summary to `spike05-summary.json`.
 
 Every step of yours is printed as **"your step"**: do it in the spike's SolidWorks (its PID is given; it is the
@@ -217,6 +218,30 @@ asks you to save and close yours first.
 | C (b) | **you** | Open a File Explorer window at the fixtures folder yourself; Enter; within the next **30 s** double-click `heavy-20x20.SLDPRT`. The spike records which SolidWorks received it. If it went to another version or a new SolidWorks, the attempt is discarded: close that SolidWorks yourself (the spike never touches it), set `.SLDPRT` to open with SolidWorks 2026 (Open with > Choose another app > SOLIDWORKS 2026, Always), and answer y to repeat (up to 3 attempts). | 2–10 min |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
 
+### Part D (the follow-up, P5-6)
+
+Part D answers what P5-1, P5-2 and P5-5 wait for (`docs/spikes/05-hidden-docs.md`). Run it on its own; plan
+**30–40 minutes**, of which about 20 need you:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike05 --parts D
+```
+
+(With A, B or C in the same run, part D first restarts SolidWorks, so it always starts in a fresh session; you then
+bring the new one up again.) The summary's `partD.answers` holds the fields each question is decided on; the full
+reads are beside it, and every step is in `spike05.jsonl`.
+
+| When | Who | On screen | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | As above. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
+| D2 | spike | It says it starts; Enter. It opens the assembly, the in-context part and the drawing hidden, one at a time, lists what each loaded against the files each depends on, and closes them. Nothing appears. | 1–2 min |
+| D1 | **you**, then spike | Enter: new documents are hidden for **30 s** (counted down); within them, File > Open `part-b.SLDPRT`. Then, for each invisible document (yours, and one or two the spike makes; one of them flashes up and hides again, announced): Enter, the spike makes it visible, you say whether a normal window appeared. | 5–8 min |
+| D3 | **you** | File > Open in SolidWorks, click `part-b.SLDPRT` once (do NOT click Open), back to the terminal, Enter; when the terminal prints **>>> NOW: click Open <<<**, click Open in SolidWorks' box once and wait (SolidWorks is busy for about 10 s). One question. If part-b is open but invisible, you File > Open it again and say what appears. | 3–5 min |
+| D4 | **you** | File > Open `part.SLDPRT` (the spike holds it hidden, read-only); Enter, the spike tries to make it writable (if SolidWorks shows a message, click its OK and say what it said); you read the title bar, rename the named feature to `D4Saved`, Ctrl+S, and say what happened (if Save As opens: Cancel). | 3–5 min |
+| D5 | **you** | Rename a second named feature to `D5Unsaved` (do **not** save), File > Open `assembly.SLDASM`, note what the assembly shows. The spike announces QuitDoc on the part; Enter; you compare the assembly with before. Then the close, announced. | 3–5 min |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
+
 ## Running spike 2 (undo)
 
 With the default `--edits both` **it needs you** for about 15 minutes of its run (plan **30–45 minutes** in all);
@@ -229,6 +254,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike
 ```
 
 Options: `--parts R,U,T,S` (default all, run in that order), `--edits api|user|both` (default both),
+`--user-edits a,b,...` (only these of part U's edits by you; alone it means `--parts U --edits user`; names:
+`nothing`, `rotateView`, `select`, `rename`, `customProperty`, `suppress`, `unsuppress`,
+`dimensionWithoutRebuild`, `dimensionWithRebuild`, `addSketch`, `rebuild`),
 `--call-timeout-minutes M` (default 5), `--interop-only` (only the offline search of the 2024 and 2026 interops for
 undo-list members: no SolidWorks, seconds; written to `spike02-interop.json`). Log: `C:\SwAgentSpikes\runs\<run>\spike02.jsonl` (also on the console
 with `--edits api`); summary `spike02-summary.json`.
@@ -272,6 +300,29 @@ before every scenario so each starts with an empty undo list:
 | U (you) | **you** | 11 small edits, one per prompt, each on the part just reopened (look, rotate the view, select a face, rename a feature, add a custom property, suppress a cut, unsuppress it in the suppressed copy, change the first extrude's depth to 30 without and then with Ctrl+B, add a sketch, Ctrl+Q); **do not save**. Then the undo list again. | 10–15 min |
 | T, S | spike | Two parts open, four times; then the part ten more times, the last two saved. | 3–6 min |
 | End | spike | It announces closing its SolidWorks (Enter, if you were involved); SolidWorks closes. | under 1 min |
+
+**Re-running single edits.** For example the two dimension edits only (about 15 minutes, 5 of them yours):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike02 --user-edits dimensionWithoutRebuild,dimensionWithRebuild
+```
+
+The dimension edits go through SolidWorks' small **Modify** box, not the Boss-Extrude PropertyManager (Edit Feature):
+double-click `Boss-Extrude1` in the tree (fallbacks: double-click the block's face; right-click the Annotations
+folder > Show Feature Dimensions), double-click the depth number, type 30, click the **green check in the Modify box**;
+then nothing else (`dimensionWithoutRebuild`: no Ctrl+B, no Rebuild button, no Edit Feature; afterwards one question:
+did the model update by itself?) or Ctrl+B (`dimensionWithRebuild`). The prompt says how to leave the PropertyManager
+if it opens anyway (the red X at its top). Each `U.edit` now also logs the depth the API reads before and after
+(`probeMmBefore` / `probeMmAfter`), so a value typed into the wrong dimension shows. The undo-list question at the end
+of part U is skipped in such a re-run.
+
+| When | Who | On screen | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | SolidWorks 2026 starts minimised, builds the test files, restarts. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; Enter. | 1 min |
+| Before your edits | **you** | It says it reopens its test part for each edit; Enter; hands off until the next prompt. | a moment |
+| U (you) | **you** | Per edit: the part reopens; follow the numbered steps; Enter; one line on what you saw (and, without the rebuild, one more answer). | 2–3 min per edit |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
 
 ## Running spike 3 (SaveAs copy and replace)
 

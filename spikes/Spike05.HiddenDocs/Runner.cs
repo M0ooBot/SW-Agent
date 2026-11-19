@@ -18,6 +18,7 @@ namespace SwAgent.Spikes.Spike05;
 /// tries to save it; then <c>QuitDoc</c> on the assembly.</item>
 /// <item>C: <c>DocumentVisible(false)</c> held for 30 s while the user opens a part (a) with File > Open and (b) by
 /// double-clicking it in Explorer; for (b) which SolidWorks received it.</item>
+/// <item>D (only when named): the follow-up P5-6 (D1 to D5), in <c>PartD.cs</c>.</item>
 /// </list>
 /// After every step the API's view is recorded (<c>state</c> events): every open document, visible and read-only
 /// flags (<c>IsOpenedReadOnly</c>, <c>IsOpenedViewOnly</c>; the 2024 interop has no <c>GetReadOnlyState</c>), whether a
@@ -25,7 +26,7 @@ namespace SwAgent.Spikes.Spike05;
 /// be acting without saying so first and waiting for Enter, and every close and QuitDoc goes through
 /// <see cref="OwnOnly"/> (only while every open document is the spike's own).
 /// </summary>
-internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, string runDir, CancellationToken ct)
+internal sealed partial class Runner(Options o, JsonLog log, Sta sta, string runId, string runDir, CancellationToken ct)
 {
     public const string SummaryFile = "spike05-summary.json";
 
@@ -49,7 +50,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             _summary["fixtures"] = JsonLog.ToNode(fx);
             await Restart("a fresh instance for the user's steps, holding nothing from the fixture build");
 
-            await Introduce(fx);
+            await Introduce(fx, "intro");
             if (o.Parts.Contains('A')) _summary["partA"] = await PartA(fx);
             if (o.Parts.Contains('B')) _summary["partB"] = await PartB(fx);
             if (o.Parts.Contains('C'))
@@ -57,6 +58,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 _summary["partC_fileOpen"] = await PartCFileOpen(fx);
                 _summary["partC_explorer"] = await PartCExplorer(fx);
             }
+            if (o.Parts.Contains('D')) _summary["partD"] = await PartD(fx, o.Parts.Overlaps(['A', 'B', 'C']));
             _summary["outcome"] = "completed";
             return 0;
         }
@@ -85,10 +87,10 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     // ---- the user ---------------------------------------------------------------------------------
 
-    private async Task Introduce(FixtureSet fx)
+    private async Task Introduce(FixtureSet fx, string what)
     {
         _userInvolved = true;
-        await UserPrompt.Step(log, "intro",
+        await UserPrompt.Step(log, what,
             $"""
             The spike's SolidWorks {(int)o.Version} is running, minimised: PID {Sw.Pid}. The steps below happen in that
             window only. Bring it up yourself from the taskbar (the spike never moves the mouse or the focus). If more
@@ -363,10 +365,19 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
     /// the user would otherwise be asked to File > Open in a SolidWorks that opens everything hidden. The finally block
     /// of <see cref="Run"/> then warns, announces, and closes the spike's SolidWorks through the normal safe path.
     /// </remarks>
-    private async Task<OpenResult> HiddenOpen(string path)
+    private async Task<OpenResult> HiddenOpen(string path) =>
+        (await HiddenOpenCore(path, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly, null)).Open;
+
+    /// <summary>
+    /// <see cref="HiddenOpen"/> with the open's options given, and for part D3: <paramref name="window"/> adds work done
+    /// in the same STA work item (<see cref="HiddenWindowWork"/>): something said once every type is hidden, more work
+    /// after the open while still hidden (the clock started at the hide), and a listing read right after the restore.
+    /// Returns the open and what the window recorded (times, the extra work's result, the listing), or null without it.
+    /// </summary>
+    private async Task<(OpenResult Open, JsonObject? Window)> HiddenOpenCore(string path, swOpenDocOptions_e options, HiddenWindowWork? window)
     {
         var mark = VisibilityWindow.MarkHiddenOpen(Sw.Pid);
-        var (result, error, visibilityBack) = await HiddenOpenToEnd(path, mark).WaitAsync(CallTimeout, ct);
+        var (result, error, visibilityBack, record) = await HiddenOpenToEnd(path, options, window, mark).WaitAsync(CallTimeout, ct);
         if (!visibilityBack)
         {
             log.Event("hiddenOpen.visibilityNotBack", new { path, pid = Sw.Pid, openError = error?.Message });
@@ -375,29 +386,36 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 $"SolidWorks (PID {Sw.Pid}); it may open every document hidden, so the run ends here.");
         }
         if (error is not null) ExceptionDispatchInfo.Throw(error);
-        return result!;
+        return (result!, record);
     }
+
+    /// <summary>Extra work inside a hidden open's window (part D3). <see cref="OnHidden"/> runs on the STA once every type
+    /// is hidden, before the open (no COM call); <see cref="AfterOpen"/> after the open, still hidden, with a clock started
+    /// at the hide; then, right after the restore, the open documents are listed in the same work item.</summary>
+    private sealed record HiddenWindowWork(Action? OnHidden, Func<ISldWorks, Stopwatch, object?>? AfterOpen);
 
     /// <summary>The hidden open from start to end, not cancellable, so it always ends <paramref name="mark"/> when the
     /// STA work (and any retried restore) has really finished, even after the caller stopped waiting.</summary>
-    private async Task<(OpenResult? Result, Exception? Error, bool VisibilityBack)> HiddenOpenToEnd(string path, VisibilityWindow.HiddenOpenMark mark)
+    private async Task<(OpenResult? Result, Exception? Error, bool VisibilityBack, JsonObject? Window)> HiddenOpenToEnd(
+        string path, swOpenDocOptions_e options, HiddenWindowWork? window, VisibilityWindow.HiddenOpenMark mark)
     {
         bool back = false;
         try
         {
-            var (result, before, failures, error) = await Sw.Run(app => HiddenOpenOnSta(app, path)).ConfigureAwait(false);
+            var (result, before, failures, error, record) = await Sw.Run(app => HiddenOpenOnSta(app, path, options, window)).ConfigureAwait(false);
             back = failures.Count == 0;
             if (!back)
             {
                 log.Event("hiddenOpen.restoreFailed", new { path, failures });
                 back = await VisibilityWindow.RestoreWithRetry(Sw, log, before).ConfigureAwait(false);
             }
-            return (result, error, back);
+            if (record is not null) log.Event("hiddenOpen.window", new { path, window = record.DeepClone() });
+            return (result, error, back, record);
         }
         catch (Exception ex) when (ex is COMException or InvalidComObjectException)
         {
             back = true; // thrown while reading the old values, before anything was hidden
-            return (null, ex, true);
+            return (null, ex, true, null);
         }
         finally
         {
@@ -405,15 +423,23 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         }
     }
 
-    private static (OpenResult? Result, Dictionary<int, bool> Before, List<string> Failures, Exception? Error) HiddenOpenOnSta(ISldWorks app, string path)
+    private static (OpenResult? Result, Dictionary<int, bool> Before, List<string> Failures, Exception? Error, JsonObject? Window) HiddenOpenOnSta(
+        ISldWorks app, string path, swOpenDocOptions_e options, HiddenWindowWork? window)
     {
         var before = Snap.DocTypes.ToDictionary(t => t.Type, t => app.GetDocumentVisible(t.Type)); // nothing changed yet if this throws
         OpenResult? result = null;
         Exception? error = null;
+        var record = window is null ? null : new JsonObject();
+        var clock = new Stopwatch();
         try
         {
             foreach (var (_, type) in Snap.DocTypes) app.DocumentVisible(false, type);
-            result = Docs.Open(app, path, swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
+            clock.Start();
+            if (record is not null) record["hiddenAt"] = JsonLog.Now();
+            window?.OnHidden?.Invoke();
+            result = Docs.Open(app, path, options);
+            if (record is not null) record["openReturnedAt"] = JsonLog.Now();
+            if (window?.AfterOpen is { } more && record is not null) record["afterOpen"] = JsonLog.ToNode(more(app, clock));
         }
         catch (Exception ex)
         {
@@ -428,7 +454,16 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                 failures.Add($"type {type}: 0x{ex.HResult:X8} {ex.Message}");
             }
         }
-        return (result, before, failures, error);
+        if (record is not null)
+        {
+            record["restoredAt"] = JsonLog.Now();
+            record["hiddenSeconds"] = Math.Round(clock.Elapsed.TotalSeconds, 3);
+            // The listing P5-2's cut-off is about: read at once, in the same work item, as the product would.
+            try { record["listingRightAfterRestore"] = JsonLog.ToNode(Snap.Of(app).Documents); }
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException) { record["listingError"] = ex.Message; }
+            record["listedAt"] = JsonLog.Now();
+        }
+        return (result, before, failures, error, record);
     }
 
     /// <summary>QuitDoc by the document's title; what was open before and after is in the state events around it.</summary>

@@ -425,12 +425,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         if (UserEdits)
         {
             await HandsOff("U-user", "The spike now opens its test part afresh for each of your edits.");
-            string suppressed = await SuppressedVariant();
+            // The suppressed copy only when "unsuppress" is among the edits asked for.
+            string? suppressed = UserEditSteps().Any(s => s.FromSuppressed && o.UserEdits?.Contains(s.Name) != false) ? await SuppressedVariant() : null;
             _handsOff = false;
             var results = new JsonArray();
-            foreach (var (name, instructions, fromSuppressed) in UserEditSteps())
+            foreach (var (name, instructions, fromSuppressed) in UserEditSteps().Where(s => o.UserEdits?.Contains(s.Name) != false))
             {
-                var opened = await Fresh(fromSuppressed ? suppressed : Fx.Part);
+                var opened = await Fresh(fromSuppressed ? suppressed! : Fx.Part);
                 var before = await Call(app => ReadByTitle(app, opened[0]));
                 string report = await UserPrompt.Step(log, $"U-{name}",
                     $"""
@@ -438,13 +439,19 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
                     Do not save. After your answer the spike closes this part without saving and opens it afresh for the
                     next edit; keep your hands off SolidWorks until the next prompt.
                     """, askWhatYouSaw: true, ct);
+                // After a dimension change without a rebuild: did the model update by itself (the user's eyes; the API
+                // reads the dimension value, not the geometry)?
+                string? updatedByItself = name == "dimensionWithoutRebuild"
+                    ? await UserPrompt.Answer(log, $"U-{name}-updated",
+                        "After you clicked the green check in the Modify box (and before anything else), did the model change shape by itself: did the block get deeper? Type yes, no or not sure (and anything else you noticed, such as a rebuild symbol).", ct)
+                    : null;
                 var after = await Call(app => ReadByTitle(app, opened[0]));
-                var result = Moved(name, "user", before, after, new { file = Path.GetFileName(fromSuppressed ? suppressed : Fx.Part), report });
+                var result = Moved(name, "user", before, after, new { file = Path.GetFileName(fromSuppressed ? suppressed! : Fx.Part), report, updatedByItself });
                 log.Event("U.edit", result);
                 results.Add(JsonLog.ToNode(result));
             }
             u["user"] = results;
-            u["undoListSeenByUser"] = await UserPrompt.Answer(log, "U-undo-list",
+            if (o.UserEdits is null) u["undoListSeenByUser"] = await UserPrompt.Answer(log, "U-undo-list",
                 """
                 Click the small arrow next to the Undo button to open SolidWorks' undo list. Type its entries, top first,
                 separated by ";" (or "none"). Then press Esc in SolidWorks; change nothing.
@@ -522,11 +529,40 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         ("customProperty", "File > Properties..., Custom tab: add a property named UserTest with the value 1; OK.", false),
         ("suppress", $"Right-click {_suppressTarget} in the tree and choose Suppress (the down-arrow icon).", false),
         ("unsuppress", $"{_suppressTarget} is suppressed in this copy (greyed in the tree): right-click it and choose Unsuppress (the up-arrow icon).", true),
-        ("dimensionWithoutRebuild", $"Double-click {_probeFeature} in the tree; double-click its depth dimension in the model; type 30; press Enter. Do NOT rebuild (if the model updated by itself, say so).", false),
-        ("dimensionWithRebuild", $"Double-click {_probeFeature} in the tree; double-click its depth dimension in the model; type 30; press Enter; then press Ctrl+B.", false),
+        ("dimensionWithoutRebuild", DimensionSteps(rebuild: false), false),
+        ("dimensionWithRebuild", DimensionSteps(rebuild: true), false),
         ("addSketch", "Select Front Plane in the tree, click Sketch, draw a circle anywhere, then exit the sketch (the icon at the top right of the view).", false),
         ("rebuild", "Press Ctrl+Q (forced rebuild).", false),
     ];
+
+    /// <summary>
+    /// The user's dimension edit through SolidWorks' small Modify box, not the PropertyManager: the probe (the first
+    /// extrude's depth) to 30 mm, then (with <paramref name="rebuild"/>) Ctrl+B. Written for SolidWorks 2026, for someone
+    /// who earlier ended up in Edit Feature because the dimensions did not show: double-click the feature's name in the
+    /// tree (or the block in the view) shows them; the Annotations folder's Show Feature Dimensions is the fallback;
+    /// how to leave the PropertyManager if they land there anyway.
+    /// </summary>
+    private string DimensionSteps(bool rebuild) =>
+        $"""
+        change the depth of {_probeFeature} (the rectangular block, now {_probeMm:0.##} mm deep) to 30 mm, using the small
+        Modify box:
+          1. In the feature tree on the left, double-click the name {_probeFeature} (two quick clicks on the name).
+             Its dimensions appear as numbers on the model in the big graphics area: 50 and 30 (the block's width and
+             height) and {_probeMm:0.##} (its depth). If the name turns into a text box instead (that is rename), press Esc and
+             double-click it again, faster. If no numbers appear: double-click right on the block's front face in the
+             graphics area. If still none: right-click the Annotations folder near the top of the tree and click
+             Show Feature Dimensions.
+          2. In the graphics area, double-click the number {_probeMm:0.##}. A small box called Modify opens next to it, with
+             the number already highlighted.
+          3. Type 30 (it replaces the highlighted number).
+          4. Click the green check mark in that small Modify box.
+        {(rebuild
+            ? "  5. Then press Ctrl+B (rebuild)."
+            : "  Do NOT press Ctrl+B, do NOT click the Rebuild (traffic light) button, and do NOT use Edit Feature: just the\n  green check, then stop.")}
+        If instead a panel opened on the left, titled {_probeFeature} or Boss-Extrude, with a green check and a red X at
+        its top, you are in Edit Feature by mistake: click the red X at the top of that panel (it leaves without
+        changes), then start again at step 1.
+        """;
 
     private static object Moved(string edit, string by, DocRead before, DocRead after, object detail) => new
     {
@@ -535,6 +571,8 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         stampMoved = before.Stamp.UpdateStamp != after.Stamp.UpdateStamp,
         featureCountMoved = before.Stamp.FeatureCount != after.Stamp.FeatureCount,
         saveFlagMoved = before.Stamp.Dirty != after.Stamp.Dirty,
+        probeMmBefore = before.ProbeMm,
+        probeMmAfter = after.ProbeMm,
         treeDiff = TreeDiff.Of(before.Tree, after.Tree),
         before = before.Stamp,
         after = after.Stamp,
