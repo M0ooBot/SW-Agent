@@ -1,23 +1,28 @@
 # Spike 5 — Hidden documents and the user
 
-**Status: finished 2026-11-19; the coordinator decided P5-1 to P5-6 the same day; part D (P5-6) is to be scheduled by the coordinator.** All six questions
+**Status: finished 2026-11-19, part D included.** The coordinator decided P5-1 to P5-6 the same day. Part D
+(P5-6, run `20261119-012618-spike05`) settled what waited for it: **P5-1 and P5-2 ship** (D2 confirms the scope; D1
+gives a normal window), **P5-5 is adopted** (D4), and D5 shows that `QuitDoc` keeps the user's unsaved edit in
+memory but clears its save flag. Nothing left open blocks a decision; the residuals and two new proposals (P5-7, P5-8)
+are listed under [Part D](#part-d-p5-6-2026-11-19). All six questions
 are answered. The close rules hold for a user who opens a document SW-Agent holds hidden, or one of
 its references: SolidWorks gives the user the same document object, which turns visible, and the
 product never closes a visible document. The `DocumentVisible` race is **real**: a document the user
 opens while `DocumentVisible` is off loads invisible, stays invisible after visibility is restored,
-and the live sweep's rule would then close it. Adopted fix (P5-1, P5-2), pending part D: the live
+and the live sweep's rule would then close it. The fix (P5-1, P5-2), confirmed by part D: the live
 sweep closes only the target and its dependencies, as replay does, and any other document that
-appeared invisible during the call is made visible, or else reported.
+appeared invisible during the call, present in the listing read right after the visibility restore,
+is made visible; one that first appears invisible later is reported.
 
 ## Answers
 
 | Question | Answer |
 |---|---|
 | With a file open hidden and read-only, what happens when the user opens it (File > Open)? | **They get the hidden document itself, now visible and still read-only.** No message. The listing still had **one** document for the path, now with `visible: true`, `readOnly: true`, and a model view. The frame title read `[part.SLDPRT [Read-only]]`. |
-| ... or an assembly using it? | **The assembly opens normally and writable, with no message.** It uses the part, which stayed read-only and kept the user's unsaved rename. This was run with the part already open in the user's window (step A2). The plain case, where the user opens only the assembly while the part is still hidden, was not run. The part would then become a component of the user's assembly, held by a visible document, so the product leaves it open, and probably still read-only (part D, D4). |
+| ... or an assembly using it? | **The assembly opens normally and writable, with no message.** It uses the part, which stayed read-only and kept the user's unsaved rename. This was run with the part already open in the user's window (step A2). The plain case, where the user opens only the assembly while the part is still hidden, was not run. The part would then become a component of the user's assembly, held by a visible document, so the product leaves it open, and probably still read-only. Part D did not run it either (D5's assembly was opened after the part was already visible and writable); with P5-5 the worker makes such a document writable at takeover and reads the result back. |
 | Is it read-only for them? | **Yes.** After a feature rename, Ctrl+S gave a warning box first (per the user, through the coordinator: the file was read-only when opened and may be in use by someone else), then OK opened Save As. The file on disk did not change: same write time, same length. The title stayed `[part.SLDPRT * [Read-only]]`. The 2024 interop has no `GetReadOnlyState`, so `IsOpenedReadOnly` was read instead. |
-| Does a later `QuitDoc` take their window? | **Yes, and the document no longer reads dirty afterwards.** `QuitDoc` on the part (0.13 s), with the user's window open, dirty and read-only, and the user's assembly open: **the part's window closed.** The part stayed loaded only because the user's visible assembly holds it as a component: `stillOpen: true`, invisible, still read-only, and **`dirty: false`** where it had read `dirty: true` with the user's unsaved rename. So the unsaved state looks discarded, but the feature name itself was not read (D5). The assembly stayed open and dirty. The user saw "2 parts visible total, feature tree shows 3", so whether the part's body still showed in the assembly is not settled (D5). |
-| Are references dragged in by a read-only hidden open read-only for the user? | **Usually not** (one component loaded read-only in run 234439; D4). When the hidden read-only assembly was opened, `part-b` and `in-context` loaded writable (`readOnly: false`). The user opened `part-b`: no "[Read-only]", and Ctrl+S saved with no message (file 110764 → 114453 bytes, new write time). Then `QuitDoc` on the hidden assembly (0.009 s) closed it with `part` and `in-context`, and **left the user's `part-b` window open, writable, with its saved rename.** One unexplained cell: `part.SLDPRT` loaded read-only in this step. It is the file part A had open read-only in the same session, so a carry-over is the likeliest reading. Not tested (D4). |
+| Does a later `QuitDoc` take their window? | **Yes, and the document no longer reads dirty afterwards.** `QuitDoc` on the part (0.13 s), with the user's window open, dirty and read-only, and the user's assembly open: **the part's window closed.** The part stayed loaded only because the user's visible assembly holds it as a component: `stillOpen: true`, invisible, still read-only, and **`dirty: false`** where it had read `dirty: true` with the user's unsaved rename. The assembly stayed open and dirty. **Part D (D5) read the feature names: the unsaved edit is not discarded.** It stays in the loaded document, which the assembly still draws the same; only the window and the save flag are gone. The user's "2 parts visible" was not a change: in D5 they counted two parts before the `QuitDoc` too. |
+| Are references dragged in by a read-only hidden open read-only for the user? | **Most are not; some are, repeatably** (part D, below). When the hidden read-only assembly was opened, `part-b` and `in-context` loaded writable (`readOnly: false`). The user opened `part-b`: no "[Read-only]", and Ctrl+S saved with no message (file 110764 → 114453 bytes, new write time). Then `QuitDoc` on the hidden assembly (0.009 s) closed it with `part` and `in-context`, and **left the user's `part-b` window open, writable, with its saved rename.** One cell: `part.SLDPRT` loaded read-only in this step. Part D ruled out a carry-over from part A: in a fresh session that had opened nothing, the hidden assembly open again loaded `part.SLDPRT` read-only and the other two writable, and the drawing's hidden open loaded `part.SLDPRT` and `assembly.SLDASM` read-only. Both are what the in-context part references (it was made on a face of `part.SLDPRT`, in the assembly's context), the likeliest reading; not tested further. |
 | Does a document the user opens during a `DocumentVisible(false)` window open invisible? | **Yes, both ways, and it stays invisible.** A 30 s window with all three types hidden (valid run 000503). **File > Open** of `part-b` and an **Explorer double-click** of `heavy-20x20` each loaded the document **invisible and writable**. 20–40 ms after visibility was restored and read back `true`, the document was still `visible: false` and `activeDocument` was `null`. The user saw nothing during the window or after it ("nothing happened nothing opened that i could see", "nowhere that i could see"), 6–11 s after the restore, until the spike closed it. In both runs Explorer routed the file to the spike's 2026 instance: `receivedBySpikeInstance: true`, no new SolidWorks, no run discarded. The first run's Explorer attempt gave the same result. Its File > Open attempt is **invalid**: the user opened the file before the countdown started, as their report says, so it opened visible. |
 
 What the decision needs (SPEC/00):
@@ -30,19 +35,111 @@ What the decision needs (SPEC/00):
 - **The shortest safe visibility window:** none is safe. The product's window is already the
   shortest available: `DocumentVisible` is off only while `OpenDoc6` runs, and back as
   soon as it returns. Spike 1 measured 0.34 s for its heavy part's hidden open; a large assembly
-  takes longer. That shrinks the risk but does not remove it. The spike held the window with no
-  open running inside it, so one thing is not known: whether a click or an Explorer request queued
-  while SolidWorks is busy in `OpenDoc6` is handled before the worker's `DocumentVisible(true)`
-  arrives. If it is, the effective window includes the user's queued input (D3).
+  takes longer. That shrinks the risk but does not remove it. Whether a click or an Explorer
+  request queued while SolidWorks is busy in `OpenDoc6` is handled before the worker's
+  `DocumentVisible(true)` was not measured (part D's D3 did not get a busy open, below). With
+  P5-2 it no longer matters: input handled before the restore loads invisible and is in the listing
+  read right after it, so it is shown; input handled after loads visible, the user's own.
 - **Input for the cache (§8.3):** a user who opens a cached hidden document gets that document, read-only.
   So the cache's takeover rule (re-checked before every close) is required, not optional. The
   user's window would stay read-only until they reopen the document, unless the takeover makes
-  it writable (D4).
+  it writable, which it now does (P5-5, adopted after D4).
+
+## Part D (P5-6), 2026-11-19
+
+Run `C:\SwAgentSpikes\runs\20261119-012618-spike05\` (`--parts D`, `completed`, `visibilityRestored: true`,
+`run.solidWorksLeftRunning: []`), SolidWorks 2026 SP0 (34.0.0, Student), 2026-11-19 local 01:26–01:39 (UTC
+06:26–06:39; times below are UTC). The spike built its fixtures, then restarted SolidWorks, so D2 ran in a session that
+had opened nothing. **The user did every manual step**, with the coordinator relaying; their reports are the
+`user.stepDone` `report` fields. The fields each question is decided on are in `spike05-summary.json`'s
+`partD.answers`.
+
+| Question | Answer |
+|---|---|
+| D2: is every document a hidden open drags in inside target + `GetDocumentDependencies2`? | **Yes, for all three targets** (`allInScope: true`). The assembly loaded `part`, `part-b` and `in-context`, all three in its dependency list. **The in-context part loaded nothing but itself**: its dependency list is empty, and its context assembly was not loaded. The drawing loaded the assembly and its three parts, all in its list. Both search modes gave the same lists. `ListExternalFileReferencesCount` was 5 for the assembly and for the in-context part (0 for the drawing), but the spike read no model paths from `ListExternalFileReferences`; nothing was outside the scope, so they are not needed. |
+| D1: does `Visible = true` on an invisible document give a normal window? | **Yes, with and without a model view.** The user's File > Open inside the 30 s window loaded `part-b` invisible, writable, with no model view. It was in the listing read 13 ms after the restore, and still invisible 10 s later. `Visible = true` took **4.07 s** and gave a visible, writable, active document with a model view, the frame titled `[part-b.SLDPRT]`. The user: "yes it appears as a normal window, everything on it looks normal with a view of the part and tree". The heavy part, opened visibly by the spike and then hidden with `Visible = false` (the user saw it "flash open then its gone"), kept its model view. `Visible = true` took 0.27 s and gave "a normal window with tree and everything", active. The second question (does a second File > Open of the invisible document show it?) was not run: D1 does not ask it, and D3's part-b never was invisible. |
+| D3: does a document the user opens during a busy hidden `OpenDoc6` load invisible, and is it in the listing read right after the restore? | **Not measured: no busy open happened.** As the step asked, the user had SolidWorks' File > Open box up, with part-b selected. The hidden `OpenDoc6` of the heavy part then **returned nothing at once** (0.1 ms, load error 0, warnings 0). So the window lasted 3 ms, and the rebuild loop meant to keep SolidWorks busy for 10 s found no document. The listing read right after the restore had no documents, and the `Open` box (`#32770`, owned by the frame) was still up. The user clicked Open at the NOW prompt, after the restore: part-b loaded **visible** and active, first seen 2.3 s after the restore (`p52Would`: "leave it"). The user's report ("opened during the 10 second wait", "Open box reacted right away") agrees with the log: the 10 s was the busy time the step announced, but SolidWorks was not busy, so the box reacted at once and the open came after the restore. What it showed instead is P5-7 below. |
+| D4: does `SetReadOnlyState(false)` on the user's read-only window make it writable? | **Yes, in place.** The user's File > Open of the part held hidden and read-only gave "[Read-only]" in the title, as in A: "yes it opens and says read only still on the top". That report came at the open, 9 s **before** the call. `SetReadOnlyState(false)` returned `true` in 0.009 s, and `IsOpenedReadOnly` went from true to false. The frame title, read 40 ms later, was `[part.SLDPRT]`, with no "[Read-only]". No message appeared. The user renamed `Cut-Extrude1` to `D4Saved` and pressed Ctrl+S: "everything seems to have worked finr and like normal, the rename went through and seems to have saved". The file confirms the save: write time 06:26:47.72 → 06:36:53.73, length 111990 → 112835 bytes, and the document read clean and writable afterwards. Not run: the plain A2 case, a hidden read-only part that the user's newly opened assembly comes to hold. |
+| D4: does a hidden read-only assembly open on fresh files load any component read-only? | **Yes, one, repeatably; not a carry-over.** In the fresh session, the hidden assembly open loaded `part.SLDPRT` read-only, and `part-b` and `in-context` writable, as in run 234439. The drawing's hidden open loaded `part.SLDPRT` and `assembly.SLDASM` read-only, `part-b` and `in-context` writable. Both read-only documents are what the in-context part references: it was made in the assembly's context, on a face of `part.SLDPRT`. That is the likeliest reading; it was not tested further. Either way, a dragged-in reference can be read-only, so the product reads `IsOpenedReadOnly` and never assumes. |
+| D5: after `QuitDoc` of a part the user's assembly holds, is the user's unsaved rename lost? | **No, but SolidWorks no longer marks it unsaved.** Before: the part was visible, writable and dirty, its names had `D4Saved` and `D5Unsaved` (the unsaved rename of `Cut-Extrude4`), and the user saw two parts in the assembly (part, part-b). `QuitDoc` (0.135 s) closed the part's window: `stillOpen: true`, invisible, no model view, still writable, **`dirty` true → false**, and **the names unchanged**: `D5Unsaved` and `D4Saved` still there, the original names absent. The user: "part is still drawn same as before the part's own window is gone, rename still says D5unsaved and D4saved". The assembly stayed visible and dirty. Not tested: what saving or closing the assembly then does with the part's edit, which is unsaved but no longer flagged. The likeliest outcome is no prompt for it. |
+
+**Decisions (per the coordinator's rules for part D):**
+
+- **P5-1 ships**, scope as proposed (target + `GetDocumentDependencies2`). Reason: D2 found nothing outside it, and the
+  in-context part dragged in no context assembly.
+- **P5-2 ships with the show branch.** Reason: D1 gave a normal, writable, active window for both kinds. **The cut-off:**
+  only out-of-scope invisible newcomers held by nothing that are in the listing read in the same STA work item right
+  after the visibility restore are shown; one that first appears invisible later is reported, never shown. D1 put the
+  user's document in that listing, 13 ms after the restore. D3 measured no queued input, but the rule does not depend on it:
+  what SolidWorks opens after the restore loads visible (D3's part-b), which is the user's own and is never touched.
+  What it handles before the restore loads invisible and is in the listing.
+- **P5-5 adopted.** Reason: D4 made the user's window writable in place, with no message, and a plain Ctrl+S saved.
+- **D5's answer:** `QuitDoc` on a document a visible assembly holds keeps the user's unsaved edit in memory and clears
+  its save flag. The hard rule (never `QuitDoc` a document visible in the listing read just before) stands, with a
+  sharper reason: the edit is not destroyed at once, but SolidWorks stops counting it as unsaved, so it can be lost
+  later with no prompt.
+
+**New proposals (for the coordinator):**
+
+- **P5-7 (proposed, with P4-5): a hidden open refused by the user's dialog is `user_busy`.** With SolidWorks' File >
+  Open box up, `OpenDoc6` returned nothing at once with load error 0 and no warning. Today `HiddenDoc` turns that into
+  `DocumentOpenException`: "SolidWorks could not open it (error 0)", which blames the file. Proposed: when `OpenDoc6`
+  returns nothing with load error 0 and the frame is disabled (P4-1's clause 1a), the read ends `user_busy`, naming the
+  dialog, so the agent waits and retries. Reason: the cause is the user's dialog, which the user can clear. Evidence:
+  this one call, with the File > Open box only. Spike 4 saw reads go through under Tools > Options, but `OpenDoc6`
+  was not tried there.
+- **P5-8 (proposed): the external-references setting.** D2 ran with this session's "Load referenced documents" setting
+  (Tools > Options > External References, `swLoadExternalReferences`). The spike did not log that setting. A setting
+  that loads an in-context part's context assembly would drag in a document outside the scope. P5-1 would leave it open
+  hidden, and P5-2 would show the user an assembly they never opened. Proposed: log the setting with each hidden open.
+  A newcomer outside the scope that has the target, or one of its dependencies, among its loaded components is the
+  read's own: closed with the rest, never shown. Confirm with an automatic run (no user) on the setting that loads
+  referenced documents.
+
+**Left open, none blocking a decision:** D3's queued-input question (no longer changes P5-2), D1's second File > Open
+of an invisible document (only a report's wording depends on it, and case A supports it), D4's plain A2 case (P5-5's
+read-back covers it at run time), what the assembly's save or close does after D5's `QuitDoc` (the product never
+`QuitDoc`s a visible document), and why the in-context part's references load read-only.
+
+Excerpts (`spike05.jsonl` / `spike05-summary.json`; fields trimmed, values unchanged; `frame` is the SolidWorks
+frame's title after "Academic Use Only - "; times shortened to UTC hh:mm:ss; the frame's handle is 6893438):
+
+```json
+{"ev":"D2.target","target":"…\\assembly.SLDASM","dependenciesNoSearch":["…\\part.SLDPRT","…\\part-b.SLDPRT","…\\in-context.SLDPRT"],"openBefore":[],"externalReferences":{"paths":[],"count":5},"newcomers":[{"path":"…\\part.SLDPRT","inDependenciesNoSearch":true,"readOnly":true},{"path":"…\\part-b.SLDPRT","inDependenciesNoSearch":true,"readOnly":false},{"path":"…\\in-context.SLDPRT","inDependenciesNoSearch":true,"readOnly":false,"dirty":true},{"path":"…\\assembly.SLDASM","isTarget":true,"readOnly":true}],"outsideScope":[],"allInScope":true}
+{"ev":"D2.target","target":"…\\in-context.SLDPRT","dependenciesNoSearch":[],"dependenciesSearch":[],"externalReferences":{"paths":[],"count":5},"newcomers":[{"path":"…\\in-context.SLDPRT","isTarget":true,"readOnly":true}],"outsideScope":[],"allInScope":true}
+{"ev":"D2.target","target":"…\\assembly.SLDDRW","newcomers":[{"path":"…\\part.SLDPRT","readOnly":true},{"path":"…\\part-b.SLDPRT","readOnly":false},{"path":"…\\in-context.SLDPRT","readOnly":false},{"path":"…\\assembly.SLDASM","inDependenciesNoSearch":true,"readOnly":true},{"path":"…\\assembly.SLDDRW","isTarget":true}],"outsideScope":[],"allInScope":true}
+{"ev":"visibility.window","label":"D1.fileOpen","window":{"hiddenAt":"06:29:32.3079","restoredAt":"06:30:02.3516","visibilityBack":true,"seconds":30.05}}
+{"label":"D1.rightAfterRestore","time":"06:30:02.3641","part-b.SLDPRT":{"visible":false,"readOnly":false,"dirty":false,"hasModelView":false},"activeDocument":null}
+{"label":"D1.tenSecondsLater","part-b.SLDPRT":{"visible":false,"hasModelView":false},"activeDocument":null}
+{"D1_visibleTrue":{"path":"…\\part-b.SLDPRT","set":{"found":true,"seconds":4.065665},"after":{"visible":true,"readOnly":false,"hasModelView":true},"activeDocument":"part-b.SLDPRT","frame":"[part-b.SLDPRT]"}}
+{"what":"D1-user-after-visible","report":"yes it appears as a normal window, everything on it looks normal with a view of the part and tree"}
+{"D1_visibleTrue":{"path":"…\\heavy-20x20.SLDPRT","hasModelViewBefore":true,"set":{"found":true,"seconds":0.2692556},"after":{"visible":true,"readOnly":false,"hasModelView":true},"activeDocument":"heavy-20x20.SLDPRT"}}
+{"ev":"hiddenOpen.window","path":"…\\heavy-20x20.SLDPRT","window":{"hiddenAt":"06:33:44.4574","openReturnedAt":"06:33:44.4577","afterOpen":{"found":false,"rebuilds":[]},"restoredAt":"06:33:44.4607","hiddenSeconds":0.003,"listingRightAfterRestore":[]}}
+{"D3":{"hiddenOpen":{"ok":false,"seconds":0.0001157,"errors":0,"warnings":0}}}
+{"label":"D3.rightAfterRestore","documents":[],"windows":[{"title":"Open ","className":"#32770","owner":6893438}]}
+{"ev":"D3.result","inRightAfter":false,"p52Would":"leave it (it opened visible, after the restore)","firstSeenAt":"06:33:46.7809"}
+{"label":"D3.later","part-b.SLDPRT":{"visible":true,"readOnly":false,"hasModelView":true},"activeDocument":"part-b.SLDPRT"}
+{"what":"D3-after","report":"part b opened no problem, it didnt seem to get slowed down either while solidworks was busy it might have taken longer than normal to open but it opened during the 10 second wait time. Open box reacted right away"}
+{"what":"D4-open-part","t":"06:36:23.76","report":"yes it opens and says read only still on the top"}
+{"label":"D4.afterUserOpens","part.SLDPRT":{"visible":true,"readOnly":true,"dirty":false},"frame":"[part.SLDPRT [Read-only]]"}
+{"D4_setReadOnlyState":{"found":true,"before":true,"returned":true,"seconds":0.0087887,"after":false}}
+{"label":"D4.afterSetReadOnlyStateFalse","time":"06:36:32.7805","part.SLDPRT":{"visible":true,"readOnly":false,"dirty":false},"frame":"[part.SLDPRT]"}
+{"what":"D4-rename-and-save","report":"everything seems to have worked finr and like normal, the rename went through and seems to have saved"}
+{"D4_fileBefore":{"lastWriteTimeUtc":"2026-11-19T06:26:47.7218118Z","length":111990},"D4_fileAfter":{"lastWriteTimeUtc":"2026-11-19T06:36:53.7335549Z","length":112835}}
+{"label":"D4.afterUserSaves","part.SLDPRT":{"visible":true,"readOnly":false,"dirty":false},"frame":"[part.SLDPRT]"}
+{"what":"D5-rename-and-open-assembly","report":"i see two parts (part and part b) part has the D4saved and D5 unsaved in it"}
+{"D5_namesBefore":{"dirty":true,"readOnly":false,"d4Renamed":true,"d5Renamed":true,"d5Original":false}}
+{"D5_quitDoc":{"path":"…\\part.SLDPRT","wasOpen":true,"seconds":0.135121,"stillOpen":true}}
+{"label":"D5.afterQuitDoc","part.SLDPRT":{"visible":false,"readOnly":false,"dirty":false,"hasModelView":false},"assembly.SLDASM":{"visible":true,"dirty":true},"components":["part-b-1","in-context-1","part-1"],"frame":"[assembly.SLDASM *]"}
+{"D5_namesAfter":{"dirty":false,"readOnly":false,"d4Renamed":true,"d5Renamed":true,"d5Original":false}}
+{"what":"D5-after-quitdoc","report":"part is still drawn same as before the part's own window is gone, rename still says D5unsaved and D4saved"}
+```
 
 ## Decision
 
-**Case A and B: the preferred path stands. The race (C): fallback for now** (keep the window as
-short as the open, and document the race), **with the guard adopted pending part D** (P5-1, P5-2).
+**Case A and B: the preferred path stands, and the takeover now gives the document back writable
+(P5-5). The race (C): the guard P5-1 + P5-2, confirmed by part D;** until the code ships, the
+fallback holds (keep the window as short as the open, and document the race).
 
 ### Is case A already covered by the product? Yes
 
@@ -84,12 +181,19 @@ Verified against `src/SwAgent.Host/Documents/HiddenDoc.cs`:
 - **§20** question 3.
 - The decisions below are written into `DESIGN.md` §8.3, §19 (Phase D acceptance), SPEC/01 §4 and §6,
   and SPEC/00 spike 5, each marked **Decided (spike 5, P5-n)** with its reason.
+- **Part D (2026-11-19):** §8.3 (the spike 5 answers corrected by D2, D4 and D5; P5-1, P5-2 and P5-5
+  no longer pending; P5-7 and P5-8 proposed), §12.1 (the "loaded invisible" row), §19 (spike 5's
+  status row, the follow-up row marked done, the Phase D acceptance line), §20 question 3,
+  SPEC/00 spike 5's finding line, SPEC/01 §4 (`HiddenDoc.cs` row) and §6 (the live sweep's scope).
 
 ### Decided by the coordinator (2026-11-19)
 
 Each item gives the decision and its reason first, then the proposal as it was made.
 
-- **P5-1. Adopted, pending part D:** the live sweep is limited to the target and its dependencies,
+- **P5-1. Adopted; part D (D2) confirmed it, so it ships** with the scope as proposed
+  (`GetDocumentDependencies2`, no external references). Reason: every document the three hidden opens
+  dragged in was the target or in that list, and the in-context part's open loaded no context
+  assembly at all. Residual: P5-8 below. As decided before part D: the live sweep is limited to the target and its dependencies,
   the same scope rule as replay. D2 must confirm the scope covers everything a hidden open drags in
   (an in-context part's context assembly included) before the code change ships. Reason: it is the
   one rule that tells the read's own documents from the user's newcomers. As proposed: **The live sweep closes only the open's own scope, the same scope rule as replay.** Scope:
@@ -108,7 +212,12 @@ Each item gives the decision and its reason first, then the proposal as it was m
   the window, a file that is in the target's scope gets the same document as the read. The sweep
   cannot tell it from the read's own and closes it. Since they never saw it, nothing they edited is
   lost.
-- **P5-2. Adopted, pending part D; not for replay:** other documents that appeared invisible during
+- **P5-2. Adopted; part D (D1) gave a normal window, so it ships with the show branch; not for
+  replay.** Reason: `Visible = true` on the user's invisible document gave a normal, writable,
+  active window with its view and tree. **Cut-off (D1 with D3): as decided, the listing read in the
+  same STA work item right after the restore.** D1: the user's document was in it, 13 ms after the
+  restore. D3 did not get a busy open (below), but the rule does not depend on it: anything
+  SolidWorks opens after the restore loads visible (D3's part-b), the user's own. As decided before part D: other documents that appeared invisible during
   the call are made visible after the restore if D1 proves `Visible = true` gives a normal window,
   otherwise reported through the tray. Reason: showing destroys nothing, and a hidden user document
   holds its file and is lost to them. Only newcomers present in a listing read **right after the visibility restore** are shown; an invisible newcomer that first appears later in the call is reported, never shown (coordinator, review of 2026-11-19); the exact cut-off is settled after D3, which with D1 must answer it. As proposed: **Any other document that appeared invisible during the call is made visible** after the
@@ -139,17 +248,24 @@ Each item gives the decision and its reason first, then the proposal as it was m
   SW-Agent holds gets a read-only window with no explanation. As proposed: **The read-only surprise: a tray hint.** The hint
   fires when a close finds a document of the call visible (`TakenByUser`) or held by a visible
   document (`HeldByVisible`), **and** that document is open read-only (`IsOpenedReadOnly`;
-  in practice the target, since dragged-in references usually load writable). The tray says once: "X was
+  the target, or a reference that loaded read-only, as `part.SLDPRT` does in part D's D2).
+  With P5-5 adopted, the hint fires only when making it writable fails. The tray says once: "X was
   open read-only for SW-Agent when you opened it, so it is read-only in your window: Ctrl+S will
   ask for Save As. Close it and open it again to edit." This matters little while the window is one
   call long, and much more for the later cache.
-- **P5-5. Candidate, decided after part D (D4).** Reason: `SetReadOnlyState(false)` on a user's
-  window is untested. As proposed: **give the document back writable at takeover** (`SetReadOnlyState(false)`
+- **P5-5. Adopted after part D (D4).** Reason: on the user's read-only window it returned `true` in
+  9 ms, `IsOpenedReadOnly` went from true to false, the title dropped "[Read-only]" with no message,
+  and Ctrl+S then saved with no message. That is the window the user's own open would have given.
+  It applies to `TakenByUser` and `HeldByVisible` alike. The held-by-visible case (the plain A2)
+  was not run, so the worker reads `IsOpenedReadOnly` back after the call, and P5-4's hint fires
+  when the call fails, returns false, or the read-back still says read-only (a read-only file on
+  disk, say). Before part D: a candidate, since `SetReadOnlyState(false)` on a user's
+  window was untested. As proposed: **give the document back writable at takeover** (`SetReadOnlyState(false)`
   on a document of the call found visible or held by a visible document). The hint of P5-4 is then
   needed only when that fails. Spike 3 proved `SetReadOnlyState(true)`. Its reverse on a
   document the user has in a window is untested (D4).
-- **P5-6. Part D re-run: needs the user; the coordinator schedules it** (before Phase D is specced). Reason: P5-1, P5-2
-  and P5-5 wait for it. As proposed:
+- **P5-6. Part D re-run: done 2026-11-19** (run `20261119-012618-spike05`, results under
+  [Part D](#part-d-p5-6-2026-11-19)). It needed the user; P5-1, P5-2 and P5-5 waited for it. As proposed:
   - **D1.** Inside the window, the user opens a part (File > Open) and the spike sets its
     `Visible = true` after the restore. Does a normal, writable, active window appear? Separately,
     with no `Visible` call, does the user's second File > Open of the invisible document show it?
@@ -171,17 +287,23 @@ Each item gives the decision and its reason first, then the proposal as it was m
     assembly holds; the spike reads the renamed feature's name before and after, so "the unsaved
     rename is gone" is read, not inferred from the save flag.
 
-What product code changes (all in `SwAgent.Host`, none yet; P5-1 and P5-2 ship only after part D, P5-5 only if D4 adopts it):
+What product code changes (all in `SwAgent.Host`, none yet; after part D, P5-1, P5-2 and P5-5 are all to ship):
 
-- `HiddenDoc.With` reads the open's scope once (`IHiddenDocHost.Dependencies`, plus external
-  references if D2 says so). `Cleanup` → `Sweep(userNames, earlier, scope)` passes it, so
+- `HiddenDoc.With` reads the open's scope once (`IHiddenDocHost.Dependencies`; D2: no external
+  references needed). `Cleanup` → `Sweep(userNames, earlier, scope)` passes it, so
   `Classify` filters by it, as `Replay` already does.
-- After the sweep, it shows (P5-2) the out-of-scope invisible newcomers held by nothing: a new
-  `IHiddenDocHost.Show(path)`, re-checked against a fresh listing like `CloseOne`. It reports
-  them through the job's state message to the bridge for the tray. They are never recorded as
-  leftovers.
-- `CloseOne` outcomes `TakenByUser` / `HeldByVisible` carry `IsOpenedReadOnly` up for the hint
-  (P5-4), and optionally call `SetReadOnlyState(false)` (P5-5).
+- After the sweep, it shows (P5-2) the out-of-scope invisible newcomers held by nothing that were in
+  the listing read right after the visibility restore (read in the same STA work item, kept for the
+  sweep): a new `IHiddenDocHost.Show(path)`, re-checked against a fresh listing like `CloseOne`.
+  The shown document becomes SolidWorks' active document, as the user's own open would have made
+  it, and the call can take seconds (D1: 4.07 s for a document with no model view). Out-of-scope
+  invisible newcomers not in that listing are reported, never shown. Both go through the job's state
+  message to the bridge for the tray. They are never recorded as leftovers.
+- `CloseOne` outcomes `TakenByUser` / `HeldByVisible` on a read-only document call
+  `SetReadOnlyState(false)` and read `IsOpenedReadOnly` back (P5-5); only when that fails does the
+  outcome carry the read-only state up for the hint (P5-4).
+- If P5-7 is adopted: an `OpenDoc6` that returns nothing with load error 0 while SolidWorks' frame
+  is disabled ends the read `user_busy`, not `DocumentOpenException` with "error 0".
 - One new `HiddenDocTests` case (P5-3), landing now against today's code; tests for the scope filter and the show step with the later change.
 - The bridge: a tray message for "shown" / "opened hidden" and for the read-only hint (Phase F).
 
@@ -200,6 +322,9 @@ What product code changes (all in `SwAgent.Host`, none yet; P5-1 and P5-2 ship o
   `visibilityRestored: true`. Spike code: `spikes/Spike05.HiddenDocs`. Hidden opens as
   `HiddenDoc`: all three types hidden, `OpenDoc6` silent and read-only, visibility restored,
   in one STA work item. `QuitDoc` by the document's title.
+- Part D: run `C:\SwAgentSpikes\runs\20261119-012618-spike05\` (`--parts D`), 2026-11-19 local 01:26–01:39
+  (UTC 06:26–06:39), same SolidWorks, same rules, the user doing the manual steps; details and excerpts under
+  [Part D](#part-d-p5-6-2026-11-19). Spike code: `spikes/Spike05.HiddenDocs/PartD.cs`.
 
 Excerpts (`spike05.jsonl` / `spike05-summary.json`; fields trimmed, values unchanged;
 `frame` is the SolidWorks frame's title after "Academic Use Only - "). Part A (run 234439):
@@ -258,17 +383,28 @@ the invalid one:
 1. **Opening a document that another client holds hidden gives the user that same document**, made
    visible, with the other client's open mode: read-only, "[Read-only]" in the title, and Ctrl+S
    warns, then offers Save As. No message at the open.
-2. **`QuitDoc` closes a document's window even though the user opened that window**, and discards
-   their unsaved changes without a prompt (afterwards it read `dirty: false`; the feature name was not
-   read). A document that a visible assembly holds stays loaded, invisible and clean. Any client must check `IModelDoc2.Visible` right before `QuitDoc`.
-3. **References dragged in by a read-only `OpenDoc6` of an assembly usually load writable** (one
-   component loaded read-only in run 234439; D4). The opened document is read-only. `QuitDoc` of that assembly leaves a reference the user has in a window
-   open.
+2. **`QuitDoc` closes a document's window even though the user opened that window**, with no prompt.
+   A document that a visible assembly holds stays loaded and invisible, **keeps the user's unsaved edits in
+   memory, and loses its save flag** (part D: the unsaved rename was still in the feature names, `dirty`
+   true → false). The edit is then unsaved but no longer marked so. Any client must check
+   `IModelDoc2.Visible` right before `QuitDoc`.
+3. **References dragged in by a read-only `OpenDoc6` load mostly writable, some read-only, repeatably.**
+   The opened document is read-only. In a fresh session, an assembly's hidden read-only open loaded
+   the part its in-context part references read-only and its other components writable. A drawing's
+   loaded that part and the assembly read-only. Read `IsOpenedReadOnly` per document. `QuitDoc` of
+   that assembly leaves a reference the user has in a window open.
 4. **While `DocumentVisible(false, type)` is in force, documents the user opens interactively (File >
    Open, Explorer double-click) load invisible, and stay invisible after it is set back.** Nothing
    tells the user. `ActiveDoc` is null, and the document is writable and holds its file.
 5. **An Explorer double-click went to the running SolidWorks 2026** (the one started last) with
    2024, 2025 and 2026 installed, in both runs, with no new instance started.
-6. **Not yet a gotcha, to confirm (D4):** a hidden read-only assembly open loaded one component
-   read-only (the file another document had held read-only earlier in the same session), and the
-   others writable.
+6. **`IModelDoc2.Visible = true` on a document loaded invisible gives a normal window**: model view,
+   feature tree, title, active, writable. This holds with or without a model view before the call, but
+   the call took 4 s when there was none (0.27 s with one).
+7. **`SetReadOnlyState(false)` on a document the user has open read-only makes it writable in place**:
+   it returns `true`, "[Read-only]" leaves the title, no message appears, and Ctrl+S then saves.
+8. **`OpenDoc6` returns nothing at once, with load error 0 and no warning, while SolidWorks' File > Open
+   box is up** (seen once, out of process). The error code says nothing about why.
+9. **A hidden open of an in-context part does not load its context assembly**, at this session's
+   external-reference settings. `GetDocumentDependencies2` of that part lists nothing.
+   `ListExternalFileReferencesCount` said 5, but `ListExternalFileReferences` gave the spike no model paths.
