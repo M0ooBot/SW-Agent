@@ -43,7 +43,22 @@ After a review, the user decided that **FEA is custom, on CalculiX, for every pa
   through the bridge and meshed outside it. Loads set on its faces, and hot spots found on them,
   must map back to SolidWorks faces and the features behind them. How face and feature identity
   survives an export is to decide.
-- Everything else in §2 stands.
+- Everything else in §2 stands, as amended by §1c.
+
+## 1c. Decided by the user the same day (Engineering-Harness OQ-C1–C5)
+
+- **SW-Agent owns every SolidWorks session,** the user's and the hidden CFD one. How it runs two
+  at once (§2.2) is this repo's to design. Plane-Builder's and Plane Slicer's own bridges move
+  under SW-Agent later.
+- **Re-check takes a copy from the user's open session,** unsaved edits included: an export for
+  FEA, or a saved copy opened in the hidden instance for CFD. The user's file is never opened in
+  another SolidWorks. This settles the open item in §2.2 "Files".
+- **The Sim server is an always-on background service** (this repo's shim-and-tray pattern). It
+  owns a study's lifetime; SW-Agent runs the CFD jobs it is handed, with time limits suited to
+  long solves (a change to §10.2's deadlines for that job type, to design).
+- **The first FEA slice does not depend on SW-Agent** (it runs CalculiX on hand-exported parts),
+  so Phase A is unaffected; connecting the two comes later.
+- **Home machine:** the Windows PC with SolidWorks runs every server.
 
 ## 2. What that asks of SW-Agent
 
