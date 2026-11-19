@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
@@ -453,8 +454,8 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         // The worker finds journal entries itself: the bridge learns it is recovering from its first
         // message. The supervisor's clock moves only when the test says, so the 20 s rule (200 ms
         // here) cannot fire before that message however slow the machine is; once waiting is in, the
-        // clock is moved far past it.
-        var clock = new ManualClock();
+        // clock is moved well past it but not past the 60 s start timeout.
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero));
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-recovery", "waiting:1500,done") with
         {
             NotAnsweringAfter = TimeSpan.FromMilliseconds(200),
@@ -463,11 +464,12 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         supervisor.Changed += () => seen.Enqueue(supervisor.Snapshot().State);
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.WaitingForSolidWorks, Wait, "waiting_for_solidworks");
 
-        clock.Advance(TimeSpan.FromMinutes(1));
+        clock.Advance(TimeSpan.FromSeconds(5));
 
         await Ready();
         Assert.DoesNotContain(BridgeState.NotAnswering, seen);
         Assert.False(_log.Has("worker.notAnswering"));
+        Assert.Equal(1, Starts); // the same worker got there: nothing timed out on the way
     }
 
     [Fact]
@@ -476,6 +478,11 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         // A deadline kill makes the next start recovering (--recovering); that worker connects and then
         // says nothing, as a recovering worker whose process is slow to get to its first message would.
         // Only that start is judged: the first one may rightly be reported not answering on a slow machine.
+        // The real clock on purpose: the way there (a job deadline, the kill, the restart) runs on the
+        // supervisor's and the scheduler's timers, which a fake clock would have to drive step by step,
+        // and what is checked is that the not-answering timer is never armed for this start: with the
+        // fix there is nothing to fire however long the wait, so the test cannot fail by timing, and
+        // without it the 200 ms timer fires well within the 1 s wait (30 of 30 runs).
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-ignore-cancel", "--fake-silent-when-recovering") with
         {
             NotAnsweringAfter = TimeSpan.FromMilliseconds(200),

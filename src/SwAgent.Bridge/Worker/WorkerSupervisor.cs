@@ -509,6 +509,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
             if (first == readyTimeout && readyTimeout.IsCompletedSuccessfully)
             {
+                // The timer was armed for this pass; ready, or a recovery stage that paused the start
+                // clock, may have come in since, its wake not handled yet (the wake is listed after the
+                // timer). Only a start clock that has really run out stops the worker.
+                bool expired;
+                lock (_gate)
+                    expired = !_ready && _startClock?.Remaining(_time.GetUtcNow(), _options.ReadyTimeout) == TimeSpan.Zero;
+                if (!expired)
+                    continue;
                 var why = string.Create(CultureInfo.InvariantCulture, $"the worker did not send ready within {_options.ReadyTimeout.TotalSeconds:0} s");
                 _log.Event("worker.readyTimeout", why);
                 await StopWorkerAsync(worker, why).ConfigureAwait(false);

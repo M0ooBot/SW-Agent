@@ -22,6 +22,10 @@
     <PackageVersion Include="Basic.Reference.Assemblies.Net100" Version="1.8.15" />
     <!-- Tests: xUnit v3 on Microsoft.Testing.Platform (global.json selects it for dotnet test). -->
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
+    <!-- Tests: a clock with timers that moves only when a test says (FakeTimeProvider). Not a
+         runtime-band package (dotnet/extensions); 10.11.0 is its newest release with a net10.0 build
+         and no dependencies there (checked 2026-11-19). -->
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.0" />
     <!-- Smoke: starts its own SolidWorks through WMI, outside the foreground process's chain. -->
     <PackageVersion Include="System.Management" Version="10.0.15" />
   </ItemGroup>
