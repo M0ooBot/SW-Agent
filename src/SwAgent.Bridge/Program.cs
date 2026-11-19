@@ -15,9 +15,9 @@ namespace SwAgent.Bridge;
 /// <summary>
 /// The bridge's entry point (SPEC/01 §5.1, §11; SPEC/02 §11): <c>--dump-tools &lt;file&gt;</c> and
 /// <c>--write-tools-json &lt;file&gt;</c> write their file and exit before the mutex, the tray or the worker;
-/// otherwise the bridge takes its single-instance mutex (a second bridge exits at once), registers for a
-/// restart after a crash, starts the worker and the agent pipe, listens on its quit event, and shows the
-/// tray icon until Quit.
+/// otherwise the bridge takes its single-instance mutex (a second bridge exits at once), creates its quit
+/// event, registers for a restart after a crash, starts the worker and the agent pipe, listens on the quit
+/// event, and shows the tray icon until Quit.
 /// </summary>
 internal static class Program
 {
@@ -53,6 +53,20 @@ internal static class Program
             log.Event("bridge.alreadyRunning", "another bridge holds the mutex; exiting");
             return 0;
         }
+
+        // Right after the mutex: whoever finds the mutex (the dev install, a test) finds the event within moments.
+        QuitEvent quitEvent;
+        try
+        {
+            quitEvent = QuitEvent.Create(Endpoints.BridgeQuitEventName(sid, options.Instance), log);
+        }
+        catch (Exception ex) when (QuitEvent.IsCreateFailure(ex))
+        {
+            log.Event("bridge.failed", "quit event: " + ex);
+            StartFailed(options, dataRoot, log, $"SW-Agent could not create its quit event: {ex.Message}");
+            return 1;
+        }
+        using var quitEventLease = quitEvent;
         RegisterRestart(options, args, log);
 
         BridgeHost host;
@@ -71,7 +85,7 @@ internal static class Program
         host.QuitRequested += _ => app.Dispatcher.BeginInvoke(() => app.Shutdown());
         var pipe = host.Start();
         int exitCode;
-        using (QuitEvent.Listen(Endpoints.BridgeQuitEventName(sid, options.Instance), () => host.RequestQuit("the quit event"), log))
+        quitEvent.Listen(() => host.RequestQuit("the quit event"));
         using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser))
         using (CrashLater(options, log))
         {
@@ -88,6 +102,8 @@ internal static class Program
                 TaskScheduler.Default);
             exitCode = app.Run();
         }
+        quitEvent.StopListening(); // no quit through the event while the host stops
+
 
         // Off the UI thread: the stop awaits work that may post back to it.
         Task.Run(async () => await host.DisposeAsync().ConfigureAwait(false)).GetAwaiter().GetResult();

@@ -286,20 +286,36 @@ public static string[] Split(string cmdLine) {
     Check 'task XML: the arguments round-trip' ((($argv | Select-Object -Skip 1) -join '|') -ceq '--instance|e2e-1|--test-headless|--sw-pid|42|--note|a "b" <c>') "argv: $($argv -join ' | ')"
     Check 'task XML: one Exec action' ($xml.SelectNodes('/t:Task/t:Actions/t:Exec', $ns).Count -eq 1)
 
+    # ------------------------------------------------------------ enabling the task again (stubbed Task Scheduler)
+    # Review B2 #8: the install's finally enables the task whenever it exists disabled, whoever disabled it.
+    foreach ($case in @(@{ State = 'Disabled'; Enables = $true }, @{ State = 'Ready'; Enables = $false }, @{ State = $null; Enables = $false })) {
+        $result = & {
+            $script:enableCalls = 0
+            $state = $case.State
+            function Get-BridgeTask([string] $TaskName) { if ($state) { [pscustomobject] @{ State = $state } } }
+            function Enable-ScheduledTask { $script:enableCalls++ }
+            Enable-BridgeTask 'SwAgent-Bridge-test'
+        }
+        $label = if ($case.State) { $case.State } else { 'missing' }
+        Check "enable task: $label -> $(if ($case.Enables) { 'enabled' } else { 'left alone' })" ($result -eq $case.Enables -and $script:enableCalls -eq [int] $case.Enables) "returned $result, Enable-ScheduledTask called $($script:enableCalls) time(s)"
+    }
+
     # ------------------------------------------------------------ quit event (a stand-in bridge)
     # A stand-in holds the bridge's mutex and waits on its quit event, as the bridge does, or ignores it.
     $instance = 'devinstall-test-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $eventName = Get-BridgeQuitEventName $sid $instance
     $mutexName = Get-BridgeMutexName $sid $instance
-    # Mode: 'listens' (quits when the event is set), 'ignores' (has the event, never quits: a call held by a dialog),
-    # 'none' (no event: a Phase A bridge).
+    # Mode: 'listens' (quits when the event is set), 'late' (listens, but creates its event 1.5 s after its mutex: a
+    # bridge just starting), 'ignores' (has the event, never quits: a call held by a dialog), 'none' (no event: a
+    # Phase A bridge).
     function Start-StandIn([string] $Mode) {
         $ready = Join-Path $root ("ready-" + [Guid]::NewGuid().ToString('N'))
         $script = @"
 `$m = New-Object System.Threading.Mutex(`$true, '$mutexName')
+if ('$Mode' -eq 'late') { [System.IO.File]::WriteAllText('$ready', 'ready'); Start-Sleep -Milliseconds 1500 }
 `$e = if ('$Mode' -ne 'none') { New-Object System.Threading.EventWaitHandle(`$false, 'AutoReset', '$eventName') } else { `$null }
 [System.IO.File]::WriteAllText('$ready', 'ready')
-if ('$Mode' -eq 'listens') { [void] `$e.WaitOne(60000) } else { Start-Sleep -Seconds 60 }
+if ('$Mode' -in 'listens', 'late') { [void] `$e.WaitOne(60000) } else { Start-Sleep -Seconds 60 }
 `$m.ReleaseMutex()
 "@
         $process = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $script -WindowStyle Hidden -PassThru
@@ -318,9 +334,20 @@ if ('$Mode' -eq 'listens') { [void] `$e.WaitOne(60000) } else { Start-Sleep -Sec
     }
     finally { if (-not $standIn.HasExited) { $standIn.Kill() } }
 
+    # Review B2 #5: a bridge with its mutex but not yet its event is just starting, not a Phase A one.
+    $standIn = Start-StandIn 'late'
+    try {
+        $outcome = Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 20
+        Check 'quit event: a bridge that creates its event a moment after its mutex is stopped' ($outcome -eq 'stopped') "outcome: $outcome"
+        Check '...and has exited' ($standIn.WaitForExit(10000))
+    }
+    finally { if (-not $standIn.HasExited) { $standIn.Kill() } }
+
     $standIn = Start-StandIn 'none'
     try {
-        Check 'quit event: a bridge without the event (Phase A) is reported' ((Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 5) -eq 'no-event')
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        Check 'quit event: a bridge without the event (Phase A) is reported' ((Stop-BridgeByEvent -EventName $eventName -MutexName $mutexName -TimeoutSeconds 5 -EventWaitSeconds 2) -eq 'no-event')
+        Check '...after looking for the event for -EventWaitSeconds' ($clock.Elapsed.TotalSeconds -ge 2) "$($clock.Elapsed)"
     }
     finally { if (-not $standIn.HasExited) { $standIn.Kill() } }
 

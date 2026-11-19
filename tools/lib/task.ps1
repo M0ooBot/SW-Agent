@@ -92,8 +92,13 @@ function Disable-BridgeTask([string] $TaskName) {
     $true
 }
 
+# Enables the task when it exists and is disabled (whoever disabled it: this run, or an earlier one that was
+# killed before it could enable it again). Returns whether it did.
 function Enable-BridgeTask([string] $TaskName) {
-    if (Get-BridgeTask $TaskName) { Enable-ScheduledTask -TaskPath '\' -TaskName $TaskName | Out-Null }
+    $task = Get-BridgeTask $TaskName
+    if (-not $task -or $task.State -ne 'Disabled') { return $false }
+    Enable-ScheduledTask -TaskPath '\' -TaskName $TaskName | Out-Null
+    $true
 }
 
 function Test-NamedMutex([string] $Name) {
@@ -112,16 +117,24 @@ function Test-NamedMutex([string] $Name) {
 
 # Quits a running bridge through its quit event and waits for its mutex to go (SPEC/02 section 11.3).
 # Returns 'not-running', 'stopped', or 'no-event' (a bridge that does not listen: a Phase A one); throws when
-# it has not quit within the timeout.
+# it has not quit within the timeout. A bridge creates its event right after its mutex, so one that is just
+# starting has the mutex a moment before the event: the event is looked for during -EventWaitSeconds before
+# the bridge counts as one without it.
 function Stop-BridgeByEvent {
     param(
         [Parameter(Mandatory = $true)] [string] $EventName,
         [Parameter(Mandatory = $true)] [string] $MutexName,
-        [int] $TimeoutSeconds = 60
+        [int] $TimeoutSeconds = 60,
+        [double] $EventWaitSeconds = 5
     )
     if (-not (Test-NamedMutex $MutexName)) { return 'not-running' }
     $quit = $null
-    if (-not [System.Threading.EventWaitHandle]::TryOpenExisting($EventName, [ref] $quit)) { return 'no-event' }
+    $eventDeadline = [DateTime]::UtcNow.AddSeconds($EventWaitSeconds)
+    while (-not [System.Threading.EventWaitHandle]::TryOpenExisting($EventName, [ref] $quit)) {
+        if (-not (Test-NamedMutex $MutexName)) { return 'not-running' }  # it ended meanwhile
+        if ([DateTime]::UtcNow -ge $eventDeadline) { return 'no-event' }
+        Start-Sleep -Milliseconds 100
+    }
     try { [void] $quit.Set() } finally { $quit.Dispose() }
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ((Test-NamedMutex $MutexName) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }

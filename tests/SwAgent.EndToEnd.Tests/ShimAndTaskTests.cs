@@ -108,6 +108,7 @@ public sealed class ShimAndTaskTests
         await shim.CallAsync("sw_status", timeout: BridgeStart);
 
         // What the dev install does: disable the task, then quit the bridge through its event.
+        var startsBefore = int.MaxValue;
         task.SetEnabled(false);
         try
         {
@@ -117,6 +118,7 @@ public sealed class ShimAndTaskTests
             Assert.True(isError);
             Assert.Equal("SW-Agent is being updated; try again in a moment", result["error"]!["message"]!.GetValue<string>());
             Assert.False(task.BridgeRuns);
+            startsBefore = Starts(shim.Stderr);
         }
         finally
         {
@@ -124,9 +126,11 @@ public sealed class ShimAndTaskTests
         }
 
         var clock = Stopwatch.StartNew();
-        await task.WaitForBridgeAsync(TimeSpan.FromSeconds(10));
-        // The shim tries a disabled task every 2 s; the bridge then takes a moment to take its mutex.
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(4), $"the bridge started {clock.Elapsed} after the task was enabled");
+        await task.WaitForBridgeAsync(TimeSpan.FromSeconds(20));
+        // The shim tries a disabled task every 2 s; then Task Scheduler starts the bridge, which takes a moment to take
+        // its mutex. Wide enough for a loaded machine, still far below the 30 s interval a normal retry would wait.
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"the bridge started {clock.Elapsed} after the task was enabled");
+        await WaitUntilAsync(() => Starts(shim.Stderr) > startsBefore, TimeSpan.FromSeconds(10), "the shim's own trigger after the task was enabled");
         var (again, againError) = await shim.CallAsync("sw_status", timeout: BridgeStart);
         Assert.False(againError, again.ToJsonString() + "\n" + shim.Stderr);
     }
@@ -189,6 +193,32 @@ public sealed class ShimAndTaskTests
         }
     }
 
+    [Fact]
+    public async Task A_quit_event_name_taken_by_something_else_fails_the_start_with_start_failed_json()
+    {
+        // Review B2 #7: the bridge must not crash before app.Run (no marker, shims triggering it again and again).
+        RealBridge.SkipUnlessSafe();
+        var ct = TestContext.Current.CancellationToken;
+        var instance = RealBridge.NewInstance();
+        var dataRoot = DataRoot.ForCurrentUser(instance);
+        using var squatter = new Mutex(false, Endpoints.BridgeQuitEventName(CurrentUser.Sid(), instance));
+        try
+        {
+            using var bridge = RealBridge.Launch(instance);
+            await bridge.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(60), ct);
+            Assert.Equal(1, bridge.ExitCode);
+            var failure = BridgeStartMarkers.ReadStartFailed(BridgeStartMarkers.StartFailedPath(dataRoot));
+            Assert.NotNull(failure);
+            Assert.StartsWith("SW-Agent could not create its quit event", failure.Reason, StringComparison.Ordinal);
+            Assert.True(failure.HoldsAt(DateTimeOffset.UtcNow), "a fresh failure holds shims back");
+        }
+        finally
+        {
+            if (Directory.Exists(dataRoot.Root))
+                Directory.Delete(dataRoot.Root, recursive: true);
+        }
+    }
+
     private static async Task<string> TestCommandAsync(TestTask task, string command)
     {
         var ct = TestContext.Current.CancellationToken;
@@ -201,6 +231,9 @@ public sealed class ShimAndTaskTests
         using var reader = new StreamReader(pipe, Encoding.UTF8);
         return await reader.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(130), ct) ?? "";
     }
+
+    private static int Starts(string shimLog) =>
+        shimLog.Split('\n').Count(line => line.Contains("started SW-Agent's scheduled task: Started", StringComparison.Ordinal));
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout, string what)
     {

@@ -532,9 +532,9 @@ try {
     }
 }
 finally {
-    # The task is enabled again whatever happened (a registration above already left it enabled).
-    if ($taskWasDisabled -and -not $taskRegistered) {
-        Enable-BridgeTask $taskName
+    # The task is enabled whatever happened, also when an earlier run was killed between its disable and here
+    # (a registration above already left it enabled; a disabled task makes every shim say "being updated").
+    if (-not $SkipTask -and (Enable-BridgeTask $taskName)) {
         Write-Note "Enabled the scheduled task $taskName again."
     }
     # The staging folder never outlives a run, whether it ends here or fails.
