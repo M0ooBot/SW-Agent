@@ -1,17 +1,21 @@
 # Spike 3 — SaveAs copy and replace
 
-**Status: finished 2026-11-18**, with one gap: the drawing was not dirty when it was copied (see
-the first answer). Preferred path holds: dirty-document backup by SaveAs copy, close → replace →
-reopen, and `ReloadOrReplace` with a read-only toggle replaces a component's file without closing
-the user's assembly.
+**Status: finished 2026-11-18, follow-up re-run done the same day** (P3-3, §19): a drawing dirtied by
+a real edit, SaveAs-copied (step E); a parent's own unsaved edits through a reload of its component
+(step F); a component whose own window is open and dirty under `ReloadOrReplace` (step G). Preferred
+path holds: dirty-document backup by SaveAs copy, close → replace → reopen, and `ReloadOrReplace`
+with a read-only toggle replaces a component's file without closing the user's assembly. One new
+caveat (F): a mate the user added, unsaved, to a reloaded component keeps its old solution.
 
 ## Answers
 
 | Question | Answer |
 |---|---|
-| Does a silent SaveAs copy (`SaveAs3`, `swSaveAsOptions_Copy \| swSaveAsOptions_Silent`) of a dirty part, assembly, drawing and untitled document leave its path, title, dirty flag and references untouched? | **Yes for the part, the assembly and the untitled part; partly for the drawing.** Each returned true with errors 0, warnings 0, in 0.16–0.24 s; path, title, `GetSaveFlag` and the reference list read the same before and after (untitled: title `Part1`, empty path, still dirty), no fixture file on disk changed, and each copy reopened holding the in-memory state (the marker property; the part's dimension at the unsaved 25 mm). **The drawing was not dirty:** setting the marker property on it did not set its save flag (`"dirty":false` before), so a dirty drawing was not tested; its copy still carried the marker. |
+| Does a silent SaveAs copy (`SaveAs3`, `swSaveAsOptions_Copy \| swSaveAsOptions_Silent`) of a dirty part, assembly, drawing and untitled document leave its path, title, dirty flag and references untouched? | **Yes, for all four** (the drawing: re-run). Each returned true with errors 0, warnings 0, in 0.16–0.24 s; path, title, `GetSaveFlag` and the reference list read the same before and after (untitled: title `Part1`, empty path, still dirty), no fixture file on disk changed, and each copy reopened holding the in-memory state (the marker property; the part's dimension at the unsaved 25 mm). The first run's drawing was not dirty (a custom property does not set a drawing's save flag). **Re-run (step E):** on the drawing freshly opened each time, `InsertNote` and `Sheet.SetScale` (1:5 → 1:7) set the save flag; a custom property (`Add3`) and moving a view (`View.Position` + 10 mm, which did move it) did not; `SetSaveFlag` did, without any edit. The drawing dirtied by a note: `SaveAs3` copy true, errors 0, warnings 0, 0.16 s; title, path, save flag (true) and references the same before and after; no model file changed; the copy reopened (hidden, read-only) holds the note and the marker. |
 | Can an open document's file be overwritten or deleted? | **Overwrite: only when SolidWorks has it open read-only. Delete: never.** Open normally, or loaded only as a component of an assembly opened normally: overwrite and delete both fail with `0x80070020` (sharing violation). Open read-only, visibly or hidden as `HiddenDoc` does: **overwrite succeeds**, delete still fails `0x80070020`. (The overwrite used a byte-identical copy, so it shows the file can be written under the open document, not what SolidWorks then does.) |
 | After close → replace → reopen, do referencing assemblies and drawings accept the replaced file? | **Yes.** Part, assembly and drawing closed; the part's file replaced by its earlier copy (20 mm instead of the saved 30 mm); all three reopened with errors 0, warnings 0; the part reads 20 mm, the assembly's three components resolve to the same paths, `EditRebuild3` true and `GetWhatsWrong` empty for all three. |
+| **Re-run (step G):** a component whose own window is open and dirty, under `ReloadOrReplace`: does its unsaved state survive, and what happens to its window? | **The window stays open throughout and the reload completes, but the unsaved state survives only in the pre-restore SaveAs copy.** The part was opened first (its own visible window), then the assembly (which used it as its component), then the part was dirtied in its window (depth 20 → 23 mm, a marker property), SaveAs-copied, released, its file replaced and reloaded. **`ReloadOrReplace(true, same, discard: true, force)`** (the route §12.8 takes): code 0, the part read-only and **clean, already reading the disk file** (the unsaved 23 mm gone at the release; 1.3 s with a window, 0.03 s without). **`ReloadOrReplace(true, same, discard: false, force)`**: code 16, `swReadOnlyChanged`, the part read-only but **still dirty, holding 23 mm**. **`SetReadOnlyState(true)`**: true, the same as "keep" (read-only, dirty, 23 mm). Every release left the file writable (the copy over it succeeded), and every reload (`ReloadOrReplace(false, same, discard: true, force)`, code 0) loaded the new file (probe = the source's depth), with the part's window still listed, the part writable and clean, the assembly open, visible and dirty, and its rebuild clean. Each pre-restore copy reopened with 23 mm and its marker. (In a first attempt the part was opened after the assembly: `OpenDoc6` answered `AlreadyOpen` (warning 128) and opened **no window**; the three releases behaved the same there.) |
+| **Re-run (step F):** a parent's own unsaved edits that depend on the reloaded component (§12.8 "Parents") | **The unsaved edits survive the reload; a mate to the replaced component keeps its old solution.** With only the assembly open, it got edits of its own, unsaved: a custom property, and a coincident mate between the far face of the part's first extrude (at the depth, 20 mm) and part-b's Front plane, which moved part-b (floating) from z = −17.5 to 20 mm (`AddMate5` no error, rebuild clean). The part was then released, its file replaced by the 30 mm version and reloaded (codes 0). Afterwards the assembly was still open, visible and **dirty**, its property and **its new mate were there, with no error**, and `GetWhatsWrong` was empty, through `EditRebuild3`, `ForceRebuild3(true)` and `ForceRebuild3(false)`. But **part-b stayed at z = 20 mm** while the part's face was now at 30 mm: right after the reload the mate's entity read the new face (z = 0.03 m), and after any rebuild it read 0.02 m again. **The control** (the same mate saved in an assembly of its own, reopened, part at 30 mm and part-b at 30 mm; then the 20 mm file reloaded): the same, part-b stayed at 30 mm; and **closing it and reopening it from disk** after the replace (warning 32, `NeedsRegen`) and rebuilding left part-b at 30 mm too, with no error. So it is not the reload route's doing, nor the mate's being unsaved: in these runs SolidWorks did not re-solve a mate against a component's replaced geometry, by any route, and said nothing. Whether the user would see the same in the window (the session was minimised), and whether the user's Ctrl+Q moves part-b, is not known. | |
 | Can `ReloadOrReplace` with a read-only toggle replace a component's file without closing the user's assembly? | **Yes, by either toggle.** With only the assembly open (visible, dirty), the part loaded as its component: `ReloadOrReplace(readOnly: true, same file)` → code 0, part read-only → file replaced → `ReloadOrReplace(false, same file, discard, force)` → code 0; the part now reads the new file (20 → 30 mm), the assembly stayed open and visible, rebuilt with no errors. The same with `SetReadOnlyState(true)` as the toggle (30 → 20 mm), code 0 again. |
 
 Both runs (142021 and 145846) gave the same results in every cell.
@@ -47,7 +51,36 @@ Both runs (142021 and 145846) gave the same results in every cell.
   `partial` and is never resumed automatically.
 - **P3-3. A dirty drawing, and a component whose own window is open and dirty before
   `ReloadOrReplace`: listed as a follow-up re-run** in §19 (automatic, before Phase E2). Reason:
-  neither was covered here.
+  neither was covered here. **Done 2026-11-18** (steps E, F, G; answers above).
+
+**What the re-run changes (2026-11-18).** The preferred path stands. `DESIGN.md` edits made:
+- **§12.3** (Backup, document profile): the SaveAs copy is proven for drawings too (dirtied by a note).
+- **§12.8** "Parents": a parent that stays open through a reload keeps its own unsaved edits (a
+  property, a mate on the reloaded component) and its dirty flag; and the caveat below, as a known
+  limitation of the restore's verification.
+- **§12.8** "Discarded unsaved state": tested for a reloaded component with its own dirty window
+  (the window stays open; the release with discard drops the unsaved state, which the pre-restore
+  SaveAs copy holds).
+- **§19** Phase 0 status and follow-up table; **§20** question 3.
+
+**For the coordinator (not adopted; recommendations):**
+- **P3-4. Which toggle, now that they differ on a dirty component.** `ReloadOrReplace(true, …,
+  discard: true)` drops a dirty component's unsaved state at the **release**; `SetReadOnlyState(true)`
+  (and `ReloadOrReplace(true, …, discard: false)`, which answers `swReadOnlyChanged` (16), not 0)
+  release the file lock while **keeping** the unsaved state until the reload. Both releases let the
+  copy in, so P3-1's "either" still works; but with the second, a restore that fails between release
+  and reload could give the user's unsaved state back in memory (set the component writable again,
+  untested) instead of only naming its SaveAs copy. Recommendation: prefer `SetReadOnlyState(true)`
+  for the release (it returns a plain bool), keep `ReloadOrReplace(true, …, discard: true)` as the
+  fallback, and test "release, then writable again" before the rollback relies on it. An
+  implementation that keeps `ReloadOrReplace(…, false, …)` must accept code 16 as success.
+- **P3-5. A restore's "rebuild clean" does not prove the assembly reflects the restored files.** A
+  mate to a replaced component kept its old solution, with no error, after the reload route and
+  after close → replace → reopen alike (step F). Recommendation: §12.8's verify step reads the
+  positions of the components mated to a restored file before and after and reports any that did
+  not move as "may need a rebuild in SolidWorks (Ctrl+Q)"; and a user check of what the window
+  shows (and whether Ctrl+Q re-solves it) before Phase E2 relies on the reload route for
+  assemblies with mates.
 
 ## Evidence
 
@@ -57,6 +90,13 @@ Both runs (142021 and 145846) gave the same results in every cell.
   folder.
 - Runs used: `C:\SwAgentSpikes\runs\20261118-145846-spike03\` (steps A–D, `completed`) and
   `20261118-142021-spike03\` (same, `completed`). Spike code: `spikes/Spike03.SaveAsCopy`.
+- **Re-run, 2026-11-18**, automatic (builder agent, with the user's standing consent), no manual
+  steps, each run with its own fixtures and its own SolidWorks 2026, all `completed`:
+  `C:\SwAgentSpikes\runs\20261118-182523-spike03\` (`--steps E,F,G`: E used; its G opened the
+  part after the assembly, so the part had no window of its own), `20261118-182853-spike03\`
+  (`--steps F,G`: G used), `20261118-185530-spike03\` (`--steps F`, with the mate's entities and
+  the forced rebuilds) and `20261118-185840-spike03\` (`--steps F`, with the saved-mate control:
+  F used).
 
 Excerpts (`spike03-summary.json` of 145846; fields trimmed, values unchanged):
 
@@ -94,6 +134,37 @@ Step D, `ReloadOrReplace` with the assembly open:
 {"setReadOnlyState":{"release":{"code":0,"part":{"readOnly":true}},"copy":{"ok":true,"after":{"sha":"9C9F43A2"}},"reload":{"code":0,"seconds":0.024},"after":{"part":{"readOnly":false,"probeMm":20},"sourceProbeMm":20,"assembly":{"visible":true,"dirty":true},"assemblyRebuild":{"needsRebuildBefore":1,"editRebuild3":true,"whatsWrong":[]}}}}
 ```
 
+Re-run excerpts (`spike03-summary.json`; fields trimmed, values unchanged). Step E, the probes (each on
+the drawing freshly opened; reshaped: `dirty` is `GetSaveFlag` before and after the edit), then the
+copy (run 182523):
+
+```json
+{"edit":"customProperty","dirty":[false,false]}
+{"edit":"insertNote","dirty":[false,true],"applied":{"text":"SW-Agent spike 3 note"}}
+{"edit":"sheetScale","dirty":[false,true],"applied":{"ok":true},"trace":{"sheetScale":"1:7"}}
+{"edit":"moveView","dirty":[false,false],"applied":{"view":"Drawing View1","before":[0.062865,0.08636],"after":[0.072865,0.08636]}}
+{"edit":"setSaveFlag","dirty":[false,true]}
+{"chosen":"insertNote","copy":{"before":{"title":"assembly - Sheet1","dirty":true},"save":{"ok":true,"errors":0,"warnings":0,"seconds":0.156},"after":{"title":"assembly - Sheet1","dirty":true},"modelFilesChangedBySaveAs":[]},"copyReopened":{"facts":{"title":"drawing-dirty-copy - Sheet1","readOnly":true,"marker":"E-drawing"},"trace":{"notes":["Sheet1: SW-Agent spike 3 note"]}}}
+```
+
+Step G, the part in its own window (run 182853):
+
+```json
+{"reloadReadOnlyDiscard":{"opened":{"part":{"warnings":0,"visible":true},"windows":["assembly.SLDASM","part.SLDPRT"]},"dirtied":{"part":{"dirty":true,"probeMm":23}},"release":{"code":0,"codeName":"swReloadOkay","part":{"readOnly":true,"dirty":false,"probeMm":30},"windows":["assembly.SLDASM","part.SLDPRT"]},"reload":{"code":0},"after":{"part":{"readOnly":false,"dirty":false,"probeMm":20},"assembly":{"dirty":true,"visible":true},"assemblyRebuild":{"editRebuild3":true,"whatsWrong":[]}},"copyReopened":{"probeMm":23,"marker":"G-reloadReadOnlyDiscard"}}}
+{"reloadReadOnlyKeep":{"release":{"code":16,"codeName":"swReadOnlyChanged","part":{"readOnly":true,"dirty":true,"probeMm":23}},"reload":{"code":0},"after":{"part":{"readOnly":false,"dirty":false,"probeMm":30}},"copyReopened":{"probeMm":23}}}
+{"setReadOnlyState":{"release":{"code":0,"part":{"readOnly":true,"dirty":true,"probeMm":23}},"reload":{"code":0},"after":{"part":{"readOnly":false,"dirty":false,"probeMm":20}},"copyReopened":{"probeMm":23}}}
+```
+
+Step F, the unsaved mate and the saved-mate control (run 185840; `partB` is part-b's origin in mm, the
+mate's part-1 entity a point and normal in metres):
+
+```json
+{"edits":{"partBBefore":[150,0,-17.5],"partBAfter":[150,0,20],"probeFaceAtMm":[20],"mateErrorName":"swAddMateError_NoError"}}
+{"afterReload":{"assembly":{"dirty":true,"marker":"F-assembly"},"part":{"probeMm":30},"partBMm":[150,0,20],"probeFaceAtMm":[30],"mates":["Coincident1 (MateCoincident): error 0; entities part-1: [0, 0, 0.03, -0, -0, 1, 0, 0]; part-b-1: [0.15, 0, 0.02, 0, 0, 1, 0, 0]"]}}
+{"afterRebuild":{"partBMm":[150,0,20],"probeFaceAtMm":[30],"mates":["Coincident1 (MateCoincident): error 0; entities part-1: [0, 0, 0.02, …]; part-b-1: [0.15, 0, 0.02, …]"],"whatsWrong":[]}}
+{"savedMateControl":{"beforeReload":{"partBMm":[150,0,30],"probeFaceAtMm":[30]},"afterForceRebuildAll":{"part":{"probeMm":20},"partBMm":[150,0,30],"probeFaceAtMm":[20],"whatsWrong":[]},"reopenedAfterReplace":{"errors":0,"warnings":32},"afterReopenRebuild":{"partBMm":[150,0,30],"probeFaceAtMm":[20],"mates":["Coincident1 (MateCoincident): error 0; entities part-1: [0, 0, 0.03, …]; …"]}}}
+```
+
 ## Surprises (for SW-Macro-Database gotchas)
 
 1. **A read-only open (and so every hidden `HiddenDoc` open) leaves the file writable by other
@@ -110,3 +181,15 @@ Step D, `ReloadOrReplace` with the assembly open:
    contents into the open assembly, which then needs a rebuild (`needsRebuildBefore: 1`).
 6. Opening the fixture assembly marks it and its in-context component dirty at once, and the
    first open after a component changed on disk warns `32` (`swFileLoadWarning_NeedsRegen`).
+7. **A drawing's save flag is set by a note (`InsertNote`) or a sheet scale (`Sheet.SetScale`), but
+   not by a custom property nor by moving a view through `View.Position`** (re-run, step E).
+8. **`OpenDoc6` of a part an open assembly has already loaded returns warning 128
+   (`AlreadyOpen`) and opens no window**; open the part first to give it one (re-run, step G).
+9. **`ReloadOrReplace(true, same, discard: false, …)` on a dirty document returns 16
+   (`swReadOnlyChanged`), not 0**, and makes it read-only keeping its unsaved changes;
+   `SetReadOnlyState(true)` does the same and returns true; with `discard: true` the release itself
+   reloads the disk file. A document's own window survives all three and the reload (re-run, G).
+10. **A mate to a component whose file was replaced (reloaded in place, or closed and reopened)
+    kept its old solution, with no error, through `EditRebuild3` and `ForceRebuild3`**; the mate's
+    entity read the new face right after the reload and the old one after any rebuild (re-run, F;
+    out of process, SolidWorks minimised).

@@ -519,7 +519,12 @@ file that is already open hidden.
   custom-property change or a dimension change not yet rebuilt, and a custom property set through
   the API (`Add3`) does not even set the save flag (hand edits are spike 2's user half). So the
   stamp-diff fallback also compares a cheap snapshot taken before and after act (feature names and
-  count, a hash of the custom properties); the snapshot's design is Phase D work.
+  count, a hash of the custom properties); the snapshot's design is Phase D work. *(Spike 2 re-run,
+  2026-11-18, added:)* **an undo moves no stamp number either, and after a save it leaves the save
+  flag false** while the document differs from its file; `ForceRebuild3` dirties a clean document
+  (stamp +30), `EditRebuild3` of a clean one changes nothing. An undone dimension change is
+  therefore invisible to stamp, save flag and the planned snapshot alike (open for the coordinator:
+  P2-4 in `docs/spikes/02-undo.md`).
 
 ### 8.5 Several agents
 
@@ -599,7 +604,11 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   any form above; raw `ISldWorks` calls need Windows paths. The skill says so.
 - **Files on the WSL filesystem: refused** (spike 8, `docs/spikes/08-wsl-paths.md`). An assembly
   opened from `\\wsl.localhost\…` loaded its components from same-named files in another folder,
-  failed its rebuild, and a save then re-pointed its references there; the cause is not known. Every
+  failed its rebuild, and a save then re-pointed its references there. *(Cause found by the spike 8
+  re-run, 2026-11-18: SolidWorks 2026 never resolves a referenced document through a
+  `\\wsl.localhost\…` path, in any order and with unique names (`swFileNotFoundError`, components
+  left unloaded), and then searches by name elsewhere; `\\wsl$\…` resolved every reference
+  correctly in every order.)* Every
   tool that opens, reads or saves a SolidWorks document (part, assembly or drawing) whose path is on
   the WSL filesystem (`\\wsl.localhost\…` or `\\wsl$\…`, which is where a WSL caller's `/home/…`
   translates to), or that saves one there, refuses it: `invalid_argument` from read tools,
@@ -611,7 +620,10 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
   (SaveAs, an export such as STEP or PDF) to a WSL path is refused the same way until tested. The
   translation above still applies, so the refusal names the path the caller gave. (Decided
   2026-11-18: the widest refusal, both host names, reads included, because it is the simplest safe
-  rule while the cause is unknown; revisited after spike 8's re-run, §19.)
+  rule while the cause is unknown; revisited after spike 8's re-run, §19.) *(Re-run done 2026-11-18:
+  the cause is known and does not touch `\\wsl$\…`; whether to support WSL files by translating
+  every WSL path to `\\wsl$\…`, with a post-open check that every reference resolved where it
+  points, is open for the coordinator: P8-4 in the finding. Until then this refusal stands.)*
 - `sw_status` shows the caller kind and distro the session was registered with.
 
 ## 10. Tools
@@ -933,7 +945,7 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 |---|---|---|---|
 | **Preflight** (worker) | Targets exist, are writable, are file-profile (§12.1), are not someone else's. **No document in a target's reference closure is open and dirty in the user's session.** Output folder creatable; files already under it listed. Script params valid. Free disk space ≥ 2 × estimated backup size. | User not busy (§8.4), else `user_busy`. No target open read-only when the change saves. Lists every **dirty document in each target's loaded reference closure**; for `modifies-models`, one that is not itself a target refuses preflight ("saving X would also save Y, which has unsaved changes"). Baseline per target: dirty flag, feature list, rebuild errors and warnings (one `GetWhatsWrong` call), active configuration, update stamp; and for every open document referencing a target, directly or not: feature count and update stamp. Disk-space check. | Open targets: user not busy (dirty documents allowed). Closed targets: as the file profile, but opened hidden and read-only. Output folder creatable; files already under it listed. Disk-space check. |
 | **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. |
-| **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** (`SaveAs3`, `Copy \| Silent`) of the in-memory state of every one of them that is dirty, which leaves the document's path, title, dirty flag and references as they were (spike 3: parts, assemblies, untitled documents). An assembly's copy is the assembly file only, still referencing the original component paths, so each dirty component gets its own copy. | Files already under the output folder and the targets' disk files; no SaveAs copies. |
+| **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** (`SaveAs3`, `Copy \| Silent`) of the in-memory state of every one of them that is dirty, which leaves the document's path, title, dirty flag and references as they were (spike 3: parts, assemblies, untitled documents; drawings in its re-run, 2026-11-18). An assembly's copy is the assembly file only, still referencing the original component paths, so each dirty component gets its own copy. | Files already under the output folder and the targets' disk files; no SaveAs copies. |
 | **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | Full snapshot, user input held off (§8.4), then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; every open target still has its path (except a first save) and its dirty flag; a target's disk file changed → failure. |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
@@ -1074,8 +1086,13 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
     - **Parents:** a top-level document that is dirty or untitled, other than the target, and
       would have to close refuses the restore (its unsaved state is not in the backup); the user
       saves or closes it first. One that stays open through a reload stays open and keeps its
-      dirty flag (spike 3); whether unsaved edits of its own that depend on the replaced component
-      survive the reload was not tested.
+      dirty flag (spike 3), *and (spike 3 re-run, 2026-11-18) its own unsaved edits, a mate on the
+      reloaded component included, with no error.* *Known limitation (same re-run): that mate kept
+      its old solution after the component's file changed (part-b stayed where the old face was),
+      through `EditRebuild3` and `ForceRebuild3`, and so did a saved mate after close → replace →
+      reopen; nothing reported it. A clean rebuild therefore does not prove the assembly reflects the
+      restored files; what verify should do about it is open for the coordinator (P3-5 in finding
+      03).*
     - **Order:** the worker releases every reference it holds to those documents (and collects
       them); the reloads release their files; the closing documents close without saving; the
       files are replaced, never while any SolidWorks document still has one loaded, even read-only
@@ -1094,8 +1111,11 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
       state (a target or parent it closes, a component it reloads with discard, or a document the
       rollback reopens from disk), the report and the tray name that document together with the
       path of its pre-restore SaveAs copy as its unsaved state; the copy is never opened or saved
-      over anything on the user's behalf. (Untested for a reloaded component with its own dirty
-      window: the spike 3 follow-up re-run, §19.)
+      over anything on the user's behalf. *(Tested by the spike 3 re-run, 2026-11-18, for a reloaded
+      component with its own dirty window: the window stays open through release and reload; a
+      release with discard drops the unsaved state at once, `SetReadOnlyState(true)` keeps it until
+      the reload, and the pre-restore copy held it every time. Which toggle to prefer now that they
+      differ is open for the coordinator: P3-4 in finding 03.)*
     - **Partial.** If undoing the restore fails too, or the undo is stopped part-way (the worker
       dies or is killed, **Stop now**), the undo's own change record ends `partial`, listing each
       file's state (replaced, put back, untouched), each document's (open, closed, reloaded
@@ -1438,20 +1458,20 @@ automatic, with the user's consent:
 | # | Finding | Outcome |
 |---|---|---|
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
-| 2 | `02-undo.md`, partial (user half and two re-runs to do) | **Fallback:** backup route only; the undo list cannot be read and a recording is not one undoable step (§12.8) |
-| 3 | `03-saveas-copy-replace.md`, finished (a dirty drawing untested) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8) |
+| 2 | `02-undo.md`, partial (user half to do; re-runs done 2026-11-18) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop) and a recording is not one undoable step (§12.8) |
+| 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4–6 | not run yet (they need the user at the keyboard) | — |
 | 7 | `07-bridge-start-wsl.md`, partial (Native AOT untested) | Both triggers start the bridge correctly from WSL under JIT; the shim needs no parent-liveness check (§6.3, §6.4) |
-| 8 | `08-wsl-paths.md`, finished (cause of the failure unknown) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9) |
+| 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9), pending the coordinator's P8-4 (support through `\\wsl$`) |
 
 Follow-up re-runs, all automatic (no user steps):
 
 | Spike | Re-run | When |
 |---|---|---|
-| 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | before Phase E2 |
-| 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | before Phase E2 |
-| 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | before Phase E2 |
-| 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | before Phase B ends |
+| 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | **done 2026-11-18**: save and rebuilds keep the step, a configuration switch empties the stack; recordings on several documents work, undo acts on the document it is called on |
+| 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | **done 2026-11-18**: none |
+| 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
+| 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
 
 ### Order
 
@@ -1696,8 +1716,12 @@ file name from the user's machine in it.
    the undo route), spike 7 except Native AOT; status table in §19. Still open:
    - spikes 4, 5 and 6 (they need the user at the keyboard);
    - spike 2's user half: which hand edits move the stamp, count and save flag;
-   - the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0, and with spike 8's,
-     whether `\\wsl$\…` could be supported;
+   - ~~the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0~~ (done 2026-11-18);
+     their recommendations, for the coordinator: **P8-4** support WSL files by translating to
+     `\\wsl$\…` with a post-open reference check (§9), **P2-4** back up every open target's
+     in-memory state, dirty or not, and hash dimension values in the Phase D snapshot (§8.4,
+     §12.3), **P3-4** prefer `SetReadOnlyState(true)` as the release toggle (§12.8), **P3-5** what
+     verify does about a mate that kept its old solution (§12.8); details in the findings;
    - **for the user: install the MSVC linker** (Visual Studio's "Desktop development with C++"
      workload, or the C++ build tools) on the development machine? Spike 7's Native AOT half needs
      it, and so does Phase A's AOT shim. Until it is answered the COM trigger stays preferred and
