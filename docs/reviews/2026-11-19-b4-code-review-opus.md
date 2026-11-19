@@ -114,3 +114,34 @@ Several things checked out with no finding:
 ## Coordinator decisions
 
 All findings 1–14 fixed before merge, as the review proposes (1: no `shutdown` while a call is held; announce at once; then shutdown, 30 s, kill).
+
+## Verification of the fix pass (a69a470)
+
+**Verdict: fix first.** Findings 2 to 14 are fixed correctly, and each has a test that proves it. Finding 1 is fixed only for a dialog that is already up when the user quits. A dialog that appears after `shutdown` has gone out still leaves the box answering nobody.
+
+I ran `check.cmd` on a69a470: the build and every test project passed. SolidWorks was not running, so EndToEnd ran in full.
+
+**1. Major: the real worker still exits by itself if a dialog starts holding its call after `shutdown`**
+- **Where:** `src/SwAgent.Host/WorkerHost.cs:569-588` (`StopJobAsync`, unchanged) and `src/SwAgent.Bridge/Worker/WorkerSupervisor.cs`, `StopWorkerAsync` (line 1111 on).
+- **Problem:** the bridge now waits for a dialog only if it holds the call when the stop starts. Once the dialog closes, `shutdown` is sent while the job may still be inside a COM call. The worker then cancels the job, waits 20 s (`ShutdownJobWait`) and returns from `Main` with the STA still blocked. If SolidWorks shows a dialog in those 20 s, the worker leaves it answering nobody, which is the P1-2 harm. The same happens on a Quit with no dialog up, for example during an open that then shows "missing references".
+- **Evidence:** the bridge waits again for a dialog that comes back (`KillWhenNoHoldAsync` with `afterHold = ShutdownWait`). The real worker is gone at 20 s, before that 30 s wait ends, so the extra wait only matters for a worker that ignores `shutdown`. The new Quit test opens the dialog before Quit, so it never covers this case.
+- **Fix, either of:**
+  - Bridge side: on Quit with a job in flight, send `cancel`, not `shutdown`. Wait for the job's result, waiting out any hold that starts (held time doesn't count), and kill after 30 s without a hold. Send `shutdown` only once no job is in flight, so the worker has nothing to leave behind.
+  - Worker side: don't return from `Main` while the job's call is still in progress, and leave the kill to the bridge.
+- **Test:** use `--fake-shutdown-job-wait` and open the dialog after the stop has started, or after `worker.shutdown` is logged. Assert that the worker does not exit while the dialog is up.
+
+**2. Nit: the stop's time budget assumes the 30 s grace and the 30 s shutdown wait never run back to back**
+- **Where:** `WorkerSupervisor.cs`, `StopCoreAsync`, around line 575 (`budget = Max(ShutdownWait, HoldGrace) + 5 s`, and the `_holdWaitEnded` test).
+- **Problem:** take a deadline kill in its 30 s grace whose job finishes late in the grace. The queued Stop then sends `shutdown` and starts its own 30 s wait. That totals up to about 60 s after the hold ended, so `StopCoreAsync` can log `worker.stopTimedOut` and return while the loop is still in the shutdown wait. `DisposeAsync` then runs beside the loop: `_job.Dispose()` kills a worker that is exiting cleanly, and `_stop` is disposed while the loop still uses it.
+- **Likelihood:** low. It needs a deadline kill plus a dialog plus a Quit, and the real worker usually exits fast once no job runs.
+- **Fix:** have the loop say when it has taken the Stop command and is working on it. Wait for that with no limit, and keep the time limit only for a loop that has not picked up the Stop.
+
+No other problems found:
+- **Threading:**
+  - The `_loopEnded` / `AnswerQueuedCommands` handoff can't lose a Stop now; both sides drain the queue, and that is idempotent.
+  - The new scheduler call to `_port.Availability` under its own lock keeps the lock order it already used.
+  - The new wait loops pulse on job results, so they wake when a job ends.
+- **Rows:** row 1 carries the dialog but its call answer stays `Busy`. So `RefuseWaitingForDialog` does not fire during a stop, and new calls still get `sw_busy` "shutting down".
+- **Debug-only code:** the new fake switches are only in `tests/SwAgent.Bridge.FakeWorker`, and `stop-now` is still inside `#if DEBUG`. `EmptyReadsOf` is an internal test hook.
+
+Coordinator: both fixed before merge, 1 bridge-side (cancel first, wait out holds, shutdown only with no job in flight).
