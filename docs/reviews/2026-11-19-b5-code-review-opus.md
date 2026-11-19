@@ -80,3 +80,27 @@ Deviation 4 (no unit-test project for Smoke) is acceptable. B4's branch touches 
 - 1–4, 6, 7, 10–13 fixed before merge; 5: the worker fix kept, its rule written into SPEC/02 §6, its `left_open` text for a dialog that stayed up, and the shared hold helper.
 - 8: Phase B is not called accepted until `claude -p` and elevation are run with the user.
 - 9: follow-up list (instance scan reports an exiting SolidWorks as not-registered for ~2 s).
+
+## Verification of the fix pass (00ecbcb)
+
+**Verdict: merge.** Every fix (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13) is correct and complete. I found no bugs the fixes introduced: no threading or race problems, the hold still runs its Win32 checks off the STA thread, and nothing Debug-only is exposed in Release. My `check.cmd` run on the synced tree passed everything with exit 0. Per your instructions I did not run Smoke and did not touch SolidWorks.
+
+How each fix holds up:
+- **4:** the new rule `awaited.Contains((attached.Pid, attached.Started))` matches the test the attach already uses (line 329). Both new "no hold" tests would hit the 30-minute limit and report `left_open` without the fix, so they do prove it.
+- **5:** the shared helper changes nothing in how replay behaves: it still checks "SolidWorks gone" before "dialog up", and still sends `Replaying` again after a dialog closes.
+- **7:** B4's branch answers exactly "stop-now takes no arguments", and it checks the arguments before it stops anything.
+- **13:** the legacy `journal.json` uses the same `JournalStore` format, so the guard reads it correctly.
+
+Two minor findings, neither blocking:
+
+1. **Minor: `src/SwAgent.Smoke/PhaseBSmoke.cs:964-977` (`CallsForAsync`), the pin job's size can be badly overestimated.**
+   - **Problem:** the 20-call query is the first `sw_query` on a fresh worker (`PinAsync` runs no query before it, lines 780-790). It may therefore carry the one-off script start-up cost, which the 100-call query does not. Then `large - small` shrinks and the per-call estimate comes out far too small.
+   - **Evidence:** a time per call of about 1 ms gives 10,000 calls. At the measured 15 ms per call (674 calls in about 10 s) that is about 150 s, past the job's `timeoutSeconds = 120`. The upper clamp of 1,000,000 doesn't match that 120 s limit either. Only a negative difference falls back to 1000 calls. The one passing run doesn't rule this out.
+   - **Fix:** run a short query to warm up before timing. Also cap `calls` so `calls * (large / 100)` stays well under the job timeout, or fall back to 1000 when the estimate is under a sane minimum (for example 2 ms per call).
+
+2. **Minor: `src/SwAgent.Bridge/Worker/BridgeState.cs:75`, two messages now contradict each other for the dialog `left_open`.**
+   - **Problem:** the new `DialogLeftUp` report says "close the dialog, then use Retry". But the bridge's message for every `left_open`, shown on every refused call, still says "SolidWorks was left with documents open or settings changed; restart SolidWorks".
+   - **Evidence:** the fixer's own "Not done" note. `What()` has one string for `BridgeState.LeftOpen`.
+   - **Fix:** this needs a decision from you, since it is outside B5's files. Either base the bridge message on the stored report or the cause of the `left_open`, or log it as a to-do with review finding 9.
+
+Coordinator: merged; both minor findings go to the follow-up batch.
