@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unit tests of SwAgent.Win32: the dialog rule on recorded window snapshots and on real windows
+       of the test process, the elevation classifier on recorded process facts, the process reads on
+       this process. No SolidWorks, no interop: built and run in CI. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SwAgent.Win32\SwAgent.Win32.csproj" />
+  </ItemGroup>
+</Project>

@@ -126,7 +126,56 @@ internal sealed class SolidWorksConnection : IDisposable
             _lastReason = reason;
             return false;
         }
+        Adopt(found);
+        return true;
+    }
 
+    /// <summary>
+    /// Ranks again while attached (SPEC/02 §9.2: the slot's instance choice changed), with the attached
+    /// instance as a candidate as it is (never bound a second time): when it is chosen again it is kept,
+    /// with no state change; otherwise it is let go (<see cref="ConnectionState.NoSolidWorks"/> is
+    /// reported) and the chosen one, if any, attached. Not attached, it is <see cref="TryAttach()"/>.
+    /// STA thread only.
+    /// </summary>
+    /// <param name="why">Why the instance is let go, for the log.</param>
+    /// <returns>Whether the attached instance was kept.</returns>
+    public bool Reattach(string why)
+    {
+        RequireSta();
+        AttachedInstance? current;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            current = _state == ConnectionState.Attached ? _instance : null;
+        }
+        if (current is null)
+        {
+            TryAttach();
+            return false;
+        }
+
+        var (found, reason) = _finder.Find(_pinnedPid, current);
+        if (found is not null && found.Pid == current.Pid && found.Started == current.Started)
+        {
+            if (!ReferenceEquals(found.App, current.App))
+                ComObjects.ReleaseFinal(found.App);
+            _log.Event("attach.kept", $"pid={current.Pid}: ranked first again ({reason})");
+            return true;
+        }
+        Leave(why);
+        if (found is null)
+        {
+            _lastReason = reason;
+            _log.Event("attach.none", reason);
+            return false;
+        }
+        Adopt(found);
+        return false;
+    }
+
+    // Takes a found instance as the attached one and announces it.
+    private void Adopt(AttachedInstance found)
+    {
         _lastReason = null;
 
         // The watch starts before anything is announced, so an exit is never missed; an exit seen
@@ -161,7 +210,6 @@ internal sealed class SolidWorksConnection : IDisposable
         }
         if (lostMeanwhile)
             ReportLost(found, "its process exited while it was being attached");
-        return true;
     }
 
     /// <summary>
@@ -228,6 +276,34 @@ internal sealed class SolidWorksConnection : IDisposable
                 return;
             }
         }
+    }
+
+    /// <summary>
+    /// Lets go of the attached instance and reports <see cref="ConnectionState.NoSolidWorks"/>: the slot's
+    /// instance choice changed (SPEC/02 §9.2, §3.3) and the worker attaches by the new choice next. Does
+    /// nothing unless attached. STA thread only.
+    /// </summary>
+    /// <param name="why">Why, for the log.</param>
+    public void Leave(string why)
+    {
+        RequireSta();
+        AttachedInstance? instance;
+        IDisposable? watch;
+        lock (_gate)
+        {
+            if (_state != ConnectionState.Attached || _instance is null)
+                return;
+            instance = _instance;
+            watch = _exitWatch;
+            _instance = null;
+            _exitWatch = null;
+            _state = ConnectionState.NoSolidWorks;
+        }
+        watch?.Dispose();
+        ComObjects.ReleaseFinal(instance.App);
+        _lastReason = null;
+        _log.Event("attach.left", $"pid={instance.Pid}: {why}");
+        Raise(Message(ConnectionState.NoSolidWorks, null));
     }
 
     /// <summary>Releases the connection without reporting a state change (the worker is exiting). STA thread only.</summary>

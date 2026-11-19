@@ -45,8 +45,24 @@ public sealed class DataRoot
     /// <summary><c>bin\SwAgent.Shim.exe</c>.</summary>
     public string ShimPath => Path.Combine(BinDir, "SwAgent.Shim.exe");
 
-    /// <summary><c>journal.json</c>: the worker's write-ahead journal (DESIGN.md §7.5).</summary>
-    public string JournalPath => Path.Combine(Root, "journal.json");
+    /// <summary>
+    /// <c>journal.json</c>: Phase A's write-ahead journal, one file for the one worker. Phase B keeps one
+    /// per slot (<see cref="JournalPath(SlotId)"/>); the bridge merges this file into
+    /// <c>journal\user.json</c> at its first start (SPEC/02 §7.1), and nothing else reads it.
+    /// </summary>
+    public string LegacyJournalPath => Path.Combine(Root, "journal.json");
+
+    /// <summary><c>journal\</c>: the write-ahead journals, one per instance slot (DESIGN.md §5, §7.5).</summary>
+    public string JournalDir => Path.Combine(Root, "journal");
+
+    /// <summary><c>inflight\</c>: the bridge's in-flight markers, one per slot with a job running (SPEC/02 §4.1).</summary>
+    public string InflightDir => Path.Combine(Root, "inflight");
+
+    /// <summary><c>quit-by-user.json</c>: written when the user quits from the tray; shims then never start the bridge (SPEC/02 §11.3).</summary>
+    public string QuitByUserPath => Path.Combine(Root, "quit-by-user.json");
+
+    /// <summary><c>start-failed.json</c>: why the last bridge start failed (SPEC/02 §11.6).</summary>
+    public string StartFailedPath => Path.Combine(Root, "start-failed.json");
 
     /// <summary><c>results\</c>: full results of truncated calls, pruned after 7 days.</summary>
     public string ResultsDir => Path.Combine(Root, "results");
@@ -102,6 +118,16 @@ public sealed class DataRoot
         return new DataRoot(Path.Combine(localAppData, FolderName + InstanceName.Suffix(instance)), instance);
     }
 
+    /// <summary><c>journal\&lt;slot&gt;.json</c>: one slot's write-ahead journal, written only by that slot's attached worker (SPEC/02 §7.1).</summary>
+    /// <param name="slot">The slot.</param>
+    /// <returns>The file path.</returns>
+    public string JournalPath(SlotId slot) => Path.Combine(JournalDir, CheckSlot(slot) + ".json");
+
+    /// <summary><c>inflight\&lt;slot&gt;.json</c>: the job the bridge sent to that slot's attached worker and has no result for yet (SPEC/02 §4.1).</summary>
+    /// <param name="slot">The slot.</param>
+    /// <returns>The file path.</returns>
+    public string InflightPath(SlotId slot) => Path.Combine(InflightDir, CheckSlot(slot) + ".json");
+
     /// <summary><c>results\&lt;jobId&gt;.json</c>: the full result of a truncated job.</summary>
     /// <param name="jobId">The job.</param>
     /// <returns>The file path.</returns>
@@ -122,6 +148,9 @@ public sealed class DataRoot
     /// <param name="version">The package version.</param>
     /// <returns>The file path.</returns>
     public string IndexPath(string version) => Path.Combine(IndexDir, CheckVersion(version) + ".db");
+
+    private static string CheckSlot(SlotId slot) =>
+        slot.Value ?? throw new ArgumentException("The default SlotId is not a slot.", nameof(slot));
 
     private static string CheckVersion(string version)
     {

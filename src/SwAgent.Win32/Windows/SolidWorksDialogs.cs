@@ -1,14 +1,13 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
-using static SwAgent.Host.Interop.NativeMethods;
+using static SwAgent.Win32.NativeMethods;
 
-namespace SwAgent.Host.Connection;
+namespace SwAgent.Win32.Windows;
 
 /// <summary>A window that holds replay, as Win32 sees it.</summary>
 /// <param name="Hwnd">Its window handle.</param>
 /// <param name="ClassName">Its window class (<c>#32770</c> for a dialog, a message box or a task dialog).</param>
 /// <param name="Title">Its caption; empty when it has none.</param>
-internal sealed record SolidWorksDialog(nint Hwnd, string ClassName, string Title)
+public sealed record SolidWorksDialog(nint Hwnd, string ClassName, string Title)
 {
     /// <summary>What to call it: its caption, else its window class.</summary>
     public string Name => Title.Length > 0 ? Title : ClassName;
@@ -19,7 +18,7 @@ internal sealed record SolidWorksDialog(nint Hwnd, string ClassName, string Titl
 /// replay holds while one is, since it may be the dead call's box or a "save?" box replay must not
 /// race. Win32 only, read-only, never COM, so it answers while SolidWorks' COM is blocked. Any thread.
 /// </summary>
-internal interface IDialogDetector
+public interface IDialogDetector
 {
     /// <summary>The window that holds replay in the SolidWorks with this process id, or null when nothing does.</summary>
     /// <param name="swPid">The SolidWorks process id.</param>
@@ -41,7 +40,7 @@ internal interface IDialogDetector
 /// <param name="Enabled">It takes input.</param>
 /// <param name="Iconic">It is minimized.</param>
 /// <param name="ClassName">Its window class (read without a message).</param>
-internal readonly record struct TopWindow(nint Hwnd, int Pid, nint Owner, nint RootOwner, bool Visible, bool Enabled, bool Iconic, string ClassName = "");
+public readonly record struct TopWindow(nint Hwnd, int Pid, nint Owner, nint RootOwner, bool Visible, bool Enabled, bool Iconic, string ClassName = "");
 
 /// <summary>
 /// The rule that decides whether replay holds, over a snapshot of every top-level window (so it is
@@ -62,7 +61,7 @@ internal readonly record struct TopWindow(nint Hwnd, int Pid, nint Owner, nint R
 /// do not hold either, hence a holding owner must be shown (found by this rule's own tests, where
 /// the input-method helpers of the test's thread held at once).
 /// </summary>
-internal static class DialogRule
+public static class DialogRule
 {
     /// <summary>The window to report as the one holding replay, or null.</summary>
     /// <param name="windows">Every top-level window, in Z order (topmost first).</param>
@@ -102,7 +101,7 @@ internal static class DialogRule
 /// task dialog owned by the frame, which is disabled while it is up. Not yet seen: SolidWorks' own
 /// "save?" boxes. The worker logs the windows the rule saw when replay starts and when a hold starts.
 /// </summary>
-internal sealed class Win32DialogDetector : IDialogDetector
+public sealed class Win32DialogDetector : IDialogDetector
 {
     /// <inheritdoc/>
     public SolidWorksDialog? FindModal(int swPid) =>
@@ -122,39 +121,8 @@ internal sealed class Win32DialogDetector : IDialogDetector
     }
 
     /// <summary>Every top-level window, in Z order (topmost first).</summary>
-    internal static unsafe List<TopWindow> Snapshot()
-    {
-        var all = new List<nint>();
-        var handle = GCHandle.Alloc(all);
-        try
-        {
-            EnumWindows(&Collect, GCHandle.ToIntPtr(handle));
-        }
-        finally
-        {
-            handle.Free();
-        }
-        var windows = new List<TopWindow>(all.Count);
-        foreach (var hwnd in all)
-        {
-            if (GetWindowThreadProcessId(hwnd, out var pid) == 0)
-                continue; // gone meanwhile
-            windows.Add(new TopWindow(hwnd, (int)pid, GetWindow(hwnd, GwOwner), GetAncestor(hwnd, GaRootOwner), IsWindowVisible(hwnd), IsWindowEnabled(hwnd), IsIconic(hwnd), Text(hwnd, GetClassName)));
-        }
-        return windows;
-    }
+    /// <returns>The windows.</returns>
+    public static List<TopWindow> Snapshot() => WindowSnapshot.TopLevel();
 
-    [UnmanagedCallersOnly]
-    private static int Collect(nint hwnd, nint state)
-    {
-        ((List<nint>)GCHandle.FromIntPtr(state).Target!).Add(hwnd);
-        return 1;
-    }
-
-    private static string Text(nint hwnd, Func<nint, char[], int, int> read)
-    {
-        var buffer = new char[256];
-        var length = read(hwnd, buffer, buffer.Length);
-        return length > 0 ? new string(buffer, 0, Math.Min(length, buffer.Length)) : string.Empty;
-    }
+    private static string Text(nint hwnd, Func<nint, char[], int, int> read) => WindowSnapshot.Text(hwnd, read);
 }

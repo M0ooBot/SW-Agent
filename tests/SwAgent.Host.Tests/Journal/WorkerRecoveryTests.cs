@@ -321,6 +321,7 @@ public sealed class WorkerRecoveryTests : IDisposable
         _finder.AnswerFor = _ => other;
 
         await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) }, predecessor: (42, Start));
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct); // an attach queued when the wait ran out has had its turn
 
         Assert.Equal("Waiting,LeftOpen", Stages);
         Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
@@ -385,7 +386,7 @@ public sealed class WorkerRecoveryTests : IDisposable
             Directory.Delete(_root, recursive: true);
     }
 
-    private JournalStore Store => new(new DataRoot(_root).JournalPath);
+    private JournalStore Store => new(new DataRoot(_root).JournalPath(SlotId.User));
 
     private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, (int, DateTimeOffset)? predecessor = null) =>
         Recovery(replayer, limits, pinned).RunAsync(recovering, predecessor, Ct).WaitAsync(Generous, Ct);
@@ -439,7 +440,7 @@ public sealed class WorkerRecoveryTests : IDisposable
         /// <summary>The process id each bind was pinned to.</summary>
         public ConcurrentQueue<int?> Pins { get; } = new();
 
-        public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
+        public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null)
         {
             order.Enqueue("bind");
             Pins.Enqueue(pinnedPid);

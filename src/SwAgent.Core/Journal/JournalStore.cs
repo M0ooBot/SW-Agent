@@ -7,7 +7,7 @@ namespace SwAgent.Core.Journal;
 /// temporary file, flushing it to disk, and replacing the journal with it, so a crash at any point
 /// leaves either the old or the new journal (DESIGN.md §7.5).
 /// </summary>
-/// <param name="path">The journal file (<see cref="DataRoot.JournalPath"/>).</param>
+/// <param name="path">The journal file (<see cref="DataRoot.JournalPath(SlotId)"/>).</param>
 public sealed class JournalStore(string path)
 {
     /// <summary>The journal file.</summary>

@@ -51,44 +51,53 @@ internal static partial class NativeMethods
     [LibraryImport("user32.dll", EntryPoint = "DispatchMessageW")]
     public static partial nint DispatchMessage(in Msg msg);
 
-    /// <summary>GW_OWNER: the window's owner.</summary>
-    public const uint GwOwner = 4;
+    /// <summary>WM_APP: the first message number free for an application's own use.</summary>
+    public const uint WmApp = 0x8000;
 
-    /// <summary>GA_ROOTOWNER: the root of the parent and owner chain.</summary>
-    public const uint GaRootOwner = 3;
+    /// <summary>HWND_MESSAGE: the parent of a message-only window.</summary>
+    public static readonly nint HwndMessage = -3;
 
-    /// <summary>Calls <paramref name="callback"/> for every top-level window; returning 0 stops the walk.</summary>
-    [LibraryImport("user32.dll")]
+    /// <summary>WNDCLASSEXW, with the class name as a pointer the caller keeps alive.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WndClassEx
+    {
+        public uint Size;
+        public uint Style;
+        public nint WndProc;
+        public int ClassExtra;
+        public int WindowExtra;
+        public nint Instance;
+        public nint Icon;
+        public nint Cursor;
+        public nint Background;
+        public nint MenuName;
+        public nint ClassName;
+        public nint SmallIcon;
+    }
+
+    [LibraryImport("user32.dll", EntryPoint = "RegisterClassExW", SetLastError = true)]
+    public static partial ushort RegisterClassEx(in WndClassEx windowClass);
+
+    [LibraryImport("user32.dll", EntryPoint = "UnregisterClassW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static unsafe partial bool EnumWindows(delegate* unmanaged<nint, nint, int> callback, nint state);
+    public static partial bool UnregisterClass(nint className, nint instance);
 
-    [LibraryImport("user32.dll")]
-    public static partial uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+    [LibraryImport("user32.dll", EntryPoint = "CreateWindowExW", SetLastError = true)]
+    public static partial nint CreateWindowEx(uint exStyle, nint className, nint windowName, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
 
-    [LibraryImport("user32.dll")]
+    [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool IsWindowVisible(nint hwnd);
+    public static partial bool DestroyWindow(nint hwnd);
 
-    [LibraryImport("user32.dll")]
+    [LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
+    public static partial nint DefWindowProc(nint hwnd, uint message, nint wParam, nint lParam);
+
+    [LibraryImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool IsWindowEnabled(nint hwnd);
+    public static partial bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
 
-    [LibraryImport("user32.dll")]
-    public static partial nint GetWindow(nint hwnd, uint command);
-
-    [LibraryImport("user32.dll")]
-    public static partial nint GetAncestor(nint hwnd, uint flags);
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool IsIconic(nint hwnd);
-
-    /// <summary>Reads the caption Windows keeps for any window, without sending it a message (so a hung window, or this process's own blocked STA thread, cannot hang the caller).</summary>
-    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
-    public static partial int InternalGetWindowText(nint hwnd, [Out] char[] text, int maxCount);
-
-    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", StringMarshalling = StringMarshalling.Utf16)]
-    public static partial int GetClassName(nint hwnd, [Out] char[] className, int maxCount);
+    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW")]
+    public static partial nint GetModuleHandle(nint moduleName);
 
     // The three below pass COM interfaces, which LibraryImport cannot marshal; they use the
     // built-in COM interop that the SolidWorks interop itself relies on.

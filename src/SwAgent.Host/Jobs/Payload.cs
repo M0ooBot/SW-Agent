@@ -66,6 +66,32 @@ internal sealed class Payload
         _ => throw Bad(name, $"must be a whole number from {min} to {max}"),
     };
 
+    /// <summary>A required whole number within a range.</summary>
+    /// <param name="name">The argument name.</param>
+    /// <param name="min">The smallest value allowed.</param>
+    /// <param name="max">The largest value allowed.</param>
+    /// <returns>Its value.</returns>
+    public int RequiredInt(string name, int min, int max) => Get(name) switch
+    {
+        { ValueKind: JsonValueKind.Number } value when value.TryGetInt32(out var number) && number >= min && number <= max => number,
+        _ => throw Bad(name, $"is required (a whole number from {min} to {max})"),
+    };
+
+    /// <summary>A required value of any JSON kind but null.</summary>
+    /// <param name="name">The argument name.</param>
+    /// <returns>Its value.</returns>
+    public JsonElement RequiredValue(string name) => Get(name) ?? throw Bad(name, "is required");
+
+    /// <summary>An optional JSON object.</summary>
+    /// <param name="name">The argument name.</param>
+    /// <returns>Its value, or null when absent or null.</returns>
+    public JsonElement? OptionalObject(string name) => Get(name) switch
+    {
+        null => null,
+        { ValueKind: JsonValueKind.Object } value => value,
+        _ => throw Bad(name, "must be a JSON object"),
+    };
+
     /// <summary>An optional string from a fixed set (case ignored).</summary>
     /// <param name="name">The argument name.</param>
     /// <param name="fallback">The value when absent.</param>

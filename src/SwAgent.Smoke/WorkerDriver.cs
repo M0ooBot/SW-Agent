@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Threading.Channels;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -10,7 +11,7 @@ namespace SwAgent.Smoke;
 
 /// <summary>
 /// Stands in for the bridge (build step 5) in front of a real worker process: creates the private
-/// pipe, starts <c>SwAgent.Host</c> with <c>--pipe</c>, <c>--sw-pid</c> and <c>--instance</c>, and
+/// pipe, starts <c>SwAgent.Host</c> with <c>--pipe</c>, <c>--slot user</c>, <c>--sw-pid</c> and <c>--instance</c>, and
 /// sends it jobs over the protocol of SPEC/01 §5.1.
 /// </summary>
 internal sealed class WorkerDriver : IAsyncDisposable
@@ -58,7 +59,7 @@ internal sealed class WorkerDriver : IAsyncDisposable
         var name = Endpoints.NewWorkerPipeName();
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         var info = new ProcessStartInfo(workerExe) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "--pipe", name, "--sw-pid", swPid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--instance", instance }.Concat(more))
+        foreach (var arg in new[] { "--pipe", name, WorkerSwitches.Slot, SlotId.User.Value, "--sw-pid", swPid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--instance", instance }.Concat(more))
             info.ArgumentList.Add(arg);
         var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {workerExe}.");
         try
@@ -102,6 +103,28 @@ internal sealed class WorkerDriver : IAsyncDisposable
         var run = new RunMessage(JobId.New(), JobKind.Tool, JsonSerializer.SerializeToElement(payload), caller, new JobDeadlines(30_000, 600_000), tool);
         await _channel.SendAsync(run).ConfigureAwait(false);
         return run.JobId;
+    }
+
+    /// <summary>Sends one Debug test job (SPEC/02 §7.3: <c>run {kind: "test", payload: {what, args}}</c>) without waiting for it.</summary>
+    public async Task<JobId> SendTestJobAsync(string what, object args, int computeMs = 30_000)
+    {
+        var run = new RunMessage(JobId.New(), JobKind.Test, JsonSerializer.SerializeToElement(new { what, args }), CallerInfo.Windows, new JobDeadlines(computeMs, 600_000));
+        await _channel.SendAsync(run).ConfigureAwait(false);
+        return run.JobId;
+    }
+
+    /// <summary>Waits for a message the worker sends that <paramref name="wanted"/> accepts (messages before it are passed over).</summary>
+    public Task<T> MessageAsync<T>(Func<T, bool> wanted, TimeSpan timeout)
+        where T : IpcMessage => NextAsync(wanted, timeout);
+
+    /// <summary>Passes over every message received so far, for a check that wants only what the worker sends from now on.</summary>
+    /// <returns>How many were passed over.</returns>
+    public int SkipReceived()
+    {
+        var skipped = 0;
+        while (_received.Reader.TryRead(out _))
+            skipped++;
+        return skipped;
     }
 
     /// <summary>Sends one <c>sw_query</c> job, as the bridge does (payload <c>{code}</c>), without waiting for it.</summary>

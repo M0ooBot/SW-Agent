@@ -39,6 +39,15 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     /// <summary>
+    /// Whether <c>run {kind: "test"}</c> is served (SPEC/02 §7.3): Debug builds only; a Release worker
+    /// answers <c>invalid_argument</c>.
+    /// </summary>
+    public bool TestJobsAllowed { get; init; }
+
+    /// <summary>The settings calls of an attached instance, for the test jobs (STA thread).</summary>
+    public Func<AttachedInstance, ISolidWorksSettings> SettingsFor { get; init; } = instance => new SldWorksSettings((ISldWorks)instance.App);
+
+    /// <summary>
     /// Asked on the STA thread, right before the job's SolidWorks work: whether a replay owns
     /// SolidWorks now (one started by an attach queued ahead of the job). When it does, the job is
     /// refused <c>sw_busy</c> without touching SolidWorks.
@@ -71,15 +80,19 @@ internal sealed class JobRunner(JobRunnerServices services)
     {
         ArgumentNullException.ThrowIfNull(run);
         var total = Stopwatch.StartNew();
-        return run.Kind == JobKind.Query
-            ? await RunQueryAsync(run, total, cancel).ConfigureAwait(false)
-            : await RunToolAsync(run, total, cancel).ConfigureAwait(false);
+        return run.Kind switch
+        {
+            JobKind.Query => await RunQueryAsync(run, total, cancel).ConfigureAwait(false),
+            JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
+            JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
+            _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, cancel)).ConfigureAwait(false),
+        };
     }
 
-    private async Task<ResultMessage> RunToolAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
     {
         services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
-        var outcome = await OnStaAsync(() => ExecuteTool(run, cancel)).ConfigureAwait(false);
+        var outcome = await OnStaAsync(execute).ConfigureAwait(false);
         ReportLost(outcome);
         if (outcome.Error is { } error)
             return Failed(run, error, new JobTiming(0, outcome.RunMs, 0, total.ElapsedMilliseconds));
@@ -93,8 +106,29 @@ internal sealed class JobRunner(JobRunnerServices services)
             fullPath = await WriteFullResultAsync(run, full.ToJsonString(ResultJson.Options)).ConfigureAwait(false);
         var value = ToElement(shaped.Value);
         var timing = new JobTiming(0, outcome.RunMs, serialise.ElapsedMilliseconds, total.ElapsedMilliseconds);
-        services.Log.Event("job.done", $"{run.JobId} {run.Tool} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
+        services.Log.Event("job.done", $"{run.JobId} {run.Tool ?? run.Kind.ToString()} run={outcome.RunMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
         return ResultMessage.Success(run.JobId, value, timing, fullPath);
+    }
+
+    // On the STA thread. Never throws: every failure becomes the job's error.
+    private Outcome ExecuteTest(RunMessage run, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        if (services.Connection.Instance is not { } instance)
+            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
+        try
+        {
+            var value = TestJobs.Run(run.Payload, services.SettingsFor(instance), services.StateFor(instance).Journal, cancel);
+            return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
+        }
+#pragma warning disable CA1031 // Every failure of the test job is the job's result, classified as a tool's.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, ex);
+            services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+            return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+        }
     }
 
     private async Task<ResultMessage> RunQueryAsync(RunMessage run, Stopwatch total, CancellationToken cancel)

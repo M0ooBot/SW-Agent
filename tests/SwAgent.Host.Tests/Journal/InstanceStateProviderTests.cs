@@ -29,7 +29,7 @@ public sealed class InstanceStateProviderTests : IDisposable
     [Fact]
     public void Visibility_an_earlier_worker_left_off_is_outstanding_from_the_start()
     {
-        var store = new JournalStore(new DataRoot(_root).JournalPath);
+        var store = new JournalStore(new DataRoot(_root).JournalPath(SlotId.User));
         store.Save(JournalDocument.Empty
             .WithEntry(42, Start, new DocumentVisibleEntry("left-1", Start, 1, true))
             .WithEntry(42, Start, new DocumentVisibleEntry("left-1b", Start, 1, true))

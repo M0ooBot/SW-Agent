@@ -183,6 +183,46 @@ public sealed class JobRunnerTests : IDisposable
         Assert.Equal([staThread], asked); // asked on the STA, right before the work
     }
 
+    [Fact]
+    public async Task A_test_job_runs_on_the_sta_against_the_attached_instance_with_its_journal()
+    {
+        _finder.Next(FakeFinder.Instance());
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+        var events = new List<string>();
+        var settings = new FakeSettings(events);
+        var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System, (_, _) => true);
+        var runner = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, new Dictionary<string, IToolHandler>(), _log, TimeProvider.System, _dataRoot, _ => { })
+        {
+            TestJobsAllowed = true,
+            SettingsFor = _ => settings,
+        });
+
+        var result = await runner.RunAsync(TestJob("setCommandInProgress", new { holdMs = 0 }), Ct).WaitAsync(Generous, Ct);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(["commandInProgress True", "commandInProgress False"], events);
+        Assert.Empty(new SwAgent.Core.Journal.JournalStore(_dataRoot.JournalPath(SlotId.User)).Load()?.EntriesFor(FakeFinder.Instance().Pid, FakeFinder.Instance().Started) ?? []);
+
+        var bad = await runner.RunAsync(TestJob("nope", new { }), Ct).WaitAsync(Generous, Ct);
+        Assert.Equal(ErrorCode.InvalidArgument, bad.Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_test_job_without_solidworks_is_sw_not_running_and_one_a_release_worker_gets_is_invalid()
+    {
+        var states = new InstanceStateProvider(_dataRoot, _log, TimeProvider.System);
+        var allowed = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, new Dictionary<string, IToolHandler>(), _log, TimeProvider.System, _dataRoot, _ => { }) { TestJobsAllowed = true });
+        Assert.Equal(ErrorCode.SwNotRunning, (await allowed.RunAsync(TestJob("messageBox", new { text = "x" }), Ct).WaitAsync(Generous, Ct)).Error?.Code);
+
+        var release = new JobRunner(new JobRunnerServices(_sta, _connection, states.For, new Dictionary<string, IToolHandler>(), _log, TimeProvider.System, _dataRoot, _ => { }));
+        var refused = await release.RunAsync(TestJob("messageBox", new { text = "x" }), Ct).WaitAsync(Generous, Ct);
+        Assert.Equal(ErrorCode.InvalidArgument, refused.Error?.Code);
+        Assert.Contains("Debug builds only", refused.Error?.Message, StringComparison.Ordinal);
+    }
+
+    private static RunMessage TestJob(string what, object args) =>
+        new(JobId.New(), JobKind.Test, Json(new { what, args }), CallerInfo.Windows, new JobDeadlines(30_000, 600_000));
+
     private Task<ResultMessage> Run(RunMessage run, CancellationToken cancel)
     {
         var tools = new IToolHandler[]
