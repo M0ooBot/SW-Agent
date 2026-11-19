@@ -114,7 +114,7 @@ Mitigations, none of them a hard block on a determined agent:
 │  + sw-agent plugin  │   MCP    │ .Shim.exe  │ current user │  MCP sessions · job queue        │
 └─────────────────────┘          └────────────┘              │  write slot · gate · dialogs     │
  SwAgent.Monitor (TUI) ──────────── same pipe ─────────────► │  watchdog · db tools · packages  │
- SW File Manager (H), servers (E3) ─ same pipe ─────────────► │  status.json · timing log        │
+ SW File Manager (H), servers (E3) ─ same pipe ────────────► │  status.json · timing log        │
                                                              └───────────────┬──────────────────┘
                                                                private pipe  │  job object
                                                              ┌───────────────▼──────────────────┐
