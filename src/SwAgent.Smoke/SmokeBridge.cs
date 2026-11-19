@@ -47,9 +47,6 @@ internal sealed partial class SmokeBridge : IAsyncDisposable
     /// <summary>The bridge's process id.</summary>
     public int Pid => _process.Id;
 
-    /// <summary>Whether the bridge process has ended.</summary>
-    public bool HasExited => _process.HasExited;
-
     /// <summary>Starts the bridge and opens a session.</summary>
     /// <param name="swPid">Smoke's own SolidWorks.</param>
     /// <param name="instance">The instance name.</param>
@@ -144,16 +141,6 @@ internal sealed partial class SmokeBridge : IAsyncDisposable
                 return ((int)(uint)p["ProcessId"], slot);
             }
         })];
-    }
-
-    /// <summary>Kills the bridge process only (its kill-on-close job ends its workers), as a crash would end it.</summary>
-    /// <returns>A task that ends when it has exited.</returns>
-    public async Task KillAsync()
-    {
-        if (_process.HasExited)
-            return;
-        _process.Kill(entireProcessTree: false);
-        await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
     }
 
     private static SmokeBridge Launch(string instance, IReadOnlyList<string> arguments)
