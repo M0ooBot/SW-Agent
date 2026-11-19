@@ -16,6 +16,10 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
   only for now; nothing Codex-specific.
 - **Still running in the Phase B session (do not touch):** branch `phaseB-tray` (worktree
   `../SW-Agent-tray`): whether the tray icon and balloons show; the user may simply have missed them.
+- **Flaky test to fix:** `QueryCompilerLimitsTests.A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(anon, 20)`
+  failed 4 in 70 full Host runs (0 in 40 alone): the compile server binds the whole body before the type-size
+  check, about 874 MB against its 768 MB heap limit, so it depends on the shared server's heap. Fix: check type
+  sizes before the full semantic walk (Host query compiler).
 - **Small follow-ups:** a stale comment in `tests/SwAgent.Bridge.Tests/Slots/SlotsTests.cs:128` ("its state
   follows its ready": the state now comes first).
 - **Disk:** C: (1.9 TB) ran full on 2026-11-19 (11 GB free after deleting old build mirrors). Keep
