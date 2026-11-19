@@ -264,7 +264,7 @@ No step needs you; plan **10–20 minutes**. From a Windows terminal or WSL:
 powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike03
 ```
 
-Options: `--steps A,B,C,D` (default all), `--call-timeout-minutes M` (default 5). Log on the console and in
+Options: `--steps A,B,C,D,E,F,G` (default all, in that order), `--call-timeout-minutes M` (default 5). Log on the console and in
 `C:\SwAgentSpikes\runs\<run>\spike03.jsonl`; summary `spike03-summary.json`. Every file it writes or deletes is
 under this run's own folder `C:\SwAgentSpikes\fixtures\<run>\` (checked before each; anything else, other runs'
 fixtures included, is refused): its `earlier\` (whole-file copies of the test files, made while nothing is open),
@@ -282,11 +282,28 @@ too, not in `C:\SwAgentSpikes\backup\`: the spikes root may hold only `state`, `
   part's file with its earlier copy, reopens all three, rebuilds (`EditRebuild3`) and reads their errors (`C.result`).
 - **D**: with only the assembly open, `ReloadOrReplace` read-only on the part, its file replaced, reloaded writable;
   then the same with `SetReadOnlyState(true)` as the toggle (`D.route`).
+- **E** (follow-up re-run, P3-3): which API edit sets the drawing's save flag: a custom property (the control), a note
+  (`InsertNote`), the sheet's scale (`Sheet.SetScale`), the first view moved 10 mm, and `SetSaveFlag`, each on the
+  drawing freshly opened (`E.probe`); then A's SaveAs copy of the drawing dirtied by the first real edit that set the
+  flag, and the copy reopened hidden (`E.result`).
+- **F** (follow-up, §12.8 "Parents"): with only the assembly open, edits of its own, unsaved: a custom property and a
+  coincident mate between the far face of the part's first extrude and part-b's first plane (part-b moves to the
+  extrude's depth); then the part released (`ReloadOrReplace` read-only), its file replaced by the version with the
+  other depth, reloaded; the assembly's property, mates (with the faces they hold) and part-b's position are read after
+  the reload, after `EditRebuild3`, `ForceRebuild3(true)` and `ForceRebuild3(false)`. Then the control: the same mate
+  saved in `assembly-mated.SLDASM` (a SaveAs, so the fixture assembly stays as it was), reopened, the same reload and
+  rebuilds, and a close and reopen from disk (`F.result`).
+- **G** (follow-up, P3-3): the part opened in its own window over the open assembly and dirtied there (the depth at a
+  value neither file has, a property), a pre-restore SaveAs copy of it, then the release three ways, each from a fresh
+  set-up: `ReloadOrReplace` read-only discarding the changes (the route §12.8 takes), keeping them, and
+  `SetReadOnlyState(true)`; only a release that made the part read-only is followed by the file replaced and the part
+  reloaded. The part (dirty, read-only, depth, property), its windows and the assembly are read after each call, and the
+  pre-restore copy is reopened (`G.result`). The two releases whose effect on a dirty document is unknown run last.
 
 | When | On screen | How long |
 |---|---|---|
 | Start, fixtures, restart | SolidWorks 2026 starts minimised, builds the test files, restarts. Nothing should come forward. | 4–10 min |
-| A–D | Documents open, change, copy and close inside the minimised window, about 20 opens in all. If SolidWorks shows a box (a file it sees changed under it, say), the spike never answers it: after `--call-timeout-minutes` it stops and, at the end, asks you to look at that SolidWorks. | 3–8 min |
+| A–G | Documents open, change, copy and close inside the minimised window, about 20 opens for A–D and 15 for E–G. If SolidWorks shows a box (a file it sees changed under it, say), the spike never answers it: after `--call-timeout-minutes` it stops and, at the end, asks you to look at that SolidWorks. | 3–8 min |
 | End | SolidWorks closes. | under 1 min |
 
 ## Running spike 4 (user-busy detection)
