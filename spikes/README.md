@@ -12,7 +12,7 @@ phase that needed it has shipped. The findings go in `docs/spikes/NN-<name>.md`,
 | `Spike03.SaveAsCopy/` | Spike 3: SaveAs copies of dirty documents, replacing an open document's file, `ReloadOrReplace` |
 | `Spike04.UserBusy/` | Spike 4: every user-busy detection route polled while you sit in a sketch, a PropertyManager, Measure, a dialog |
 | `Spike05.HiddenDocs/` | Spike 5: hidden, read-only opens in the spike's SolidWorks, with terminal prompts for the steps you do in it |
-| `Spike06.HoldOff/`, `Spike06.Worker/` | Spike 6: the parent (prompts, kills, CommandInProgress) and the worker that holds input off (blocking window or low-level hooks) |
+| `Spike06.HoldOff/`, `Spike06.Worker/` | Spike 6: the parent (prompts, kills, CommandInProgress) and the worker that holds input off (blocking window, low-level hooks, or both as the product will: `product`, the re-run's part D) |
 | `Spike07.Bridge/`, `Spike07.Shim/`, `Spike07.Shared/`, `Spike07/` | Spike 7: the stand-in bridge (started by a scheduled task), the Native AOT stand-in shim, what they share, and the scripts (`spike07.ps1` on Windows, `spike07_wsl.py` in WSL) |
 | `Spike08.WslPaths/` | Spike 8: fixtures made and measured on C:\ and under `\\wsl.localhost\...` |
 | `FixtureTool/` | Builds the fixtures on their own (`create`), and the older-version part in a SolidWorks 2024 session (`older-part`) |
@@ -404,6 +404,55 @@ document only; announced in the step), polling before and after; you say what ch
 | 3 hidden opens | **you**, then spike | The Line tool mid-line, the Extrude PropertyManager, Measure: get there, Enter, watch for a few seconds; say what changed; carry on with the command; leave it. | 6–10 min |
 | End | spike | It announces closing its SolidWorks (discarding your changes to the test part); Enter; SolidWorks closes. | under 1 min |
 
+### The re-run P4-7 (`--preset p47`)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike04 --preset p47
+```
+
+Plan **35–50 minutes**, you at the terminal and at SolidWorks throughout. Put the terminal **beside** SolidWorks, so
+you can read it while SolidWorks is in front. The preset polls eleven states (P4-7 b, c, e), then runs the three
+hidden-open tests again (P4-7 a), Measure twice. Options after it override it. New options: `--watch-seconds S` (the
+hidden open waits S s after Enter; the preset sets 5), `--lead-seconds S` (timed states, default 8). Every poll now
+also records each visible top-level window of SolidWorks with its owner (the main window or not, and its class), its
+style and extended style, and the main thread's GUI state (in a menu, the window with the keyboard focus, the mouse
+capture), for P4-8.
+
+Two kinds of state:
+
+- **Normal** (as before): get into it in SolidWorks, come back to the terminal (click its taskbar button), press Enter,
+  hands off for about 6 s.
+- **Timed** (`modify`, `rename`, `contextMenu`, `lineWatch`): these would close when you click the terminal, so
+  you do it the other way round. Set up if asked, press Enter **first**, then you have **8 s** (counted down in the
+  terminal) to click the SolidWorks button in the taskbar and get into the state. **Beep**: the polls start; keep still.
+  **Two beeps**: done; come back to the terminal and answer one question.
+
+The hidden-open tests (`--watch-seconds 5`): get into the command, come back, press Enter, then within 5 s click the
+SolidWorks button in the taskbar (not inside SolidWorks) and **look at SolidWorks, not the terminal**. At the beep
+`part-b` is opened hidden and closed again (well under a second); two beeps when done. Keep watching a few seconds.
+
+| When | Who | What you do | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | Nothing: SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up from the taskbar; place the terminal beside it; Enter. | 1 min |
+| `extrudeClosed` | **you** | New sketch on Front Plane with a circle, **exit the sketch**, click the sketch in the tree, Features > Extruded Boss/Base; leave it open; Enter. Then Cancel (red X). | 2 min |
+| `massProps` | **you** | Tools > Evaluate > Mass Properties; leave it open; Enter. Then close it. | 1 min |
+| `modify` (timed) | **you** | Right-click Annotations in the tree > Show Feature Dimensions; Enter; in the 8 s: taskbar button, double-click a dimension number (the Modify box opens). After: red X in the box; hide the dimensions again. | 2 min |
+| `rename` (timed) | **you** | Enter; in the 8 s: taskbar button, click a feature in the tree, press F2 (do not type). After: Esc in the edit box. | 1 min |
+| `contextMenu` (timed) | **you** | Enter; in the 8 s: taskbar button, right-click a face. After: Esc. | 1 min |
+| `floatPm` | **you** | Right-click a feature > Edit Feature; drag the PropertyManager's tab (2nd tab, top of the left pane) out over the model; Enter. Then dock the PropertyManager back first (drag its tab back to the left pane), then Cancel; if it vanished, Edit Feature again, dock it, Cancel. | 2–3 min |
+| `floatTaskPane` | **you** | Open the Task Pane (an icon at the right edge), drag it by its top bar to the middle; Enter. Then dock it back. | 2 min |
+| `floatToolbar` | **you** | Right-click the CommandManager's tab row > Toolbars > Standard Views; drag it to the middle; Enter. Then hide it the same way. | 2 min |
+| `floatCommandManager` | **you** | Drag the CommandManager by an empty spot in its tab row into the middle; Enter. Then double-click its title bar to put it back. | 2 min |
+| `undockFm` | **you** | Drag the FeatureManager's tab (1st tab) out over the model; Enter. Then put it back. | 2 min |
+| `lineWatch` (timed) | **you** | Front Plane > Sketch > Line tool (no click yet); Enter; in the 8 s: taskbar button, click once in the view, keep the mouse still and watch the line. After: Esc twice, exit the sketch. | 2 min |
+| 4 hidden opens | **you**, then spike | The Line tool mid-line, the Extrude PropertyManager, Measure with a result, Measure again: get there, Enter, taskbar button, watch SolidWorks through the beeps; say what changed (for Measure: is the result still shown, and its title); carry on with the command; leave it. | 10–14 min |
+| End | spike | It announces closing its SolidWorks (discarding your changes to the test part); Enter; SolidWorks closes. | under 1 min |
+
+**Your layout:** SolidWorks keeps its layout (floating panes, toolbars) for your own sessions too, so each floating
+state's leave step puts it back. If something will not float, or will not go back, say so in the line the terminal
+asks for; the run goes on. Not in this re-run: P4-7 (d), an assembly edited in context and a drawing.
+
 ## Running spike 6 (input hold-off)
 
 **It needs you all the way through**, at the terminal, at the spike's SolidWorks, and at **another app of yours**
@@ -429,7 +478,8 @@ own SolidWorks:
   SolidWorks main window and keys while it has the focus; pointer moves, key releases, modifiers and Alt+Tab, Alt+Esc,
   Ctrl+Esc and the Windows key always pass. `hook-process`: every window of that SolidWorks, its dialogs included.
 
-**The way out, always:** **Ctrl+Alt+Break** (or Ctrl+Alt+Pause) ends a hold-off at once. (For a window hold-off these
+**The way out in parts A and B:** **Ctrl+Alt+Break** (or Ctrl+Alt+Pause) ends a hold-off at once. (Part D, the
+re-run below, has no such key: there it is click SolidWorks, then Esc twice quickly.) (For a window hold-off these
 are hot keys Windows must register. If it refuses Ctrl+Alt+Break, because another program holds it, the terminal lists
 what was refused before the countdown and says the release key will NOT end that hold-off: only the countdown will.
 Ctrl+Alt+Pause is no way out then, since on most keyboards Pause and Break are one key and Ctrl turns it into Break.
@@ -447,6 +497,30 @@ not clear it, prints a **WARNING** with the PID and stops.
 | A, per mechanism (2 by default) | **you** | Enter: the hold-off goes on for **30 s**, counted down here. Click and type in SolidWorks; click and type in your other app; at **10 s** the spike's box **"SW-Agent spike: do not answer (except now: ...)"** appears in SolidWorks: try to click OK on it; at **25 s** the terminal asks you to press **Ctrl+Alt+Break** and says whether it should end the hold-off. If the box is still up afterwards, click OK on it (or the spike closes it). Then four one-line questions. | 3–4 min each |
 | B, per mechanism | **you** | Enter: the hold-off goes on (asked for the worker's 60 s cap, so it is surely still on), and **5 s** later the worker is killed (`holdOffActiveAtKill` records that it was). Try SolidWorks: does it take input at once? One question. | 1–2 min each |
 | C | **you** | CommandInProgress = true and nothing else while you click, rename a feature, sketch a line, Ctrl+B and **Ctrl+S** (saving the test part is fine); Enter; it is set back. Then a worker sets it and is killed; the terminal says what it reads; you try again; it is set back. | 5–8 min |
+| End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
+
+### The re-run P6-7 (`--parts D`)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <repo>\spikes\run.ps1 -Spike spike06 --parts D
+```
+
+Plan **15–20 minutes** (most of it the spike's own start). It tries the hold-off as SW-Agent will do it (P6-1): the
+invisible window over SolidWorks for the mouse, plus a hook that blocks keys while SolidWorks' main window is in
+front, on one worker thread (`product` in the log). Its way out (P6-2): **click SolidWorks once, then press Esc twice
+quickly** (two presses within 0.5 s, letting go in between). One Esc, a held-down Esc, or two Esc 2 s apart must
+**not** end it; the log records each press and how it was taken (`esc`: `single` with the gap, `held-repeat`,
+`double`), and the click that brings SolidWorks to the front (`foregroundTry`). It also ends by itself after 60 s.
+The terminal shows live what the hold-off sees, and **beeps** when it ends. Put the terminal **beside** SolidWorks,
+so you can read it while SolidWorks is in front, and have another app open (Notepad is fine) for the last step.
+
+| When | Who | What you do | How long |
+|---|---|---|---|
+| Start, fixtures, restart | spike | Nothing: SolidWorks 2026 starts minimised, builds the test files, restarts, opens the test part. | 4–10 min |
+| Introduction | **you** | Bring the spike's SolidWorks up; open your other app; place the terminal beside SolidWorks; Enter. | 1–2 min |
+| D1 way out | **you** | Enter here (the terminal is "your other app"). Then, about 2 s apart: click the model once (SolidWorks should come to the front, the click does nothing); type **a** (nothing); **Esc** once (still on); **hold Esc** 2 s (still on); **Esc**, count "one, two", **Esc** (still on); **Esc Esc** quickly (beep: off). Then six one-line questions. | 3–4 min |
+| D2 floating tree | **you** | Drag the FeatureManager's tab (first tab, top of the left pane) out over the model. Enter: the hold-off goes on; in the floating tree right-click the last feature > **Suppress**; then click the model once and press **Esc Esc** quickly. One question; then Unsuppress it and put the tree back. | 3–4 min |
+| D3 hook alone | **you** | Enter: a hook on mouse and keys goes on for 20 s. Click and type in your other app (not the terminal); click the SolidWorks model once (nothing should happen); wait for the beep. One question. | 1 min |
 | End | spike | It announces closing its SolidWorks; Enter; SolidWorks closes. | under 1 min |
 
 ## Running spike 7 (bridge start and shim life from WSL)

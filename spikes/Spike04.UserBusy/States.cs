@@ -5,6 +5,20 @@ namespace SwAgent.Spikes.Spike04;
 internal sealed record UserState(string Name, string Enter, string Leave, bool Modal = false, string? EnterFromIdle = null)
 {
     public string FromIdle => EnterFromIdle ?? Enter;
+
+    /// <summary>A state that would not survive the user coming back to the terminal (a context menu, an in-place rename,
+    /// the Modify box) or that must be watched in SolidWorks: the user does <see cref="Prepare"/> first, presses Enter,
+    /// and then has a few seconds to do <see cref="Enter"/> in SolidWorks; the polls run between two beeps.</summary>
+    public bool Timed { get; init; }
+
+    /// <summary>For a timed state: what to set up before pressing Enter (null: nothing).</summary>
+    public string? Prepare { get; init; }
+
+    /// <summary>For a timed state: what to ask after the polls (null: a general question).</summary>
+    public string? Question { get; init; }
+
+    /// <summary>For the hidden-open test: one more question after "did anything change" (P4-7 a for Measure).</summary>
+    public string? DisturbQuestion { get; init; }
 }
 
 /// <summary>The states spike 4 polls (SPEC/00 spike 4: sketch, Extrude PropertyManager, Measure, idle; plus a selection,
@@ -42,7 +56,11 @@ internal static class States
         new("measure",
             "Click Tools > Evaluate > Measure, then click one face of the model so the Measure window shows a result. Leave " +
             "the Measure window open.",
-            "Close the Measure window (its X)."),
+            "Close the Measure window (its X).")
+        {
+            DisturbQuestion = "Look at the Measure window now: does it still show the result (the numbers) for the face you " +
+                "clicked, and does its title still name the part (\"Measure - part.SLDPRT\")?",
+        },
         new("options",
             "Click Tools > Options (the gear icon): the System Options dialog opens. Leave it open. While it is open the " +
             "spike's calls may be refused or wait; that is one of the results.",
@@ -50,8 +68,105 @@ internal static class States
             Modal: true),
     ];
 
+    /// <summary>The re-run's states (P4-7 b, c, e; finding 04), polled only when asked for (--states or --preset p47).
+    /// The floating layouts (P4-8) are recorded for the owned-window rule; each is put back afterwards, since
+    /// SolidWorks keeps its layout for the user's own sessions too.</summary>
+    public static readonly IReadOnlyList<UserState> ReRun =
+    [
+        new("extrudeClosed",
+            "First make a closed sketch: select Front Plane in the FeatureManager tree, click Sketch, draw a circle (Circle " +
+            "tool, click a centre, click again), then click the exit icon at the top right of the view so you are OUT of the " +
+            "sketch. Then click that new sketch in the tree and click Features > Extruded Boss/Base. The Extrude " +
+            "PropertyManager opens with a yellow preview. Leave it open; do not click OK.",
+            "Click the red X (Cancel) at the top of the PropertyManager."),
+        new("massProps",
+            "Click Tools > Evaluate > Mass Properties. Leave its window open.",
+            "Close the Mass Properties window (its X or its Close button)."),
+        new("modify",
+            "Click the SolidWorks button in the taskbar (do not click inside SolidWorks yet), then double-click one of the " +
+            "dimension numbers in the view. A small Modify box opens with the value. Do not change it.",
+            "If the Modify box is still open, click the red X in it (nothing changes). Then right-click the Annotations folder " +
+            "in the tree and click Show Feature Dimensions again, to hide the dimensions.")
+        {
+            Timed = true,
+            Prepare = "In the FeatureManager tree, right-click the Annotations folder (near the top of the tree) and click " +
+                "Show Feature Dimensions: the model's dimensions appear in the view as numbers.",
+            Question = "Between the beeps: did the Modify box open and stay open while the spike polled? Did anything change in it?",
+        },
+        new("rename",
+            "Click the SolidWorks button in the taskbar, click one feature in the FeatureManager tree (for example " +
+            "Boss-Extrude1), and press F2: its name turns into a small edit box. Do not type; leave it like that.",
+            "If the name's edit box is still open, click in it and press Esc (the name stays as it was).")
+        {
+            Timed = true,
+            Question = "Between the beeps: did the name stay an edit box while the spike polled, or did it close by itself?",
+        },
+        new("contextMenu",
+            "Click the SolidWorks button in the taskbar, then right-click one face of the model: a menu opens. Do not click " +
+            "anything in it; keep the mouse still.",
+            "If the menu is still open, press Esc in SolidWorks to close it.")
+        {
+            Timed = true,
+            Question = "Between the beeps: did the right-click menu stay open while the spike polled, or did it close by itself?",
+        },
+        new("floatPm",
+            "Open a PropertyManager: in the FeatureManager tree, right-click a feature such as Boss-Extrude1 and click Edit " +
+            "Feature. Then, at the top of the left pane, drag the PropertyManager's tab (the second small tab) out over the " +
+            "model and let go, so the PropertyManager floats as its own window. Leave it floating and open. (If it will not " +
+            "come loose, just say so in the line below.)",
+            "First put the layout back as it was: drag the floating PropertyManager by its tab back onto the left pane (or " +
+            "double-click its title bar) until it is docked there again. Then click the red X (Cancel) in it. If the " +
+            "PropertyManager vanished instead, right-click the same feature and click Edit Feature again, dock the " +
+            "PropertyManager on the left pane, then Cancel. SolidWorks remembers its layout for your own sessions."),
+        new("floatTaskPane",
+            "Open the Task Pane: click one of the small tab icons at the right edge of the SolidWorks window (the house icon, " +
+            "SOLIDWORKS Resources, is fine). Then drag the Task Pane by its top bar into the middle of the screen and let go, " +
+            "so it floats as its own window. Leave it there. (If it will not come loose, just say so.)",
+            "Put it back: drag the Task Pane to the right edge of SolidWorks until it docks (or double-click its title bar), " +
+            "then click in the model so it slides shut. SolidWorks remembers its layout for your own sessions."),
+        new("floatToolbar",
+            "Right-click an empty spot in the row of CommandManager tabs at the top (to the right of the last tab), point " +
+            "to Toolbars, and click Standard Views. A small toolbar appears. If it sits at an edge, drag it by its dotted " +
+            "end into the middle of the model, so it floats. Leave it there.",
+            "Hide it again: right-click the same empty spot, point to Toolbars, and click Standard Views."),
+        new("floatCommandManager",
+            "Drag the CommandManager (the big row of buttons at the top, with the Features and Sketch tabs) by an empty spot " +
+            "in its tab row, to the right of the last tab, down into the middle of the model, and let go, so it floats as " +
+            "its own window. Leave it there. (If it will not come loose, just say so.)",
+            "Put it back: double-click the floating CommandManager's title bar (or drag it back onto the top edge). SolidWorks " +
+            "remembers its layout for your own sessions."),
+        new("undockFm",
+            "At the top of the left pane are small tabs; the first one (a tree icon) is the FeatureManager tree. Drag that tab " +
+            "out over the model and let go, so the tree floats as its own window. Leave it there. (If it will not come " +
+            "loose, just say so.)",
+            "Put it back: drag the floating tree onto the left pane (or double-click its title bar). SolidWorks remembers its " +
+            "layout for your own sessions."),
+        new("lineWatch",
+            "Click the SolidWorks button in the taskbar, then click once in the middle of the view to start a line. Keep the " +
+            "mouse still over the view (do not click again) and watch the half-drawn line.",
+            "Press Esc twice to drop the line, then exit the sketch with the exit icon at the top right of the view.")
+        {
+            Timed = true,
+            Prepare = "Select Front Plane in the FeatureManager tree and click Sketch. Click the Line tool, but do not click in " +
+                "the view yet.",
+            Question = "Between the beeps, with the mouse still over the view: did the half-drawn line stay, vanish, or " +
+                "flicker while the spike polled?",
+        },
+    ];
+
+    /// <summary>The re-run P4-7 (--preset p47): (b) and (c) and (e) as polled states, then (a) the three hidden-open
+    /// tests with the user watching SolidWorks, Measure twice.</summary>
+    public static readonly IReadOnlyList<string> PresetP47States =
+        ["extrudeClosed", "massProps", "modify", "rename", "contextMenu", "floatPm", "floatTaskPane", "floatToolbar",
+         "floatCommandManager", "undockFm", "lineWatch"];
+
+    public static readonly IReadOnlyList<string> PresetP47Disturb = ["sketchTool", "extrude", "measure", "measure"];
+
+    /// <summary>Every state a --states list may name.</summary>
+    public static IEnumerable<UserState> Known => All.Concat(ReRun);
+
     /// <summary>Where a hidden open mid-command is tried (SPEC/00: "with the user mid-command").</summary>
     public static readonly IReadOnlyList<string> Disturbed = ["sketchTool", "extrude", "measure"];
 
-    public static UserState Named(string name) => All.Single(s => s.Name == name);
+    public static UserState Named(string name) => Known.Single(s => s.Name == name);
 }

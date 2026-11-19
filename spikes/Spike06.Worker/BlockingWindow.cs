@@ -15,8 +15,8 @@ namespace SwAgent.Spikes.Spike06.Worker;
 /// Owner "frame" makes it an owned window of the frame (always above it; Windows then shares the two threads' input
 /// state), owner "none" keeps it unowned and re-places it every tick.
 /// </summary>
-internal sealed class BlockingWindow(JsonLog log, int swPid, IntPtr frame, int seconds, bool ownedByFrame)
-    : HoldOff(ownedByFrame ? "window" : "window-unowned", log, swPid, frame, seconds)
+internal class BlockingWindow(JsonLog log, int swPid, IntPtr frame, int seconds, bool ownedByFrame, string? mechanism = null)
+    : HoldOff(mechanism ?? (ownedByFrame ? "window" : "window-unowned"), log, swPid, frame, seconds)
 {
     private readonly string _className = "SwAgentSpike06Block_" + Guid.NewGuid().ToString("N");
     private WndProc? _wndProc; // kept alive: the window class holds a native pointer to it
@@ -43,15 +43,18 @@ internal sealed class BlockingWindow(JsonLog log, int swPid, IntPtr frame, int s
         if (RegisterClassEx(ref wc) == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "RegisterClassEx failed.");
         var r = FrameBounds();
         _hwnd = CreateWindowEx(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, _className, "SW-Agent spike 6 input hold-off", WS_POPUP,
-            r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, Mechanism == "window" ? Frame : IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+            r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, ownedByFrame ? Frame : IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
         if (_hwnd == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateWindowEx failed.");
         if (!SetLayeredWindowAttributes(_hwnd, 0, 1, LWA_ALPHA))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "SetLayeredWindowAttributes failed.");
         Place(show: true);
-        Details = new { hwnd = Hwnd, owner = Mechanism == "window" ? Frame.ToInt64() : 0, bounds = Bounds(r) };
+        Details = new { hwnd = Hwnd, owner = ownedByFrame ? Frame.ToInt64() : 0, bounds = Bounds(r) };
     }
 
     protected override void Tick() => Place(show: false);
+
+    /// <summary>On the hold-off thread, for every click the window swallows (no I/O here).</summary>
+    protected virtual void OnClickEaten() { }
 
     /// <summary>Follows the frame: same visible bounds, directly above it, never above anything else, never activated.</summary>
     private void Place(bool show)
@@ -120,6 +123,7 @@ internal sealed class BlockingWindow(JsonLog log, int swPid, IntPtr frame, int s
             case WM_MOUSEACTIVATE:
                 // A click: neither activate this window nor deliver the click anywhere.
                 if (Interlocked.Increment(ref _clicksSwallowed) <= 20) Sample(new { t = Elapsed, swallowed = "click", message = (lParam.ToInt64() >> 16) & 0xFFFF });
+                OnClickEaten();
                 return new IntPtr(MA_NOACTIVATEANDEAT);
             case WM_MOUSEWHEEL or WM_MOUSEHWHEEL:
                 Interlocked.Increment(ref _wheel);

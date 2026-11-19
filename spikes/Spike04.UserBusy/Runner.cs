@@ -78,7 +78,13 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             foreach (string name in o.States) states[name] = await PollState(States.Named(name));
             var disturbed = new JsonObject();
             _summary["disturbed"] = disturbed;
-            foreach (string name in o.Disturb) disturbed[name] = await Disturb(States.Named(name));
+            foreach (string name in o.Disturb)
+            {
+                // The same state may be tried more than once (--preset p47 does Measure twice): measure, measure#2.
+                string key = name;
+                for (int n = 2; disturbed.ContainsKey(key); n++) key = $"{name}#{n}";
+                disturbed[key] = await Disturb(States.Named(name), key);
+            }
             _summary["outcome"] = "completed";
             return 0;
         }
@@ -108,6 +114,7 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
 
     private async Task<JsonObject> PollState(UserState s)
     {
+        if (s.Timed) return await PollTimed(s);
         State = $"{s.Name}:entering";
         string entered = await UserPrompt.Step(log, $"{s.Name}-enter",
             $"""
@@ -122,6 +129,42 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         State = $"{s.Name}:leaving";
         string left = await UserPrompt.Step(log, $"{s.Name}-leave", s.Leave, askWhatYouSaw: true, ct);
         return new JsonObject { ["entered"] = entered, ["polls"] = polls, ["left"] = left };
+    }
+
+    /// <summary>
+    /// A timed state (P4-7 c, e): one that would not survive the user coming back to the terminal to press Enter (a
+    /// context menu, an in-place rename, the Modify box), or one the user must watch (the half-drawn line). The user sets
+    /// up, presses Enter, gets into the state in SolidWorks during a countdown, and the polls run between two beeps.
+    /// </summary>
+    private async Task<JsonObject> PollTimed(UserState s)
+    {
+        State = $"{s.Name}:preparing";
+        string prepare = s.Prepare is null ? "" : $"First, in the spike's SolidWorks (PID {Sw.Pid}): {s.Prepare}\n";
+        string prepared = await UserPrompt.Step(log, $"{s.Name}-prepare",
+            $"""
+            {prepare}When you press Enter here, you have {o.LeadSeconds} s (counted down here) to do this in SolidWorks:
+              {s.Enter}
+            Then keep your hands still, with SolidWorks in front, from the first beep until the second beep (about
+            {PollSeconds()} later). Then come back to this terminal.
+            """, askWhatYouSaw: s.Prepare is not null, ct);
+        State = $"{s.Name}:entering";
+        for (int left = o.LeadSeconds; left > 0; left--)
+        {
+            await Console.Error.WriteLineAsync($"  {left}...");
+            await Task.Delay(1000, ct);
+        }
+        State = s.Name;
+        Console.Beep(880, 250);
+        await Console.Error.WriteLineAsync($"  Polling SolidWorks in state '{s.Name}'; hands still, please...");
+        var polls = await Poll(s.Name, s);
+        Console.Beep(660, 250);
+        Console.Beep(660, 250);
+        await Console.Error.WriteLineAsync("  Done polling (second beep).");
+        string saw = await UserPrompt.Answer(log, $"{s.Name}-what-you-saw",
+            s.Question ?? "Between the beeps: what happened in SolidWorks? Did anything close, vanish, flicker or come to the front?", ct);
+        State = $"{s.Name}:leaving";
+        string left2 = await UserPrompt.Step(log, $"{s.Name}-leave", s.Leave, askWhatYouSaw: true, ct);
+        return new JsonObject { ["timed"] = true, ["prepared"] = prepared, ["polls"] = polls, ["sawDuringPolls"] = saw, ["left"] = left2 };
     }
 
     private string PollSeconds() =>
@@ -200,25 +243,45 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             ["pollMsMedian"] = polls.Count == 0 ? null : polls.Select(p => p.Ms).Order().ElementAt(polls.Count / 2),
             ["frameEnabled"] = JsonLog.ToNode(polls.Select(p => p.Windows.FrameEnabled).Distinct().ToList()),
             ["windows"] = JsonLog.ToNode(polls.SelectMany(p => p.Windows.Windows).Select(w => JsonSerializer.Serialize(w)).Distinct().ToList()),
+            ["gui"] = JsonLog.ToNode(polls.Select(p => JsonSerializer.Serialize(p.Windows.Gui)).Distinct().ToList()),
             ["routes"] = routes,
         };
     }
 
     // ---- a hidden open while the user is mid-command ------------------------------------------------------
 
-    private async Task<JsonObject> Disturb(UserState s)
+    private async Task<JsonObject> Disturb(UserState s, string key)
     {
-        State = $"{s.Name}:disturb-entering";
-        string entered = await UserPrompt.Step(log, $"{s.Name}-disturb-enter",
+        State = $"{key}:disturb-entering";
+        string watch = o.WatchSeconds > 0
+            ? $"""
+              Then come back to this terminal without clicking in SolidWorks again and press Enter. Now you have
+              {o.WatchSeconds} s (counted down here): click the SolidWorks button in the taskbar to bring it to the front (do
+              not click inside SolidWorks){(s.Name == "sketchTool" ? ", move the mouse back over the view without clicking," : "")}
+              and look at SolidWorks, not at this terminal. At the beep the spike opens {Path.GetFileName(Fx.PartB)}
+              hidden and read-only (nothing should appear), reads it, and closes it again (QuitDoc on that hidden document
+              only; your part stays as it is). It takes well under a second; a second beep follows. Keep watching
+              SolidWorks for a few seconds after that, without touching it, then come back here.
+              """
+            : $"""
+              Then come back to this terminal without clicking in SolidWorks again and press Enter. Within a few seconds
+              the spike then opens {Path.GetFileName(Fx.PartB)} hidden and read-only (nothing should appear), reads it, and
+              closes it again (QuitDoc on that hidden document only; your part stays as it is). Watch SolidWorks while it
+              does, without touching it.
+              """;
+        string entered = await UserPrompt.Step(log, $"{key}-disturb-enter",
             $"""
             Next: does a hidden open disturb a command you are in the middle of? In the spike's SolidWorks (PID {Sw.Pid}):
             {s.FromIdle}
-            Then come back to this terminal without clicking in SolidWorks again and press Enter. Within a few seconds
-            the spike then opens {Path.GetFileName(Fx.PartB)} hidden and read-only (nothing should appear), reads it, and
-            closes it again (QuitDoc on that hidden document only; your part stays as it is). Watch SolidWorks while it
-            does, without touching it.
-            """, askWhatYouSaw: true, ct);
-        State = $"{s.Name}:disturb";
+            {watch}
+            """, askWhatYouSaw: o.WatchSeconds == 0, ct);
+        for (int n = o.WatchSeconds; n > 0; n--)
+        {
+            await Console.Error.WriteLineAsync($"  {n}... (look at SolidWorks)");
+            await Task.Delay(1000, ct);
+        }
+        if (o.WatchSeconds > 0) Console.Beep(880, 250);
+        State = $"{key}:disturb";
         var windowsBefore = Probes.Windows(Sw.Pid, Sw.FrameHwnd);
         var (outcome, detail) = await OwnOnly.Run(Sw, "spike 4 hidden open of part-b while you are mid-command", app =>
         {
@@ -258,18 +321,31 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         try { await HiddenOpen.Settle(Sw, log, Fx.PartB, outcome); }
         catch (Exception ex) when (ex is COMException or InvalidOperationException) { settleError = ex.Message; }
         var windowsAfter = Probes.Windows(Sw.Pid, Sw.FrameHwnd);
-        log.Event("disturb", new { state = s.Name, detail, settleError, windowsBefore, windowsAfter });
+        if (o.WatchSeconds > 0)
+        {
+            Console.Beep(660, 250);
+            Console.Beep(660, 250);
+            await Console.Error.WriteLineAsync("  Done: part-b was opened and closed (second beep). Keep watching SolidWorks a few seconds, then come back here.");
+        }
+        log.Event("disturb", new { state = s.Name, key, watchSeconds = o.WatchSeconds, detail, settleError, windowsBefore, windowsAfter });
 
-        string changed = await UserPrompt.Answer(log, $"{s.Name}-disturb-what-changed",
+        string changed = await UserPrompt.Answer(log, $"{key}-disturb-what-changed",
             "Without clicking yet: did anything change in SolidWorks while the spike opened and closed part-b? Did your " +
             "command or its window close, did the preview or the half-drawn line disappear, did another window come to the " +
-            "front, did anything flicker?", ct);
-        State = $"{s.Name}:disturb-carry-on";
-        string carriedOn = await UserPrompt.Step(log, $"{s.Name}-disturb-carry-on",
-            "Now carry on with the command as you normally would (the line: click to end it; the Extrude: click OK; " +
-            "Measure: click another face). Does it still work normally?", askWhatYouSaw: true, ct);
-        State = $"{s.Name}:disturb-leaving";
-        string left = await UserPrompt.Step(log, $"{s.Name}-disturb-leave",
+            "front, did anything flicker?" + (o.WatchSeconds > 0 ? " Were you looking at SolidWorks at the beep?" : ""), ct);
+        string? extra = s.DisturbQuestion is null ? null : await UserPrompt.Answer(log, $"{key}-disturb-question", s.DisturbQuestion, ct);
+        State = $"{key}:disturb-carry-on";
+        string carryOn = s.Name switch
+        {
+            "sketchTool" => "click once in the view to end the line",
+            "extrude" => "click the green check (OK) in the Extrude PropertyManager",
+            "measure" => "click another face of the model; the Measure window should show its result",
+            _ => "carry on with it as you normally would",
+        };
+        string carriedOn = await UserPrompt.Step(log, $"{key}-disturb-carry-on",
+            $"Now carry on with the command, and only this one: {carryOn}. Does it still work normally?", askWhatYouSaw: true, ct);
+        State = $"{key}:disturb-leaving";
+        string left = await UserPrompt.Step(log, $"{key}-disturb-leave",
             $"Leave the command if it is still open: {s.Leave}", askWhatYouSaw: true, ct);
         return new JsonObject
         {
@@ -278,7 +354,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             ["settleError"] = settleError,
             ["windowsBefore"] = JsonLog.ToNode(windowsBefore),
             ["windowsAfter"] = JsonLog.ToNode(windowsAfter),
+            ["watchSeconds"] = o.WatchSeconds,
             ["userSawChange"] = changed,
+            ["userAnswer"] = extra,
             ["userCarriedOn"] = carriedOn,
             ["left"] = left,
         };
@@ -295,7 +373,9 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             taskbar (the spike never moves the mouse or the focus). If more than one SolidWorks button is in the taskbar,
             this one is the SolidWorks {(int)o.Version} started last. It has the spike's test part open:
               {Fx.Part}
-            Work only in that part, and open nothing else in this SolidWorks. Do not save.
+            Work only in that part, and open nothing else in this SolidWorks. Do not save.{(o.WatchSeconds > 0 || o.States.Any(n => States.Named(n).Timed)
+                ? "\nPlace this terminal beside SolidWorks (not behind it), so you can read it while SolidWorks is in front."
+                : "")}
             """, askWhatYouSaw: false, ct);
     }
 
