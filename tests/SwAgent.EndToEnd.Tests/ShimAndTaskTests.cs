@@ -171,8 +171,9 @@ public sealed class ShimAndTaskTests
             Assert.False(isError, status.ToJsonString() + "\n" + shim.Stderr);
             pid = task.BridgePid() ?? throw new InvalidOperationException("no engine PID");
 
-            await WaitUntilAsync(() => ReadStatus(path) is { } json && json["lastCallAt"] is not null && json["sessions"]?["agent"]?.GetValue<int>() == 1,
-                TimeSpan.FromSeconds(10), "status.json after the call");
+            // sw_status answers from the cache at once, so the call may come while the worker still starts: status.json follows it to ready.
+            await WaitUntilAsync(() => ReadStatus(path) is { } json && json["lastCallAt"] is not null && json["sessions"]?["agent"]?.GetValue<int>() == 1
+                && json["solidWorks"]?["state"]?.GetValue<string>() == "ready", BridgeStart, "status.json after the call, the worker ready");
             var json = ReadStatus(path)!;
             Assert.Equal(1, json["schema"]!.GetValue<int>());
             Assert.Equal(pid, json["bridge"]!["pid"]!.GetValue<int>());

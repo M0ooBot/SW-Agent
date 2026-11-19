@@ -308,6 +308,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
         }
     }
 
-    // Holds _gate (or runs in the constructor).
-    private SelectionMessage BuildLocked() => new([.. _excluded], _pinned, _allowedOnly is null ? null : [.. _allowedOnly]);
+    // Holds _gate (or runs in the constructor). Exclusions win over a pin (another slot owns that instance, SPEC/02 §3.3).
+    private SelectionMessage BuildLocked() =>
+        new([.. _excluded], _pinned is { } pin && _excluded.Contains(pin) ? null : _pinned, _allowedOnly is null ? null : [.. _allowedOnly]);
 }
