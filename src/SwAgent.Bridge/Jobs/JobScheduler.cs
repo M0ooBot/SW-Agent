@@ -23,7 +23,7 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
 /// the worker within <see cref="SchedulerOptions.QueueWait"/> ends <c>sw_busy {what, since}</c>, at
 /// once when the worker cannot come back by itself (<c>left_open</c>, <c>start_failed</c>), and
 /// <c>sw_modal_dialog {title, text}</c> at once while a SolidWorks dialog holds the running call or recovery
-/// (SPEC/02 §5.1 rows 4 and 10). The running job's deadlines are watched here (SPEC/02 §5.3): suspended while a
+/// (SPEC/02 §5.1 rows 4 and 10), as does every call still queued when such a hold begins. The running job's deadlines are watched here (SPEC/02 §5.3): suspended while a
 /// dialog holds its call, decided again after waiting up to 3 s for heartbeats when a kill falls due with a dialog
 /// seen, and given 30 s of grace when a hold ends past a deadline; a deadline that passes is reported to the port,
 /// which stops the worker (or, with the kill switched off, asks it to cancel). Finished jobs stay readable for an
@@ -200,20 +200,6 @@ internal sealed class JobScheduler : IDisposable
         _port.ProgressReceived -= OnProgress;
     }
 
-    /// <summary>Tray Stop now (SPEC/02 §6): the running job, if it is this one, ends <c>cancelled</c> "stopped from the tray" when its worker is killed.</summary>
-    /// <param name="id">The job.</param>
-    /// <returns>True when it is the running job.</returns>
-    public bool MarkStoppedFromTray(JobId id)
-    {
-        lock (_gate)
-        {
-            if (_running is not { } job || job.Id != id || job.IsDone)
-                return false;
-            job.CancelReason = CancelReason.Tray;
-            return true;
-        }
-    }
-
     // What a call gets when the slot cannot take it: sw_modal_dialog while a dialog holds a call or recovery, else sw_busy.
     private static ToolResult Refusal(WorkerAvailability availability) =>
         availability.Dialog is { } dialog ? JobResults.ModalDialog(dialog, availability.DialogHoldsRecovery) : Busy(availability.What, availability.Since);
@@ -224,6 +210,8 @@ internal sealed class JobScheduler : IDisposable
 
     private void Pump()
     {
+        if (RefuseWaitingForDialog())
+            RaiseChanged();
         Job? next;
         lock (_gate)
         {
@@ -237,6 +225,28 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.dispatched", $"{next.Id} {next.Request.Tool} queueWait={next.QueueWait.TotalMilliseconds:0}ms");
         RaiseChanged();
         _ = SendAsync(next);
+    }
+
+    // SPEC/02 §5.1 rows 4 and 10: once a dialog holds the running call or recovery, no queued call can be answered within
+    // its 5 s, so each is answered sw_modal_dialog at once, as a new call is. True when any was.
+    private bool RefuseWaitingForDialog()
+    {
+        List<Job> refused = [];
+        lock (_gate)
+        {
+            if (_disposed || _waiting.Count == 0 || _port.Availability is not { Dialog: not null } held)
+                return false;
+            var now = _time.GetUtcNow();
+            foreach (var job in _waiting)
+            {
+                job.Complete(Refusal(held), null, now);
+                refused.Add(job);
+            }
+            _waiting.Clear();
+        }
+        foreach (var job in refused)
+            _log.Event("job.modalDialog", $"{job.Id} {job.Request.Tool}: queued when a SolidWorks dialog began to hold the slot; answered sw_modal_dialog");
+        return true;
     }
 
     private void RaiseChanged()

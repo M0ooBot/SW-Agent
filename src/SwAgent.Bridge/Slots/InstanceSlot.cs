@@ -125,7 +125,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     /// <returns>Null once the worker has been stopped; else why not (no call runs, the call finished meanwhile).</returns>
     public Task<string?> StopNowAsync()
     {
-        if (Scheduler.Running is not { } job || !Scheduler.MarkStoppedFromTray(job.Id))
+        if (Scheduler.Running is not { } job)
             return Task.FromResult<string?>("no call is running");
         _log.Event("slot.stopNow", $"{Id}: {job.Id} {job.Request.Tool}");
         return Supervisor.StopNowAsync(job.Id);

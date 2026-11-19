@@ -44,9 +44,6 @@ internal enum CancelReason
 
     /// <summary>The job passed its deadline and the kill is not available (SPEC/01 gate): it was asked to stop instead.</summary>
     Deadline,
-
-    /// <summary>Tray Stop now (SPEC/02 §6): its worker is killed; it ends <c>cancelled</c>, "stopped from the tray".</summary>
-    Tray,
 }
 
 /// <summary>What a session asks the worker to do.</summary>

@@ -155,20 +155,19 @@ public sealed class DeadlineHoldTests : IDisposable
     }
 
     [Fact]
-    public void A_new_call_while_one_is_held_gets_sw_modal_dialog_at_once_and_a_queued_one_at_its_queue_wait()
+    public void A_new_call_while_one_is_held_gets_sw_modal_dialog_at_once_and_so_does_one_queued_before_the_hold()
     {
         _port.SetAvailability(WorkerAvailability.ReadyNow(_time.GetUtcNow()));
         var running = Submit();
         var queued = Submit();
         _port.SetAvailability(new WorkerAvailability(false, false, "a SolidWorks dialog is waiting: “SOLIDWORKS”", Box.Since) { Dialog = Box });
+        Assert.True(queued.IsDone); // at once, not at its 5 s queue wait (SPEC/02 §5.1 row 10)
+        Assert.Equal("sw_modal_dialog", queued.Result!.ToJson()["error"]!["code"]!.GetValue<string>());
+        Assert.True(_log.Has("job.modalDialog"));
         var refused = Submit();
         Assert.True(refused.IsDone);
         Assert.Equal("sw_modal_dialog", refused.Result!.ToJson()["error"]!["code"]!.GetValue<string>());
         Assert.Equal("Rebuild errors occurred.", refused.Result.ToJson()["error"]!["text"]!.GetValue<string>());
-
-        _time.Advance(TimeSpan.FromSeconds(5));
-        Assert.True(queued.IsDone);
-        Assert.Equal("sw_modal_dialog", queued.Result!.ToJson()["error"]!["code"]!.GetValue<string>());
         Assert.False(running.IsDone);
     }
 

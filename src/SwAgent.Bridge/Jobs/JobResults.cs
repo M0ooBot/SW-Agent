@@ -6,15 +6,13 @@ using SwAgent.Bridge.Watchdog;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Win32.Processes;
 
 namespace SwAgent.Bridge.Jobs;
 
 /// <summary>Turns what the worker answered, or how it ended, into the agent's result (DESIGN.md §10.1, §10.5).</summary>
 internal static class JobResults
 {
-    /// <summary>The <c>reason</c> of a <c>sw_not_running</c> when every running SolidWorks runs at another elevation (SPEC/02 §9.3).</summary>
-    public const string ElevationMismatch = Win32.Processes.ElevationClassifier.ElevationMismatch;
-
     /// <summary>
     /// <c>sw_modal_dialog {title, text}</c> (SPEC/02 §5.1 rows 4 and 10, §5.4): a SolidWorks dialog holds the running call or
     /// recovery, so the answer will not come within 5 s; the agent should tell the user. <c>text</c> may be null for a
@@ -49,10 +47,10 @@ internal static class JobResults
             var error = message.Error!;
             if (error.Code == ErrorCode.Cancelled && job.CancelReason == CancelReason.Deadline)
                 return DeadlineStopped(job);
-            if (error.Code == ErrorCode.SwNotRunning && notRunningReason == ElevationMismatch)
+            if (error.Code == ErrorCode.SwNotRunning && notRunningReason == ElevationClassifier.ElevationMismatch)
             {
                 return ToolResult.Failure(ErrorCode.SwNotRunning,
-                    "SolidWorks and SW-Agent run at different elevation (one as administrator); restart SolidWorks normally.", [("reason", ElevationMismatch)]);
+                    "SolidWorks and SW-Agent run at different elevation (one as administrator); restart SolidWorks normally.", [("reason", ElevationClassifier.ElevationMismatch)]);
             }
             return ToolResult.Failure(error.Code, error.Message);
         }
