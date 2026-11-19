@@ -230,14 +230,17 @@ out is:
 - the automatic end, at act's own deadline (no fixed cap, P6-4).
 
 **Follow-up (P6-7, needs the user; before Phase E2 is specced):**
-- the way out, including "click SolidWorks, then Esc Esc" starting from another app's focus;
-- the window with a keyboard hook, and keys under the window alone;
+- the way out, including "click SolidWorks, then Esc Esc" starting from another app's focus (**done 2026-11-19**,
+  part D: the click brought SolidWorks to the front, and Esc Esc ended the hold-off, while a single, a held and a slow
+  Esc did not; Esc on a SolidWorks dialog and the tray Stop still to do);
+- the window with a keyboard hook (**done**, part D), and keys under the window alone;
 - a layout where z-order can be judged;
 - the wheel;
 - a stalled hold-off thread;
 - when a killed client's `CommandInProgress` clears;
-- an undocked FeatureManager and a floating PropertyManager, which stay live under the hold-off;
-- clicks in another app under the mouse hook.
+- an undocked FeatureManager and a floating PropertyManager, which stay live under the hold-off (not run in part D:
+  the user could not undock the FeatureManager, which probably cannot float, unverified);
+- ~~clicks in another app under the mouse hook~~ (**done**, part D).
 
 ### 7 — Bridge start and shim life from WSL
 
