@@ -169,8 +169,9 @@ internal sealed class InstanceScanner : IDisposable
     public void Dispose()
     {
         _stop.Set();
-        _thread?.Join(TimeSpan.FromSeconds(5));
-        _stop.Dispose();
+        // A scan still running past the wait (a hung window read) keeps the event: the thread waits on it once more and ends.
+        if (_thread is null || _thread.Join(TimeSpan.FromSeconds(5)))
+            _stop.Dispose();
     }
 
     private static (bool Usable, string? Reason, bool? Certain) Judge(ProcessFacts process, bool registered, ProbeFact? probe, InstanceSelection selection, bool selfElevated, DateTimeOffset now)

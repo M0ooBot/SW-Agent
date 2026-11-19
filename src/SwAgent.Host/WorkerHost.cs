@@ -141,6 +141,7 @@ internal sealed class WorkerHost
     private Task _laterRecovery = Task.CompletedTask;
     private CancellationToken _stopping;
     private JobHeartbeat? _heartbeat;
+    private bool _selectionSkipped;
 
     /// <summary>Creates the worker side of the pipe.</summary>
     /// <param name="services">What the worker is made of.</param>
@@ -167,6 +168,7 @@ internal sealed class WorkerHost
         _stopping = stop.Token;
         using var heartbeat = new JobHeartbeat(_services.Sta.Filter.Heartbeat, Post, _services.Time, _services.HeartbeatInterval);
         _heartbeat = heartbeat;
+        var startSelection = _services.Selection.Current;
         using var scanner = _services.Scan is { } sources
             ? new InstanceScanner(sources, _services.Selection, _services.Probes, Post, log, _services.Time, _services.ScanInterval)
             : null;
@@ -200,6 +202,7 @@ internal sealed class WorkerHost
             }
             await WaitForWarmAsync(warm).ConfigureAwait(false);
             SendReady();
+            ApplySelectionSkippedBeforeReady(startSelection);
             scanner?.Start();
             var attachLoop = _services.Connection.RunAttachLoopAsync(_services.PollInterval, stop.Token);
             var statusLoop = StatusLoopAsync(stop.Token);
@@ -670,8 +673,15 @@ internal sealed class WorkerHost
         bool ready;
         lock (_gate)
             ready = _ready;
-        if (!ready || !ReferenceEquals(_services.Selection.Current, next))
-            return; // the start's attach uses it; or a newer choice came meanwhile and applies itself
+        if (!ReferenceEquals(_services.Selection.Current, next))
+            return; // a newer choice came meanwhile and applies itself
+        if (!ready)
+        {
+            // The start's attach and replay use the new choice; what it attached to is checked once ready.
+            lock (_gate)
+                _selectionSkipped = true;
+            return;
+        }
         if (_services.Connection.Instance is not { } instance)
         {
             _services.Connection.TryAttach();
@@ -693,6 +703,19 @@ internal sealed class WorkerHost
         }
         _services.Connection.Leave(why);
         _services.Connection.TryAttach();
+    }
+
+    // A selection that came before ready, while the start attached: applied now, against the choice the start began with.
+    private void ApplySelectionSkippedBeforeReady(InstanceSelection startSelection)
+    {
+        bool skipped;
+        lock (_gate)
+        {
+            skipped = _selectionSkipped;
+            _selectionSkipped = false;
+        }
+        if (skipped)
+            _ = ApplySelectionAsync(startSelection, _services.Selection.Current, Task.CompletedTask);
     }
 
     // Why the attached instance must be let go under the new choice, or null to stay.
