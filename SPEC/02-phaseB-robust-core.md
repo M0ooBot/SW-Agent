@@ -775,6 +775,17 @@ dialog holding a call (§5.3), a kill waiting for a dialog (§6), an unreachable
 an elevated bridge (§9.3), a pin cleared (§9.2), and A's existing ones. Test instances keep their name
 in the icon text (A).
 
+**As built after Phase B (branch `phaseB-tray`, 2026-11-19):** the tray icon is the SW-Agent icon (design C, a
+light tile with a wireframe part and an amber node; source `src/SwAgent.Bridge/Tray/SwAgent.svg`, drawn per size by
+`tools/make-bridge-icon.ps1`), also the bridge exe's icon. The tooltip keeps a test instance's name ("SW-Agent
+(<instance>): <status>"). When every running SolidWorks is unreachable for an elevation mismatch, the status line
+says so, in the words `sw_status` uses. The bridge logs where Windows put the icon (`tray.shown`: on the taskbar,
+or under ^ until the user turns it on in Settings > Personalization > Taskbar > Other system tray icons) and every
+balloon it asks for (`tray.balloon`); balloons vanish after Windows' display time and are kept nowhere (persistent
+toast notifications: Phase F). Windows lets only the user put an icon on the taskbar; the real install's summary says
+how (no automatic registry write, decided with the user).
+
+
 ## 15. Dev install
 
 `tools/dev-install.ps1` changes:

@@ -169,7 +169,7 @@ internal static class StatusTool
             text += " SW-Agent is running as administrator; it cannot see a SolidWorks started normally.";
         var mismatched = unreachable.Where(i => i.Reason == ElevationClassifier.ElevationMismatch).ToList();
         if (mismatched.Count > 0)
-            text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", mismatched.Select(i => i.Pid))} runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally.");
+            text += " " + ElevationNotes.Mismatched(mismatched.Select(i => i.Pid)) + ".";
         var unregistered = unreachable.Where(i => i.Reason == ElevationClassifier.NotRegistered).ToLookup(i => i.WasRegistered == true);
         if (unregistered[false].Any())
             text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", unregistered[false].Select(i => i.Pid))} runs but never registered for automation (still starting, or broken).");

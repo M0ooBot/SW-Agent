@@ -19,6 +19,7 @@
 *.sldasm  binary
 *.slddrw  binary
 *.dll     binary
+*.ico     binary
 
 # Shell scripts run on macOS/Linux — always LF.
 *.sh      text eol=lf
