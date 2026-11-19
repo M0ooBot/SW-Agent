@@ -794,11 +794,12 @@ internal sealed class WorkerHost
         return new SelectionResultMessage(true, Attached: AttachedRef());
     }
 
-    // Refused: the worker keeps the choice it had (the tray keeps its own, §9.2), unless a newer one came meanwhile.
+    // Refused: the worker keeps the pin and allow list it had (the tray keeps its own, §9.2), unless a newer
+    // choice came meanwhile; the new exclusions stay (they are other slots' instances, §3.3).
     private SelectionResultMessage Refused(InstanceSelection previous, InstanceSelection next, string reason)
     {
         var restored = _services.Selection.Restore(next, previous);
-        _services.Log.Event("selection.switchRefused", $"{reason}{(restored ? " The previous choice is kept." : "")}");
+        _services.Log.Event("selection.switchRefused", $"{reason}{(restored ? " The previous pin and allow list are kept; the new exclusions stay." : "")}");
         return new SelectionResultMessage(false, reason, AttachedRef());
     }
 

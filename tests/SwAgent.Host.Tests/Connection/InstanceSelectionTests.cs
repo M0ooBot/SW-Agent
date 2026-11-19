@@ -127,6 +127,28 @@ public sealed class InstanceSelectionTests
         Assert.Contains("pinned=2@", next.ToString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void A_refused_switch_puts_back_the_pin_and_allow_list_but_keeps_the_new_exclusions()
+    {
+        var previous = Selection(pinned: new(1, Early), excluded: [new(3, Early)], allowed: [new(1, Early), new(2, Late)]);
+        var state = new SelectionState(previous);
+        var refused = Selection(pinned: new(2, Late), excluded: [new(4, Late)], allowed: [new(2, Late)]);
+        state.Set(refused);
+
+        Assert.True(state.Restore(refused, previous));
+        var now = state.Current;
+        Assert.Equal(new InstanceRef(1, Early), now.Pinned);
+        Assert.Equal([new InstanceRef(1, Early), new InstanceRef(2, Late)], now.AllowedOnly!.OrderBy(r => r.Pid));
+        Assert.Equal([new InstanceRef(4, Late)], now.Excluded); // another slot's now: never ranked again
+        Assert.False(now.Admits(4, Late));
+
+        // A newer choice that came meanwhile is never undone.
+        var newer = Selection();
+        state.Set(newer);
+        Assert.False(state.Restore(refused, previous));
+        Assert.Same(newer, state.Current);
+    }
+
     private static InstanceCandidate Candidate(int pid, bool active = false) =>
         new(pid, "34.0.0", active, Early.AddMinutes(pid));
 }

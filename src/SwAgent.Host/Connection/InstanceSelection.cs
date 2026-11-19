@@ -80,10 +80,14 @@ internal sealed class SelectionState
         }
     }
 
-    /// <summary>Puts back the choice a refused change replaced (SPEC/02 §9.2), unless a newer one came meanwhile.</summary>
+    /// <summary>
+    /// A refused change (SPEC/02 §9.2): puts back the pin and the allow list it replaced, unless a newer
+    /// choice came meanwhile. Its exclusions stay: they are other slots' instances (§3.3), not a choice
+    /// the switch could refuse, and the next ranking must not bind one of them.
+    /// </summary>
     /// <param name="refused">The choice that was refused.</param>
     /// <param name="previous">The choice it replaced.</param>
-    /// <returns>Whether the previous choice is current again.</returns>
+    /// <returns>Whether the previous pin and allow list are current again.</returns>
     public bool Restore(InstanceSelection refused, InstanceSelection previous)
     {
         ArgumentNullException.ThrowIfNull(refused);
@@ -92,7 +96,7 @@ internal sealed class SelectionState
         {
             if (!ReferenceEquals(_current, refused))
                 return false;
-            _current = previous;
+            _current = new InstanceSelection(refused.Message with { Pinned = previous.Pinned, AllowedOnly = previous.Message.AllowedOnly });
             return true;
         }
     }

@@ -441,7 +441,8 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Empty(seen.OfType<StateMessage>());
         Assert.True(replayer.Replays > passes);
         Assert.Equal(first.Pid, _connection.Instance?.Pid);
-        Assert.Same(InstanceSelection.None, _selection.Current); // the old choice is kept, as the tray keeps it
+        Assert.Null(_selection.Current.Pinned); // the old pin is kept, as the tray keeps it
+        Assert.Equal([Ref(first)], _selection.Current.Excluded); // the exclusion stays: it is another slot's
         await ShutdownAsync();
     }
 
@@ -492,7 +493,8 @@ public sealed class WorkerHostTests : IAsyncDisposable
         replayer.Entries = true;
         dialogs.Show("Save changes?");
         _finder.Next(FakeFinder.Instance(4343));
-        var pin = new SelectionMessage([], Ref(FakeFinder.Instance(4343)));
+        var otherSlots = new InstanceRef(4545, first.Started);
+        var pin = new SelectionMessage([otherSlots], Ref(FakeFinder.Instance(4343)));
         await SendAsync(pin);
 
         Assert.Equal(RecoveryStage.Waiting, (await ReceiveRecoveryAsync()).Stage);
@@ -504,6 +506,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal(0, replayer.Replays);
         Assert.Same(first, _connection.Instance);
         Assert.Null(_selection.Current.Pinned); // the pin was not taken
+        Assert.Equal([otherSlots], _selection.Current.Excluded); // but the exclusion it brought stays
         await ShutdownAsync();
     }
 
