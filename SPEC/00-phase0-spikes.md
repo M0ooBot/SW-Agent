@@ -232,14 +232,16 @@ out is:
 **Follow-up (P6-7, needs the user; before Phase E2 is specced):**
 - the way out, including "click SolidWorks, then Esc Esc" starting from another app's focus (**done 2026-11-19**,
   part D: the click brought SolidWorks to the front, and Esc Esc ended the hold-off, while a single, a held and a slow
-  Esc did not; Esc on a SolidWorks dialog and the tray Stop still to do);
+  Esc did not; part E: 0.72 s apart stays on, 0.36 s ends, and Esc on a SolidWorks dialog answers it without ending the
+  hold-off; the tray Stop still to do);
 - the window with a keyboard hook (**done**, part D), and keys under the window alone;
 - a layout where z-order can be judged;
-- the wheel;
+- ~~the wheel~~ (**done**, part E: swallowed);
 - a stalled hold-off thread;
 - when a killed client's `CommandInProgress` clears;
-- an undocked FeatureManager and a floating PropertyManager, which stay live under the hold-off (not run in part D:
-  the user could not undock the FeatureManager, which probably cannot float, unverified);
+- an undocked FeatureManager and a floating PropertyManager, which stay live under the hold-off (the FeatureManager
+  could not be undocked and probably cannot float, unverified; a floating CommandManager stayed live in part D's
+  second run; the floating PropertyManager still to do);
 - ~~clicks in another app under the mouse hook~~ (**done**, part D).
 
 ### 7 — Bridge start and shim life from WSL

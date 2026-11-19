@@ -1,8 +1,11 @@
 # Spike 6 — Input hold-off
 
-**Status: answered 2026-11-19, except the release key. The coordinator decided P6-1 to P6-6 the same day. Part D of
-the re-run P6-7 (the same night) tested the way out (P6-2): a click on SolidWorks brought it to the front, and Esc Esc
-then ended the hold-off, while a single, a held and a slow Esc did not. The rest of P6-7 is still to do (below).** Both mechanisms work on SolidWorks 2026. The worker's
+**Status: answered 2026-11-19, except the release key. The coordinator decided P6-1 to P6-6 the same day. The re-run
+P6-7 (the same night: part D twice, then part E) tested the way out (P6-2). A click on SolidWorks brought it to the
+front, and Esc Esc then ended the hold-off. A single, a held, a slow (2 s) and a 0.72 s pair of Esc did not. Esc on
+SolidWorks' own box closed the box and left the hold-off on. The wheel is swallowed. A floating CommandManager stayed
+live under the hold-off. Still open: Stop, z-order, a stalled hold-off thread, the `CommandInProgress` clearing and a
+floating PropertyManager (below).** Both mechanisms work on SolidWorks 2026. The worker's
 invisible window over the frame and the worker's low-level hook each kept the user's mouse out of
 the spike's SolidWorks for 30 s. Each left the user's other app alone, let SolidWorks' own message
 box be answered, and vanished the moment the worker was killed, with input back at once. They
@@ -27,7 +30,8 @@ blocked nothing the user did.
 
 ## Part D: the way out (re-run P6-7)
 
-Run `20261119-013937-spike06`, the same night (Evidence, below). Part D ran the product's mechanism as P6-1 and P6-2
+Run `20261119-013937-spike06`, the same night (Evidence, below; part D was run a second time later, in the next
+section). Part D ran the product's mechanism as P6-1 and P6-2
 decided it (`ProductHoldOff`: the window owned by the frame, a keyboard-only hook, no hot key, and two Esc presses
 within 500 ms, press to press, with a release between them), 60 s at most. Then it ran the hook alone, for P6-7 (h).
 SolidWorks was not maximised (the window's bounds over the frame: x 92, y 99, 2034 × 1145).
@@ -42,6 +46,29 @@ SolidWorks was not maximised (the window's bounds over the frame: x 92, y 99, 20
 | An undocked FeatureManager during a hold-off (P6-7 g) | **Not run.** The user could not undock the tree: "i dont know how to unbdock the tree so did not run this test". The step's instruction (drag the tree's tab out over the model) was a guess. The coordinator believes SolidWorks' FeatureManager cannot float as its own window, which is **not verified**. SolidWorks' visible top-level windows at the start were the frame and a zero-size `Internet Explorer_Hidden` only. The hold-off still ran. It swallowed 20 clicks in 13 s (left, right (`WM_RBUTTONDOWN`, 516) and middle), so the docked tree is under the window like the rest of the frame. The part did not change (stamp 138, 35 features, the same tree before and after). A floating PropertyManager was not tried. |
 | Clicks in another app under the mouse hook (P6-7 h) | **They work, and now the log shows it too.** The hook alone ran for 20 s, on the mouse and keys. It passed **67** mouse events outside SolidWorks' frame: every mouse event but moves, so button presses and releases and any wheel. It also passed 94 key events elsewhere (or key releases). It blocked 22 over the frame: 20 between 4.4 s and 7.2 s (left and middle presses and releases, all sampled), and 2 more between 11 s and 12 s (not sampled: the samples stop at 20). The user's other app was the Claude Code window: "yes the other app works perfectly well". The hold-off ended at its own timer (`maxDuration`, 20.01 s, `removed: true`). |
 | **New:** can the user bring SolidWorks forward under the hook alone? | **No.** The user: "i cannot even bring sw to the front when it was on hold". The hook blocks a click on the frame before SolidWorks sees it, and a click SolidWorks never sees cannot activate it. No key was aimed at the frame (`keysBlocked: 0`, `keysPassedToTarget: 0`), so SolidWorks was never in front when a key was pressed. How the user tried is not recorded. The log shows clicks over the frame only. A taskbar click is not SolidWorks', so the hook would have passed it. **This supports P6-1:** under the window, the eaten click is what brings SolidWorks to the front for the double Esc. The hook alone would need its own way to do that. |
+
+### Part D again (run `20261119-025016-spike06`)
+
+The coordinator had the user run part D a second time, about an hour later, mainly for D2.
+
+| Step | Answer |
+|---|---|
+| D1, the original six steps again | **The same result.** The click at 10.45 s brought the frame to the front 48 ms later. 13 clicks were swallowed, the middle button (orbit) included, and the letter a (14.48 s) was blocked. A single Esc (16.49 s) left the hold-off on. So did an Esc held about 1.2 s (18.86 s), and so did a slow pair 2,157 ms apart (22.13 s and 24.29 s; the first of these was also held). In all, 41 repeats were swallowed. Esc at 26.69 s and 26.85 s (`double`, logged as 156 ms) ended it at 26.85 s with `esc-esc`. The user: "yes came to front click did not do anything during hold in solidworks the moment the hold ended it unlocked and i could orbit and stuff"; "a did not"; "yes stayed on" three times; "yes works normally, nothing odd appeared". `wheelSwallowed: 0`: the wheel was not tried. |
+| D2: a floating SolidWorks panel during the hold-off (P6-7 g) | **The panel stayed live, as P6-1 expected.** The user again could not float the FeatureManager: "command manager is floating now". They floated the **CommandManager** instead. At the hold-off's start, SolidWorks' visible top-level windows were the frame and a window of class `swDockingPaneMiniWnd`, titled **"Enable CommandManager"**, **owned by the frame**, at x 484, y 228, 175 × 936. That is inside the shield's bounds, so it sits above the shield. During the hold-off the user clicked **Sketch** in it. As the coordinator relayed, SolidWorks went into Edit Sketch, while the model still took no click. The user: "The floating box let Sketch click through, but the model stayed locked during that time." The shield never saw that click; it swallowed nothing until 41.2 s. Then the user clicked the model, which brought the frame to the front, and 13 more clicks were swallowed up to 44.4 s. Esc Esc (logged as 156 ms) ended the hold-off at 45.24 s. Afterwards, as relayed, the user pressed Esc to leave the sketch and docked the CommandManager back by double-clicking its title bar ("put it back"). **The read right after the hold-off saw no change** (stamp 138, 35 features, not dirty, the same tree), because a sketch opened with nothing drawn changes none of these. The read does not include the active sketch, so the log does not show the sketch itself. So a command can be **started** through a SolidWorks tool window during act, and the diff sees only what that command commits. What an open user command does to act's code was not tested. |
+| D3 again | **Adds nothing.** The user did not use another app (`mousePassed: 0`). Eight clicks on the model were blocked (16 events, 14.0–18.5 s), and the hold-off ended at its own timer (20.02 s). |
+
+## Part E: the wheel, the gaps between 0.5 s and 2 s, Esc on a dialog (re-run P6-7)
+
+Run `20261119-032307-spike06`, `--parts E`, the same night. It had two hold-offs, both the product mechanism, 60 s at
+most. `Runner.cs` (`WheelAndGaps`, `EscOnDialog`) and the worker's new `esc: "elsewhere"` sample: an Esc pressed
+while another window is in front is passed on, never counted, and sampled with the foreground window and whether it is
+SolidWorks'.
+
+| Question | Answer |
+|---|---|
+| The wheel over SolidWorks (P6-7 d) | **Swallowed.** E1: the click at 1.85 s brought the frame to the front 48 ms later. Then the window swallowed **35** wheel messages over the model, from 2.60 s to about 8 s (`wheelSwallowed: 35`). The user: "so mouse wheel doesnt do anything its locked". The hook alone was not tried with the wheel; P6-1 does not use it. |
+| Two Esc between 0.5 s and 2 s apart (P6-7 a) | **About 0.72 s apart: it stayed on. About 0.36 s apart: it ended.** E1, step 3: Esc at 8.85 s and 9.58 s (`single`, **718 ms**). The user: "stay on". Step 4: Esc at 16.57 s and 16.93 s (`double`, **360 ms**), which ended it at 16.94 s (`esc-esc`). The user: "end", "step 4 (half a second) nothing odd", "Roughly half a second canceled the hold". So the user's "half a second" was about 0.36 s. One more Esc, at 13.03 s, stood alone (3,454 ms after the one before, 3,546 ms before the next), and the log does not say which step it was. Key times step by about 15.6 ms, so each gap is good to about ±16 ms. No pair between 0.36 s and 0.72 s was tried, so the 500 ms line itself was not probed. |
+| Esc on a SolidWorks dialog during the hold-off (P6-7 a) | **It answers the dialog and does not count toward Esc Esc.** E2: the click at 1.59 s brought the frame to the front 63 ms later. At 5.21 s the spike raised its box, a task dialog (`#32770`, "SOLIDWORKS Design") owned by the frame, at x 1529, y 587, inside the shield's bounds. The user clicked its title bar: "it definite was brought to the front", and they could drag it. Their one Esc, at 19.71 s, was seen with **the box in front** (`esc: "elsewhere"`, `foregroundIsSolidWorks: true`, `counted: false`). It was passed on, and the box closed by 19.76 s with `result: 7` (SolidWorks' Cancel; part A's OK gave 4). **The hold-off stayed on** (`boxClosedDuringHoldOffAtSeconds: 19.76`). The user: "yes it did esc closed it", "yes it was still on". The next click (23.24 s) was swallowed with no foreground try: the frame was already in front after the box closed (surprise 5). Esc at 24.17 s (`single`, no gap: the box's Esc is not remembered) and 24.31 s (`double`, logged as 141 ms, about 140 ms) ended it at 24.32 s. The user: "yets double clicking esc cancelled the hold". |
 
 ## Decision
 
@@ -71,7 +98,8 @@ hold-off leaves live (P6-1, scope).
   FeatureManager, a floating PropertyManager and a dimension's Modify box. **That is a gap:** the
   user can edit through them during act. The stamp-and-snapshot diff catches such an edit
   afterwards and reports it as "changed during the job" (P6-7 g checks those windows; part D's user could not undock
-  the FeatureManager, which may not be able to float at all, unverified). Key
+  the FeatureManager, which may not be able to float at all, unverified). **Confirmed with a floating CommandManager**
+  (part D's second run): its Sketch button started a sketch during the hold-off, while the model stayed held. Key
   handling follows the spike: every key-down at the frame is blocked, while key releases,
   modifiers, Alt+Tab, Alt+Esc, Ctrl+Esc and the Windows key pass.
 
@@ -109,6 +137,8 @@ hold-off leaves live (P6-1, scope).
   ended the hold-off, and a single, a held and a slow Esc did not. A held Esc's auto-repeat began
   0.51 s after the press there, and Windows lets a user set that delay as short as 0.25 s. So it is
   the release between the presses, not the 0.5 s window, that keeps a held Esc from counting.
+  Part D's second run and part E added: a pair 0.72 s apart leaves the hold-off on, and 0.36 s
+  ends it. Esc on SolidWorks' own box answers the box and is not counted. The wheel is swallowed.
   Stop is not in the spike and is untested. For the automatic end, part A's hook ended at its
   own timer and part B's kills removed both mechanisms; ending at act's deadline is product code.
 - **P6-3. Ending the hold-off ends the hold-off, not the change: adopted.** *Reason:* cancelling is
@@ -145,34 +175,42 @@ hold-off leaves live (P6-1, scope).
 
 **Still open:**
 - **P6-7. A short re-run (needs the user), before Phase E2 is specced** (E2 needs spikes 2–6, §19).
-  **Part D, run 2026-11-19 (above), answered (a)'s main path, half of (b), and (h).**
+  **Part D, run twice on 2026-11-19, and part E the same night (above), answered (a) except Stop, half of (b), (d)
+  for the adopted mechanism, half of (g), and (h).**
   - (a) **The way out**, on a keyboard without Pause/Break:
     - ~~**From another app's focus: click SolidWorks, then Esc Esc.** Does the click bring the frame
       to the foreground, and does the double Esc then end the hold-off?~~ **Answered, yes**
-      (part D, twice).
+      (parts D and E: six hold-offs, each brought to the front by one click within 29–63 ms and
+      ended by Esc Esc at about 140–360 ms).
     - ~~A single Esc, a held Esc and two Esc 1 s apart do not end it.~~ **Answered, they do not**
-      (part D). But the slow pair was 2 s apart, so **gaps between 0.5 s and 2 s are still
-      untried.**
-    - Esc on a SolidWorks dialog still answers the dialog. **Open:** not tried.
+      (part D, twice; slow pairs about 2 s apart). ~~Gaps between 0.5 s and 2 s.~~ **Answered**
+      (part E): 0.72 s stays on, 0.36 s ends. Nothing between those two was tried.
+    - ~~Esc on a SolidWorks dialog still answers the dialog.~~ **Answered, yes** (part E): the box
+      closed (Cancel), the Esc was not counted, and the hold-off stayed on.
     - The tray Stop works. **Open:** not in the spike.
   - (b) ~~The window and the keyboard hook together.~~ **Answered** (part D: the mouse eaten, a
     key blocked). **Open:** with the window alone, keys typed into SolidWorks after its own dialog
     closes and after a taskbar click, to confirm the gap. That would only re-confirm why P6-1
-    adds the hook.
+    adds the hook. Part E showed the frame back in front after the box closed, which is that
+    gap's cause.
   - (c) **Open.** A layout where z-order can be judged: SolidWorks maximised, the other app
     overlapping it, and the box raised while the user is in the other app (is it seen at all?).
-  - (d) **Open.** The wheel over SolidWorks under each mechanism. No wheel reached the window in
-    part D (`wheelSwallowed: 0` in both of its hold-offs), and nobody was asked to scroll.
+  - (d) ~~The wheel over SolidWorks under each mechanism.~~ **Answered for the adopted mechanism**
+    (part E: 35 wheel messages swallowed by the window, no zoom). Not tried under the hook alone,
+    which P6-1 does not use.
   - (e) **Open.** A hold-off thread suspended for 5 s (not killed): does SolidWorks' input stall
     (owned window), or the desktop's mouse (mouse hook), and does Windows remove the hook?
   - (f) **Open.** `CommandInProgress` read every second after the setter's kill, with the user
     idle, to time the clearing and tell SolidWorks' own reset from a user action.
-  - (g) **Not run** (part D). An undocked FeatureManager and a floating PropertyManager during a
+  - (g) **Half answered.** An undocked FeatureManager and a floating PropertyManager during a
     hold-off: confirm they stay live (the gap in P6-1's scope), and that the diff reports an edit
-    made through them. The user could not undock the FeatureManager. Part D's instruction for it
-    was a guess, and the coordinator believes it cannot float as its own window. **So the
-    undocked FeatureManager is probably not reachable; that is unverified.** The floating
-    PropertyManager is still to try.
+    made through them. The user could not undock the FeatureManager, in either run of part D.
+    Part D's instruction for it was a guess, and the coordinator believes it cannot float as its
+    own window. **So the undocked FeatureManager is probably not reachable; that is unverified.**
+    **A floating CommandManager stayed live** (part D's second run): its Sketch button started a
+    sketch during the hold-off. That sketch committed nothing, so the diff had nothing to report.
+    **Open:** the floating PropertyManager, and an edit committed through a tool window, to see the
+    diff report it.
   - (h) ~~Clicking in another app under the mouse hook.~~ **Answered** (part D: 67 mouse events
     other than moves (buttons, and any wheel) passed outside the frame, and the user's other app worked). New with it: under the
     hook alone, SolidWorks cannot be brought to the front by a click.
@@ -200,6 +238,13 @@ hold-off leaves live (P6-1, scope).
 - **§19**: spike 6's row, and the re-run row with part D's done items struck through.
 - **§20**: question 3 (spike 6's open items).
 - **SPEC/00** spike 6: the follow-up list, with part D's done items marked.
+
+`DESIGN.md` edits made for part D's second run and part E (2026-11-19):
+- **§8.4**: the way out tested in full except Stop (the gaps, Esc on a dialog); the wheel
+  swallowed; a floating CommandManager live under the hold-off, where a user can start a command
+  during act.
+- **§19**: spike 6's row and the re-run row. **§20**: question 3.
+- **SPEC/00** spike 6: the follow-up list.
 
 ## Evidence
 
@@ -341,6 +386,81 @@ The user's answers (`user.answer`, `user.stepDone`):
 {"what":"D3-other-app","answer":"yes the other app works perfectly well. One thing is i cannot even bring sw to the front when it was on hold"}
 ```
 
+**Part D again** (run `20261119-025016-spike06`):
+
+- **2026-11-19**, local 02:50–03:19 (UTC 07:50:16–08:19:17). The user did the steps, with the coordinator relaying.
+  `--parts D`, `outcome: completed`, `run.solidWorksLeftRunning: []`, a fresh SolidWorks for the user's steps (PID
+  48068), the same window bounds as the first run.
+
+```json
+{"src":"worker:D-product#46432","t":"07:53:13.597","ev":"holdOff.ended","reason":"esc-esc","seconds":26.85,"removed":true,"stats":{"window":{"clicksSwallowed":13,"wheelSwallowed":0,"activated":0},"foregroundTries":1,"foregroundOk":1,"keysBlocked":1,"keysPassedToTarget":0,"escSingles":5,"escHeldRepeats":41,"escDouble":1}}
+{"windowsAtStart":[{"className":"swDockingPaneMiniWnd","title":"Enable CommandManager","owner":85209044,"visible":true,"enabled":true,"left":484,"top":228,"width":175,"height":936},{"hwnd":85209044,"title":"SOLIDWORKS … - [part.SLDPRT]","owner":0,"left":85,"top":99,"width":2048,"height":1152},{"className":"Internet Explorer_Hidden","width":0,"height":0}]}
+{"t":41.224,"swallowed":"click","message":513}
+{"t":41.253,"foregroundTry":1,"setForegroundWindow":true,"frameIsForeground":true}
+{"t":45.067,"esc":"single","gapMs":null}
+{"t":45.223,"esc":"double","gapMs":156}
+{"src":"worker:D-undocked-tree#88540","t":"08:08:03.656","ev":"holdOff.ended","reason":"esc-esc","seconds":45.24,"removed":true,"stats":{"window":{"clicksSwallowed":14,"wheelSwallowed":0},"foregroundTries":1,"foregroundOk":1,"keysBlocked":0,"keysPassedElsewhereOrUp":114,"escSingles":1,"escDouble":1}}
+{"before":{"updateStamp":138,"featureCount":35,"dirty":false},"after":{"updateStamp":138,"featureCount":35,"dirty":false},"treeDiff":{"same":true}}
+```
+
+D2's `keysPassedElsewhereOrUp` rose from 1 to 113 between 1 s and 31 s: typing in another app, most likely the user
+relaying through the coordinator's window.
+
+```json
+{"what":"D1-click","answer":"yes came to front click did not do anything during hold in solidworks the moment the hold ended it unlocked and i could orbit and stuff"}
+{"what":"D1-letter","answer":"a did not"}
+{"what":"D1-single-esc","answer":"yes stayed on"}
+{"what":"D1-held-esc","answer":"yes stayed on"}
+{"what":"D1-slow-esc","answer":"yes stayed on"}
+{"what":"D1-double-esc","answer":"yes works normally, nothing odd appeared"}
+{"what":"D2-undock","report":"command manager is floating now"}
+{"what":"D2-edit","answer":"The floating box let Sketch click through, but the model stayed locked during that time."}
+{"what":"D2-leave","report":"put it back"}
+{"what":"D3-other-app","answer":"yeah worked as usual"}
+```
+
+**Part E** (run `20261119-032307-spike06`):
+
+- **2026-11-19**, local 03:23–03:37 (UTC 08:23:07–08:37:03); the hold-offs ran 03:34–03:36. The user did the steps,
+  with the coordinator relaying. `--parts E`, `outcome: completed`, `run.solidWorksLeftRunning: []`, a fresh
+  SolidWorks (PID 84824), the same window bounds. Both hold-offs started with the spike's terminal in front
+  (`foregroundBefore` = `foregroundAfter` = "SW-Agent spike 6 part E").
+
+```json
+{"t":1.851,"swallowed":"click","message":513}
+{"t":1.900,"foregroundTry":1,"setForegroundWindow":true,"frameIsForeground":true}
+{"t":2.599,"swallowed":"wheel"}
+{"t":8.849,"esc":"single","gapMs":null}
+{"t":9.578,"esc":"single","gapMs":718}
+{"t":13.026,"esc":"single","gapMs":3454}
+{"t":16.567,"esc":"single","gapMs":3546}
+{"t":16.932,"esc":"double","gapMs":360}
+{"src":"worker:E1-wheel-and-gaps#63136","t":"08:34:30.844","ev":"holdOff.ended","reason":"esc-esc","seconds":16.94,"removed":true,"stats":{"window":{"clicksSwallowed":1,"wheelSwallowed":35,"activated":0},"foregroundTries":1,"foregroundOk":1,"keysBlocked":0,"escSingles":4,"escHeldRepeats":0,"escDouble":1,"escElsewhere":0}}
+{"t":1.593,"swallowed":"click","message":513}
+{"t":1.655,"foregroundTry":1,"setForegroundWindow":true,"frameIsForeground":true}
+{"boxRaisedAtSeconds":5.21,"boxWindow":{"className":"#32770","title":"SOLIDWORKS Design","ownedByFrame":true,"taskDialog":true,"left":1529,"top":587,"width":366,"height":155}}
+{"t":19.714,"esc":"elsewhere","counted":false,"foreground":94508294,"foregroundIsSolidWorks":true}
+{"boxClosedDuringHoldOffAtSeconds":19.76,"box":{"answeredDuringHoldOff":true,"result":7}}
+{"t":23.238,"swallowed":"click","message":513}
+{"t":24.170,"esc":"single","gapMs":null}
+{"t":24.310,"esc":"double","gapMs":141}
+{"src":"worker:E2-esc-on-dialog#88332","t":"08:36:03.018","ev":"holdOff.ended","reason":"esc-esc","seconds":24.32,"removed":true,"stats":{"window":{"clicksSwallowed":2,"wheelSwallowed":0},"foregroundTries":1,"foregroundOk":1,"escSingles":1,"escDouble":1,"escElsewhere":1}}
+```
+
+The box's hwnd (from `boxWindow`) is 94508294, the foreground window logged with the Esc. Wheel messages per tick: 4
+by 3 s, 13 by 4 s, 21 by 5 s, 26 by 6 s, 35 by 8 s (5 sampled).
+
+```json
+{"what":"E1-wheel","answer":"so mouse wheel doesnt do anything its locked. Roughly half a second canceled the hold"}
+{"what":"E1-one-second","answer":"stay on"}
+{"what":"E1-half-second","answer":"end"}
+{"what":"E1-end","answer":"step 4 (half a second) nothing odd"}
+{"what":"E2-box-front","answer":"it appeared and my click on the title bar of the pop up box allowed me to drag it around and evberything, and it definite was brought to the front"}
+{"what":"E2-esc-on-box","answer":"yes it did esc closed it"}
+{"what":"E2-still-on","answer":"yes it was still on"}
+{"what":"E2-esc-esc","answer":"yets double clicking esc cancelled the hold"}
+```
+
 ## Surprises (for SW-Macro-Database gotchas)
 
 1. **Ctrl+Alt+Break cannot be typed on many keyboards.** Laptop-style keyboards often have no
@@ -364,7 +484,8 @@ The user's answers (`user.answer`, `user.stepDone`):
    on the frame had been blocked. Most likely, activation went back to the box's owner when the box
    closed. The spike did not log the foreground window at that moment, so a taskbar click or
    Alt+Tab cannot be ruled out. Either way, a shield that stops only the mouse lets keys in from
-   then on.
+   then on. Part E supports the box: after the user closed the box with Esc, the frame was already
+   the foreground window at their next click.
 6. **A low-level mouse hook that blocks clicks on a window also stops the user from bringing that
    window to the front by clicking it.** The click is eaten before the window sees it, so it never
    activates. A shield window that eats the click (`MA_NOACTIVATEANDEAT`) can instead call
@@ -373,3 +494,8 @@ The user's answers (`user.answer`, `user.stepDone`):
 7. **A held key's first auto-repeat can fall inside a double-press window.** Here it came 0.51 s
    after the press, then about every 30 ms. Windows lets the delay go down to about 0.25 s. A
    double-press detector must require a key-up between the two presses, not just a short gap.
+8. **SolidWorks' floating CommandManager is a top-level window of class `swDockingPaneMiniWnd`, owned
+   by the frame and titled "Enable CommandManager".** It is neither `#32770` nor `Afx:`. A shield
+   window kept directly above the frame lies below it, so its buttons stay live and can start a
+   command (Sketch) while the model itself is held.
+9. **Esc on a `SendMsgToUser2` box closes it with result 7** (Cancel), where OK gives 4.

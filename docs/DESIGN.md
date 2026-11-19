@@ -658,7 +658,10 @@ writable (P5-5 above; P5-4's hint when that fails).
     and an in-context edit in an assembly (P4-7(d), being run). **SolidWorks' own tool
     windows stay live under the hold-off** (an undocked FeatureManager, a floating PropertyManager,
     a dimension's Modify box: P6-1 covers the frame only). An edit made through them during act is
-    caught only by the stamp-and-snapshot diff afterwards.
+    caught only by the stamp-and-snapshot diff afterwards. Spike 6 confirmed this with a floating
+    CommandManager: during a hold-off its Sketch button put SolidWorks into a sketch while the model
+    stayed held. A command started that way runs beside act, and the diff sees only what it
+    commits. What an open user command does to act's code is not tested.
   - **Hidden opens of closed files (§8.3) during a user's dialog or Measure** (P4-5, revised
     after the re-run P4-7(a) and adopted 2026-11-19; reason: Measure broke two out of two). A read that needs a hidden open checks clause 1 (1a, and 1b
     as P4-8 narrows it) in the same STA work item just before `OpenDoc6`; if it holds, the read
@@ -697,7 +700,8 @@ writable (P5-5 above; P5-4's hint when that fails).
     needs no system-wide mouse hook, and keys need a hook in any case.
     - The window is layered (alpha 1), a tool window owned by the frame, over the frame's visible
       bounds. It sits directly above the frame and below every other window, and is never
-      activated (`WM_MOUSEACTIVATE` → `MA_NOACTIVATEANDEAT`). It shows a "not allowed" cursor.
+      activated (`WM_MOUSEACTIVATE` → `MA_NOACTIVATEANDEAT`). It shows a "not allowed" cursor, and
+      it swallows the wheel too (spike 6 part E: 35 wheel messages, no zoom).
     - A new SolidWorks dialog can open under the window until its next 100 ms tick moves it below
       the dialog (spike 6).
     - The hook swallows key presses while the frame is the foreground window. Key releases,
@@ -708,26 +712,31 @@ writable (P5-5 above; P5-4's hint when that fails).
     - **SolidWorks' own top-level windows are not covered**: its dialogs, so the user can answer
       them, and its tool windows (an undocked FeatureManager, a floating PropertyManager, a
       dimension's Modify box). Whether the FeatureManager can float as its own window at all is
-      unverified: the user could not undock it in spike 6's part D. Those tool windows stay live
-      during act. That is a gap, listed under "What the precheck cannot see" above, and the
+      unverified: the user could not undock it in either run of spike 6's part D. A floating
+      CommandManager did stay live: a window of class `swDockingPaneMiniWnd`, owned by the frame,
+      titled "Enable CommandManager", above the shield. It is neither a dialog nor `Afx:`, so the
+      precheck's clause 1b does not count it as busy. Those tool windows stay live during act.
+      That is a gap, listed under "What the precheck cannot see" above, and the
       stamp-and-snapshot diff catches an edit made through them afterwards.
     - Not taken: the hook alone for mouse and keys, also proven. It needs no z-order upkeep, but it
       puts a system-wide hook on every mouse event, and SolidWorks looks frozen under a normal
       cursor. Under it, a click on SolidWorks cannot even bring it to the front, since the hook
       eats the click first (spike 6 part D), so the way out's click step would not work.
-  - *The way out (decided 2026-11-19, P6-2; the click and Esc Esc tested in part D of the re-run
-    P6-7 the same night; Stop and Esc on a dialog not yet):*
+  - *The way out (decided 2026-11-19, P6-2; tested in parts D and E of the re-run P6-7 the same
+    night, except Stop):*
     1. **Click SolidWorks, then press Esc twice within about 0.5 s.** On the first click the
        hold-off eats over SolidWorks, the hold-off thread brings the frame to the foreground
        (`SetForegroundWindow`, allowed because the worker received that input). The keyboard hook
        then blocks keys at the frame and sees the double Esc. Each Esc is swallowed, and a held key
        does not count: the second press counts only after a key-up, since a held Esc's first
        auto-repeat came 0.51 s after the press in part D, and Windows lets that delay go down to
-       about 0.25 s. *Tested (part D):* starting from another app's focus, the click brought the
-       frame to the front within 50 ms, twice. A single Esc, an Esc held 1.5 s (its repeats
-       swallowed) and two Esc 2 s apart left the hold-off on. Two Esc about 150–165 ms apart ended it, twice,
-       and the user could orbit at once. Not yet tried: gaps between 0.5 s and 2 s, and Esc on a
-       SolidWorks dialog under the hold-off.
+       about 0.25 s. *Tested (parts D and E, six hold-offs):* one click brought the frame to the
+       front within 29–63 ms each time (from another app's focus in all but one). A single Esc, a held
+       Esc (its repeats swallowed), two Esc about 2 s apart and two Esc 0.72 s apart left the
+       hold-off on. Two Esc 0.14–0.36 s apart ended it each time, and the user could orbit at once.
+       No pair between 0.36 s and 0.72 s was tried. **Esc on a SolidWorks dialog** (the spike's box,
+       brought to the front by a click on its title bar) closed the box and was not counted: the
+       hook passes an Esc that another window gets, and the hold-off stayed on until Esc Esc.
     2. A **Stop** button on the tray notification shown while a hold-off is on (untested: not in
        the spike). It ends the hold-off only, unlike **Stop now** (§12.9). The notification says
        "click SolidWorks, then press Esc twice, or click Stop" and shows the time left to act's
@@ -1751,7 +1760,7 @@ automatic, with the user's consent (spikes 4, 5 and 6's manual steps, and spike 
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4 | `04-user-busy.md`, finished for Phase D (re-run P4-7 done 2026-11-19, the user watching SolidWorks); P4-7(d) open (being run with `--preset p47d`), a floating layout before the team release | **Preferred, with more signals.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3; an Extrude from a closed sketch too); a sketch with no tool only in `GetActiveSketch2`; Measure, Mass Properties and a Modify box only as windows owned by the frame (Measure an `Afx:` window, the others `#32770` dialogs); a rename and a context menu only in the frame thread's focus and capture; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it left the result on screen but Measure stopped measuring the next face (twice, no control). Rule P4-1 adopted (§8.4); adopted after the re-run: P4-8 (its owned-window test narrowed to dialogs and Measure, a GUI-thread clause, a floating-layout check before the team release) and P4-5 (a read's hidden open ends `user_busy` while a dialog or Measure is open). P4-7(d) open |
 | 5 | `05-hidden-docs.md`, finished (part D done 2026-11-19, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target and for some references, repeatably; the takeover makes it writable with `SetReadOnlyState(false)`, P5-5 adopted after D4), and the visible-target check stops every close of it (§8.3). **The race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible. Guard P5-1/P5-2 (live sweep limited to target + `GetDocumentDependencies2`, D2; invisible newcomers in the listing right after the restore made visible, D1, then the user's active document restored) confirmed by part D and to ship; until then the window stays as short as the open and the race is documented. P5-7 and P5-8 proposed |
-| 6 | `06-input-holdoff.md`, answered except the release key; P6-1 to P6-6 decided; re-run P6-7 part D done 2026-11-19 (the way out), the rest to do (needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism adopted: the window for the mouse plus a keyboard-only hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: click SolidWorks then Esc twice, the tray notification's Stop, the automatic end at act's deadline (P6-2, P6-4). Part D proved the first: the click brought SolidWorks to the front, Esc Esc ended the hold-off, and a single, held or slow Esc did not; Stop is untested. Under the hook alone a click cannot even bring SolidWorks to the front. SolidWorks' tool windows stay live, and the diff covers them. `CommandInProgress` blocks nothing (§8.4) |
+| 6 | `06-input-holdoff.md`, answered except the release key; P6-1 to P6-6 decided; re-run P6-7 parts D (twice) and E done 2026-11-19 (the way out, the wheel, a floating panel); Stop, z-order, a stalled hold-off thread, the `CommandInProgress` clearing and a floating PropertyManager to do (needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism adopted: the window for the mouse plus a keyboard-only hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: click SolidWorks then Esc twice, the tray notification's Stop, the automatic end at act's deadline (P6-2, P6-4). Parts D and E proved the first: the click brought SolidWorks to the front and Esc Esc ended the hold-off, while a single, held, 2 s or 0.72 s pair of Esc did not. Esc on SolidWorks' own box answered it without ending the hold-off. Stop is untested. The window swallows the wheel. Under the hook alone a click cannot even bring SolidWorks to the front. SolidWorks' tool windows stay live (a floating CommandManager started a sketch during a hold-off), and the diff covers what they commit. `CommandInProgress` blocks nothing (§8.4) |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9); support through `\\wsl$` (P8-4) kept as an option for a later phase (§20) |
 
@@ -1765,7 +1774,7 @@ Follow-up re-runs (automatic unless the row says it needs the user):
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
 | 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | **done 2026-11-19** (run `20261119-020514-spike04`): Measure kept its result but stopped measuring the next face, twice (P4-5 revised); a closed-sketch Extrude shows only as command 8; Mass Properties and Modify are `#32770` dialogs owned by the frame, a rename an `Edit` focus, a context menu the capture (P4-8); the polls do not hide the line. **Open: (d)** in-context editing and a drawing, being run with `--preset p47d` (before Phase E2 is specced). **Not run:** the floating layouts (the Task Pane step left no window, the toolbar and CommandManager steps were skipped, the PropertyManager and FeatureManager steps dropped; checked before the team release, on a machine where someone floats panels). Optional: a Measure control with no hidden open |
 | 5 | **Part D (P5-6; needed the user):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | **done 2026-11-19** (run `20261119-012618-spike05`): D2 all in scope; D1 a normal window; D3 no busy open (`OpenDoc6` failed at once while the user's Open box was up: seen once, no control; P5-7); D4 writable in place, saved, and `part.SLDPRT` read-only again on fresh files; D5 the unsaved rename kept in memory, its save flag cleared |
-| 6 | **P6-7 (needs the user):** the way out on a keyboard without Pause/Break. ~~From another app's focus, clicking SolidWorks and then pressing Esc Esc ends the hold-off, but a single Esc, a held Esc and two Esc 1 s apart do not~~ (**done 2026-11-19**, part D, run `20261119-013937-spike06`: the click brought the frame to the front, Esc Esc about 150–165 ms apart ended it twice, a single, a held and a 2 s pair did not; gaps 0.5–2 s untried). Esc still answers a SolidWorks dialog. The tray Stop. ~~The window and the keyboard hook together~~ (**done**, part D). Keys into SolidWorks under the window alone, after its dialog closes and after a taskbar click. A layout where z-order can be judged (SolidWorks maximised, the box raised while the user is in another app). The wheel. A hold-off thread suspended for 5 s (SolidWorks' input, the desktop's mouse, hook removal). When a killed setter's `CommandInProgress` clears. A floating PropertyManager and an undocked FeatureManager during a hold-off (live, and caught by the diff; **not run** in part D: the user could not undock the FeatureManager, which probably cannot float as its own window, unverified). ~~Clicks in another app under the mouse hook~~ (**done**, part D: 67 mouse events other than moves passed outside the frame, buttons and any wheel; under the hook alone a click cannot bring SolidWorks to the front) | before Phase E2 is specced |
+| 6 | **P6-7 (needs the user):** the way out on a keyboard without Pause/Break. ~~From another app's focus, clicking SolidWorks and then pressing Esc Esc ends the hold-off, but a single Esc, a held Esc and two Esc 1 s apart do not~~ (**done 2026-11-19**, part D, run `20261119-013937-spike06`: the click brought the frame to the front, Esc Esc about 150–165 ms apart ended it twice, a single, a held and a 2 s pair did not; and part E: 0.72 s stays on, 0.36 s ends). ~~Esc still answers a SolidWorks dialog~~ (**done**, part E: the box closed, the Esc was not counted, the hold-off stayed on). The tray Stop. ~~The window and the keyboard hook together~~ (**done**, part D). Keys into SolidWorks under the window alone, after its dialog closes and after a taskbar click. A layout where z-order can be judged (SolidWorks maximised, the box raised while the user is in another app). ~~The wheel~~ (**done**, part E: swallowed by the window). A hold-off thread suspended for 5 s (SolidWorks' input, the desktop's mouse, hook removal). When a killed setter's `CommandInProgress` clears. A floating PropertyManager during a hold-off, and an edit committed through a tool window (caught by the diff). Part D's second run (`20261119-025016-spike06`) floated the CommandManager instead: it stayed live, and its Sketch button started a sketch while the model stayed held. The FeatureManager could not be undocked in either run, and it probably cannot float as its own window (unverified). ~~Clicks in another app under the mouse hook~~ (**done**, part D: 67 mouse events other than moves passed outside the frame, buttons and any wheel; under the hook alone a click cannot bring SolidWorks to the front) | before Phase E2 is specced |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
 
 ### Order
@@ -2039,11 +2048,13 @@ file name from the user's machine in it.
      - **P6-5**, `holdoff.end` and `holdoff.state` on the pipe, never through the STA thread;
      - **P6-6**, `CommandInProgress` stays a hint, with its journal reset.
 
-     **Part D of the re-run P6-7** (the same night) tested the way out: the click brought SolidWorks
-     to the front and Esc Esc ended the hold-off, while a single, a held and a slow Esc did not.
-     **Open:** the rest of **P6-7**, before Phase E2 is specced: Esc on a SolidWorks dialog, the
-     tray Stop, Esc gaps of 0.5–2 s, z-order, the wheel, a stalled hold-off thread, when a killed
-     setter's `CommandInProgress` clears, and a floating PropertyManager;
+     **Parts D (twice) and E of the re-run P6-7** (the same night) tested the way out. The click
+     brought SolidWorks to the front and Esc Esc ended the hold-off. A single, a held, a 2 s and a
+     0.72 s pair of Esc did not. Esc on SolidWorks' own box answered it and left the hold-off on.
+     The wheel is swallowed, and a floating CommandManager stays live (a sketch started from it).
+     **Open:** the rest of **P6-7**, before Phase E2 is specced: the tray Stop, z-order, a stalled
+     hold-off thread, when a killed setter's `CommandInProgress` clears, and a floating
+     PropertyManager with an edit committed through it;
    - **spike 4, finished for Phase D, P4-7(d) open** (`04-user-busy.md`, run 2026-11-19; re-run
      P4-7 the same night, the user watching SolidWorks): the precheck can see everything §8.4 named, plus modal
      dialogs, Measure, Mass Properties and the Modify box through the window list, and a rename and a
