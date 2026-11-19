@@ -163,28 +163,37 @@ public sealed class CompileServerTests
     [Fact]
     public void Failed_starts_leak_no_handles()
     {
-        // Each failed start makes pipes, a job and a standard-error pipe before CreateProcess fails.
+        // Each failed start makes pipes, a job and a standard-error pipe before CreateProcess fails; the leak this guards
+        // against grew the count by 2 per start, 40 a round. The count is the whole process's, so a thread the runtime or
+        // the runner starts meanwhile counts too (21 more in one round once, 2026-11-19; not seen again in 20 runs of the
+        // suite beside a full build): the smallest growth of three rounds is judged, since a leak grows every round.
         using var compiler = new QueryCompiler(serverExecutable: Path.Combine(AppContext.BaseDirectory, "no-such-compile-server.exe"));
         using (compiler.Compile("1", Token))
         {
             // the first failure loads what failing loads once
         }
-        var before = HandleCount();
-        for (var i = 0; i < 20; i++)
+        var rounds = new List<(int Handles, int Threads)>();
+        for (var round = 0; round < 3; round++)
         {
-            using var result = compiler.Compile("1", Token);
-            Assert.False(result.Succeeded);
+            var before = Counts();
+            for (var i = 0; i < 20; i++)
+            {
+                using var result = compiler.Compile("1", Token);
+                Assert.False(result.Succeeded);
+            }
+            var after = Counts();
+            rounds.Add((after.Handles - before.Handles, after.Threads - before.Threads));
         }
-        var after = HandleCount();
-        Assert.True(after - before < 10, $"{after - before} handles more after 20 failed starts ({before} -> {after})");
+        Assert.True(rounds.Min(r => r.Handles) < 10,
+            "handles more after 20 failed starts, each round: " + string.Join("; ", rounds.Select(r => string.Create(CultureInfo.InvariantCulture, $"{r.Handles} ({r.Threads} threads more)"))));
 
-        static int HandleCount()
+        static (int Handles, int Threads) Counts()
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
             using var self = Process.GetCurrentProcess();
-            return self.HandleCount;
+            return (self.HandleCount, self.Threads.Count);
         }
     }
 
