@@ -122,6 +122,9 @@ internal sealed record ScriptChange(string Id, ScriptChangeKind Kind)
 internal static class PackageVerifier
 {
     private const string PackageJson = "package.json";
+
+    /// <summary>The skill folders every package carries (SPEC/03 §8.1).</summary>
+    public static readonly IReadOnlyList<string> RequiredSkills = [KnowledgePackage.SkillFolder, "skills/sw-macro-contribute"];
     private const int SymbolicLink = 0xA000; // S_IFLNK
     private const int FileTypeMask = 0xF000; // S_IFMT
 
@@ -332,6 +335,12 @@ internal static class PackageVerifier
             throw new KnowledgeRefusedException($"'{unlisted}' is in the package but not in package.json's files");
         if (listed.Keys.Where(p => !extracted.Contains(p)).Order(StringComparer.Ordinal).FirstOrDefault() is { } missing)
             throw new KnowledgeRefusedException($"'{missing}' is listed in package.json but not in the package");
+        // The plugin copies both skill folders (SPEC/03 §8.1, §15): a package without either is not one.
+        foreach (var skill in RequiredSkills)
+        {
+            if (!listed.Keys.Any(p => p.StartsWith(skill + "/SKILL.md", StringComparison.Ordinal)))
+                throw new KnowledgeRefusedException($"the package has no {skill}/ (its SKILL.md is missing)");
+        }
         foreach (var (path, (sha256, size)) in listed.OrderBy(f => f.Key, StringComparer.Ordinal))
         {
             var full = Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));

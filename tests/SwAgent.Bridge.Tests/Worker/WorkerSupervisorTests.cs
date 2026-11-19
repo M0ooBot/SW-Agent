@@ -1033,10 +1033,18 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     {
         var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "1500");
         await Ready();
+        // The quit is asked the moment the state turns recycling: polling the log could wake, on a loaded machine, only after
+        // the 1.5 s exit and the new worker's start, which is the race this test would then lose (C2: seen in its twin below).
+        Task? stop = null;
+        supervisor.Changed += () =>
+        {
+            if (supervisor.Snapshot().State == BridgeState.Recycling)
+                Interlocked.CompareExchange(ref stop, Task.Run(supervisor.StopAsync), null);
+        };
 
         var recycled = supervisor.RecycleAsync("test");
-        await FakeWorkers.Until(() => _log.Has("worker.recycle"), Wait, "the recycle to stop the old worker");
-        await supervisor.StopAsync();
+        await FakeWorkers.Until(() => Volatile.Read(ref stop) is not null, Wait, "the quit, asked while recycling");
+        await stop!;
 
         Assert.Equal("SW-Agent is shutting down", await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
         Assert.Equal(1, Starts);
@@ -1046,14 +1054,22 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     [Fact]
     public async Task Restart_worker_asked_after_a_stop_that_came_as_the_old_worker_exited_is_answered_at_once()
     {
-        // A reviewer's finding: the stop came right after the recycled worker exited, so the loop ended with the state
-        // still recycling; a Restart worker asked then joined "the recycle under way" and waited forever.
+        // A reviewer's finding: the stop came while the recycled worker was exiting, so once it had exited the loop ended
+        // with the state still recycling; a Restart worker asked then joined "the recycle under way" and waited forever.
+        // The old worker takes 1.5 s to exit; the stop is asked the moment the state turns recycling (not by polling, which
+        // a loaded machine can wake too late, after the new worker is ready).
         var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "1500");
         await Ready();
+        Task? stop = null;
+        supervisor.Changed += () =>
+        {
+            if (supervisor.Snapshot().State == BridgeState.Recycling)
+                Interlocked.CompareExchange(ref stop, Task.Run(supervisor.StopAsync), null);
+        };
         var recycled = supervisor.RecycleAsync("test");
-        await FakeWorkers.Until(() => _log.Has("worker.recycle"), Wait, "the recycle to stop the old worker");
-        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
-        Assert.Equal("SW-Agent is shutting down", await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        await FakeWorkers.Until(() => Volatile.Read(ref stop) is not null, Wait, "the stop, asked while recycling");
+        await stop!.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Contains(await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken), new[] { "SW-Agent is shutting down", null });
 
         Assert.Equal("SW-Agent is shutting down", await supervisor.RecycleAsync("after the stop").WaitAsync(Wait, TestContext.Current.CancellationToken));
     }

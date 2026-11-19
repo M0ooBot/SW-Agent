@@ -182,6 +182,8 @@ public sealed class KnowledgeUpdaterTests
     [InlineData(nameof(PackageFault.SymlinkEntry), "'skills/sw-macro-database/link' is a symbolic link")]
     [InlineData(nameof(PackageFault.OversizedEntry), "the zip extracts to more than 1 MiB")]
     [InlineData(nameof(PackageFault.TooNewMinKit), "needs SW-Agent with Kit 99.0.0 or later")]
+    [InlineData(nameof(PackageFault.NoContributeSkill), "the package has no skills/sw-macro-contribute/ (its SKILL.md is missing)")]
+    [InlineData(nameof(PackageFault.NoDatabaseSkill), "the package has no skills/sw-macro-database/ (its SKILL.md is missing)")]
     [InlineData(nameof(PackageFault.ScriptMetadataDisagrees), "script 'convert-step' says irreversible true, its script.json false")]
     public async Task A_faulty_release_is_refused_with_nothing_installed_and_not_offered_again(string faultName, string reason)
     {

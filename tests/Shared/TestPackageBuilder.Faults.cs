@@ -34,6 +34,12 @@ internal enum PackageFault
 
     /// <summary>A script whose <c>package.json</c> metadata (irreversible) disagrees with its <c>script.json</c>.</summary>
     ScriptMetadataDisagrees,
+
+    /// <summary>No <c>skills/sw-macro-contribute/</c> at all (listed nowhere).</summary>
+    NoContributeSkill,
+
+    /// <summary>No <c>skills/sw-macro-database/</c> at all (listed nowhere).</summary>
+    NoDatabaseSkill,
 }
 
 /// <summary>The faults of <see cref="PackageFault"/>, through the happy path's hooks.</summary>
@@ -59,6 +65,20 @@ internal sealed partial class TestPackageBuilder
         {
             File.Delete(path);
         }
+    }
+
+    partial void AdjustFiles(SortedDictionary<string, byte[]> files)
+    {
+        var folder = Fault switch
+        {
+            PackageFault.NoContributeSkill => "skills/sw-macro-contribute/",
+            PackageFault.NoDatabaseSkill => SkillFolder + "/",
+            _ => null,
+        };
+        if (folder is null)
+            return;
+        foreach (var path in files.Keys.Where(p => p.StartsWith(folder, StringComparison.Ordinal)).ToList())
+            files.Remove(path);
     }
 
     partial void AdjustPackageJson(JsonObject packageJson, SortedDictionary<string, byte[]> files)
