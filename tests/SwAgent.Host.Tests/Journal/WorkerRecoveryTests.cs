@@ -394,12 +394,18 @@ public sealed class WorkerRecoveryTests : IDisposable
     [Fact]
     public async Task A_recovering_attach_that_keeps_failing_ends_left_open_never_done()
     {
+        // On a clock that moves only between probes, so the count does not depend on the machine's load:
+        // a bind at 0, 20, ..., 280 ms of waiting, then 300 ms is the limit.
         _finder.Answer = null;
+        var clock = new ProbeClock(Start);
+        _finder.Clock = clock;
 
-        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
+        var run = RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) }, time: clock);
+        await clock.AdvanceThroughProbesAsync(run, () => _finder.Returns, Ct);
+        await run;
 
         Assert.Equal("Waiting,LeftOpen", Stages);
-        Assert.True(_order.Count(o => o == "bind") > 2);
+        Assert.Equal(15, _order.Count(o => o == "bind"));
         Assert.Contains(_log.Lines, l => l.StartsWith("recovery.leftOpen SolidWorks PID 42 still runs", StringComparison.Ordinal));
     }
 
@@ -523,14 +529,14 @@ public sealed class WorkerRecoveryTests : IDisposable
 
     private JournalStore Store => new(new DataRoot(_root).JournalPath(SlotId.User));
 
-    private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, (int, DateTimeOffset)? predecessor = null) =>
-        Recovery(replayer, limits, pinned).RunAsync(recovering, predecessor, Ct).WaitAsync(Generous, Ct);
+    private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, (int, DateTimeOffset)? predecessor = null, TimeProvider? time = null) =>
+        Recovery(replayer, limits, pinned, time: time).RunAsync(recovering, predecessor, Ct).WaitAsync(Generous, Ct);
 
-    private WorkerRecovery Recovery(IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, int[]? solidWorksPids = null)
+    private WorkerRecovery Recovery(IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, int[]? solidWorksPids = null, TimeProvider? time = null)
     {
         var dataRoot = new DataRoot(_root);
         var services = new WorkerServices(_sta, _connection, new InstanceStateProvider(dataRoot, _log, TimeProvider.System, (_, _) => true),
-            new Dictionary<string, IToolHandler>(), _log, TimeProvider.System, dataRoot, "0.1.0")
+            new Dictionary<string, IToolHandler>(), _log, time ?? TimeProvider.System, dataRoot, "0.1.0")
         {
             PinnedPid = pinned,
             RecoveryLimits = limits ?? Fast,
@@ -575,7 +581,36 @@ public sealed class WorkerRecoveryTests : IDisposable
         /// <summary>The process id each bind was pinned to.</summary>
         public ConcurrentQueue<int?> Pins { get; } = new();
 
+        /// <summary>
+        /// When set, each bind returns only once the recovery has started its timed wait for it (a timer made
+        /// since the last bind returned, still pending), so that wait's timer always comes before the bind's
+        /// end on this clock.
+        /// </summary>
+        public ProbeClock? Clock { get; set; }
+
+        /// <summary>How many binds have returned.</summary>
+        public int Returns => Volatile.Read(ref _returns);
+
+        private int _returns;
+
         public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null)
+        {
+            try
+            {
+                return FindAnswer(pinnedPid);
+            }
+            finally
+            {
+                if (Clock is { } clock)
+                {
+                    SpinWait.SpinUntil(clock.WaitStartedSinceLastBind, Generous);
+                    clock.BindReturned();
+                }
+                Interlocked.Increment(ref _returns);
+            }
+        }
+
+        private (AttachedInstance? Instance, string Reason) FindAnswer(int? pinnedPid)
         {
             order.Enqueue("bind");
             Pins.Enqueue(pinnedPid);
@@ -588,6 +623,87 @@ public sealed class WorkerRecoveryTests : IDisposable
                 return (null, "not answering (scripted)");
             }
             return Answer is { } answer ? (answer, "scripted") : (null, "no SolidWorks (scripted)");
+        }
+    }
+    /// <summary>
+    /// A fake clock that tells the recovery's pause between probes from its timed wait for a bind: a timer
+    /// made after a bind returned is that probe's pause (the wait's own timer came before, see
+    /// <see cref="ScriptedFinder.Clock"/>), and the clock moves by exactly its due time, once per bind.
+    /// </summary>
+    private sealed class ProbeClock(DateTimeOffset start) : Microsoft.Extensions.Time.Testing.FakeTimeProvider(start)
+    {
+        private readonly Lock _gate = new();
+        private readonly List<Entry> _timers = [];
+        private int _createdAtLastReturn;
+
+        /// <summary>Whether a timer made since the last bind returned is still pending: the recovery's timed wait for the bind running now.</summary>
+        public bool WaitStartedSinceLastBind()
+        {
+            lock (_gate)
+                return _timers.Skip(_createdAtLastReturn).Any(t => !t.Done);
+        }
+
+        public void BindReturned()
+        {
+            lock (_gate)
+                _createdAtLastReturn = _timers.Count;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var entry = new Entry(dueTime);
+            lock (_gate)
+                _timers.Add(entry);
+            return new Tracked(base.CreateTimer(s => { entry.Done = true; callback(s); }, state, dueTime, period), entry);
+        }
+
+        /// <summary>Moves the clock through each pause the recovery waits in, until it ends.</summary>
+        public async Task AdvanceThroughProbesAsync(Task run, Func<int> bindsReturned, CancellationToken cancellationToken)
+        {
+            var advanced = 0;
+            var deadline = DateTime.UtcNow + Generous;
+            while (!run.IsCompleted && DateTime.UtcNow < deadline)
+            {
+                TimeSpan? pause = null;
+                lock (_gate)
+                {
+                    if (bindsReturned() == advanced + 1)
+                        pause = _timers.Skip(_createdAtLastReturn).FirstOrDefault(t => !t.Done)?.Due;
+                }
+                if (pause is { } due)
+                {
+                    advanced++;
+                    Advance(due);
+                }
+                else
+                {
+                    await Task.Delay(1, cancellationToken);
+                }
+            }
+        }
+
+        private sealed class Entry(TimeSpan due)
+        {
+            public TimeSpan Due { get; } = due;
+
+            public volatile bool Done;
+        }
+
+        private sealed class Tracked(ITimer inner, Entry entry) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                entry.Done = true;
+                inner.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                entry.Done = true;
+                return inner.DisposeAsync();
+            }
         }
     }
 }
