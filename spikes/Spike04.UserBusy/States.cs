@@ -114,8 +114,10 @@ internal static class States
             "Feature. Then, at the top of the left pane, drag the PropertyManager's tab (the second small tab) out over the " +
             "model and let go, so the PropertyManager floats as its own window. Leave it floating and open. (If it will not " +
             "come loose, just say so in the line below.)",
-            "Click the red X (Cancel) in the PropertyManager. Then put the layout back as it was: drag the PropertyManager's " +
-            "tab back onto the left pane, or double-click its title bar. SolidWorks remembers its layout for your own sessions."),
+            "First put the layout back as it was: drag the floating PropertyManager by its tab back onto the left pane (or " +
+            "double-click its title bar) until it is docked there again. Then click the red X (Cancel) in it. If the " +
+            "PropertyManager vanished instead, right-click the same feature and click Edit Feature again, dock the " +
+            "PropertyManager on the left pane, then Cancel. SolidWorks remembers its layout for your own sessions."),
         new("floatTaskPane",
             "Open the Task Pane: click one of the small tab icons at the right edge of the SolidWorks window (the house icon, " +
             "SOLIDWORKS Resources, is fine). Then drag the Task Pane by its top bar into the middle of the screen and let go, " +

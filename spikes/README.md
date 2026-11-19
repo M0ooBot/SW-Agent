@@ -389,7 +389,7 @@ SolidWorks button in the taskbar (not inside SolidWorks) and **look at SolidWork
 | `modify` (timed) | **you** | Right-click Annotations in the tree > Show Feature Dimensions; Enter; in the 8 s: taskbar button, double-click a dimension number (the Modify box opens). After: red X in the box; hide the dimensions again. | 2 min |
 | `rename` (timed) | **you** | Enter; in the 8 s: taskbar button, click a feature in the tree, press F2 (do not type). After: Esc in the edit box. | 1 min |
 | `contextMenu` (timed) | **you** | Enter; in the 8 s: taskbar button, right-click a face. After: Esc. | 1 min |
-| `floatPm` | **you** | Right-click a feature > Edit Feature; drag the PropertyManager's tab (2nd tab, top of the left pane) out over the model; Enter. Then Cancel, and put the PropertyManager back. | 2–3 min |
+| `floatPm` | **you** | Right-click a feature > Edit Feature; drag the PropertyManager's tab (2nd tab, top of the left pane) out over the model; Enter. Then dock the PropertyManager back first (drag its tab back to the left pane), then Cancel; if it vanished, Edit Feature again, dock it, Cancel. | 2–3 min |
 | `floatTaskPane` | **you** | Open the Task Pane (an icon at the right edge), drag it by its top bar to the middle; Enter. Then dock it back. | 2 min |
 | `floatToolbar` | **you** | Right-click the CommandManager's tab row > Toolbars > Standard Views; drag it to the middle; Enter. Then hide it the same way. | 2 min |
 | `floatCommandManager` | **you** | Drag the CommandManager by an empty spot in its tab row into the middle; Enter. Then double-click its title bar to put it back. | 2 min |
