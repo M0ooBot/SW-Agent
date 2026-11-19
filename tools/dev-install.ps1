@@ -559,6 +559,8 @@ else {
     Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'SwAgent' -Value ('"' + $bridgeExe + '"')
     Write-Note "HKCU Run entry SwAgent: ""$bridgeExe""."
     $script:summary.Add('Run entry: SwAgent (starts the bridge at logon)')
+    # Windows 11 puts a new tray icon under the taskbar's ^; only the user may bring it out (never written here).
+    $script:summary.Add('To keep the SW-Agent icon on the taskbar (not under ^): Settings > Personalization > Taskbar > Other system tray icons > SW-Agent: On. Windows remembers this for this install folder.')
 }
 
 Write-Step 'Generating the Claude Code plugin'

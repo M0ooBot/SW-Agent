@@ -98,7 +98,7 @@ internal static class Program
         var pipe = host.Start();
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));
-        using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser))
+        using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser, log))
         using (CrashLater(options, log))
         {
             _ = pipe.ContinueWith(

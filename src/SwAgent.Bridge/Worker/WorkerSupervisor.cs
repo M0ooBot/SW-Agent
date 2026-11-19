@@ -314,9 +314,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             lock (_gate)
             {
                 // SPEC/02 §9.3: every SolidWorks the worker sees is unreachable for elevation.
-                return _instances is { List.Count: > 0 } seen && seen.List.All(i => i.Reason == Win32.Processes.ElevationClassifier.ElevationMismatch)
-                    ? Win32.Processes.ElevationClassifier.ElevationMismatch
-                    : null;
+                return ElevationNotes.EveryoneMismatched(_instances) ? Win32.Processes.ElevationClassifier.ElevationMismatch : null;
             }
         }
     }

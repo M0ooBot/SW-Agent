@@ -95,7 +95,7 @@ public sealed class StatusToolTests
         Assert.Equal(2, summary["sessions"]!.GetValue<int>());
         var unreachable = Assert.Single(summary["elevation"]!["unreachable"]!.AsArray())!;
         Assert.Equal((6161, "elevation-mismatch", true), (unreachable["pid"]!.GetValue<int>(), unreachable["reason"]!.GetValue<string>(), unreachable["certain"]!.GetValue<bool>()));
-        Assert.Contains("PID 6161 runs at a different elevation", summary["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains(" SolidWorks PID 6161 runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally.", summary["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Null(summary["instances"]);
         Assert.True(full["elevation"]!["bridge"]!.GetValue<bool>());
         Assert.Contains("running as administrator", full["summary"]!.GetValue<string>(), StringComparison.Ordinal);

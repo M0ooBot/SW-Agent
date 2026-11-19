@@ -12,6 +12,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <!-- LibraryImport source generation (the worker's job object) emits unsafe code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The bridge's icon (tools/make-bridge-icon.ps1 draws it from Tray/SwAgent.svg), also the tray icon. -->
+    <ApplicationIcon>Tray\SwAgent.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,6 +38,8 @@
     <EmbeddedResource Include="..\Shared\mcp-tools.json" LogicalName="SwAgent.Bridge.mcp-tools.json" Link="Mcp\mcp-tools.json" />
     <!-- The server instructions, the same file the shim embeds (SPEC/02 §10.2). -->
     <EmbeddedResource Include="..\Shared\mcp-instructions.md" LogicalName="SwAgent.Bridge.mcp-instructions.md" Link="Mcp\mcp-instructions.md" />
+    <!-- The tray icon (TrayIconImage). -->
+    <EmbeddedResource Include="Tray\SwAgent.ico" LogicalName="SwAgent.Bridge.SwAgent.ico" />
   </ItemGroup>
 
   <!--
