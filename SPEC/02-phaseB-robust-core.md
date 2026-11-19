@@ -196,6 +196,11 @@ unit test. First matching row wins:
 | 11 | `ready`, the running job is past its deadline and not held (until the kill ends) | `unresponsive` | `sw_busy {what: "SolidWorks is not responding"}` |
 | 12 | `ready`, worker `Attached` | `attached` | queued and run as usual (D§10.2) |
 
+- **As built (B3):** rows 8 and 9 are answered by the worker itself (a call is dispatched, and the worker
+  answers `sw_not_running` / `sw_lost`), so an attach just happening is never missed; row 7a is answered
+  by the bridge at once. An exclusion wins over a pin (another slot owns the pinned instance: the pin is
+  dropped); with Debug `--sw-pid`, a pin in `settings.json` is ignored, not erased, and `pin` is
+  refused. Pin changes are serialised per slot.
 - **A modal the user opened while no call is held** changes no row (D§7.3, P4-6): reads of open
   documents go on. `sw_status` shows it as `userDialog {title}`; nothing else in Phase B acts on it
   (P4-5's and P4-1's refusals are Phase D's).
@@ -769,9 +774,11 @@ SolidWorks, §2). `-SkipTask` skips registering, and the disable before the quit
     (asserted then, not in the milliseconds before the kill), then `ready`;
   - **journal:** a kill inside each test job of §7.3 (`setPreference`, `setGraphics`,
     `setCommandInProgress`) leaves the value restored after replay (read back by the next worker);
-  - **recycle:** with queries queued, `restart-worker` recycles; the new worker's creation time
-    (`GetProcessTimes`) is later than the old one's exit time (Smoke holds both process handles), with a
-    50 ms sampling of the bridge's child processes as a second check; the queued queries complete;
+  - **recycle:** `restart-worker` recycles; the new worker's creation time (`GetProcessTimes`) is
+    later than the old one's exit time (Smoke holds both process handles), with a 50 ms sampling of the
+    bridge's child processes as a second check; queries sent during the recycle either complete or get
+    `sw_busy` "the SolidWorks worker is restarting" (§5.1 row 6: a real worker's restart with its
+    Roslyn warm-up can outlast the 5 s wait, decided 2026-11-19), and queries sent after `ready` succeed;
   - **SolidWorks closed and started:** with no SolidWorks running, `sw_not_running`; Smoke starts its
     SolidWorks and adds it to the allow list; the worker attaches without a restart; Smoke closes it:
     `sw_lost`/`sw_not_running`; a second start (allowed in turn) reattaches;
