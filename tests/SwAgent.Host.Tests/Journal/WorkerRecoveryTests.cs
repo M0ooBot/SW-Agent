@@ -109,12 +109,87 @@ public sealed class WorkerRecoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task A_dialog_up_for_the_whole_wait_limit_with_nothing_to_replay_ends_left_open()
+    public async Task A_dialog_up_for_the_whole_wait_limit_with_nothing_to_replay_ends_left_open_saying_a_dialog_stayed_up()
     {
         _dialogs.Show("Options");
         await RunAsync(recovering: true, new FakeReplayer(hasEntries: false), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
 
         Assert.Equal("Waiting,Waiting=Options,LeftOpen", Stages);
+        // SPEC/02 §6: the report says a dialog stayed up, not that documents may be open or settings changed.
+        lock (_sent)
+            Assert.StartsWith("a SolidWorks dialog stayed up after a stopped call: the SolidWorks dialog 'Options' was still up after ", _sent[^1].Report, StringComparison.Ordinal);
+        var leftOpen = Assert.Single(_log.Lines, l => l.StartsWith("recovery.leftOpen", StringComparison.Ordinal));
+        Assert.Contains("a SolidWorks dialog stayed up", leftOpen, StringComparison.Ordinal);
+        Assert.DoesNotContain("documents open", leftOpen, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_dialog_still_up_past_the_wait_limit_with_entries_to_replay_says_documents_may_be_open()
+    {
+        _dialogs.Show("Save changes?"); // replay never ran: what the entries changed may still be in SolidWorks
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true, ReplayOutcome.Done), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
+
+        Assert.Equal("Waiting,Waiting=Save changes?,LeftOpen", Stages);
+        lock (_sent)
+            Assert.Null(_sent[^1].Report);
+        Assert.Contains(_log.Lines, l => l.StartsWith("recovery.leftOpen", StringComparison.Ordinal) && l.Contains("documents open or settings changed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_hold_with_nothing_to_replay_reports_each_dialog_that_takes_the_last_ones_place()
+    {
+        // The same hold as replay's (one helper): another dialog after the first is reported as waiting again.
+        _dialogs.Show("SOLIDWORKS");
+        var run = RunAsync(recovering: true, new FakeReplayer(hasEntries: false));
+        await Until(() => Stages == "Waiting,Waiting=SOLIDWORKS", "the first hold");
+        _dialogs.Show("Options");
+        await Until(() => Stages == "Waiting,Waiting=SOLIDWORKS,Waiting=Options", "the second hold");
+
+        _dialogs.Show(null);
+        await run;
+        Assert.Equal("Waiting,Waiting=SOLIDWORKS,Waiting=Options,Done", Stages);
+        Assert.Single(_log.Lines, l => l.StartsWith("recovery.dialogClosed 'Options' is gone; recovery is done", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_recovering_start_that_attaches_elsewhere_after_the_awaited_solidworks_exits_does_not_hold_for_a_dialog()
+    {
+        // SPEC/02 §6: the dead call owns no dialog in another SolidWorks, and with nothing to replay there is nothing to race.
+        var other = new AttachedInstance(42, Start.AddHours(-1), "34.0.0", new object());
+        _finder.AnswerFor = _ => other;
+        var asked = 0;
+        _isRunning = (_, _) => Interlocked.Increment(ref asked) < 2; // runs before the bind, has exited after it
+        _dialogs.Show("Options"); // the user's, in the instance attached to
+
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: false), predecessor: (42, Start));
+
+        Assert.Equal("Waiting,Done", Stages);
+        Assert.Same(other, _connection.Instance);
+        Assert.False(_log.Has("recovery.dialogHold"));
+    }
+
+    [Fact]
+    public async Task A_recovering_start_that_waited_for_no_solidworks_does_not_hold_for_a_dialog_in_the_one_it_attaches_to()
+    {
+        _dialogs.Show("Options");
+
+        await Recovery(new FakeReplayer(hasEntries: false), solidWorksPids: []).RunAsync(true, null, Ct).WaitAsync(Generous, Ct);
+
+        Assert.Equal("Waiting,Done", Stages);
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+        Assert.False(_log.Has("recovery.dialogHold"));
+    }
+
+    [Fact]
+    public async Task A_recovering_start_with_nothing_to_replay_holds_when_attached_to_the_predecessor_it_names()
+    {
+        _dialogs.Show("Options");
+        var run = RunAsync(recovering: true, new FakeReplayer(hasEntries: false), predecessor: (42, Start));
+        await Until(() => Stages == "Waiting,Waiting=Options", "the dialog hold");
+
+        _dialogs.Show(null);
+        await run;
+        Assert.Equal("Waiting,Waiting=Options,Done", Stages);
     }
 
     [Fact]
@@ -448,7 +523,7 @@ public sealed class WorkerRecoveryTests : IDisposable
     private Task RunAsync(bool recovering, IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, (int, DateTimeOffset)? predecessor = null) =>
         Recovery(replayer, limits, pinned).RunAsync(recovering, predecessor, Ct).WaitAsync(Generous, Ct);
 
-    private WorkerRecovery Recovery(IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null)
+    private WorkerRecovery Recovery(IJournalReplayer replayer, RecoveryLimits? limits = null, int? pinned = null, int[]? solidWorksPids = null)
     {
         var dataRoot = new DataRoot(_root);
         var services = new WorkerServices(_sta, _connection, new InstanceStateProvider(dataRoot, _log, TimeProvider.System, (_, _) => true),
@@ -457,7 +532,7 @@ public sealed class WorkerRecoveryTests : IDisposable
             PinnedPid = pinned,
             RecoveryLimits = limits ?? Fast,
             Dialogs = _dialogs,
-            SolidWorksPids = () => [42],
+            SolidWorksPids = () => solidWorksPids ?? [42],
             StartTimeOf = pid => pid == 42 ? Start : null,
             IsRunning = (pid, start) => _isRunning(pid, start),
         };

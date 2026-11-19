@@ -43,7 +43,9 @@ internal sealed record RecoveryLimits
 /// something is left open, then <c>done</c>, with a report of what replay found and left alone on
 /// purpose. Replay holds while a dialog of that SolidWorks is up (a Win32 check: the box may be the dead
 /// call's, or a "save?" box replay must not race), reported as <c>waiting</c> with the dialog's title;
-/// the hold does not count against the 60 s but against the 30 minutes recovery waits in all. Waiting
+/// the hold does not count against the 60 s but against the 30 minutes recovery waits in all. A recovering
+/// start with nothing to replay holds the same way for a dialog of the SolidWorks it waited for (not for one it
+/// attached to elsewhere), and past the 30 minutes reports that a SolidWorks dialog stayed up. Waiting
 /// past the 30 minutes, or replay past its 60 s, ends <c>left_open</c>; the worker then reports ready
 /// and the bridge refuses SolidWorks calls until another SolidWorks attaches, Retry, or a later replay
 /// (<see cref="ReplayAttachedAsync(AttachedInstance, CancellationToken)"/>, when the attach that did not answer in time finally does)
@@ -108,17 +110,20 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             await AttachOnceAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        // A recovering start holds while a dialog of that SolidWorks is up even with nothing to replay (DESIGN.md §7.4
-        // step 3, SPEC/01 §5.4: waiting until an answer with no such dialog up; SPEC/02 §16 "loop with a dialog up").
         var attached = _services.Connection.Instance;
         if (attached is not null && await HasEntriesAsync(attached, cancellationToken).ConfigureAwait(false))
         {
             if (!await ReplayAsync(attached, cancellationToken).ConfigureAwait(false))
                 return;
         }
-        else if (_announced && attached is not null && !await HoldWhileDialogAsync(attached, cancellationToken).ConfigureAwait(false))
+        else if (_announced && attached is not null && awaited.Contains((attached.Pid, attached.Started)))
         {
-            return;
+            // A recovering start holds while a dialog of the SolidWorks it waited for is up even with nothing to
+            // replay (DESIGN.md §7.4 step 3, SPEC/01 §5.4: waiting until an answer with no such dialog up; SPEC/02 §6).
+            // Not for one it attached to elsewhere (none awaited, or the awaited one gone): the dead call owns no
+            // dialog there, and with nothing to replay there is nothing to race.
+            if (await HoldWhileDialogAsync(attached, nothingToReplay: true, cancellationToken).ConfigureAwait(false) == HoldEnd.LeftOpen)
+                return;
         }
         if (_announced)
             Done();
@@ -365,33 +370,67 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         return false;
     }
 
+    /// <summary>How a dialog hold ended.</summary>
+    private enum HoldEnd
+    {
+        /// <summary>No dialog of that SolidWorks was up: nothing held.</summary>
+        NoDialog,
+
+        /// <summary>A dialog held, and none is up now.</summary>
+        Closed,
+
+        /// <summary>The worker is no longer attached to that SolidWorks.</summary>
+        SolidWorksGone,
+
+        /// <summary>A dialog was still up when the 30 minutes ran out: <c>left_open</c> was reported.</summary>
+        LeftOpen,
+    }
+
     /// <summary>
-    /// A recovering start with nothing to replay: holds while a dialog of that SolidWorks is up, reported as
-    /// <c>waiting</c> with its title, within the 30 minutes recovery waits in all (then <c>left_open</c>). The dialog
-    /// may be the dead call's, or one the user opened (Tools &gt; Options): the check cannot tell (DESIGN.md §7.4 step 3).
+    /// Holds while a dialog of that SolidWorks is up (a Win32 check, off the STA thread), reported as <c>waiting</c>
+    /// with its title (again when another dialog takes its place), within the 30 minutes recovery waits in all (then
+    /// <c>left_open</c>). The dialog may be the dead call's, a "save?" box replay must not race, or one the user opened
+    /// (Tools &gt; Options): the check cannot tell (DESIGN.md §7.4 step 3). Replay and a recovering start with nothing
+    /// to replay both hold here, so the two holds stay the same.
     /// </summary>
-    /// <returns>False when recovery ended <c>left_open</c>.</returns>
-    private async Task<bool> HoldWhileDialogAsync(AttachedInstance instance, CancellationToken cancellationToken)
+    /// <param name="instance">The attached instance.</param>
+    /// <param name="nothingToReplay">The hold is a recovering start's with nothing to replay (its log lines and its <c>left_open</c> report say so).</param>
+    /// <param name="cancellationToken">The worker is stopping.</param>
+    /// <returns>How the hold ended.</returns>
+    private async Task<HoldEnd> HoldWhileDialogAsync(AttachedInstance instance, bool nothingToReplay, CancellationToken cancellationToken)
     {
         string? heldFor = null;
-        while (ReferenceEquals(_services.Connection.Instance, instance) && _services.Dialogs.FindModal(instance.Pid) is { } dialog)
+        while (true)
         {
+            if (!ReferenceEquals(_services.Connection.Instance, instance))
+            {
+                _services.Log.Event("recovery.solidWorksGone", $"SolidWorks PID {instance.Pid} went away during recovery; nothing is left open in it");
+                return HoldEnd.SolidWorksGone;
+            }
+            if (_services.Dialogs.FindModal(instance.Pid) is not { } dialog)
+            {
+                if (heldFor is null)
+                    return HoldEnd.NoDialog;
+                _services.Log.Event("recovery.dialogClosed", $"'{heldFor}' is gone; {(nothingToReplay ? "recovery is done" : "replay goes on")}");
+                return HoldEnd.Closed;
+            }
             if (heldFor != dialog.Name)
             {
-                _services.Log.Event("recovery.dialogHold", string.Create(CultureInfo.InvariantCulture, $"'{dialog.Name}' ({dialog.ClassName}, 0x{dialog.Hwnd:X}) is up in SolidWorks PID {instance.Pid}: recovery holds until it closes (nothing to replay). Windows: {_services.Dialogs.Describe(instance.Pid)}"));
+                _services.Log.Event("recovery.dialogHold", string.Create(CultureInfo.InvariantCulture, $"'{dialog.Name}' ({dialog.ClassName}, 0x{dialog.Hwnd:X}) is up in SolidWorks PID {instance.Pid}: {(nothingToReplay ? "recovery holds until it closes (nothing to replay)" : "replay holds until it closes")}. Windows: {_services.Dialogs.Describe(instance.Pid)}"));
                 Send(RecoveryStage.Waiting, dialog.Name);
                 heldFor = dialog.Name;
             }
             if (_waited >= _limits.WaitLimit)
             {
-                LeftOpen(string.Create(CultureInfo.InvariantCulture, $"the SolidWorks dialog '{dialog.Name}' was still up after {_limits.WaitLimit.TotalMinutes:0.#} minutes"));
-                return false;
+                var why = string.Create(CultureInfo.InvariantCulture, $"the SolidWorks dialog '{dialog.Name}' was still up after {_limits.WaitLimit.TotalMinutes:0.#} minutes");
+                if (nothingToReplay)
+                    DialogLeftUp(why);
+                else
+                    LeftOpen(why);
+                return HoldEnd.LeftOpen;
             }
             _waited += await PauseAsync(Min(_limits.DialogPoll, Remaining(_limits.WaitLimit, _waited)), cancellationToken).ConfigureAwait(false);
         }
-        if (heldFor is not null)
-            _services.Log.Event("recovery.dialogClosed", $"'{heldFor}' is gone; recovery is done");
-        return true;
     }
 
     /// <summary>Replays until nothing is left, holding while a dialog is up.</summary>
@@ -401,41 +440,22 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
         var log = _services.Log;
         _announced = true;
         log.Event("recovery.windows", $"SolidWorks PID {instance.Pid}: {_services.Dialogs.Describe(instance.Pid)}");
-        RecoveryStage? told = null;
-        string? heldFor = null;
+        var replaying = false;
         var left = "nothing was replayed";
         while (true)
         {
-            if (!ReferenceEquals(_services.Connection.Instance, instance))
+            switch (await HoldWhileDialogAsync(instance, nothingToReplay: false, cancellationToken).ConfigureAwait(false))
             {
-                log.Event("recovery.solidWorksGone", $"SolidWorks PID {instance.Pid} went away during recovery; nothing is left open in it");
-                return true;
-            }
-
-            if (_services.Dialogs.FindModal(instance.Pid) is { } dialog)
-            {
-                if (told != RecoveryStage.Waiting || heldFor != dialog.Name)
-                {
-                    log.Event("recovery.dialogHold", string.Create(CultureInfo.InvariantCulture, $"'{dialog.Name}' ({dialog.ClassName}, 0x{dialog.Hwnd:X}) is up in SolidWorks PID {instance.Pid}: replay holds until it closes. Windows: {_services.Dialogs.Describe(instance.Pid)}"));
-                    Send(RecoveryStage.Waiting, dialog.Name);
-                    (told, heldFor) = (RecoveryStage.Waiting, dialog.Name);
-                }
-                if (_waited >= _limits.WaitLimit)
-                {
-                    LeftOpen(string.Create(CultureInfo.InvariantCulture, $"the SolidWorks dialog '{dialog.Name}' was still up after {_limits.WaitLimit.TotalMinutes:0.#} minutes"));
+                case HoldEnd.SolidWorksGone:
+                    return true;
+                case HoldEnd.LeftOpen:
                     return false;
-                }
-                _waited += await PauseAsync(Min(_limits.DialogPoll, Remaining(_limits.WaitLimit, _waited)), cancellationToken).ConfigureAwait(false);
-                continue;
-            }
-
-            if (told != RecoveryStage.Replaying)
-            {
-                if (heldFor is not null)
-                    log.Event("recovery.dialogClosed", $"'{heldFor}' is gone; replay goes on");
-                log.Event("recovery.replaying", $"SolidWorks PID {instance.Pid}");
-                Send(RecoveryStage.Replaying);
-                (told, heldFor) = (RecoveryStage.Replaying, null);
+                case HoldEnd.Closed:
+                case HoldEnd.NoDialog when !replaying:
+                    log.Event("recovery.replaying", $"SolidWorks PID {instance.Pid}");
+                    Send(RecoveryStage.Replaying);
+                    replaying = true;
+                    break;
             }
             if (_replayed >= _limits.ReplayLimit)
             {
@@ -485,6 +505,18 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     {
         _services.Log.Event("recovery.leftOpen", $"{why}. SolidWorks may be left with documents open or settings changed; the bridge reports left_open until another SolidWorks attaches, a later replay finishes, or Retry");
         Send(RecoveryStage.LeftOpen, report: ReportText());
+    }
+
+    /// <summary>
+    /// <c>left_open</c> after a recovering start with nothing to replay held for a dialog past the 30 minutes (SPEC/02 §6):
+    /// the report says a SolidWorks dialog stayed up, not that documents may be open or settings changed (the journal
+    /// held nothing for this SolidWorks).
+    /// </summary>
+    /// <param name="why">Which dialog, and for how long.</param>
+    private void DialogLeftUp(string why)
+    {
+        _services.Log.Event("recovery.leftOpen", $"{why}, with nothing to replay: a SolidWorks dialog stayed up. The bridge reports left_open until another SolidWorks attaches, a later replay finishes, or Retry");
+        Send(RecoveryStage.LeftOpen, report: $"a SolidWorks dialog stayed up after a stopped call: {why}; there was nothing to replay; close the dialog, then use Retry");
     }
 
     private string? ReportText() => _report.Count == 0 ? null : string.Join("; ", _report);
