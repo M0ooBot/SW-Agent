@@ -61,12 +61,16 @@ public sealed class KnowledgePackageTests : IDisposable
         Assert.Equal(builder.Gotchas[3].Body, g4.Body);
         Assert.Equal([true, true, false, false, false, false], package.Gotchas.Select(g => g.Always));
 
-        Assert.Equal(7, package.Ledger.Count);
+        Assert.Equal(9, package.Ledger.Count);
         var box = package.Ledger[5];
         Assert.Equal(("Geometry interrogation", (string?)null, "IFace2", "verified"), (box.Section, box.Interface, box.On, box.Status));
         Assert.Equal([new ApiName("IFace2", "GetBox")], box.Names);
         Assert.Equal("Verified", package.Ledger[1].Note);
         Assert.Equal("dev runs 2026-09-15", package.Ledger[0].Provenance);
+        Assert.Equal(["ISldWorks"], package.Ledger[0].Interfaces);
+        Assert.Equal(["IVertex", "IRefPoint"], package.Ledger[4].Interfaces);
+        Assert.Equal(["IRefPlane"], package.Ledger[8].Interfaces);
+        Assert.Empty(package.Ledger[6].Interfaces);
 
         Assert.Equal(["convert-step", "upgrade-file-version"], package.Scripts.Select(s => s.Id));
         var upgrade = package.Scripts[1];
@@ -220,12 +224,51 @@ public sealed class KnowledgePackageTests : IDisposable
         Assert.Equal("scripts/convert-step/script.json: 'id' is 'convert-iges', not its folder's name 'convert-step'.", Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message);
     }
 
-    [Fact]
-    public void A_script_without_openTargets_does_not_open_targets()
+    [Theory]
+    [InlineData("openTargets", null, "scripts/convert-step/script.json: 'openTargets' must be true or false.")]
+    [InlineData("params", null, "scripts/convert-step/script.json: 'params' must be an array.")]
+    [InlineData("params", "{}", "scripts/convert-step/script.json: 'params' must be an array.")]
+    public void A_script_json_without_openTargets_or_params_is_refused(string field, string? json, string message)
     {
         var dir = Write(TestPackageBuilder.Standard());
-        EditJson(dir, "scripts/convert-step/script.json", s => s.Remove("openTargets"));
-        Assert.False(KnowledgePackage.Load(dir).Scripts[0].OpenTargets);
+        EditJson(dir, "scripts/convert-step/script.json", s =>
+        {
+            if (json is null)
+                s.Remove(field);
+            else
+                s[field] = JsonNode.Parse(json);
+        });
+        Assert.Equal(message, Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message);
+    }
+
+    [Theory]
+    [InlineData("skills/sw-macro-database/entries/files/01-convert-step.md")]
+    [InlineData("skills/sw-macro-database/gotchas/002-the-api-is-in-metres-always.md")]
+    [InlineData("skills/sw-macro-database/manifest.json")]
+    [InlineData("skills/sw-macro-database/search.sql")]
+    [InlineData("package.json")]
+    public void A_file_with_a_byte_order_mark_is_refused(string file)
+    {
+        var dir = Write(TestPackageBuilder.Standard());
+        var path = Path.Combine(dir, file.Replace('/', Path.DirectorySeparatorChar));
+        File.WriteAllBytes(path, [0xEF, 0xBB, 0xBF, .. File.ReadAllBytes(path)]);
+
+        Assert.Equal(
+            $"{file}: starts with a byte-order mark; package files are UTF-8 without one.",
+            Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message);
+    }
+
+    [Fact]
+    public void A_text_file_that_is_not_UTF_8_is_refused()
+    {
+        var dir = Write(TestPackageBuilder.Standard());
+        var path = Path.Combine(dir, "skills", "sw-macro-database", "gotchas", "002-the-api-is-in-metres-always.md");
+        File.WriteAllBytes(path, [.. File.ReadAllBytes(path), 0xE9, 0x0A]);
+
+        Assert.StartsWith(
+            "skills/sw-macro-database/gotchas/002-the-api-is-in-metres-always.md: not valid UTF-8",
+            Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -297,12 +340,12 @@ public sealed class SearchSqlTests
     }
 
     [Fact]
-    public void CRLF_comments_and_statements_over_several_lines_are_fine()
+    public void CRLF_comments_in_a_block_and_statements_over_several_lines_are_fine()
     {
         var text = TestPackageBuilder.StandardSearchSql
             .Replace("-- @block gotchas.search\n", "-- @block gotchas.search\n-- best first\n", StringComparison.Ordinal)
             .Replace(" WHERE gotchas", "\nWHERE gotchas", StringComparison.Ordinal)
-            .Replace("-- @format 1\n", "-- @format 1\n-- The index of SPEC/03.\n\n", StringComparison.Ordinal)
+            .Replace("-- @format 1\n", "-- @format 1\n\n", StringComparison.Ordinal)
             .ReplaceLineEndings("\r\n");
         var sql = SearchSql.Parse(text, Where);
         Assert.Equal("-- best first\nSELECT number FROM gotchas\nWHERE gotchas MATCH $q ORDER BY bm25(gotchas, 0, 8.0, 1.0), number LIMIT $k;", sql.GotchasSearch);
@@ -314,8 +357,27 @@ public sealed class SearchSqlTests
     [InlineData("-- @format 1", "-- @format 2", "search.sql: format 2 is not supported; this bridge reads format 1.")]
     [InlineData("-- @format 1", "-- format 1", "search.sql: the first line must be '-- @format 1'.")]
     [InlineData("-- @format 1\n", "-- @format 1\nPRAGMA x;\n", "search.sql: line 2 is outside every block.")]
+    [InlineData("-- @format 1\n", "-- @format 1\n\n-- The index of SPEC/03.\n", "search.sql: line 3 is outside every block.")]
+    [InlineData("id LIMIT $k;", "id LIMIT $k; DROP TABLE x;", "search.sql: block 'entries.search' holds more than one statement.")]
+    [InlineData("number LIMIT $k;", "number LIMIT $k;;", "search.sql: block 'gotchas.search' holds more than one statement.")]
     public void A_wrong_block_or_format_is_refused(string from, string to, string message) =>
         Assert.Equal(message, Assert.Throws<KnowledgePackageException>(() => SearchSql.Parse(TestPackageBuilder.StandardSearchSql.Replace(from, to, StringComparison.Ordinal), Where)).Message);
+
+    [Theory]
+    [InlineData("SELECT 1", true, true)]
+    [InlineData("SELECT 1;", true, true)]
+    [InlineData("-- why\nSELECT 1; -- done\n/* and */  ", true, true)]
+    [InlineData("SELECT ';' AS a, \"b;\", [c;], `d;` FROM t WHERE x = 'it''s;';", true, true)]
+    [InlineData("SELECT 1; SELECT 2", true, false)]
+    [InlineData("SELECT 1;;", true, false)]
+    [InlineData("SELECT 1 /* ; */ ; -- ;\n", true, true)]
+    [InlineData("-- only a comment\n", false, true)]
+    [InlineData("", false, true)]
+    public void A_block_is_one_statement_when_nothing_but_comments_follows_its_semicolon(string sql, bool code, bool oneStatement)
+    {
+        Assert.Equal(code, SearchSql.HasCode(sql, out var one));
+        Assert.Equal(oneStatement, one);
+    }
 
     [Fact]
     public void A_missing_or_empty_block_is_refused()

@@ -217,7 +217,7 @@
     {
       "name": "db_entry",
       "title": "Read a database entry",
-      "description": "One SW-Macro-Database entry. section \"recipe\" (the default): the entry's C# recipe, ready to adapt for sw_query (id, title, recipe_status, recipe_majors, effects, params, code, path, entryPath); an entry without one comes whole (id, title, status, verified_on, majors, language, path, markdown) with note \"no C# recipe; translation needed\": translate it for sw_query. section \"full\": the whole entry, plus recipe (its C# code) when it has one. A long text is cut at a boundary, with truncated: true and fullResultPath naming its file.",
+      "description": "One SW-Macro-Database entry. section \"recipe\" (the default): the entry's C# recipe, ready to adapt for sw_query (id, title, recipe_status, recipe_majors, effects, params, code, path, entryPath); an entry without one comes whole (id, title, status, verified_on, majors, language, path, markdown) with note \"no C# recipe; translation needed\": translate it for sw_query. section \"full\": the whole entry, plus recipePath and recipe (its C# code) when it has one; a recipe too long to fit beside the entry is left out (section \"recipe\" returns it). A long text is cut at a boundary, with truncated: true and fullResultPath naming its file.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -247,7 +247,7 @@
     {
       "name": "api_status",
       "title": "API ledger lookup",
-      "description": "What SW-Macro-Database's API ledger records about a SolidWorks API member: whether it has been seen working, and what it is for. Columns section, interface, members, form (the call form), status, note, purpose, on, majors, provenance. Matches the member name whole, ignoring case. Interface.Member keeps the rows that name that interface; when none does, every row for the member comes back with a note saying so (most rows name no interface, and members are inherited). not_found when the ledger has no row.",
+      "description": "What SW-Macro-Database's API ledger records about a SolidWorks API member: whether it has been seen working, and what it is for. Columns section, interface, members, form (the call form), status, note, purpose, on, majors, provenance. Matches the member name whole, ignoring case. Interface.Member keeps the rows that name that interface (on the member, or for an unqualified member in the section or the on column); when none does, every row for the member comes back with a note saying so (most rows name no interface, and members are inherited). not_found when the ledger has no row.",
       "inputSchema": {
         "type": "object",
         "properties": {

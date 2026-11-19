@@ -94,6 +94,57 @@ public sealed class KnowledgeIndexTests : IDisposable
     }
 
     [Fact]
+    public void A_same_version_package_with_other_content_gets_its_own_file_beside_an_open_index()
+    {
+        var indexDir = Path.Combine(_temp.Path, "index");
+        using var first = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(indexDir, _package), _package);
+        Assert.NotEmpty(first.SearchEntries(FtsQuery.Build("fillet")!, 5)); // a pooled connection holds the file open
+
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        builder.Entries[2] = builder.Entries[2] with { Title = "Round the edges with a zigzag" };
+        var other = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "other")));
+        using var second = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(indexDir, other), other);
+
+        Assert.True(second.Built);
+        Assert.NotEqual(first.Path, second.Path);
+        Assert.Equal($"{TestPaths.FixtureVersion}-{other.PackageJsonSha256[..8]}.db", Path.GetFileName(second.Path));
+        Assert.Equal(["features-01-fillet"], second.SearchEntries(FtsQuery.Build("zigzag")!, 5));
+        Assert.Empty(first.SearchEntries(FtsQuery.Build("zigzag")!, 5));
+    }
+
+    [Fact]
+    public void A_version_that_cannot_name_a_file_is_refused()
+    {
+        var builder = TestPackageBuilder.Standard("2.0.0");
+        var dir = builder.WriteFolder(Path.Combine(_temp.Path, "bad"));
+        var packageJson = Path.Combine(dir, "package.json");
+        File.WriteAllText(packageJson, File.ReadAllText(packageJson).Replace("\"2.0.0\"", "\"2.0.0:x\"", StringComparison.Ordinal));
+        var package = KnowledgePackage.Load(dir);
+
+        Assert.Equal(
+            "package.json: version '2.0.0:x' cannot name an index file.",
+            Assert.Throws<KnowledgePackageException>(() => KnowledgeIndex.PathFor(_temp.Path, package)).Message);
+    }
+
+    [Theory]
+    [InlineData("SELECT id FROM entries WHERE entries MATCH $q ORDER BY bm25(entries, 0, 8.0, 6.0, 4.0, 4.0, 1.0), id LIMIT $k;", "SELECT nothing FROM entries WHERE entries MATCH $q LIMIT $k;", "entries.search fails (")]
+    [InlineData("SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY bm25(gotchas, 0, 8.0, 1.0), number LIMIT $k;", "SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY missing LIMIT $k;", "gotchas.search fails (")]
+    [InlineData("api, body, tokenize", "api, tokenize", "entries.create does not make the table SPEC/03 §8.3 describes (")]
+    [InlineData("CREATE VIRTUAL TABLE gotchas USING fts5(", "CREATE VIRTUAL TABLE gotchas USING nothing(", "gotchas.create does not make the table SPEC/03 §8.3 describes (")]
+    public void A_broken_search_sql_fails_the_load_naming_its_block(string from, string to, string message)
+    {
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        builder.SearchSql = builder.SearchSql.Replace(from, to, StringComparison.Ordinal);
+        Assert.NotEqual(TestPackageBuilder.StandardSearchSql, builder.SearchSql);
+        var package = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "broken")));
+
+        var error = Assert.Throws<KnowledgePackageException>(() => KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, "index", "broken.db"), package));
+
+        Assert.StartsWith("skills/sw-macro-database/search.sql: " + message, error.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_temp.Path, "index"), "*.tmp"));
+    }
+
+    [Fact]
     public void Searches_run_the_packages_queries()
     {
         // A package that ranks by id alone: search.sql, not the bridge, decides the order.

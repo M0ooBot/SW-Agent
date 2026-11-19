@@ -102,9 +102,11 @@ internal sealed class KnowledgeTools
     /// <c>db_entry(id, section = "recipe" | "full")</c> (SPEC/03 §12.2). <c>recipe</c>: the entry's C#
     /// recipe (its <c>.csx</c> sidecar, header parsed), or, without one, the whole entry marked
     /// <see cref="NoRecipeNote"/>. <c>full</c>: the whole entry, plus the recipe's code when there is
-    /// one. Past the result cap the long text (the recipe's code, or the entry's markdown) is cut at a
-    /// boundary (<see cref="ResultText"/>), with <c>truncated: true</c> and <c>fullResultPath</c>, its
-    /// file in the installed package rendered for the caller (SPEC/01 §7.1).
+    /// one, and <c>recipePath</c>, the sidecar's path. Past the result cap the long text (the recipe's
+    /// code, or the entry's markdown) is cut at a boundary (<see cref="ResultText"/>), with
+    /// <c>truncated: true</c> and <c>fullResultPath</c>, its file in the installed package rendered for
+    /// the caller (SPEC/01 §7.1); in <c>full</c>, a recipe that would not fit beside the markdown is left
+    /// out, and the summary says <c>db_entry(section: "recipe")</c> returns it.
     /// </summary>
     /// <param name="id">An entry id from <c>db_search</c>.</param>
     /// <param name="section"><c>recipe</c> (also when null) or <c>full</c>.</param>
@@ -159,12 +161,22 @@ internal sealed class KnowledgeTools
     private ToolResult Entry(KnowledgeEntry entry, bool full, CallerInfo caller)
     {
         var fullPath = PathTranslator.ToCaller(_package.SkillFilePath(entry.Path), caller, _drives);
-        return ResultText.Fit(entry.Markdown, (markdown, truncated) =>
+        var recipe = full ? entry.Recipe : null;
+        // A recipe that does not fit beside the whole entry is left out (its own section returns it); then the markdown is fitted.
+        var withRecipeCode = recipe is not null;
+        withRecipeCode = withRecipeCode && Build(entry.Markdown, false).ToJsonString().Length <= ResultText.MaxResultChars;
+        return ResultText.Fit(entry.Markdown, Build).Result;
+
+        ToolResult Build(string markdown, bool truncated)
         {
             var summary = $"Entry {OneLine(entry.Id)}: {OneLine(entry.Title)} ({OneLine(entry.Status)}"
                 + (entry.SupersededBy is { } by ? $" by {OneLine(by)}" : "")
                 + (full
-                    ? entry.Recipe is { } r ? $"); with its C# recipe ({OneLine(r.Status)})." : "); no C# recipe."
+                    ? recipe is null
+                        ? "); no C# recipe."
+                        : withRecipeCode
+                            ? $"); with its C# recipe ({OneLine(recipe.Status)})."
+                            : $"); its C# recipe ({OneLine(recipe.Status)}) is too long to show beside the entry: it is at recipePath, and db_entry(section: \"recipe\") returns it."
                     : $"); {NoRecipeNote}.");
             List<(string, JsonNode?)> fields =
             [
@@ -179,12 +191,16 @@ internal sealed class KnowledgeTools
             if (!full)
                 fields.Add(("note", NoRecipeNote));
             fields.Add(("markdown", markdown));
-            if (full && entry.Recipe is { } recipe)
-                fields.Add(("recipe", recipe.Code));
+            if (recipe is not null)
+            {
+                fields.Add(("recipePath", recipe.Path));
+                if (withRecipeCode)
+                    fields.Add(("recipe", recipe.Code));
+            }
             if (truncated)
                 summary += Cut(fields, markdown.Length, entry.Markdown.Length, "entry", fullPath);
             return ToolResult.Success(summary, fields);
-        }).Result;
+        }
     }
 
     /// <summary>Adds the cut fields and returns the summary's sentence about the cut.</summary>
@@ -218,7 +234,7 @@ internal sealed class KnowledgeTools
         if (!ApiIdentifiers.TryParseMemberQuery(member, out var query))
             return Invalid($"member must be a member name or Interface.Member, such as GetTitle or IModelDoc2.GetTitle (got '{member}').");
 
-        var match = ApiIdentifiers.Match(_package.Ledger, query, r => r.Names, r => r.Interface);
+        var match = ApiIdentifiers.Match(_package.Ledger, query, r => r.Names, r => r.Interfaces);
         if (match.Rows.Count == 0)
             return ToolResult.Failure(ErrorCode.NotFound, $"The API ledger has no row for '{query.Member}'. The ledger lists only members used in the database; db_search may still find entries about it.");
 
@@ -281,10 +297,10 @@ internal sealed class KnowledgeTools
         var notes = new List<string>();
         foreach (var query in queries)
         {
-            var match = ApiIdentifiers.Match(applicable, query, g => g.Members, _ => null);
+            var match = ApiIdentifiers.Match(applicable, query, g => g.Members, _ => []);
             found.UnionWith(match.Rows.Select(g => g.Number));
             if (match.InterfaceUnmatched)
-                notes.Add(ApiIdentifiers.InterfaceUnmatchedNote(query, "gotcha"));
+                notes.Add(ApiIdentifiers.InterfaceUnmatchedNote(query, LanguageWords(language) + "gotcha"));
         }
         var rows = applicable.Where(g => found.Contains(g.Number)).ToList();
 

@@ -69,37 +69,58 @@ internal static partial class ApiIdentifiers
 
     /// <summary>
     /// The rows a query names (SPEC/03 §12.3). A row matches when one of its members has the
-    /// query's member part. When the query names an interface and some matching rows carry it (on
-    /// the matching member, or as the row's own interface), only those are returned; when none do,
-    /// every member-part match is, with <see cref="ApiMatch{T}.InterfaceUnmatched"/> set (most rows
-    /// name no interface, and members are inherited across interfaces).
+    /// query's member part. When the query names an interface and some matching rows carry it, only
+    /// those are returned; when none do, every member-part match is, with
+    /// <see cref="ApiMatch{T}.InterfaceUnmatched"/> set (most rows name no interface, and members are
+    /// inherited across interfaces). A row carries the interface when a matching member is qualified
+    /// with it, or, for a matching member written without an interface, when the row itself names it
+    /// (a ledger row's section interface and the interfaces of its On cell). A member qualified with
+    /// another interface never takes the row's.
     /// </summary>
     /// <typeparam name="T">The row type.</typeparam>
     /// <param name="rows">The rows, in the order to keep.</param>
     /// <param name="query">The query.</param>
     /// <param name="members">A row's member names.</param>
-    /// <param name="rowInterface">A row's own interface (a ledger row's section interface), or null.</param>
+    /// <param name="rowInterfaces">The interfaces a row names for its unqualified members; empty when none.</param>
     /// <returns>The matching rows.</returns>
-    public static ApiMatch<T> Match<T>(IEnumerable<T> rows, ApiName query, Func<T, IReadOnlyList<ApiName>> members, Func<T, string?> rowInterface)
+    public static ApiMatch<T> Match<T>(IEnumerable<T> rows, ApiName query, Func<T, IReadOnlyList<ApiName>> members, Func<T, IReadOnlyCollection<string>> rowInterfaces)
     {
         ArgumentNullException.ThrowIfNull(rows);
         ArgumentNullException.ThrowIfNull(members);
-        ArgumentNullException.ThrowIfNull(rowInterface);
+        ArgumentNullException.ThrowIfNull(rowInterfaces);
         var comparer = NameComparer;
         var byMember = rows.Where(r => members(r).Any(m => comparer.Equals(m.Member, query.Member))).ToList();
         if (query.Interface is not { } wanted || byMember.Count == 0)
             return new(byMember, false);
 
         var carrying = byMember
-            .Where(r => comparer.Equals(rowInterface(r), wanted)
-                || members(r).Any(m => comparer.Equals(m.Member, query.Member) && comparer.Equals(m.Interface, wanted)))
+            .Where(r => members(r).Any(m => comparer.Equals(m.Member, query.Member)
+                && (m.Interface is { } own ? comparer.Equals(own, wanted) : rowInterfaces(r).Contains(wanted, comparer))))
             .ToList();
         return carrying.Count > 0 ? new(carrying, false) : new(byMember, true);
     }
 
+    /// <summary>
+    /// The interface names in a ledger row's On cell: each <c>I</c> + capital identifier before any
+    /// <c>(</c>, so "IVertex, IRefPoint" gives both and "IView (from IModelDoc2.ActiveView)" gives IView.
+    /// </summary>
+    /// <param name="on">The On cell, or null.</param>
+    /// <returns>The interface names, in order; empty when none.</returns>
+    public static IReadOnlyList<string> InterfaceNames(string? on)
+    {
+        if (string.IsNullOrEmpty(on))
+            return [];
+        var paren = on.IndexOf('(', StringComparison.Ordinal);
+        var text = paren < 0 ? on : on[..paren];
+        return [.. InterfaceName().Matches(text).Select(m => m.Value)];
+    }
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.])I[A-Z][A-Za-z0-9_]*(?![A-Za-z0-9_.])", RegexOptions.CultureInvariant)]
+    private static partial Regex InterfaceName();
+
     /// <summary>The note a lookup carries when <see cref="ApiMatch{T}.InterfaceUnmatched"/> is set (SPEC/03 §12.3).</summary>
     /// <param name="query">The query, which names an interface.</param>
-    /// <param name="what">What the rows are: <c>row</c> for the ledger, <c>gotcha</c> for gotchas.</param>
+    /// <param name="what">What the rows are: <c>row</c> for the ledger; for gotchas <c>gotcha</c>, after the language filter <c>csharp gotcha</c> and so on.</param>
     /// <returns>The note.</returns>
     public static string InterfaceUnmatchedNote(ApiName query, string what = "row") =>
         $"no {what} names {query.Interface}; {what}s for {query.Member} on other or unnamed interfaces";

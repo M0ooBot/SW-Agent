@@ -97,6 +97,9 @@ internal sealed record LedgerRow(
 {
     /// <summary><see cref="Members"/> parsed into interface and member parts.</summary>
     public IReadOnlyList<ApiName> Names { get; } = [.. Members.Select(ApiName.FromTag)];
+
+    /// <summary>The interfaces the row names for its unqualified members: its <see cref="Interface"/> and those of its <see cref="On"/> cell (SPEC/03 §12.3).</summary>
+    public IReadOnlyList<string> Interfaces { get; } = Interface is null ? ApiIdentifiers.InterfaceNames(On) : [Interface, .. ApiIdentifiers.InterfaceNames(On)];
 }
 
 /// <summary>One packaged script: its <c>script.json</c>, with the majors and hash <c>package.json</c> lists for it.</summary>

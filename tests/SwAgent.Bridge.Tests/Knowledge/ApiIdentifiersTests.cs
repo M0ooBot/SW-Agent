@@ -5,13 +5,15 @@ namespace SwAgent.Bridge.Tests.Knowledge;
 
 public sealed class ApiIdentifiersTests
 {
-    private static readonly (string Name, string? Interface, string[] Members)[] Rows =
+    private static readonly (string Name, string[] Interfaces, string[] Members)[] Rows =
     [
-        ("a", "IModelDoc2", ["GetTitle"]),
-        ("b", null, ["GetTitle"]),
-        ("c", null, ["IDrawingDoc.GetTitle", "IModelDoc2.Save3"]),
-        ("d", null, ["GetTitle2"]),
-        ("e", "IModelDoc2", ["Save3"]),
+        ("a", ["IModelDoc2"], ["GetTitle"]),
+        ("b", [], ["GetTitle"]),
+        ("c", [], ["IDrawingDoc.GetTitle", "IModelDoc2.Save3"]),
+        ("d", [], ["GetTitle2"]),
+        ("e", ["IModelDoc2"], ["Save3"]),
+        ("f", ["IView"], ["INote.GetNext", "GetNextView"]),
+        ("g", ["IVertex", "IRefPoint"], ["GetPoint"]),
     ];
 
     [Theory]
@@ -59,13 +61,31 @@ public sealed class ApiIdentifiersTests
     [InlineData("IDrawingDoc.Save3", "c e", true)]
     [InlineData("Title", "", false)]
     [InlineData("IModelDoc2.Title", "", false)]
+    [InlineData("IView.GetNext", "f", true)]
+    [InlineData("INote.GetNext", "f", false)]
+    [InlineData("IView.GetNextView", "f", false)]
+    [InlineData("IRefPoint.GetPoint", "g", false)]
+    [InlineData("IFace2.GetPoint", "g", true)]
     public void A_named_interface_narrows_to_the_rows_carrying_it_when_there_are_any(string query, string expected, bool unmatched)
     {
         Assert.True(ApiIdentifiers.TryParseMemberQuery(query, out var name));
-        var match = ApiIdentifiers.Match(Rows, name, r => [.. r.Members.Select(ApiName.FromTag)], r => r.Interface);
+        var match = ApiIdentifiers.Match(Rows, name, r => [.. r.Members.Select(ApiName.FromTag)], r => r.Interfaces);
         Assert.Equal(expected, string.Join(' ', match.Rows.Select(r => r.Name)));
         Assert.Equal(unmatched, match.InterfaceUnmatched);
     }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("IFace2", "IFace2")]
+    [InlineData("IVertex, IRefPoint", "IVertex IRefPoint")]
+    [InlineData("IEdge, ISketchSegment", "IEdge ISketchSegment")]
+    [InlineData("IRefPlane feature", "IRefPlane")]
+    [InlineData("IView (from IModelDoc2.ActiveView)", "IView")]
+    [InlineData("the face (IFace2)", "")]
+    [InlineData("Interior, Index, swDocPART, IModelDoc2.Extension", "")]
+    public void The_interfaces_of_an_On_cell_are_its_I_names_before_any_parenthesis(string? on, string names) =>
+        Assert.Equal(names, string.Join(' ', ApiIdentifiers.InterfaceNames(on)));
 
     [Fact]
     public void The_note_names_the_interface_and_the_member() =>

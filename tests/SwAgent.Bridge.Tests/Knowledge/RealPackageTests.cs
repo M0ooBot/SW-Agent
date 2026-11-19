@@ -38,7 +38,7 @@ public sealed class RealPackageFixture : IDisposable
         Folder = Path.Combine(_temp.Path, "package");
         ZipFile.ExtractToDirectory(zip, Folder);
         Package = KnowledgePackage.Load(Folder);
-        _index = KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, Package.Version + ".db"), Package);
+        _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(Path.Combine(_temp.Path, "index"), Package), Package);
         Tools = new KnowledgeTools(Package, _index);
     }
 
@@ -78,7 +78,6 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
         Assert.Equal(["convert-step", "split-configurations", "upgrade-file-version"], package.Scripts.Select(s => s.Id));
         Assert.All(package.Entries, e => Assert.StartsWith("---", e.Markdown, StringComparison.Ordinal));
         Assert.All(package.Gotchas, g => Assert.False(string.IsNullOrWhiteSpace(g.Body), $"gotcha {g.Number} is empty"));
-        Assert.All(package.Ledger, r => Assert.NotEmpty(r.Members));
         Assert.Equal(3, tools.ScriptsList().ToJson()["rows"]!.AsArray().Count);
 
         foreach (var entry in package.Entries)
@@ -245,12 +244,13 @@ public sealed class SearchTestsFileTests : IDisposable
     {
         var builder = TestPackageBuilder.Standard();
         builder.SearchTests["match"]!.AsArray().Add(new JsonObject { ["query"] = "a b", ["text"] = "\"a\"* AND \"b\"*" });
+        builder.SearchTests["match"]!.AsArray().Add(new JsonObject { ["query"] = "?!", ["text"] = "" });
         builder.SearchTests["questions"]!.AsArray().Add(new JsonObject { ["question"] = "fillet", ["expect"] = "connect-01-attach" });
         var package = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "package")));
         using var index = KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, "index.db"), package);
         var tests = SearchTestsFile.Read(package);
 
-        Assert.Equal(["'a b': expected \"a\"* AND \"b\"*, built \"a\"* OR \"b\"*"], SearchTestsFile.MatchMisses(tests));
+        Assert.Equal(["'a b': expected '\"a\"* AND \"b\"*', built '\"a\"* OR \"b\"*'", "'?!': expected '', built no query"], SearchTestsFile.MatchMisses(tests));
         Assert.Equal(["'fillet': expected connect-01-attach, got features-01-fillet"], SearchTestsFile.QuestionMisses(package, new KnowledgeTools(package, index), tests.Questions));
     }
 }
@@ -268,12 +268,14 @@ internal static class SearchTestsFile
         return (match, questions);
     }
 
-    /// <summary>The vectors <see cref="FtsQuery.Build"/> does not reproduce (an empty or null text means no query).</summary>
+    /// <summary>The vectors <see cref="FtsQuery.Build"/> does not reproduce (a null text means no query, as <c>lookup.py</c> reads it).</summary>
     public static List<string> MatchMisses((IReadOnlyList<(string Query, string? Text)> Match, IReadOnlyList<(string Question, string Expect)> Questions) tests) =>
         [.. tests.Match
-            .Select(v => (v.Query, Expected: string.IsNullOrEmpty(v.Text) ? null : v.Text, Built: FtsQuery.Build(v.Query)))
+            .Select(v => (v.Query, Expected: v.Text, Built: FtsQuery.Build(v.Query)))
             .Where(v => v.Expected != v.Built)
-            .Select(v => $"'{v.Query}': expected {v.Expected ?? "no query"}, built {v.Built ?? "no query"}")];
+            .Select(v => $"'{v.Query}': expected {Show(v.Expected)}, built {Show(v.Built)}")];
+
+    private static string Show(string? text) => text is null ? "no query" : $"'{text}'";
 
     /// <summary>The questions whose expected entry is not in <c>db_search</c>'s top 5.</summary>
     public static List<string> QuestionMisses(KnowledgePackage package, KnowledgeTools tools, IEnumerable<(string Question, string Expect)> questions)

@@ -5,12 +5,15 @@ namespace SwAgent.Bridge.Knowledge;
 
 /// <summary>
 /// The package's search index (SPEC/01 §9, SPEC/03 §8.3, §13.1): an SQLite FTS5 database at
-/// <c>&lt;data root&gt;\index\&lt;version&gt;.db</c>, outside the package folder, which stays
-/// byte-identical. Its tables and ranking queries are the package's <c>search.sql</c>; a one-row
-/// table records the SHA-256 of the indexed package's <c>package.json</c>. Built when missing,
-/// unreadable, of an older index format or of another package (a different hash, even at the same
-/// version), into a temporary file that replaces the index only when complete. Each search opens
-/// its own read-only connection, so concurrent sessions can search at once.
+/// <c>&lt;data root&gt;\index\&lt;version&gt;-&lt;sha8&gt;.db</c> (<see cref="PathFor"/>), outside the
+/// package folder, which stays byte-identical. The name carries the first 8 hex digits of the
+/// package's <c>package.json</c> SHA-256, so a same-version package with other content gets its own
+/// file and never a rebuild over an index still open; the full hash is in a one-row table checked on
+/// open. Its tables and ranking queries are the package's <c>search.sql</c>, and both queries are run
+/// once on open, so a broken one fails the load rather than the first lookup. Built when missing,
+/// unreadable, of an older index format or of another package, into a temporary file that replaces
+/// the index only when complete. Each search opens its own read-only connection, so concurrent
+/// sessions can search at once.
 /// </summary>
 internal sealed class KnowledgeIndex : IDisposable
 {
@@ -43,11 +46,26 @@ internal sealed class KnowledgeIndex : IDisposable
     /// <summary>The index file.</summary>
     public string Path { get; }
 
+    /// <summary>The index file of a package: <c>&lt;folder&gt;\&lt;version&gt;-&lt;first 8 hex of the package.json SHA-256&gt;.db</c> (SPEC/03 §13.1).</summary>
+    /// <param name="indexDir">The index folder, <c>&lt;data root&gt;\index</c>.</param>
+    /// <param name="package">The package.</param>
+    /// <returns>The file path.</returns>
+    /// <exception cref="KnowledgePackageException">The package version cannot name a file.</exception>
+    public static string PathFor(string indexDir, KnowledgePackage package)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexDir);
+        ArgumentNullException.ThrowIfNull(package);
+        var version = package.Version;
+        if (version is "." or ".." || version.AsSpan().IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
+            throw new KnowledgePackageException($"package.json: version '{version}' cannot name an index file.");
+        return System.IO.Path.Combine(indexDir, $"{version}-{package.PackageJsonSha256[..8]}.db");
+    }
+
     /// <summary>Whether <see cref="OpenOrBuild(string, KnowledgePackage)"/> built the file (rather than finding a current one, or one another process built).</summary>
     public bool Built { get; private init; }
 
     /// <summary>Opens the index of a package, building it first when it is missing or not current.</summary>
-    /// <param name="path">The index file, <c>&lt;data root&gt;\index\&lt;version&gt;.db</c>.</param>
+    /// <param name="path">The index file, <see cref="PathFor"/>.</param>
     /// <param name="package">The package it indexes.</param>
     /// <returns>The index.</returns>
     public static KnowledgeIndex OpenOrBuild(string path, KnowledgePackage package) =>
@@ -64,10 +82,45 @@ internal sealed class KnowledgeIndex : IDisposable
         ArgumentNullException.ThrowIfNull(package);
         ArgumentNullException.ThrowIfNull(replace);
         path = System.IO.Path.GetFullPath(path);
-        if (IsCurrent(path, package))
-            return new KnowledgeIndex(path, package);
-        var built = Build(path, package, replace);
-        return new KnowledgeIndex(path, package) { Built = built };
+        var index = IsCurrent(path, package)
+            ? new KnowledgeIndex(path, package)
+            : new KnowledgeIndex(path, package) { Built = Build(path, package, replace) };
+        try
+        {
+            index.Probe(package);
+        }
+        catch
+        {
+            index.Dispose();
+            throw;
+        }
+        return index;
+    }
+
+    /// <summary>
+    /// Runs both of the package's search statements once, reading their column as the tools do, so a
+    /// statement that names a missing column or selects the wrong type fails here (SPEC/03 §13.3 step 6).
+    /// </summary>
+    /// <exception cref="KnowledgePackageException">A search statement fails.</exception>
+    private void Probe(KnowledgePackage package)
+    {
+        // Words of the first title, so the statement returns a row whose column is read.
+        var entries = FtsQuery.Build(package.Entries.Count > 0 ? package.Entries[0].Title : "") ?? "\"a\"*";
+        var gotchas = FtsQuery.Build(package.Gotchas.Count > 0 ? package.Gotchas[0].Title : "") ?? "\"a\"*";
+        ProbeOne(SearchSql.EntriesSearchBlock, () => SearchEntries(entries, 1));
+        ProbeOne(SearchSql.GotchasSearchBlock, () => SearchGotchas(gotchas, 1));
+    }
+
+    private static void ProbeOne(string block, Action search)
+    {
+        try
+        {
+            search();
+        }
+        catch (Exception ex) when (ex is SqliteException or InvalidCastException or FormatException or OverflowException)
+        {
+            throw new KnowledgePackageException($"{KnowledgePackage.SkillFolder}/search.sql: {block} fails ({ex.Message}).", ex);
+        }
     }
 
     /// <summary>The best-ranked entry ids for a MATCH expression (<see cref="FtsQuery.Build"/>), by the package's <c>entries.search</c>.</summary>
@@ -173,10 +226,16 @@ internal sealed class KnowledgeIndex : IDisposable
             {
                 connection.Open();
                 using var transaction = connection.BeginTransaction();
-                Execute(connection, package.Search.EntriesCreate);
-                Execute(connection, package.Search.GotchasCreate);
-                InsertEntries(connection, package.Entries);
-                InsertGotchas(connection, package.Gotchas);
+                FromSearchSql(SearchSql.EntriesCreateBlock, () =>
+                {
+                    Execute(connection, package.Search.EntriesCreate);
+                    InsertEntries(connection, package.Entries);
+                });
+                FromSearchSql(SearchSql.GotchasCreateBlock, () =>
+                {
+                    Execute(connection, package.Search.GotchasCreate);
+                    InsertGotchas(connection, package.Gotchas);
+                });
                 Execute(connection, $"CREATE TABLE {PackageTable} (sha256 TEXT NOT NULL)");
                 using (var insert = connection.CreateCommand())
                 {
@@ -201,6 +260,19 @@ internal sealed class KnowledgeIndex : IDisposable
         finally
         {
             File.Delete(temp);
+        }
+    }
+
+    /// <summary>Runs a create block and fills its table; an SQLite error there is the package's <c>search.sql</c> at fault.</summary>
+    private static void FromSearchSql(string block, Action create)
+    {
+        try
+        {
+            create();
+        }
+        catch (SqliteException ex)
+        {
+            throw new KnowledgePackageException($"{KnowledgePackage.SkillFolder}/search.sql: {block} does not make the table SPEC/03 §8.3 describes ({ex.Message}).", ex);
         }
     }
 

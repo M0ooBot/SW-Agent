@@ -1,5 +1,6 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -25,7 +26,9 @@ internal sealed class KnowledgePackageException : Exception
 /// and recipe sidecars it names, <c>gotchas.json</c> and the gotcha files it names,
 /// <c>api-ledger.json</c> and <c>search.sql</c>; <c>scripts/&lt;id&gt;/script.json</c>. Metadata comes from
 /// JSON only (the bridge reads no front matter; bodies are cut as SPEC/03 §8.3 says). Files are not
-/// re-hashed here: hashes are checked at install. Nothing is ever written into the package folder.
+/// re-hashed here: hashes are checked at install. Every file is UTF-8 without a byte-order mark,
+/// decoded strictly (SPEC/03 §8.3), so both readers index the same text. Nothing is ever written
+/// into the package folder.
 /// </summary>
 internal sealed class KnowledgePackage
 {
@@ -40,6 +43,9 @@ internal sealed class KnowledgePackage
 
     /// <summary>The <c>gotchas.json</c> schema this bridge reads.</summary>
     public const int SupportedGotchasSchema = 1;
+
+    /// <summary>UTF-8 that throws on invalid bytes; a byte-order mark is refused before decoding.</summary>
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly Dictionary<string, KnowledgeEntry> _entriesById;
 
@@ -268,14 +274,16 @@ internal sealed class KnowledgePackage
                     throw new KnowledgePackageException($"{rel}: 'id' is '{id}', not its folder's name '{name}'.");
                 if (!listed.TryGetValue(id, out var meta))
                     throw new KnowledgePackageException($"package.json: 'scripts' does not list the script '{id}'.");
+                if (json["params"] is not JsonArray parameters)
+                    throw new KnowledgePackageException($"{rel}: 'params' must be an array.");
                 scripts.Add(new PackagedScript(
                     id,
                     Text(json, "title", rel),
-                    json["params"]?.DeepClone(),
+                    parameters.DeepClone(),
                     Text(json, "effects", rel),
                     Bool(json, "irreversible", rel),
                     Text(json, "status", rel),
-                    json.ContainsKey("openTargets") && Bool(json, "openTargets", rel),
+                    Bool(json, "openTargets", rel),
                     meta.Majors,
                     meta.Sha256));
             }
@@ -299,27 +307,34 @@ internal sealed class KnowledgePackage
     private static string FullPath(string root, string relative) =>
         Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
 
+    /// <summary>A package file's bytes; one that starts with a UTF-8 byte-order mark is refused (SPEC/03 §8.3).</summary>
     private static byte[] ReadBytes(string root, string relative)
     {
+        byte[] bytes;
         try
         {
-            return File.ReadAllBytes(FullPath(root, relative));
+            bytes = File.ReadAllBytes(FullPath(root, relative));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new KnowledgePackageException($"{relative}: cannot be read ({ex.Message}).", ex);
         }
+        if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+            throw new KnowledgePackageException($"{relative}: starts with a byte-order mark; package files are UTF-8 without one.");
+        return bytes;
     }
 
+    /// <summary>A package text file, decoded as strict UTF-8 (SPEC/03 §8.3).</summary>
     private static string ReadText(string root, string relative)
     {
+        var bytes = ReadBytes(root, relative);
         try
         {
-            return File.ReadAllText(FullPath(root, relative));
+            return StrictUtf8.GetString(bytes);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (DecoderFallbackException ex)
         {
-            throw new KnowledgePackageException($"{relative}: cannot be read ({ex.Message}).", ex);
+            throw new KnowledgePackageException($"{relative}: not valid UTF-8 ({ex.Message}).", ex);
         }
     }
 
@@ -327,6 +342,7 @@ internal sealed class KnowledgePackage
 
     private static JsonObject ParseObject(byte[] bytes, string where)
     {
+        // The JSON reader refuses invalid UTF-8 itself, so JSON files decode as strictly as the text files.
         try
         {
             return JsonNode.Parse(bytes) as JsonObject

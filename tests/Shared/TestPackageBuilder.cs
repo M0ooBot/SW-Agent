@@ -137,7 +137,7 @@ internal sealed partial class TestPackageBuilder
             Vector("get the title", "\"get\"* OR \"the\"* OR \"title\"*"),
             Vector("Title title TITLE", "\"Title\"*"),
             Vector("IModelDoc2.GetTitle — \"saved\"", "\"IModelDoc2\"* OR \"GetTitle\"* OR \"saved\"*"),
-            Vector("", "")),
+            Vector("", null)),
         ["questions"] = new JsonArray(
             Question("How do I get the title of an open document?", "reading-01-read-the-title"),
             Question("round the edges of a solid", "features-01-fillet"),
@@ -147,7 +147,9 @@ internal sealed partial class TestPackageBuilder
 
     /// <summary>
     /// The standard test package: four entries (one with a C# recipe), six gotchas (two on the
-    /// always-list), ledger rows covering the interface rule of SPEC/03 §12.3, and two scripts.
+    /// always-list), ledger rows covering the interface rule of SPEC/03 §12.3 (a section interface, a
+    /// two-interface section, members qualified with another interface, interfaces in the On cell),
+    /// and two scripts.
     /// </summary>
     /// <param name="version">The package version.</param>
     /// <returns>A builder holding that package.</returns>
@@ -207,6 +209,8 @@ internal sealed partial class TestPackageBuilder
             new TestLedgerRow("Geometry interrogation", null, ["GetPoint"], "`GetPoint`", "A point's coordinates, in metres", "IVertex, IRefPoint", "verified", null, null, []),
             new TestLedgerRow("Geometry interrogation", null, ["IFace2.GetBox"], "`IFace2.GetBox`", "The face's box, metres", "IFace2", "verified", null, null, [32]),
             new TestLedgerRow("IDimension / IDisplayDimension", null, ["GetValue3", "IDisplayDimension.GetText"], "`GetValue3` / `IDisplayDimension.GetText`", "The value, and the text shown", null, "unverified", null, null, []),
+            new TestLedgerRow("IView (a drawing view)", "IView", ["INote.GetNext", "GetNextView"], "`INote.GetNext` / `GetNextView`", "Walk a view's notes, then the next view", null, "verified", null, null, [34]),
+            new TestLedgerRow("Geometry interrogation", null, ["Transform"], "`Transform` → `ArrayData`", "Sixteen doubles", "IRefPlane feature (from IFeature.GetSpecificFeature2)", "verified", null, null, []),
         ]);
         builder.Scripts.AddRange(
         [
@@ -432,7 +436,7 @@ internal sealed partial class TestPackageBuilder
     private static string FrontMatter(params (string Key, string Value)[] keys) =>
         "---\n" + string.Concat(keys.Select(k => $"{k.Key}: {k.Value}\n")) + "---\n";
 
-    private static JsonObject Vector(string query, string text) => new() { ["query"] = query, ["text"] = text };
+    private static JsonObject Vector(string query, string? text) => new() { ["query"] = query, ["text"] = text };
 
     private static JsonObject Question(string question, string expect) => new() { ["question"] = question, ["expect"] = expect };
 

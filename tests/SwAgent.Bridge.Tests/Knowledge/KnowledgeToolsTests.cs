@@ -38,7 +38,10 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.True(_service.TryLoad(out var problem), problem);
         Assert.Null(problem);
         Assert.True(_service.IsLoaded);
-        Assert.True(File.Exists(_dataRoot.IndexPath(TestPaths.FixtureVersion)));
+        var package = KnowledgePackage.Load(_dataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
+        var index = KnowledgeIndex.PathFor(_dataRoot.IndexDir, package);
+        Assert.Equal($"{TestPaths.FixtureVersion}-{package.PackageJsonSha256[..8]}.db", Path.GetFileName(index));
+        Assert.Equal([index], Directory.GetFiles(_dataRoot.IndexDir));
     }
 
     [Fact]
@@ -160,8 +163,9 @@ public sealed class KnowledgeToolsTests : IDisposable
     {
         var result = Ok(_service.DbEntry("reading-01-read-the-title", "full", CallerInfo.Windows));
 
-        Assert.Equal(["ok", "summary", "id", "title", "status", "verified_on", "majors", "language", "path", "markdown", "recipe"], result.Select(p => p.Key));
+        Assert.Equal(["ok", "summary", "id", "title", "status", "verified_on", "majors", "language", "path", "markdown", "recipePath", "recipe"], result.Select(p => p.Key));
         Assert.Equal(File.ReadAllText(SkillFile("entries", "reading", "01-read-the-title.md")), (string?)result["markdown"]);
+        Assert.Equal("entries/reading/01-read-the-title.csx", (string?)result["recipePath"]);
         Assert.Equal(File.ReadAllText(SkillFile("entries", "reading", "01-read-the-title.csx")), (string?)result["recipe"]);
         Assert.Equal("SolidWorks 2026 (34.0.0)", (string?)result["verified_on"]);
         Assert.Equal("Entry reading-01-read-the-title: Read an open document's title (verified); with its C# recipe (verified).", (string?)result["summary"]);
@@ -172,6 +176,7 @@ public sealed class KnowledgeToolsTests : IDisposable
     {
         var result = Ok(_service.DbEntry("features-01-fillet", "full", CallerInfo.Windows));
         Assert.False(result.ContainsKey("recipe"));
+        Assert.False(result.ContainsKey("recipePath"));
         Assert.False(result.ContainsKey("note"));
         Assert.Equal("""["vba"]""", result["language"]!.ToJsonString());
         Assert.EndsWith("(partly-verified); no C# recipe.", (string?)result["summary"], StringComparison.Ordinal);
@@ -250,6 +255,34 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.StartsWith((string)json["code"]!, code, StringComparison.Ordinal);
         Assert.Equal(Path.Combine(dir, "skills", "sw-macro-database", "entries", "reading", "01-read-the-title.csx"), (string?)json["fullResultPath"]);
         Assert.Contains("the whole recipe is at fullResultPath", (string?)json["summary"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Db_entry_full_leaves_out_a_recipe_too_long_to_fit_and_says_where_it_is()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        var recipe = builder.Entries[0].Recipe!;
+        var code = recipe.Code + string.Concat(Enumerable.Range(1, 1300).Select(i => $"var x{i:0000} = \"a line\";\n"));
+        Assert.True(code.Length > 25_000);
+        builder.Entries[0] = builder.Entries[0] with { Recipe = recipe with { Code = code } };
+        TestPackages.Install(root, builder);
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        var result = service.DbEntry("reading-01-read-the-title", "full", CallerInfo.Windows);
+        var json = Ok(result);
+
+        Assert.True(result.ToJsonString().Length <= ResultText.MaxResultChars);
+        Assert.False(json.ContainsKey("recipe"));
+        Assert.False(json.ContainsKey("truncated"));
+        Assert.Equal("entries/reading/01-read-the-title.csx", (string?)json["recipePath"]);
+        Assert.EndsWith("Call `GetTitle` on the `IModelDoc2`.\n", (string?)json["markdown"], StringComparison.Ordinal);
+        Assert.Contains("is at recipePath, and db_entry(section: \"recipe\") returns it", (string?)json["summary"], StringComparison.Ordinal);
+
+        // The recipe section still returns it, cut at the cap and pointing at the sidecar.
+        var alone = Ok(service.DbEntry("reading-01-read-the-title", "recipe", CallerInfo.Windows));
+        Assert.True((bool)alone["truncated"]!);
     }
 
     [Fact]
@@ -346,6 +379,11 @@ public sealed class KnowledgeToolsTests : IDisposable
     [InlineData("IFace2.GetBox", new[] { "Geometry interrogation" })]
     [InlineData("ISldWorks.QuitDoc", new[] { "ISldWorks" })]
     [InlineData("IDisplayDimension.GetText", new[] { "IDimension / IDisplayDimension" })]
+    [InlineData("INote.GetNext", new[] { "IView (a drawing view)" })]
+    [InlineData("IView.GetNextView", new[] { "IView (a drawing view)" })]
+    [InlineData("IVertex.GetPoint", new[] { "Geometry interrogation" })]
+    [InlineData("irefpoint.getpoint", new[] { "Geometry interrogation" })]
+    [InlineData("IRefPlane.Transform", new[] { "Geometry interrogation" })]
     public void Api_status_narrows_to_the_rows_carrying_a_named_interface(string member, string[] sections)
     {
         var result = Ok(_service.ApiStatus(member));
@@ -357,6 +395,9 @@ public sealed class KnowledgeToolsTests : IDisposable
     [InlineData("IBody2.GetBox", "IBody2", "GetBox", new[] { "Geometry interrogation" })]
     [InlineData("ISldWorks.GetTitle", "ISldWorks", "GetTitle", new[] { "IModelDoc2", "Documents in general" })]
     [InlineData("IDimension.GetValue3", "IDimension", "GetValue3", new[] { "IDimension / IDisplayDimension" })]
+    [InlineData("IView.GetNext", "IView", "GetNext", new[] { "IView (a drawing view)" })]
+    [InlineData("IFace2.GetPoint", "IFace2", "GetPoint", new[] { "Geometry interrogation" })]
+    [InlineData("IFeature.Transform", "IFeature", "Transform", new[] { "Geometry interrogation" })]
     public void Api_status_returns_every_member_match_with_a_note_when_no_row_names_the_interface(string member, string iface, string name, string[] sections)
     {
         var result = Ok(_service.ApiStatus(member));
@@ -412,7 +453,10 @@ public sealed class KnowledgeToolsTests : IDisposable
 
         var other = Ok(_service.GotchasFor(["IFeature.Name2", "IBody2.Name"], null, null));
         Assert.Equal([4, 5], Rows(other).Select(r => (int)r[0]!));
-        Assert.Equal("no gotcha names IFeature; gotchas for Name2 on other or unnamed interfaces", (string?)other["note"]);
+        Assert.Equal("no csharp gotcha names IFeature; csharp gotchas for Name2 on other or unnamed interfaces", (string?)other["note"]);
+        Assert.Equal(
+            "no gotcha names IFeature; gotchas for Name2 on other or unnamed interfaces",
+            (string?)Ok(_service.GotchasFor(["IFeature.Name2"], null, "any"))["note"]);
     }
 
     [Fact]
@@ -507,6 +551,21 @@ public sealed class KnowledgeToolsTests : IDisposable
 
         Assert.False(service.TryLoad(out var problem));
         Assert.Contains("tools\\dev-install.ps1 -Instance smoke1,", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_broken_search_statement_is_reported_at_load_not_at_the_first_lookup()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
+        builder.SearchSql = builder.SearchSql.Replace("SELECT id FROM entries", "SELECT nothing FROM entries", StringComparison.Ordinal);
+        TestPackages.Install(root, builder);
+        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+
+        var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
+        Assert.Contains("search.sql: entries.search fails (", (string?)error["message"], StringComparison.Ordinal);
+        Assert.False(service.TryLoad(out _));
     }
 
     [Fact]
