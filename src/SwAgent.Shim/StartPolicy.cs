@@ -67,6 +67,7 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
     private TimeSpan _interval = timings.TriggerInterval;
     private bool _triggeredSinceReached;
     private DateTimeOffset? _droppedAt;
+    private bool _triggering;
 
     /// <summary>The interval before the next trigger after a started one.</summary>
     public TimeSpan Interval
@@ -128,6 +129,13 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
         }
     }
 
+    /// <summary>A trigger is about to run: a start counts as under way until <see cref="Triggered"/> says how it went.</summary>
+    public void BeginTrigger()
+    {
+        lock (_gate)
+            _triggering = true;
+    }
+
     /// <summary>Records a trigger.</summary>
     /// <param name="outcome">What it did.</param>
     /// <param name="now">When.</param>
@@ -139,6 +147,7 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
 
     private void Record(TriggerOutcome outcome, DateTimeOffset now)
     {
+        _triggering = false;
         if (outcome != TriggerOutcome.Disabled && _lastOutcome != TriggerOutcome.Disabled && _triggeredSinceReached)
         {
             // The previous trigger brought no pipe (else the bridge would have been reached and this reset).
@@ -180,7 +189,7 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
             return false;
         lock (_gate)
         {
-            if (_lastOutcome == TriggerOutcome.Disabled)
+            if (_triggering || _lastOutcome == TriggerOutcome.Disabled)
                 return true;
             if (_lastTrigger is { } last && _lastOutcome == TriggerOutcome.Started && now - last < timings.StartWindow)
                 return true;

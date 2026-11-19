@@ -68,6 +68,7 @@ internal sealed class ShimSession : IDisposable
     private int _connects;
     private string? _lastHold;
     private bool _missingLogged;
+    private volatile bool _looked; // the watcher has looked at the pipe (and triggered, if due) once
 
     /// <summary>A session over the client's stdio.</summary>
     /// <param name="setup">What it is built from.</param>
@@ -318,6 +319,8 @@ internal sealed class ShimSession : IDisposable
     {
         if (_permanent is not null || _notOwned is not null)
             return false;
+        if (!_looked)
+            return true; // the session has only just started: its first look at the pipe, and its trigger, are under way
         var now = _time.GetUtcNow();
         if (_policy.StartUnderWay(now))
             return true;
@@ -410,6 +413,7 @@ internal sealed class ShimSession : IDisposable
             if (_probe.Check() == PipeState.Present)
             {
                 Interlocked.Exchange(ref _pipeSeenTicks, now.UtcTicks);
+                _looked = true;
                 if (_negotiated is null)
                 {
                     // Not before the client's initialize: a session the bridge would count for a client that never initializes.
@@ -426,7 +430,9 @@ internal sealed class ShimSession : IDisposable
                 continue;
             }
 
-            if (await MaybeTriggerAsync(now).ConfigureAwait(false))
+            var triggered = await MaybeTriggerAsync(now).ConfigureAwait(false);
+            _looked = true;
+            if (triggered)
                 delay = timings.ProbeFirst;
             var wait = _policy.StartUnderWay(_time.GetUtcNow()) ? delay : timings.ProbeIdle;
             delay = Min(delay * 2, timings.ProbeMax);
@@ -451,6 +457,7 @@ internal sealed class ShimSession : IDisposable
         if (!_policy.ShouldTrigger(now))
             return false;
 
+        _policy.BeginTrigger();
         var (outcome, detail) = await Task.Run(_trigger.Run).ConfigureAwait(false);
         _policy.Triggered(outcome, _time.GetUtcNow());
         if (outcome == TriggerOutcome.Missing)
