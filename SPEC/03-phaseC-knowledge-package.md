@@ -540,7 +540,8 @@ work beside a running bridge. Lookups never take the lock.
   (1 h); and on the tray's **Check for knowledge updates**.
 - **Request:** `GET https://api.github.com/repos/MoZ200701/SW-Macro-Database/releases/latest` with
   `Accept: application/vnd.github+json`, `User-Agent: SW-Agent/<bridge version>` (no user or machine
-  detail), `If-None-Match: <etag>`, 30 s timeout, no credentials. `304`: nothing new.
+  detail), `If-None-Match: <etag>`, 30 s timeout, no credentials. `304`: the release is unchanged, but the decisions of the next bullet are re-run on the release body
+stored with the ETag (C2 review R3: a `minKit` refusal under a newer `Kit`, a pending package deleted).
 - **Order of decisions** (R12-14): parse `tag_name` (`v<SemVer>`, else ignore the release, logged) →
   **offered** only when the version is newer (SemVer precedence) than `current`, not in `skipped`, not
   at or below a pending version, and not the `refused` version for this bridge version (a `minKit`
@@ -607,15 +608,26 @@ scripts: review it" and the tray status line (§17).
   switches, regenerates the plugin. A version in `skipped` is not offered again; a newer release is.
   Rolling back again swaps back and removes that version from `skipped`.
 - **One operation at a time:** checks, installs and rollbacks run on one background queue, each under
-  the knowledge lock; a tray command while one runs waits its turn (the status line shows "installing
+  the knowledge lock. **The retry delay lives in memory** too (C2 review R1): a failure always pushes the
+  next attempt at least `retryAfter` away even when `knowledge-update.json` cannot be written, so no
+  failure can make the bridge retry at once; a tray command while one runs waits its turn (the status line shows "installing
   2.1.0…").
 - **Repair at start** (under the lock): empty `skills.staging\`; delete a pending folder without its
   release file, a release file without its folder, and a pending version at or below `current`. Then
   trust `current.json` and delete a `skills\<version>\` it does not name. **`current` unusable** (no
   `current.json`, unreadable JSON, a missing folder, a `Load` failure, or a `minKit` above the running
   `Kit`, as after an older bridge build was installed): fall back to `previous` if it is usable, else
-  to the pinned install (§13.5); `current.json` is rewritten with the unusable version in `skipped`;
-  logged, one balloon.
+  to the pinned install (§13.5); `current.json` is rewritten with the unusable version in `skipped` (a
+  version unusable only because of `minKit` is recorded in `refused` for this bridge version instead, so a
+  bridge update offers it again); logged, one balloon.
+- **I/O errors are never content verdicts** (C2 review R2): a file that is locked, unreadable for a moment
+  or on a full disk, during repair, verification, install or the pending flow, is a transient failure:
+  nothing is skipped, refused or deleted because of it, and the operation is retried at `retryAfter`. Only
+  content that is read whole and found wrong (malformed JSON, a hash mismatch, a `Load` failure) counts.
+- **Only the bridge deletes package folders** (C2 review R7): the CLI modes install and switch
+  `current.json` but never delete installed packages or indexes; the running bridge does the deleting at
+  its next queue operation. The bridge notices a `current.json` changed by another process (a file watcher,
+  and a re-read at the start of every queue operation) and switches to it.
 
 ### 13.5 The pinned package
 
