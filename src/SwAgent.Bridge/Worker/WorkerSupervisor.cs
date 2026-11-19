@@ -730,6 +730,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 ResultReceived?.Invoke(result);
                 break;
 
+            case HeartbeatMessage or ProgressMessage or InstancesMessage:
+                // Phase B's worker messages (SPEC/02 §4.1): the watchdog and deadlines (batch B4), progress
+                // notifications (B4) and the instance menu and pins (B3) consume them; until then they are
+                // read and set aside, every second while a job runs, so they are not logged.
+                break;
+
             default:
                 _log.Event("worker.unexpectedMessage", message.GetType().Name);
                 break;

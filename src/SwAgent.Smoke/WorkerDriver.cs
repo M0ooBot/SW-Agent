@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text.Json;
 using System.Threading.Channels;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -10,7 +11,7 @@ namespace SwAgent.Smoke;
 
 /// <summary>
 /// Stands in for the bridge (build step 5) in front of a real worker process: creates the private
-/// pipe, starts <c>SwAgent.Host</c> with <c>--pipe</c>, <c>--sw-pid</c> and <c>--instance</c>, and
+/// pipe, starts <c>SwAgent.Host</c> with <c>--pipe</c>, <c>--slot user</c>, <c>--sw-pid</c> and <c>--instance</c>, and
 /// sends it jobs over the protocol of SPEC/01 §5.1.
 /// </summary>
 internal sealed class WorkerDriver : IAsyncDisposable
@@ -58,7 +59,7 @@ internal sealed class WorkerDriver : IAsyncDisposable
         var name = Endpoints.NewWorkerPipeName();
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         var info = new ProcessStartInfo(workerExe) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "--pipe", name, "--sw-pid", swPid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--instance", instance }.Concat(more))
+        foreach (var arg in new[] { "--pipe", name, WorkerSwitches.Slot, SlotId.User.Value, "--sw-pid", swPid.ToString(System.Globalization.CultureInfo.InvariantCulture), "--instance", instance }.Concat(more))
             info.ArgumentList.Add(arg);
         var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {workerExe}.");
         try

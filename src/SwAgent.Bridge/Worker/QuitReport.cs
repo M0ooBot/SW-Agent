@@ -50,7 +50,8 @@ internal static class QuitReport
         JournalDocument? journal;
         try
         {
-            journal = new JournalStore(dataRoot.JournalPath).Load();
+            // The user slot's journal: the only slot until B3 makes the quit report read every slot's file.
+            journal = new JournalStore(dataRoot.JournalPath(SlotId.User)).Load();
         }
         catch (IOException ex)
         {
@@ -65,7 +66,15 @@ internal static class QuitReport
                 continue;
             var off = instance.Entries.OfType<DocumentVisibleEntry>().Select(e => TypeName(e.Type)).Distinct().ToList();
             var opens = instance.Entries.OfType<HiddenOpenEntry>().Select(e => Path.GetFileName(e.Path)).Distinct().ToList();
-            var left = new List<string>(2);
+            var left = new List<string>(5);
+            if (instance.Entries.OfType<CommandInProgressEntry>().Any())
+                left.Add("CommandInProgress set");
+            var preferences = instance.Entries.OfType<PreferenceEntry>().Select(e => e.Preference.ToString(CultureInfo.InvariantCulture)).Distinct().ToList();
+            if (preferences.Count > 0)
+                left.Add($"user preference {string.Join(", ", preferences)} changed");
+            var graphics = instance.Entries.OfType<GraphicsEntry>().Select(e => Path.GetFileName(e.Doc)).Distinct().ToList();
+            if (graphics.Count > 0)
+                left.Add($"graphics updates off in {string.Join(", ", graphics)}");
             if (off.Count > 0)
                 left.Add($"DocumentVisible off for {string.Join(", ", off)} (documents opened there may open hidden)");
             if (opens.Count > 0)

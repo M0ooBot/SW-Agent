@@ -13,7 +13,7 @@ public sealed class DataRootTests
     {
         var root = new DataRoot(@"C:\Users\me\AppData\Local\SwAgentData\");
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData", root.Root);
-        Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\journal.json", root.JournalPath);
+        Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\journal.json", root.LegacyJournalPath);
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\bin\SwAgent.Shim.exe", root.ShimPath);
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\plugin\wsl", root.PluginWslDir);
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\index\0.0.0+1a2b3c4.db", root.IndexPath("0.0.0+1a2b3c4"));

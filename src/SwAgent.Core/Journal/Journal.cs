@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using SwAgent.Core.Ipc;
 
 namespace SwAgent.Core.Journal;
 
@@ -96,6 +99,9 @@ public sealed record JournalInstance(int SwPid, DateTimeOffset SwStart, IReadOnl
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
 [JsonDerivedType(typeof(DocumentVisibleEntry), "documentVisible")]
 [JsonDerivedType(typeof(HiddenOpenEntry), "hiddenOpen")]
+[JsonDerivedType(typeof(GraphicsEntry), "graphics")]
+[JsonDerivedType(typeof(CommandInProgressEntry), "commandInProgress")]
+[JsonDerivedType(typeof(PreferenceEntry), "preference")]
 public abstract record JournalEntry(string Id, DateTimeOffset At)
 {
     /// <summary>A fresh entry id.</summary>
@@ -123,6 +129,126 @@ public sealed record DocumentVisibleEntry(string Id, DateTimeOffset At, int Type
 /// <param name="OpenBefore">The Windows paths of the documents open before the open, other than ones the worker itself left open hidden.</param>
 public sealed record HiddenOpenEntry(string Id, DateTimeOffset At, string Path, IReadOnlyList<string> OpenBefore) : JournalEntry(Id, At);
 
+/// <summary>
+/// Written before a graphics or FeatureManager update setting is turned off on a document (SPEC/02 §7.2;
+/// <c>Kit.Batch</c> later, the Debug <c>setGraphics</c> test job in Phase B). Replay sets the old values
+/// back on that document if it is still open; a closed document needs nothing.
+/// </summary>
+/// <param name="Id">The entry id.</param>
+/// <param name="At">When it was written.</param>
+/// <param name="Doc">The document: its Windows path, or its title when it was never saved.</param>
+/// <param name="Target">The setting (the JSON name is <c>target</c>: <c>kind</c> names the entry type).</param>
+/// <param name="Old">
+/// The values before: for <see cref="GraphicsTarget.View"/> one per model view of the document, in
+/// order (<c>IModelView.EnableGraphicsUpdate</c>); for the FeatureManager settings exactly one.
+/// </param>
+public sealed record GraphicsEntry(string Id, DateTimeOffset At, string Doc, GraphicsTarget Target, IReadOnlyList<bool> Old) : JournalEntry(Id, At);
+
+/// <summary>Written before <c>ISldWorks.CommandInProgress</c> is set (SPEC/02 §7.2); replay sets the old value (spike 6: a killed setter's <c>true</c> can stay up to 33 s).</summary>
+/// <param name="Id">The entry id.</param>
+/// <param name="At">When it was written.</param>
+/// <param name="Old">The value before.</param>
+public sealed record CommandInProgressEntry(string Id, DateTimeOffset At, bool Old) : JournalEntry(Id, At);
+
+/// <summary>
+/// Written before a SolidWorks user preference is changed (SPEC/02 §7.2). Replay sets the old value and
+/// reads it back; a value that does not take is left in the journal (replay then ends <c>left_open</c>).
+/// </summary>
+/// <param name="Id">The entry id.</param>
+/// <param name="At">When it was written.</param>
+/// <param name="ValueType">Which family of calls (<c>SetUserPreferenceToggle</c>, <c>…IntegerValue</c>, <c>…DoubleValue</c>, <c>…StringValue</c>).</param>
+/// <param name="Preference">The preference's id (a <c>swUserPreferenceToggle_e</c>, <c>…IntegerValue_e</c>, <c>…DoubleValue_e</c> or <c>…StringValue_e</c> value).</param>
+/// <param name="Old">The value before: a JSON boolean, whole number, number or string, as <paramref name="ValueType"/> says.</param>
+public sealed record PreferenceEntry(string Id, DateTimeOffset At, PreferenceType ValueType, int Preference, JsonElement Old) : JournalEntry(Id, At)
+{
+    /// <summary>Whether <paramref name="value"/> is a value of <paramref name="type"/>.</summary>
+    /// <param name="type">The preference's type.</param>
+    /// <param name="value">The value.</param>
+    /// <returns>True for a boolean of a toggle, a 32-bit whole number of an integer, a finite number of a double, a string of a string.</returns>
+    public static bool IsValueOf(PreferenceType type, JsonElement value) => type switch
+    {
+        PreferenceType.Toggle => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        PreferenceType.IntegerValue => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _),
+        PreferenceType.DoubleValue => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var d) && double.IsFinite(d),
+        PreferenceType.StringValue => value.ValueKind == JsonValueKind.String,
+        _ => false,
+    };
+
+    /// <summary>Whether two values of <paramref name="type"/> are the same setting (a double read back may differ in its last bits).</summary>
+    /// <param name="type">The preference's type.</param>
+    /// <param name="a">One value.</param>
+    /// <param name="b">The other.</param>
+    /// <returns>True when they are equal.</returns>
+    public static bool SameValue(PreferenceType type, JsonElement a, JsonElement b)
+    {
+        if (!IsValueOf(type, a) || !IsValueOf(type, b))
+            return false;
+        return type switch
+        {
+            PreferenceType.Toggle => a.GetBoolean() == b.GetBoolean(),
+            PreferenceType.IntegerValue => a.GetInt32() == b.GetInt32(),
+            PreferenceType.DoubleValue => Math.Abs(a.GetDouble() - b.GetDouble()) <= 1e-9 * Math.Max(1, Math.Max(Math.Abs(a.GetDouble()), Math.Abs(b.GetDouble()))),
+            _ => string.Equals(a.GetString(), b.GetString(), StringComparison.Ordinal),
+        };
+    }
+
+    /// <summary>A value as JSON.</summary>
+    /// <param name="value">A <see cref="bool"/>, <see cref="int"/>, <see cref="double"/> or <see cref="string"/>.</param>
+    /// <returns>The JSON value.</returns>
+    public static JsonElement ToJson(object value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var text = value switch
+        {
+            bool b => b ? "true" : "false",
+            int i => i.ToString(CultureInfo.InvariantCulture),
+            double d when double.IsFinite(d) => d.ToString("R", CultureInfo.InvariantCulture),
+            string s => JsonSerializer.Serialize(s, JournalJsonContext.Default.String),
+            _ => throw new ArgumentException($"A preference value is a bool, an int, a finite double or a string (got {value.GetType().Name}).", nameof(value)),
+        };
+        using var document = JsonDocument.Parse(text);
+        return document.RootElement.Clone();
+    }
+}
+
+/// <summary>A graphics or FeatureManager update setting of a document (SPEC/02 §7.2).</summary>
+[JsonConverter(typeof(StrictStringEnumConverter<GraphicsTarget>))]
+public enum GraphicsTarget
+{
+    /// <summary><c>IModelView.EnableGraphicsUpdate</c>, on every model view of the document.</summary>
+    [JsonStringEnumMemberName("view")]
+    View,
+
+    /// <summary><c>IFeatureManager.EnableFeatureTree</c>.</summary>
+    [JsonStringEnumMemberName("featureTree")]
+    FeatureTree,
+
+    /// <summary><c>IFeatureManager.EnableFeatureTreeWindow</c>.</summary>
+    [JsonStringEnumMemberName("featureTreeWindow")]
+    FeatureTreeWindow,
+}
+
+/// <summary>The type of a SolidWorks user preference, which picks its get and set calls.</summary>
+[JsonConverter(typeof(StrictStringEnumConverter<PreferenceType>))]
+public enum PreferenceType
+{
+    /// <summary><c>Get/SetUserPreferenceToggle</c>: a boolean.</summary>
+    [JsonStringEnumMemberName("toggle")]
+    Toggle,
+
+    /// <summary><c>Get/SetUserPreferenceIntegerValue</c>: a whole number.</summary>
+    [JsonStringEnumMemberName("integer")]
+    IntegerValue,
+
+    /// <summary><c>Get/SetUserPreferenceDoubleValue</c>: a number.</summary>
+    [JsonStringEnumMemberName("double")]
+    DoubleValue,
+
+    /// <summary><c>Get/SetUserPreferenceStringValue</c>: a string.</summary>
+    [JsonStringEnumMemberName("string")]
+    StringValue,
+}
+
 /// <summary>Source-generated JSON metadata for the journal.</summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -131,4 +257,5 @@ public sealed record HiddenOpenEntry(string Id, DateTimeOffset At, string Path, 
     RespectNullableAnnotations = true,
     RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(JournalDocument))]
+[JsonSerializable(typeof(string))]
 internal sealed partial class JournalJsonContext : JsonSerializerContext;
