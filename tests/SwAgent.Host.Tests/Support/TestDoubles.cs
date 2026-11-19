@@ -92,7 +92,14 @@ internal sealed class FakeReplayer(bool hasEntries, params ReplayOutcome[] passe
     /// <summary>A pass that ends <see cref="ReplayOutcome.Done"/> clears the entries (as the real replay does).</summary>
     public bool EntriesGoWhenDone { get; init; }
 
-    public bool HasEntries(AttachedInstance instance) => Entries;
+    /// <summary>Called on each entries check, on the STA thread, before it answers (a test may hold it there).</summary>
+    public Action? OnHasEntries { get; set; }
+
+    public bool HasEntries(AttachedInstance instance)
+    {
+        OnHasEntries?.Invoke();
+        return Entries;
+    }
 
     public ReplayPass Replay(AttachedInstance instance)
     {

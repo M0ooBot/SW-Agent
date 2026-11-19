@@ -35,6 +35,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
     private readonly SelectionState _selection = new();
     private readonly ManualResetEventSlim _holding = new(false);
     private readonly ManualResetEventSlim _release = new(false);
+    private int _counted;
     private FramedChannel? _bridge;
     private Task<int>? _worker;
 
@@ -546,6 +547,91 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_job_sent_as_a_selection_starts_applying_waits_only_for_its_decision_and_is_refused_when_it_becomes_a_replay()
+    {
+        var first = FakeFinder.Instance(4242);
+        _finder.Next(first);
+        var replayer = new FakeReplayer(hasEntries: false, ReplayOutcome.Done) { EntriesGoWhenDone = true };
+        var dialogs = new FakeDialogs();
+        await StartAsync(replayer: replayer, dialogs: dialogs, configure: s => s with { RecoveryLimits = new() { WaitLimit = TimeSpan.FromSeconds(3), DialogPoll = TimeSpan.FromMilliseconds(50) } });
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+
+        var a = Tool("hold");
+        await SendAsync(a);
+        Assert.True(_holding.Wait(Generous, Ct));
+        replayer.Entries = true; // a change job A could not set back
+        dialogs.Show("Save changes?");
+        _finder.Next(FakeFinder.Instance(4343));
+        using var deciding = new ManualResetEventSlim(false);
+        replayer.OnHasEntries = () => deciding.Wait(Generous); // the decision holds until job B waits for it
+        await SendAsync(new SelectionMessage([Ref(first)]));
+        _release.Set();
+        Assert.Null((await ResultOfAsync(a.JobId)).Result.Error);
+
+        var b = Tool("count");
+        await SendAsync(b); // as the bridge does on reading A's result: the apply is starting
+        await LoggedAsync("job.waitsForSelection");
+        deciding.Set();
+
+        // B is refused as soon as the apply turns into a replay, not after the replay's hold.
+        var seen = new List<IpcMessage>();
+        ResultMessage? refused = null;
+        while (refused is null)
+        {
+            var message = await ReceiveAsync();
+            seen.Add(message);
+            refused = message is ResultMessage r && r.JobId == b.JobId ? r : null;
+        }
+        Assert.Equal((ErrorCode.SwBusy, JobRunner.ReplayRunningMessage), (refused.Error?.Code, refused.Error?.Message));
+        Assert.DoesNotContain(seen, m => m is RecoveryMessage { Stage: RecoveryStage.LeftOpen });
+
+        // The replay holds for the dialog, ends left_open, and the switch is refused; B never runs.
+        Assert.Equal(RecoveryStage.LeftOpen, (await ReceiveRecoveryUntilAsync(RecoveryStage.LeftOpen)).Stage);
+        Assert.False((await SelectionResultAsync()).Result.Applied);
+        await Task.Delay(300, Ct);
+        Assert.Equal(0, Volatile.Read(ref _counted));
+        Assert.Equal(0, replayer.Replays);
+        Assert.Same(first, _connection.Instance);
+        await ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task A_job_waiting_for_a_selections_decision_can_be_cancelled_and_never_runs()
+    {
+        var first = FakeFinder.Instance(4242);
+        var second = FakeFinder.Instance(4343);
+        _finder.Next(first);
+        var replayer = new FakeReplayer(hasEntries: false);
+        await StartAsync(replayer: replayer);
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+
+        var a = Tool("hold");
+        await SendAsync(a);
+        Assert.True(_holding.Wait(Generous, Ct));
+        _finder.Next(second);
+        using var deciding = new ManualResetEventSlim(false);
+        replayer.OnHasEntries = () => deciding.Wait(Generous); // the decision is slow (a SolidWorks busy answering)
+        await SendAsync(new SelectionMessage([Ref(first)]));
+        _release.Set();
+        Assert.Null((await ResultOfAsync(a.JobId)).Result.Error);
+
+        var b = Tool("count");
+        await SendAsync(b);
+        await LoggedAsync("job.waitsForSelection");
+        await SendAsync(new CancelMessage(b.JobId)); // the bridge's deadline, or the tray
+        var (_, cancelled) = await ResultOfAsync(b.JobId);
+        Assert.Equal(ErrorCode.Cancelled, cancelled.Error?.Code);
+
+        deciding.Set();
+        var (_, result) = await SelectionResultAsync();
+        Assert.Equal(new SelectionResultMessage(true, Attached: Ref(second)), result);
+        Assert.Equal(0, Volatile.Read(ref _counted));
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task A_selection_that_came_before_ready_is_applied_once_ready()
     {
         var first = FakeFinder.Instance(4242);
@@ -631,6 +717,11 @@ public sealed class WorkerHostTests : IAsyncDisposable
                 Thread.Sleep(400);
                 return new JsonObject { ["summary"] = "slept" };
             }),
+            new FakeTool("count", false, _ =>
+            {
+                Interlocked.Increment(ref _counted);
+                return new JsonObject { ["summary"] = "counted" };
+            }),
             new FakeTool("hold", false, _ =>
             {
                 _holding.Set();
@@ -693,6 +784,18 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     private Task SendAsync(IpcMessage message) => _bridge!.SendAsync(message, Ct);
+
+    // Waits until the worker has logged the event.
+    private async Task LoggedAsync(string name)
+    {
+        var until = DateTime.UtcNow + Generous;
+        while (!_log.Has(name))
+        {
+            if (DateTime.UtcNow > until)
+                throw new TimeoutException($"'{name}' was never logged. The log:\n" + string.Join("\n", _log.Lines));
+            await Task.Delay(20, Ct);
+        }
+    }
 
     // The next state message; status, heartbeat and other messages meanwhile are passed over.
     private async Task<StateMessage> NextStateAsync()
