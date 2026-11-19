@@ -580,7 +580,9 @@ what proves it.
   open it (error 0)", which blames the file. Proposed: a hidden open that returns nothing with load
   error 0 while SolidWorks' frame is disabled (§8.4's clause 1a) ends the read `user_busy`, naming
   the dialog. The trigger is assumed: part D did not log whether the frame was disabled, only that
-  the box, owned by the frame, was up.
+  the box, owned by the frame, was up. *(Spike 4 re-run:)* P4-5 as revised (§8.4) would check
+  clauses 1a and 1b before the open, so the box stops the read before `OpenDoc6` is called,
+  whichever of the two it trips.
 - **(P5-8)** The external-reference setting (`swLoadExternalReferences`) was not logged in part D.
   A setting that loads an in-context part's context assembly would drag in a document outside the
   scope, which P5-2 would then show the user. Proposed: log the setting with each hidden open, and
@@ -604,15 +606,27 @@ writable (P5-5 above; P5-4's hint when that fails).
 
 - **User-busy precheck** (spike 4, `docs/spikes/04-user-busy.md`). Before anything that activates,
   selects or edits, the worker checks whether the user is busy. If so, the call returns `user_busy`
-  naming what it saw, and touches nothing. Rule (P4-1, adopted 2026-11-19, except clause 1b, which
-  stays proposed until P4-8 narrows it): busy if any of these holds, checked in this order:
+  naming what it saw, and touches nothing. Rule (P4-1, adopted 2026-11-19, except clause 1b; clause
+  1b as narrowed and the new clause 1c are *proposed*, P4-8, after the re-run P4-7): busy if any of
+  these holds, checked in this order:
   1. *Win32, no COM call:* (a) the SolidWorks frame is disabled (a modal dialog, such as Tools >
-     Options); or (b), *proposed*, a visible top-level window of the SolidWorks process, owned by
-     the frame, has a non-empty title (a tool window such as **Measure**, for which `GetRunningCommandInfo` reports -3;
-     tooltips and shadows have no title), never judged by localised titles. As written, (b) would
-     also match a floating PropertyManager, Task Pane, toolbar or CommandManager, or an undocked
-     FeatureManager, and block a user who works with that layout for good. That is not acceptable:
-     (b) is narrowed from P4-7(c)'s window listing so those never count (P4-8, open).
+     Options); or (b), *proposed (P4-8)*, a visible top-level window of the SolidWorks process,
+     **owned by the frame**, with a non-empty title, that is either **a dialog**, class `#32770`
+     (Options; Mass Properties and a dimension's Modify box, for which `GetRunningCommandInfo`
+     reports -3; any other dialog SolidWorks leaves open, which `user_busy` names), or **the Measure
+     window**, an MFC `Afx:` class whose style has `WS_CAPTION` and `WS_SYSMENU` and neither
+     `WS_POPUP` nor `WS_EX_TOOLWINDOW` (the command id reads -3 for Measure too). No other owned
+     window counts, so a floating PropertyManager, Task Pane, toolbar or CommandManager never blocks
+     the user, whatever its title; or (c), *proposed (P4-8)*, the frame's UI thread
+     (`GetGUIThreadInfo`) has the **mouse capture** in a SolidWorks window (a context menu: an
+     unowned `swPopup` window, not a Win32 menu) or its **keyboard focus in an `Edit` control with a
+     caret** (an in-place rename in the FeatureManager tree). The tests are structural (class, owner,
+     style, focus), never titles: titles are localised, and Measure's title changes under a hidden open.
+     *Not shown:* no floating layout was recorded in either run, so that a floating pane fails the
+     Measure test (as a popup or a tool window, as MFC docking frames usually are) is expected, not
+     seen. It is recorded on a machine where someone floats panels before the team release; if one
+     passes, Measure is told by its command events instead (open 92, close `Exit_Measure` 2961,
+     paired in all six Measures seen).
   2. `ISldWorks.GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`):
      a running tool or PropertyManager command (Line: 43, `"Line Properties"`; Extrude: 8,
      `"Boss-Extrude"`) or a modal command (Options: 342). The reply names the command
@@ -621,7 +635,8 @@ writable (P5-5 above; P5-4's hint when that fails).
      running, the command id is -3 and only this route sees it.
 
   Cost on SolidWorks 2026: about 8 ms median and 18 ms at most for the COM part (with `ActiveDoc`),
-  and about 2 ms at most for the window list. No call was refused or blocked in any state, a modal dialog
+  and about 2 ms at most for the window list (0.9 ms median, 1.6 ms at most with the styles and the
+  GUI thread, in the re-run). No call was refused or blocked in any state, a modal dialog
   included. **Not used:** `CommandInProgress` (false in every state: it is the API's own flag);
   `IsEditingSelf`; `SketchManager.ActiveSketch` (the same answer as `GetActiveSketch2`, at about seven
   times the cost); the PropertyManager page routes (they always agreed with the command's
@@ -636,23 +651,30 @@ writable (P5-5 above; P5-4's hint when that fails).
     they change once the hold-off is off, is reported as "changed during the job" through the
     stamp-and-snapshot diff below.
   - **What the precheck cannot see** falls back to the input hold-off during act, and behind it to
-    the stamp-and-snapshot diff below: a drag, an in-place rename or a dimension's
-    Modify box, a context menu, and the windows spike 4 did not try (P4-7). **SolidWorks' own tool
+    the stamp-and-snapshot diff below: a drag (not tried), a tool window not on clause 1b's list,
+    an in-context edit in an assembly (P4-7(d), not run), and, until P4-8 is decided, Measure, Mass
+    Properties, a dimension's Modify box, a rename and a context menu (the re-run showed that
+    clauses 1b and 1c see them). **SolidWorks' own tool
     windows stay live under the hold-off** (an undocked FeatureManager, a floating PropertyManager,
     a dimension's Modify box: P6-1 covers the frame only). An edit made through them during act is
     caught only by the stamp-and-snapshot diff afterwards.
-  - **Hidden reads of closed files (§8.3) are not gated by it** (*proposed, P4-5, until P4-7(a)*).
-    One exception is seen, not yet decided: with the user's File > Open box up, a hidden `OpenDoc6`
-    failed at once with load error 0 (spike 5 part D, seen once, no control; P5-7 in §8.3 proposes
-    `user_busy` for it).
-    A hidden open and `QuitDoc` during the Line tool and the Extrude PropertyManager changed nothing
-    any route reads (command, page, sketch, active document, selection, stamp, foreground). During
-    Measure, the Measure window's title lost its document name (`"Measure - part.SLDPRT"` →
-    `"Measure"`). About 13 s after the hidden open Measure ended (`Exit_Measure`), and in between the
-    user got a "cannot move the feature to itself" message, which they think they caused
-    themselves. They gave an empty answer to "did anything change", and were watching the terminal,
-    not SolidWorks. What the user sees is P4-7(a)'s question. If it shows nothing the user would
-    mind, reads stay ungated: a Measure window can stay open for an hour.
+  - **Hidden opens of closed files (§8.3) during a user's dialog or Measure** (*proposed, P4-5,
+    revised after the re-run P4-7(a)*). A read that needs a hidden open checks clause 1 (1a, and 1b
+    as P4-8 narrows it) in the same STA work item just before `OpenDoc6`; if it holds, the read
+    opens nothing and ends `user_busy`, naming the window ("close Measure, then ask again").
+    Clauses 1c, 2 and 3 do not stop a read, and a read of a document already open is never stopped
+    (§10.3). Evidence: a hidden open and `QuitDoc` during the Line tool and the Extrude
+    PropertyManager changed nothing any route reads, in both runs, and the user watching SolidWorks
+    in the re-run saw nothing change and carried on normally. **During Measure it broke Measure:**
+    the result stayed on screen, but the next face picked was only selected, with no measurement,
+    both times in the re-run ("the meausre kinda got reset"; no control run), and the window's Win32
+    title lost the document name at the moment of the open (`"Measure - part.SLDPRT"` → `"Measure"`,
+    which the user does not see on the window). Mass Properties, the Modify box and Options were not
+    tried; they are stopped too, being the same kind of window on the active document, since a
+    refused read costs the agent a retry and a broken tool costs the user. The check before the open
+    also covers P5-7's case (§8.3): the user's File > Open box, owned by the frame, stops the read
+    by 1a if it disables the frame, and by 1b's dialog branch if it does not (a Windows common
+    dialog is class `#32770`; its class was not logged).
 - **Never clear the selection while the user is picking** (GOTCHAS §51: it crashed SolidWorks).
 - **Activate only when an API requires it**, and restore the user's active document afterwards.
 - **Status never costs the user anything.** `sw_status`, `status.json` and SW File Manager's status
@@ -1722,7 +1744,7 @@ automatic, with the user's consent (spikes 4, 5 and 6's manual steps, and spike 
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
 | 2 | `02-undo.md`, partial (re-runs done 2026-11-18; user half done 2026-11-19 in two runs, one user follow-up below) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop; SolidWorks shows it on screen only, a recording as one entry that `EditUndo2(1)` does not revert as one) and a recording is not one undoable step (§12.8). By hand, every committed edit tried sets the save flag; rename and custom property leave the stamp; the planned snapshot covers them (§8.4, P2-6 adopted); another document turning dirty is listed, never failed (§12.6, P2-7 adopted) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
-| 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
+| 4 | `04-user-busy.md`, finished for Phase D (re-run P4-7 done 2026-11-19, the user watching SolidWorks; (d) and a floating layout not run) | **Preferred, with more signals.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3; an Extrude from a closed sketch too); a sketch with no tool only in `GetActiveSketch2`; Measure, Mass Properties and a Modify box only as windows owned by the frame (Measure an `Afx:` window, the others `#32770` dialogs); a rename and a context menu only in the frame thread's focus and capture; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it left the result on screen but Measure stopped measuring the next face (twice, no control). Rule P4-1 adopted (§8.4); proposed after the re-run: P4-8 (its owned-window test narrowed to dialogs and Measure, and a GUI-thread clause) and P4-5 (a read's hidden open ends `user_busy` while a dialog or Measure is open) |
 | 5 | `05-hidden-docs.md`, finished (part D done 2026-11-19, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target and for some references, repeatably; the takeover makes it writable with `SetReadOnlyState(false)`, P5-5 adopted after D4), and the visible-target check stops every close of it (§8.3). **The race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible. Guard P5-1/P5-2 (live sweep limited to target + `GetDocumentDependencies2`, D2; invisible newcomers in the listing right after the restore made visible, D1, then the user's active document restored) confirmed by part D and to ship; until then the window stays as short as the open and the race is documented. P5-7 and P5-8 proposed |
 | 6 | `06-input-holdoff.md`, answered except the release key; P6-1 to P6-6 decided; re-run P6-7 part D done 2026-11-19 (the way out), the rest to do (needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism adopted: the window for the mouse plus a keyboard-only hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: click SolidWorks then Esc twice, the tray notification's Stop, the automatic end at act's deadline (P6-2, P6-4). Part D proved the first: the click brought SolidWorks to the front, Esc Esc ended the hold-off, and a single, held or slow Esc did not; Stop is untested. Under the hook alone a click cannot even bring SolidWorks to the front. SolidWorks' tool windows stay live, and the diff covers them. `CommandInProgress` blocks nothing (§8.4) |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
@@ -1736,7 +1758,7 @@ Follow-up re-runs (automatic unless the row says it needs the user):
 | 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | **done 2026-11-18**: none |
 | 2 | **(needs the user)** ~~A hand dimension change **committed without a rebuild**~~ (**done 2026-11-19**, second user run `20261119-011520-spike02`: through the Modify box's check the part rebuilt by itself, stamp +11, flag set, as with Ctrl+B). Still open: a hand Ctrl+Z after a save (stamp, flag, depth; P2-4; finding 02, "Still to answer"). The prompt says to click OK and leave no PropertyManager open, and the spike logs `GetRunningCommandInfo` with each read | before Phase D is specced (the snapshot's design) |
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
-| 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | before Phase D is specced |
+| 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | **done 2026-11-19** (run `20261119-020514-spike04`): Measure kept its result but stopped measuring the next face, twice (P4-5 revised); a closed-sketch Extrude shows only as command 8; Mass Properties and Modify are `#32770` dialogs owned by the frame, a rename an `Edit` focus, a context menu the capture (P4-8); the polls do not hide the line. **Not run:** the floating layouts (the Task Pane step left no window, the toolbar and CommandManager steps were skipped, the PropertyManager and FeatureManager steps dropped; before the team release, on a machine where someone floats panels) and in-context editing and a drawing (before Phase E2 is specced). Optional: a Measure control with no hidden open |
 | 5 | **Part D (P5-6; needed the user):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | **done 2026-11-19** (run `20261119-012618-spike05`): D2 all in scope; D1 a normal window; D3 no busy open (`OpenDoc6` failed at once while the user's Open box was up: seen once, no control; P5-7); D4 writable in place, saved, and `part.SLDPRT` read-only again on fresh files; D5 the unsaved rename kept in memory, its save flag cleared |
 | 6 | **P6-7 (needs the user):** the way out on a keyboard without Pause/Break. ~~From another app's focus, clicking SolidWorks and then pressing Esc Esc ends the hold-off, but a single Esc, a held Esc and two Esc 1 s apart do not~~ (**done 2026-11-19**, part D, run `20261119-013937-spike06`: the click brought the frame to the front, Esc Esc about 150–165 ms apart ended it twice, a single, a held and a 2 s pair did not; gaps 0.5–2 s untried). Esc still answers a SolidWorks dialog. The tray Stop. ~~The window and the keyboard hook together~~ (**done**, part D). Keys into SolidWorks under the window alone, after its dialog closes and after a taskbar click. A layout where z-order can be judged (SolidWorks maximised, the box raised while the user is in another app). The wheel. A hold-off thread suspended for 5 s (SolidWorks' input, the desktop's mouse, hook removal). When a killed setter's `CommandInProgress` clears. A floating PropertyManager and an undocked FeatureManager during a hold-off (live, and caught by the diff; **not run** in part D: the user could not undock the FeatureManager, which probably cannot float as its own window, unverified). ~~Clicks in another app under the mouse hook~~ (**done**, part D: 67 mouse events other than moves passed outside the frame, buttons and any wheel; under the hook alone a click cannot bring SolidWorks to the front) | before Phase E2 is specced |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
@@ -1873,6 +1895,10 @@ changes the user's active document or selection. Read overhead meets the §13.1 
 assembly open. The first ported recipes compile with the wrapper template and pass `SwAgent.Smoke`, which writes
 their evidence records. A `read-only` snippet that saves or dirties anything fails; one that only
 reads a closed part's mass properties runs with no dialog and leaves nothing open.
+*Proposed (spike 4, P4-5 revised):* a read that needs a hidden open while the user has Measure open
+returns `user_busy` naming Measure and opens nothing, and Measure still measures the next face; the
+same read during a sketch tool or the Extrude PropertyManager goes ahead and leaves the command
+running.
 *Decided (spike 5, P5-1/P5-2, confirmed by part D):* a document outside the open's own scope that the user opens
 (File > Open, Explorer) while a hidden open runs is never closed by the sweep (one inside the scope
 cannot be told from the read's own, P5-1's residual), and ends up visible (it was in the listing read
@@ -1911,8 +1937,10 @@ is refused. The backup route restores a dirty document's pre-change state: a com
 reload in place under the user's open assembly, dirty or not, which stays open; a top-level
 document's by close → replace → reopen, refused while another dirty document would have to close;
 and the restore can itself be undone. A call while the user is in a sketch returns `user_busy` and
-changes nothing; so does one while the Extrude PropertyManager or Tools > Options is open (and
-while Measure is, once P4-8 has narrowed the window test), and each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
+changes nothing; so does one while the Extrude PropertyManager or Tools > Options is open (and,
+once P4-8 is decided, while Measure, Mass Properties or a dimension's Modify box is open, a
+feature is being renamed in place or a context menu is up, but not while a floating Task Pane,
+PropertyManager, toolbar or CommandManager is), and each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
 `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. During act the user
 cannot click or type into the target's SolidWorks frame, yet can answer a SolidWorks dialog and use
 other apps. SolidWorks' tool windows (an undocked FeatureManager, a floating PropertyManager, a
@@ -2011,15 +2039,26 @@ file name from the user's machine in it.
      **Open:** the rest of **P6-7**, before Phase E2 is specced: Esc on a SolidWorks dialog, the
      tray Stop, Esc gaps of 0.5–2 s, z-order, the wheel, a stalled hold-off thread, when a killed
      setter's `CommandInProgress` clears, and a floating PropertyManager;
-   - **spike 4, partial** (`04-user-busy.md`, run 2026-11-19; P4-7 re-run to do, user watching
-     SolidWorks): the precheck can see everything §8.4 named, plus modal dialogs and Measure-like
-     windows through Win32. **Adopted** by the coordinator the same day: **P4-1** (the combined
-     rule), **P4-2** (a selection alone is not busy), **P4-3** (command events not used), **P4-4**
-     (act: hold-off → precheck → snapshot → code, §12.3), **P4-6** (a user's modal is
-     `user_busy`, not `sw_modal_dialog`, §7.1, §7.3). **Open:** **P4-5** (hidden reads not
-     gated; proposed until P4-7(a)), **P4-7** (the re-run, before Phase D is specced), **P4-8**
-     (narrow P4-1's owned-window test after P4-7(c), so a floating-pane layout never blocks the
-     user; until then that test is proposed);
+   - **spike 4, finished for Phase D** (`04-user-busy.md`, run 2026-11-19; re-run P4-7 the same
+     night, the user watching SolidWorks): the precheck can see everything §8.4 named, plus modal
+     dialogs, Measure, Mass Properties and the Modify box through the window list, and a rename and a
+     context menu through the frame thread's focus and capture. **Adopted** by the coordinator the
+     same day: **P4-1** (the combined rule, except its owned-window test), **P4-2** (a selection alone
+     is not busy), **P4-3** (command events not used), **P4-4** (act: hold-off → precheck → snapshot
+     → code, §12.3), **P4-6** (a user's modal is `user_busy`, not `sw_modal_dialog`, §7.1, §7.3).
+     **Proposed after the re-run, for the coordinator:**
+     - **P4-8**: clause 1b counts only a dialog (`#32770`) or the Measure window (`Afx:`, caption and
+       system menu, not a popup, not a tool window) owned by the frame, so a floating panel never
+       blocks the user; a new clause 1c counts the frame thread's mouse capture (context menu) or an
+       `Edit` focus with a caret (in-place rename). No floating layout was recorded: before the team
+       release, record one on a machine where someone floats panels (this user never does);
+     - **P4-5, revised**: a read's hidden open of a closed file ends `user_busy` while clause 1a or
+       1b holds (checked just before `OpenDoc6`), because during Measure it left the result on
+       screen but Measure stopped measuring the next face (twice, no control); the command and
+       sketch clauses do not stop reads. This also covers P5-7's case.
+
+     **Not run:** P4-7(d), in-context editing in an assembly and a drawing (before Phase E2 is
+     specced), and the floating layouts above;
    - **spike 5, finished 2026-11-19, part D included** (`05-hidden-docs.md`): the close rules cover a user who
      opens a hidden document or its references; the `DocumentVisible` race is real (§8.3). Decided
      by the coordinator 2026-11-19: **P5-1** (the live sweep limited to the open's scope, as
@@ -2031,7 +2070,8 @@ file name from the user's machine in it.
      fallback of **P5-5** (`SetReadOnlyState(false)` at takeover), adopted after D4. **P5-6** (part D)
      done. D5: `QuitDoc` of a part a visible assembly holds keeps the user's unsaved edit but clears
      its save flag, so the hard rule of §8.3 stands. **Open:** **P5-7** (a hidden open refused by the
-     user's dialog is `user_busy`, its trigger assumed, seen once with no control; with P4-5) and
+     user's dialog is `user_busy`, its trigger assumed, seen once with no control; covered before
+     the open by P4-5 as revised) and
      **P5-8** (the external-reference setting, an automatic run), both proposed. Decided in review
      (2026-11-19): after P5-2's show the read restores the user's active document (`ActivateDoc3`),
      and a shown or made-writable document is an expected change, reported, never `verify_failed`.

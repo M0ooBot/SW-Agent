@@ -1,15 +1,20 @@
 # Spike 4 — User-busy detection
 
-**Status: partial (P4-7 re-run to do, user watching SolidWorks).** Run 2026-11-19; the coordinator
-adopted P4-1 (except its owned-window test, P4-8), P4-2, P4-3, P4-4 and P4-6 the same day; P4-5
-stays proposed until P4-7(a). Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible to a cheap
+**Status: finished for Phase D (the re-run P4-7 done 2026-11-19, the user watching SolidWorks).**
+Not run, and carried forward: P4-7(d), in-context editing in an assembly and a drawing (before
+Phase E2 is specced), and a floating layout for P4-8 (none was recorded; before the team release).
+First run 2026-11-19; the coordinator adopted P4-1 (except its owned-window test, P4-8), P4-2, P4-3,
+P4-4 and P4-6 the same day. The re-run answers P4-7(a), (b), (c) and (e), and P4-5 and P4-8 are
+proposed again from it, revised ("Re-run P4-7" below). Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible to a cheap
 out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a running
 tool, a PropertyManager command and a modal command; only the active-sketch route sees a sketch
 with no tool running; and only the Win32 window list sees **Measure** among the polled routes: it runs as
 a tool window, and although it has a command id (92, `swCommands_Measure`, whose open event
 arrived), `GetRunningCommandInfo` reports -3 while it is open. A hidden open while the user was mid-command changed nothing any route reads for
 a sketch tool or the Extrude PropertyManager. During **Measure** it changed one thing: the Measure
-window lost its document name from its title.
+window lost its document name from its title. The re-run, with the user watching SolidWorks, showed
+what that costs: the result stayed on screen, but Measure no longer measured the next face, twice
+(no control run). The sketch tool and the Extrude were undisturbed again.
 
 ## Answers
 
@@ -19,7 +24,7 @@ window lost its document name from its title.
 | Can a running command be detected (`ISldWorks.GetRunningCommandInfo`)? | **Partly.** It returned the command for the Line tool mid-line (**43**, `swCommands_Line`, PropertyManager title `"Line Properties"`, UI active), the Extrude PropertyManager (**8**, `swCommands_ExtrudedBossBase`, `"Boss-Extrude"`, UI active) and Tools > Options (**342**, `swCommands_Options`, no title, UI not active). It returned **-3** (`swCommands_NoCommand`) for idle, a selection, a sketch with no tool running, and **Measure** (both times). **0.48 ms median, 3.2 ms max**, the cheapest route. `ISldWorks.CommandInProgress` read **false in every state**: it is the API's own flag, not the user's. |
 | Can an open PropertyManager page be detected? | **Yes, three ways that always agreed.** The page title in `GetRunningCommandInfo` (above). `IModelDocExtension.GetActivePropertyManagerPage` returned an internal page name (`"uiLinePropDlg_c"` for Line, `"uiDveEndSpecDlg_c"` for Extrude), and `""` otherwise (3.6 ms median). `IModelViewManager.ActiveFeatureManagerTabIndex` equalled `GetPropertyManagerTabIndex()` exactly in those two states (5.6 ms median). The command info already carries the page title, so the other two add nothing. |
 | ... cheaply? | **Yes.** No call was refused or blocked in any state, including with the Options modal up and the frame disabled. The message filter logged no `RetryRejectedCall` and no `MessagePending`, with its retry window at zero. A full poll of all ten routes took **52.5 ms median, 87 ms max** (14–87 ms over 80 polls). The three COM routes the precheck needs (`GetRunningCommandInfo`, `ActiveDoc`, `GetActiveSketch2`) sum to **7.9 ms median, 18 ms max**. The Win32 window read (frame enabled, the process's visible top-level windows, foreground) took **0.8 ms median, 2.1 ms max**, with no COM call. |
-| Does a hidden open during a user command disturb it? | **No for the Line tool and the Extrude PropertyManager. Partly for Measure.** The product's open-use-close of `part-b` (all types hidden, `OpenDoc6` silent and read-only, visibility restored, read, `QuitDoc`, in one STA work item: **80–124 ms**, `OpenDoc6` itself 42–52 ms, `QuitDoc` 5–9 ms) left every route reading the same before and after, in all three states: command id and page, active sketch, active document, selection count, update stamp and feature count. The frame stayed enabled with the same title, and the foreground window (the user's terminal) did not change. The user carried on with the Extrude normally. The Line step was not a clean single-command check: in its carry-on step the user followed all three carry-on instructions (the events show an Extrude 05:24:41 → `PmOK` 05:24:54 and a Measure 05:24:55–05:25:23; "i accidentally pressed okay earlier two tests ago"), and reported "everything seems to work fine still". **During Measure, the Measure window's title changed from `"Measure - part.SLDPRT"` to `"Measure"`** across the hidden open; nothing else read changed. Afterwards the user got a "cannot move the feature to itself" message, which they think they probably caused themselves. Measure ended (`Exit_Measure`) about 13 s after the hidden open (10 s into that step); whether the user closed it is not recorded. **Caveat:** the user watched from the terminal, with SolidWorks on another monitor, and not looking at it directly ("i was not actively using sw or tabbed into it"). For Measure they gave an empty answer. So "the user saw nothing change" is weak evidence; the before/after reads are the strong evidence. |
+| Does a hidden open during a user command disturb it? | **No for the Line tool and the Extrude PropertyManager. Yes for Measure** (the re-run below: Measure stopped measuring the next face, both times). First run: The product's open-use-close of `part-b` (all types hidden, `OpenDoc6` silent and read-only, visibility restored, read, `QuitDoc`, in one STA work item: **80–124 ms**, `OpenDoc6` itself 42–52 ms, `QuitDoc` 5–9 ms) left every route reading the same before and after, in all three states: command id and page, active sketch, active document, selection count, update stamp and feature count. The frame stayed enabled with the same title, and the foreground window (the user's terminal) did not change. The user carried on with the Extrude normally. The Line step was not a clean single-command check: in its carry-on step the user followed all three carry-on instructions (the events show an Extrude 05:24:41 → `PmOK` 05:24:54 and a Measure 05:24:55–05:25:23; "i accidentally pressed okay earlier two tests ago"), and reported "everything seems to work fine still". **During Measure, the Measure window's title changed from `"Measure - part.SLDPRT"` to `"Measure"`** across the hidden open; nothing else read changed. Afterwards the user got a "cannot move the feature to itself" message, which they think they probably caused themselves. Measure ended (`Exit_Measure`) about 13 s after the hidden open (10 s into that step); whether the user closed it is not recorded. **Caveat:** the user watched from the terminal, with SolidWorks on another monitor, and not looking at it directly ("i was not actively using sw or tabbed into it"). For Measure they gave an empty answer. So "the user saw nothing change" is weak evidence; the before/after reads are the strong evidence. |
 
 Further findings the decision needs:
 
@@ -47,6 +52,112 @@ Further findings the decision needs:
 - **For the stamp-diff fallback:** entering a sketch added a feature (35 → 36) without moving the
   update stamp (138). An Extrude preview moved neither.
 
+## Re-run P4-7 (2026-11-19)
+
+Run `C:\SwAgentSpikes\runs\20261119-020514-spike04\` (`spike04.jsonl`, `spike04-summary.json`),
+local 02:05–02:47 (UTC 07:05–07:47), `outcome: completed`. Options: `--preset p47 --states
+extrudeClosed,massProps,modify,rename,contextMenu,floatTaskPane,floatToolbar,floatCommandManager,lineWatch`,
+so the preset's hidden opens (Line tool, Extrude, Measure twice, each 5 s after Enter, with a beep)
+and its polled states without `floatPm` and `undockFm`. The coordinator dropped those two: their
+instructions were unverified guesses, and the coordinator believes the FeatureManager cannot float.
+**The user did every step**, the coordinator relaying them in plain terms; the user's reports are
+the `user.stepDone` `report` and `user.answer` `answer` fields. SolidWorks 2026 (34.0.0), restarted
+fresh for the user (PID 70240), closed at the end (`run.solidWorksLeftRunning: []`). 100 polls,
+none blocked, no route error, the frame enabled in all; 28 command events.
+
+### (a) A hidden open while Measure shows a result
+
+Done twice (`measure`, `measure#2`), each time in a freshly opened Measure window with a result
+showing, and **SolidWorks the foreground window** just before and just after the open (read inside
+the work item), the user watching it.
+
+- **The result stayed, the window stayed:** "still shows"; "number still shows". Nothing came to the
+  front, the frame stayed enabled, and every COM route read the same before and after (command -3,
+  no sketch, no page, selection 2 and 1, stamp 143, features 37). To "did anything change": "seems
+  to work fine"; "nothing changed".
+- **The title lost the document name, both times** (`"Measure - part.SLDPRT"` → `"Measure"`, the same
+  window handle), as in the first run. **The user cannot see that title text:** asked whether the
+  title still names the part, they said no, that a Measure they reopened did not either ("i tried
+  measure again the title never says measure - part.sldprt"), and "i dont think it even says that
+  normally". Yet the spike read `"Measure - part.SLDPRT"` on the second, fresh Measure window just
+  before its open. The Win32 title is not what the window shows.
+- **Measure stopped measuring, both times.** Told to click another face and see its result: "no the
+  meausre kinda got reset when i clicked on another face i just selected it", and the second time
+  "same thing happened i just selected the face and it did not show a measusre". Both Measures then
+  closed normally (`Exit_Measure`). Between the two, the user reopened Measure (open 07:45:15, closed
+  07:45:18); whether that one measured is not recorded.
+- **No control:** the run has no Measure in which the user clicked a second face without a hidden
+  open, so the open is not proven to be the cause. Two of two, with the title change at the moment
+  of the open (Measure losing its document), make it the likely cause. In the first run the disturbed
+  Measure ended (`Exit_Measure`) inside its carry-on step, with a "cannot move the feature to itself"
+  message the user thought they caused; that fits the same failure, but was not observed as such.
+  Which step breaks Measure (`OpenDoc6`, the visibility toggles or `QuitDoc`) this run cannot separate.
+- **The Line tool and the Extrude PropertyManager, now watched:** "no nothing changed", then "yes the
+  line went through perfectly fine"; "nothing disappeared seems to be working perfectly fine", then
+  OK "seems to have worked fine". Every route read the same before and after in both; the foreground
+  stayed SolidWorks. Open-read-close took 50–69 ms (`OpenDoc6` 34–48 ms, `QuitDoc` 2.4–13.4 ms).
+
+So a hidden open does not disturb a sketch tool or a PropertyManager command, and **does disturb
+Measure**: the user's next pick in it no longer measures. P4-5 below is revised on that.
+
+### (b) An Extrude started from a closed sketch
+
+`extrudeClosed`: the user drew a circle, left the sketch (Sketch close `PmOK` 07:12:19), selected the
+sketch and started Extrude (open 8 at 07:12:24). In all 10 polls: command **8** `"Boss-Extrude"`, UI
+active, page `uiDveEndSpecDlg_c`, and **`GetActiveSketch2` false** (frame title `[part.SLDPRT *]`).
+The Extrude of the hidden-open test was also started from a closed sketch (no Sketch open in its
+entering step; `GetActiveSketch2` false before and after). So a plain Extrude shows only in the
+command id, which clause 2 already uses. (After its OK, a Sketch close `PmOK` followed at once, as
+in the first run, although no sketch was being edited.)
+
+### (c) Which signal sees which state
+
+Each value was the same in all 10 polls unless noted. Style bits: `WS_POPUP` 0x80000000, `WS_CAPTION`
+0x00C00000, `WS_SYSMENU` 0x00080000, `WS_THICKFRAME` 0x00040000; ex-style `WS_EX_TOOLWINDOW` 0x80,
+`WS_EX_TOPMOST` 0x08, `WS_EX_CONTEXTHELP` 0x400. "GUI thread" is `GetGUIThreadInfo` of the frame's
+thread, read with no call into SolidWorks.
+
+| State | Command info, sketch | Window list | GUI thread | The user |
+|---|---|---|---|---|
+| **Mass Properties** | -3 (`swCommands_MassProperties`, 343, opened, then closed with -3 about 0.2 s later, as the window appeared); no sketch | `#32770` `"Mass Properties"`, **owned by the frame**, 489×752, style 0x94CE0044 (popup, caption, system menu, sizing border), ex 0x00010104; frame enabled (modeless) | nothing | "i see the window pop up" |
+| **Modify box** (a dimension) | -3, no event; no sketch | `#32770` `"Modify"`, **owned by the frame**, 212×135, style 0x94C40044 (popup, caption, sizing border, no system menu), ex 0x00010180 (tool window) | nothing (the terminal was in front in all 10 polls) | "the modify box opened and stayed open" |
+| **In-place rename** (F2 in the tree) | -3; no sketch | nothing new | **focus and caret on an `Edit` control** titled `"Boss-Extrude2"` (the feature's name), flags 0x1 (caret blinking); SolidWorks in front | "yes it staied an edit box"; it was gone once the user had been to the terminal |
+| **Context menu** (right-click a face) | -3; no sketch | **unowned** `Afx:0000000140000000:20803` titled `"swPopup"`, 236×625, style 0x94000000 (popup), ex 0x00000088 (topmost, tool window), with an unowned `SysShadow` | **mouse capture held by the `swPopup` window**; flags 0x0 and no menu owner: it is not a Win32 menu (`GUI_INMENUMODE`, `GUI_POPUPMENUMODE` not set) | "yes the right click menu stayed open while it polled"; it closed when the user went to the terminal |
+| **Measure** (the hidden-open listings; the class is the same in the first run, which did not log styles) | -3; no sketch | `Afx:0000000140000000:8:0000000000010003:0000000000000000:0000000000000000` (the same class in both runs), **owned by the frame**, 412×75, style 0x14C80000 (caption, system menu; **not** a popup), ex 0x00000500 (window edge, context help; **not** a tool window) | nothing | |
+| **Tools > Options** (first run) | 342 | `#32770` `"System Options - General"`, owned by the frame; **frame disabled** | not read in the first run | |
+| **Floating Task Pane** | -3 | **not recorded:** in all 10 polls (07:21:13–18, four of them with SolidWorks in front) only the frame and the hidden `Internet Explorer_Hidden` window, as in every listing after it | nothing | report on entering empty; on leaving "skip this one i have nodidea how to run it" |
+| Floating toolbar, floating CommandManager | **not run** | the polls saw the default layout, nothing new | nothing | "skip" to each step: the user never uses these, and never floats panels (relayed by the coordinator) |
+| Floating PropertyManager, undocked FeatureManager | **not run** (dropped by the coordinator) | | | |
+
+The Task Pane step does not show a floating window. Either the pane was not floating while the
+spike polled, or a floating Task Pane is not a visible top-level window of the process, which is
+unlikely for a window outside the frame. **No floating layout was recorded in either run.**
+
+No false positive in the run: the capture and an `Edit` focus appeared only in the context-menu and
+rename states. With the terminal in front the GUI thread reports no focus at all, so those two are
+seen only while SolidWorks is in front; both closed as soon as the user left SolidWorks. The Modify
+box and Mass Properties stayed open behind the terminal. The Win32 read, styles and GUI thread
+included, took **0.88 ms median, 1.62 ms max** over the 100 polls. The three COM routes of the rule
+summed to 7.3 ms median, 17.8 ms max (first run: 7.9 and 18).
+
+From the table: **only the window list sees Mass Properties and the Modify box** (both `#32770`
+dialogs owned by the frame), **only the GUI thread sees a rename** (an `Edit` focus with a caret)
+**and a context menu** (the capture; its window is unowned, so P4-1's "owned and titled" test would
+miss it). The P4-8 proposal below follows from this.
+
+### (d) An assembly with a component edited in context, and a drawing
+
+**Not run**: the spike has no such state. `IsEditingSelf` is not in the rule, so nothing adopted
+waits on it; whether editing a component in context counts as busy is a Phase E2 question.
+
+### (e) Do the polls hide a rubber-band line?
+
+**No.** `lineWatch`: SolidWorks in front in all 10 polls, the Line command (43) running in all 10, the
+mouse over the view: "it stayed no flicker", and the line was dropped normally afterwards. In the
+first run the line vanished when the user pressed Enter in the terminal, which was then in front, so
+SolidWorks hid it when the mouse or the focus left, not the polls. A half-drawn line holds no mouse
+capture (capture null in all 10 polls), so clause 1c below does not fire on it; the command id does.
+
 ## Decision
 
 **Preferred outcome, with one more signal:** §8.4's precheck can detect everything SPEC/00 named, and
@@ -66,6 +177,11 @@ fallback, the stamp-and-snapshot diff.
 - **§19**: spike 4's status, the re-run (P4-7, before Phase D is specced), and a Phase E2
   acceptance line; **§20** question 3.
 
+`DESIGN.md` edits made after the re-run (2026-11-19): **§8.4** (clause 1 as P4-8 proposes it, what
+the precheck cannot see, hidden opens during Measure as P4-5 now proposes), **§8.3** (P5-7's trigger
+under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Phases D and E2) and
+**§20** question 3.
+
 **Decided by the coordinator (2026-11-19):**
 - **P4-1. The precheck's rule: adopted, except the owned-window test (clause 1b), which stays
   proposed until P4-8 narrows it.** Reason: each signal is the only one that sees one of the
@@ -76,7 +192,8 @@ fallback, the stamp-and-snapshot diff.
      (Measure; Options). Tooltips and shadows have no title: the measure-disturb listing had a
      `tooltips_class32` owned by the frame and an unowned `SysShadow`, and an unowned
      `swBalloonTip` appeared in two states. The test is "owned and titled", not a list of
-     localised titles. Cost: about 2 ms at most (0.8 ms median, 2.06 ms max).
+     localised titles. (After the re-run, P4-8 below proposes a narrowed test and a clause 1c.)
+     Cost: about 2 ms at most (0.8 ms median, 2.06 ms max).
   2. `GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`). The
      reply names the command (from `swCommands_e` in `SolidWorks.Interop.swcommands`, the same
      values in the 2024 and 2026 interop) and the PropertyManager title.
@@ -111,34 +228,58 @@ fallback, the stamp-and-snapshot diff.
   its deadline is suspended until the dialog closes. Recovery (§7.4) still holds replay for any
   dialog, the user's included.
 
-**Still proposed / open:**
-- **P4-5. Hidden reads of closed files (§8.3) are not gated by the precheck: proposed, until
-  P4-7(a).** During the Line tool and the Extrude PropertyManager, a hidden open changed nothing
-  that any route reads. During Measure, the Measure window's title lost its document name
-  (`"Measure - part.SLDPRT"` → `"Measure"`). About 13 s later Measure ended (`Exit_Measure`),
-  and in between the user got a "cannot move the feature to itself" message, which they think they
-  caused. They gave an empty answer to "did anything change", and were not looking at SolidWorks.
-  If P4-7(a) shows nothing the user would mind, reads stay ungated: a Measure window can stay open
-  for an hour, and reads are never gated (§10.3).
-- **P4-7. A short re-run (needs the user, looking at SolidWorks this time)**, before Phase D is
-  specced (Phase D needs spike 4, §19):
-  - (a) Measure with a result showing, then a hidden open: is the result cleared, and does Measure
-    still measure? Done twice, with the user's eyes on SolidWorks.
-  - (b) An Extrude started from a closed sketch (all three Extrudes in the run were started from inside a sketch, so
-    whether `GetActiveSketch2` reads non-null during a plain Extrude is not known; the command id
-    covers it either way).
-  - (c) Which signal sees Mass Properties, a dimension's Modify box, an in-place rename in the
-    FeatureManager tree and a context menu; and what the window list shows for a floating
-    PropertyManager, a floating Task Pane, floating toolbars, a floating CommandManager and an
-    undocked FeatureManager (title, class, owner), so P4-8 can tell them from Measure.
-  - (d) An assembly with a component edited in context (`IsEditingSelf` false?), and a drawing.
-  - (e) Whether the polls make a rubber-band line vanish (below): the polls start after a
-    countdown, with the mouse kept over the graphics view.
-- **P4-8. Narrow P4-1's owned-window test after P4-7(c): open.** As written, "owned by the frame
-  and titled" would also match a floating PropertyManager, Task Pane, toolbar, CommandManager or
-  undocked FeatureManager, and a user who works with such a layout would be blocked for good. That
-  is not acceptable. The test is narrowed (by class, style or a known set, from P4-7(c)'s listing)
-  so that those never count, and clause 1b stays proposed until then.
+**Still proposed / open (revised after the re-run, 2026-11-19):**
+- **P4-5. Hidden opens of closed files (§8.3) during a user's dialog or Measure: proposed, revised
+  after P4-7(a).** The first proposal, "not gated at all", does not stand: during Measure the hidden
+  open left the result on screen, but Measure no longer measured the next face, both times (no
+  control). During a sketch tool and the Extrude PropertyManager it changed nothing, in both runs,
+  the second time with the user watching. Proposed:
+  - a read that needs a hidden open checks the Win32 clause of the precheck, 1a and 1b as P4-8
+    narrows it (the frame disabled, or a dialog or the Measure window owned by the frame), in the
+    same STA work item just before `OpenDoc6`. If it holds, the read opens nothing and ends
+    `user_busy`, naming the window and saying what to do ("close Measure, then ask again");
+  - the command and sketch clauses (2, 3) and the GUI-thread clause (1c) do not stop a read: the
+    hidden open did not disturb a sketch tool or a PropertyManager, and a rename or a context menu
+    lasts seconds;
+  - a read of a document that is already open needs no open and is never stopped (§10.3).
+
+  Reason: Phase D promises reads that never disturb the user's session; a refused read costs the
+  agent a retry, a broken Measure costs the user a re-pick with no sign of why. Mass Properties, the
+  Modify box and Options were not tried under a hidden open; they are included because they are the
+  same kind of window, open on the active document, and a refusal is cheap. It also covers P5-7's
+  case before the open, instead of guessing from load error 0 after it: the user's File > Open box,
+  owned by the frame, is caught by 1a if it disables the frame and by 1b's dialog branch if not (a
+  Windows common dialog is class `#32770`; its class was not logged in spike 5). A narrower
+  choice: stop only for Measure. An optional control (it decides nothing): a Measure in which the
+  user clicks a second face with no hidden open.
+- **P4-7. The re-run: done 2026-11-19** ("Re-run P4-7" above), except (d), which was not in the
+  spike, and the floating layouts, which no step recorded.
+- **P4-8. The owned-window test, narrowed: proposed.** Clause 1 of P4-1 becomes:
+  1. *Win32, no COM call:* (a) the frame is disabled (adopted, unchanged); or (b) a visible top-level
+     window of the SolidWorks process, **owned by the frame**, with a non-empty title, that is either
+     **a dialog**, class `#32770` (Options, Mass Properties, a dimension's Modify box, and any other
+     dialog SolidWorks leaves open, which `user_busy` names so the user can close it), or **the
+     Measure window**, an MFC `Afx:` class whose style has `WS_CAPTION` and `WS_SYSMENU` and
+     neither `WS_POPUP` nor `WS_EX_TOOLWINDOW`. No other owned window counts; or (c), new, the
+     frame's UI thread (`GetGUIThreadInfo`) has the **mouse capture** in a SolidWorks window (a
+     context menu's `swPopup` held it) or its **keyboard focus in an `Edit` control with a caret**
+     (an in-place rename in the FeatureManager tree).
+
+  Which signal identifies each state: Mass Properties and the Modify box, 1b's dialog branch (the
+  command id reads -3 for both); Measure, 1b's Measure branch; Options, 1a (and 1b, and command
+  342); a rename, 1c's `Edit` focus; a context menu, 1c's capture (its window is unowned, so no
+  owned-window test sees it). Reason: a positive list instead of "owned and titled" means a floating
+  panel, toolbar or CommandManager cannot block the user, whatever its title; what the list may miss
+  is a tool window not on it, which the hold-off and the stamp-and-snapshot diff still cover. The
+  tests are structural (class, owner, style, focus), never titles: titles are localised, and
+  Measure's title changes under a hidden open. Cost: the window read with styles and the GUI thread,
+  0.88 ms median, 1.62 ms max. **Not shown:** what a floating pane looks like, since no floating
+  layout was recorded in either run. The Measure test excludes a floating pane that is a popup or a
+  tool window, as MFC docking frames usually are: expected, not seen. For this user it cannot matter
+  (they never float panels). Before the team release (Phase G), record a floating Task Pane,
+  PropertyManager, toolbar and CommandManager on a machine where someone floats them; if one passes
+  the Measure test, tell Measure by its command events instead (open 92, close `Exit_Measure` 2961:
+  paired in all six Measures of both runs).
 
 ## Evidence
 
@@ -167,7 +308,7 @@ fallback, the stamp-and-snapshot diff.
   reported "i see the line disappear when i presssed enter here", and that it was drawn again,
   still following the mouse, once the mouse was back over SolidWorks. All 10 polls read the Line
   command (43) throughout, so the command was not cancelled. Whether the polls or the mouse leaving
-  the view hid the line is not known (P4-7 e). To press Esc they had to click into SolidWorks
+  the view hid the line was not known (P4-7 e); the re-run showed the polls do not. To press Esc they had to click into SolidWorks
   first, which placed the line.
 
 Per state (`spike04-summary.json`; each value was the same in all 10 polls; `frameTitle` is the
@@ -236,6 +377,76 @@ Extrude (open 05:24:41, close `PmOK` 05:24:54, with the Sketch's close `PmOK` 05
 
 No close event ever came for Line (opened at 05:16:29 and 05:23:24) or Circle (05:15:34, 05:26:06).
 
+### Re-run evidence (P4-7)
+
+Per state (`spike04-summary.json` `states`; each value the same in all 10 polls unless two are
+shown; `windows` lists the process's visible top-level windows other than the frame and
+`Internet Explorer_Hidden`; `gui` the frame thread's capture and focus; fields renamed, values
+unchanged):
+
+```json
+{"label":"extrudeClosed","pollMsMedian":36.9,"runningCommand":{"commandId":8,"pmTitle":"Boss-Extrude","isUiActive":true},"activeSketch2":false,"pmPage":"uiDveEndSpecDlg_c","selected":1,"stamp":140,"features":36,"windows":[],"gui":{"capture":null,"focus":null},"frameTitle":"[part.SLDPRT *]"}
+{"label":"massProps","pollMsMedian":42.0,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","selected":1,"windows":[{"title":"Mass Properties","class":"#32770","ownerIsFrame":true,"style":"0x94CE0044","exStyle":"0x00010104","size":"489x752"}],"gui":{"capture":null,"focus":null}}
+{"label":"modify","timed":true,"pollMsMedian":32.3,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","selected":1,"windows":[{"title":"Modify","class":"#32770","ownerIsFrame":true,"style":"0x94C40044","exStyle":"0x00010180","size":"212x135"}],"gui":{"capture":null,"focus":null},"foreground":"the terminal"}
+{"label":"rename","timed":true,"pollMsMedian":40.9,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","selected":1,"windows":[],"gui":{"flags":"0x1","capture":null,"focus":"Edit \"Boss-Extrude2\"","caret":"Edit \"Boss-Extrude2\""},"foreground":"SolidWorks"}
+{"label":"contextMenu","timed":true,"pollMsMedian":37.6,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","selected":1,"windows":[{"title":"swPopup","class":"Afx:0000000140000000:20803","owner":0,"style":"0x94000000","exStyle":"0x00000088","size":"236x625"},{"title":"","class":"SysShadow","owner":0}],"gui":{"flags":"0x0","capture":"Afx:0000000140000000:20803 \"swPopup\"","menuOwner":null},"foreground":"SolidWorks"}
+{"label":"floatTaskPane","pollMsMedian":51.3,"runningCommand":{"commandId":-3},"activeSketch2":false,"selected":0,"windows":[],"gui":[{"capture":null,"focus":null},{"capture":null,"focus":"the graphics view (Afx:…:2b:…)"}],"foreground":"the terminal (6 polls), SolidWorks (4)"}
+{"label":"floatToolbar","pollMsMedian":40.1,"runningCommand":{"commandId":-3},"windows":[],"user":"skip"}
+{"label":"floatCommandManager","pollMsMedian":38.3,"runningCommand":{"commandId":-3},"windows":[],"user":"skip"}
+{"label":"lineWatch","timed":true,"pollMsMedian":48.2,"runningCommand":{"commandId":43,"pmTitle":"Line Properties","isUiActive":true},"activeSketch2":true,"pmPage":"uiLinePropDlg_c","selected":0,"stamp":141,"features":37,"windows":[],"gui":{"capture":null,"focus":"the graphics view (Afx:…:2b:…)"},"foreground":"SolidWorks","frameTitle":"[Sketch10 of part.SLDPRT *]"}
+```
+
+Hidden opens (`disturb` events; `before` and `after` identical in every COM route in all four; the
+foreground SolidWorks's frame before and after in all four):
+
+```json
+{"key":"sketchTool","before":{"commandId":43,"pmTitle":"Line Properties","activeSketch2":true,"stamp":141,"features":37},"openMs":68.8,"open":{"seconds":0.0475,"readOnly":true,"visible":false},"quit":{"ms":2.77,"stillOpen":false},"frame":"[Sketch11 of part.SLDPRT *]"}
+{"key":"extrude","before":{"commandId":8,"pmTitle":"Boss-Extrude","activeSketch2":false,"selected":1,"stamp":141,"features":36},"openMs":49.7,"open":{"seconds":0.0391},"quit":{"ms":2.45,"stillOpen":false},"frame":"[part.SLDPRT *]"}
+{"key":"measure","before":{"commandId":-3,"activeSketch2":false,"selected":2,"stamp":143,"features":37},"openMs":61.7,"open":{"seconds":0.0388},"quit":{"ms":7.77,"stillOpen":false},"measureWindow":{"hwnd":41046930,"before":"Measure - part.SLDPRT","after":"Measure"}}
+{"key":"measure#2","before":{"commandId":-3,"activeSketch2":false,"selected":1,"stamp":143,"features":37},"openMs":51.8,"open":{"seconds":0.0337},"quit":{"ms":13.37,"stillOpen":false},"measureWindow":{"hwnd":16601376,"before":"Measure - part.SLDPRT","after":"Measure"}}
+```
+
+The user's answers in the re-run (`user.answer`, `user.stepDone`):
+
+```json
+{"what":"extrudeClosed-enter","report":"it works as you described so far nothing out of the ordinary"}
+{"what":"massProps-enter","report":"i see the window pop up, again nothing out of the ordinary"}
+{"what":"modify-prepare","report":"i see the dimension pop up, nothing seems out of the ordinary"}
+{"what":"modify-what-you-saw","answer":"the modify box opened and stayed open"}
+{"what":"rename-what-you-saw","answer":"yes it staied an edit box"}
+{"what":"rename-leave","report":"edit box was gone when i tabbed back into solidworks"}
+{"what":"contextMenu-what-you-saw","answer":"yes the right click menu stayed open while it polled"}
+{"what":"contextMenu-leave","report":"it disappeared when i tabbed into here"}
+{"what":"floatTaskPane-enter","report":""}
+{"what":"floatTaskPane-leave","report":"skip this one i have nodidea how to run it"}
+{"what":"floatToolbar-enter","report":"skip"}
+{"what":"floatCommandManager-enter","report":"skip"}
+{"what":"lineWatch-what-you-saw","answer":"it stayed no flicker"}
+{"what":"sketchTool-disturb-what-changed","answer":"no nothing changed"}
+{"what":"sketchTool-disturb-carry-on","report":"yes the line went through perfectly fine"}
+{"what":"extrude-disturb-what-changed","answer":"nothing disappeared seems to be working perfectly fine"}
+{"what":"extrude-disturb-carry-on","report":"yes seems to have worked fine"}
+{"what":"measure-disturb-what-changed","answer":"seems to work fine"}
+{"what":"measure-disturb-question","answer":"still shows. title does not say measure part.SLDPRT but like is it supposed to say that or something?"}
+{"what":"measure-disturb-carry-on","report":"no the meausre kinda got reset when i clicked on another face i just selected it"}
+{"what":"measure-disturb-leave","report":"nothing in particular it disappeared, also i tried measure again the title never says measure - part.sldprt"}
+{"what":"measure#2-disturb-what-changed","answer":"nothing changed"}
+{"what":"measure#2-disturb-question","answer":"number still shows, again title does nto say measure but i dont think it even says that normally"}
+{"what":"measure#2-disturb-carry-on","report":"same thing happened i just selected the face and it did not show a measusre"}
+{"what":"measure#2-disturb-leave","report":"it closed normally"}
+```
+
+From the coordinator's relay, not in the log: for the Modify step the Annotations folder was not
+visible in the user's tree, so the user showed the dimensions by double-clicking a face.
+
+Command events in the re-run (28, UTC): View Orientation (341) open and close -3 during the intro;
+Sketch (45) open and close -3 on entering a sketch, and a close `PmOK` or `PmCancel` on leaving it;
+Circle (46) once and Line (43) three times, **again with no close**; Extrude (8) open, then close
+`PmCancel` (`extrudeClosed`) or `PmOK` followed at once by a Sketch close `PmOK` (the disturbed
+Extrude); **Mass Properties (343) open 07:13:19.110 and close -3 at 07:13:19.323**; Measure (92)
+three times, each closed by `Exit_Measure` (2961): 07:43:46 → 07:45:06, 07:45:15 → 07:45:18,
+07:45:51 → 07:47:22. With the first run's three, all six Measures sent both events.
+
 ## Surprises (for SW-Macro-Database gotchas)
 
 1. **`GetRunningCommandInfo` returns -3 (`swCommands_NoCommand`) while Measure is open** and while
@@ -251,8 +462,23 @@ No close event ever came for Line (opened at 05:16:29 and 05:23:24) or Circle (0
    `NoCommand` (-3), or the closing command (`Exit_Measure`, 2961). Entering a sketch sends Sketch's
    open and close at once; leaving it sends another close.
 5. **A hidden open and `QuitDoc` of another part while Measure is open drops the document name from
-   the Measure window's title** (`"Measure - part.SLDPRT"` → `"Measure"`).
+   the Measure window's title** (`"Measure - part.SLDPRT"` → `"Measure"`), **and Measure then no
+   longer measures the next face picked**: the result on screen stays, a new pick only selects (re-run,
+   two of two, no control). The Win32 title is not what the user sees on the window.
 6. **Entering a sketch adds a feature without moving the update stamp** (35 → 36 features, stamp 138).
 7. **`GetActivePropertyManagerPage` returns the page's internal dialog name** (`"uiDveEndSpecDlg_c"`
    for Extrude, `"uiLinePropDlg_c"` for Line), not its title. `GetRunningCommandInfo` gives the
    title.
+8. **Mass Properties and a dimension's Modify box are `#32770` dialogs owned by the frame, and the
+   command id reads -3 while they are open**: `swCommands_MassProperties` (343) sends its open and its
+   close (-3) about 0.2 s apart, as the window appears; the Modify box sends no command event. Neither
+   disables the frame, and both stay open while SolidWorks is in the background.
+9. **SolidWorks' right-click menu is not a Win32 menu**: an unowned, topmost tool window of an `Afx:`
+   class titled `"swPopup"`, holding the mouse capture; `GetGUIThreadInfo` sets neither
+   `GUI_INMENUMODE` nor `GUI_POPUPMENUMODE` and names no menu owner. It closes when SolidWorks loses
+   the focus.
+10. **An in-place rename in the FeatureManager tree is an `Edit` control** with the keyboard focus and
+    the caret, titled with the feature's name; no window and no command show it. It closes when
+    SolidWorks loses the focus.
+11. **`GetGUIThreadInfo` of SolidWorks' thread reports no focus at all while another app is in front**,
+    so the focus and capture are seen only while SolidWorks is.
