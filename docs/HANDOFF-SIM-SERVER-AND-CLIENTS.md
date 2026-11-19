@@ -9,7 +9,7 @@ disagree, DESIGN.md wins until that session has run.
 Background, in other repos:
 
 - [Engineering-Harness](https://github.com/MoZ200701/Engineering-Harness): `CHARTER.md`. The
-  principles shared by all the projects, and the architecture (Part 1b, A1–A4).
+  principles shared by all the projects, and the architecture (Part 1b, A1–A5), and the open design questions from a 2026-11-18 review (Part 2b, OQ-…).
 - [SW-Agent-Sim](https://github.com/MoZ200701/SW-Agent-Sim): `DESIGN.md`. FEA and CFD (D13
   study instance, D16 verification first, D18 CFD loads into FEA, D19 its own MCP server).
 - [Plane-Builder](https://github.com/MoZ200701/Plane-Builder) branch `handoff-terminal-first`:
@@ -22,7 +22,8 @@ Background, in other repos:
 1. **Terminal first.** You talk to Claude (or Codex) only in the terminal SW-Agent sets up. No
    tool has a chat of its own. This matches DESIGN §1's non-goal (no chat UI).
 2. **Each tool is its own MCP server.** SW-Agent (core CAD), **Sim** (FEA and CFD, one server),
-   Plane-Builder, and later the Optimizer. A session switches on the servers it needs.
+   Plane-Builder, Plane Slicer, and later the Optimizer. A session switches on the servers it
+   needs.
 3. **SolidWorks has one owner: SW-Agent's bridge.** The other servers do not attach to
    SolidWorks themselves; they go through the bridge. Plane-Builder keeps its own Python bridge
    until SW-Agent can take its work, then switches.
@@ -57,7 +58,10 @@ To decide:
 
 SW-Agent-Sim D13 asks for a hidden SolidWorks that the bridge starts and owns for simulation
 only. That is an **exception to §7.2** ("the bridge never launches SolidWorks on an agent's
-request"), and it touches §7 broadly.
+request"), and it touches §7 broadly. *Review 2026-11-18 (OQ-C1):* it goes further than §7.2.
+It means two attached SolidWorks sessions, against the premises "exactly one worker is attached
+at any time" (§4.1) and "one write slot (only one SolidWorks is ever attached)" (§12.2). Plane
+Slicer also has its own SolidWorks bridge (its D4), which §1's "one owner" does not yet cover.
 
 To decide:
 
@@ -71,7 +75,12 @@ To decide:
   process, or the ROT moniker of the process it started.
 - **Dialogs.** No one can answer a dialog in a hidden instance. Suppress what can be suppressed,
   and report the rest as an error on the study (§7.1 `ModalDialog`), never left waiting.
-- **Files.** It only opens copies in a study's run folder. Write preflight (§7.2, every
+- **Long-lived studies (OQ-C3).** A solve or a queued overnight batch can run for hours and
+  outlive the agent's session. Who owns a study's lifetime (the bridge or the Sim server), and how
+  it fits §10.2's hard deadlines and one-job-at-a-time worker.
+- **Files.** It only opens copies in a study's run folder. *Open (OQ-C2):* SW-Agent-Sim D13's
+  Re-check of the user's real part contradicts this, and §12's table refuses an open in a
+  SolidWorks other than the attached one; a read-only open would also miss unsaved edits. Write preflight (§7.2, every
   running SolidWorks) must count it.
 - **Spike items** (Phase 0 style): Simulation and Flow Simulation load and solve in a hidden
   instance driven from code; the user's own SolidWorks stays responsive during a solve; which
