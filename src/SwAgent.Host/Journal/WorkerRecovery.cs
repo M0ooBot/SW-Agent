@@ -60,6 +60,8 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
     private const int AttachQueued = 0;
     private const int AttachRunning = 1;
     private const int AttachGivenUp = 2;
+    private const int AttachFinished = 3;
+    private const int AttachGivenUpLate = 4;
 
     /// <summary>How long a bind still under way when recovery's wait runs out may take to end before it counts as not answering.</summary>
     private static readonly TimeSpan LateAttachGrace = TimeSpan.FromSeconds(1);
@@ -266,18 +268,26 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             var started = _services.Time.GetTimestamp();
             var attached = false;
             var turn = AttachQueued;
-            var attach = _services.Sta.RunAsync(() => Interlocked.CompareExchange(ref turn, AttachRunning, AttachQueued) == AttachQueued && _services.Connection.TryAttach(only));
+            var attach = _services.Sta.RunAsync(() => AttachUnlessGivenUp(ref turn, only));
             try
             {
                 try
                 {
                     attached = await attach.WaitAsync(Remaining(_limits.WaitLimit, _waited), _services.Time, cancellationToken).ConfigureAwait(false);
                 }
-                catch (TimeoutException) when (Interlocked.CompareExchange(ref turn, AttachGivenUp, AttachQueued) == AttachRunning)
+                catch (TimeoutException) when (Interlocked.CompareExchange(ref turn, AttachGivenUp, AttachQueued) != AttachQueued)
                 {
                     // The wait ran out while the bind was under way: one that ends within moments is taken
                     // as any other (an attach elsewhere is let go below); one that does not, did not answer.
-                    attached = await attach.WaitAsync(LateAttachGrace, _services.Time, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        attached = await attach.WaitAsync(LateAttachGrace, _services.Time, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException) when (Interlocked.CompareExchange(ref turn, AttachGivenUpLate, AttachRunning) == AttachFinished)
+                    {
+                        // It ended just as the grace did: taken, as within the grace.
+                        attached = await attach.ConfigureAwait(false);
+                    }
                 }
             }
             catch (TimeoutException) when (Volatile.Read(ref turn) == AttachGivenUp)
@@ -326,6 +336,28 @@ internal sealed class WorkerRecovery(WorkerServices services, IJournalReplayer r
             }
             _waited += await PauseAsync(Min(_limits.ProbeInterval, Remaining(_limits.WaitLimit, _waited)), cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// On the STA thread: the recovering attach, unless recovery gave it up before its turn; and an attach that
+    /// lands after recovery gave it up (its wait and the grace ran out, and <c>left_open</c> was reported) is let
+    /// go at once, in the same STA work item, so the worker is never attached behind a recovery that said it
+    /// could not attach. The attach loop after ready attaches again, and its replay (with the dialog hold) ends
+    /// <c>left_open</c> as any later attach's does.
+    /// </summary>
+    private bool AttachUnlessGivenUp(ref int turn, int? only)
+    {
+        if (Interlocked.CompareExchange(ref turn, AttachRunning, AttachQueued) != AttachQueued)
+            return false;
+        var attached = _services.Connection.TryAttach(only);
+        if (Interlocked.CompareExchange(ref turn, AttachFinished, AttachRunning) == AttachRunning)
+            return attached;
+        if (attached && _services.Connection.Instance is { } late)
+        {
+            _services.Log.Event("recovery.lateAttachLetGo", $"SolidWorks PID {late.Pid} answered the attach only after recovery gave it up (left_open was reported): let go; the attach loop attaches again after ready");
+            _services.Connection.Detach();
+        }
+        return false;
     }
 
     /// <summary>Replays until nothing is left, holding while a dialog is up.</summary>

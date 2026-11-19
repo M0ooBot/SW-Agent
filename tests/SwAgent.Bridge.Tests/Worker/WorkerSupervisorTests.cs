@@ -108,8 +108,10 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.True(job.Result!.Ok, job.Result.ToJsonString());
         Assert.Equal(3, job.Result.ToJson()["rows"]!.AsArray().Count);
 
-        // The fake worker answers a selection after ready (SPEC/02 §4.1 selectionResult): read and logged, not unexpected.
-        await FakeWorkers.Until(() => _log.Has("worker.selectionResult"), Wait, "the selection result");
+        // A selection change gets the worker's selectionResult (SPEC/02 §4.1), read and logged, not unexpected.
+        var result = await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero)))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal(new SelectionResultMessage(true, Attached: new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero))), result);
+        Assert.True(_log.Has("worker.selectionResult"));
         Assert.False(_log.Has("worker.unexpectedMessage"));
     }
 

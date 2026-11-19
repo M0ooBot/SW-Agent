@@ -21,6 +21,12 @@ internal sealed class ToolCatalog
     /// <summary>The Debug-only synthetic long job's tool name (the worker's <c>--test-sleep-job</c>).</summary>
     public const string TestSleepTool = "test_sleep";
 
+    /// <summary>The Debug-only test jobs' tool name (<c>--test-jobs</c>, SPEC/02 §7.3).</summary>
+    public const string TestJobTool = "test_job";
+
+    /// <summary>The Debug-only argument of <c>sw_query</c> naming the slot it runs in (<c>--test-slots</c>, SPEC/02 §3.4).</summary>
+    public const string SlotArgument = "slot";
+
     /// <summary>The manifest resource name of the embedded server instructions.</summary>
     public const string InstructionsResourceName = "SwAgent.Bridge.mcp-instructions.md";
 
@@ -50,14 +56,29 @@ internal sealed class ToolCatalog
     /// <exception cref="InvalidOperationException">The resource is missing or not a valid tool list.</exception>
     public static ToolCatalog Shared() => new(LoadShared());
 
-    /// <summary>The catalog the running bridge serves: the shared list, plus <c>test_sleep</c> when asked.</summary>
-    /// <param name="includeTestSleep">Debug builds with <c>--test-sleep-job</c>.</param>
+    /// <summary>
+    /// The catalog the running bridge serves: the shared list, plus the Debug-only test tools when asked
+    /// (never in <c>--dump-tools</c> or <c>tools.json</c>, which are the shared list).
+    /// </summary>
+    /// <param name="includeTestSleep">Debug builds with <c>--test-sleep-job</c>: <c>test_sleep</c>.</param>
+    /// <param name="includeTestJob">Debug builds with <c>--test-jobs</c>: <c>test_job</c>.</param>
+    /// <param name="includeSlotArgument">Debug builds with <c>--test-slots</c>: <c>sw_query</c> takes <c>slot</c>.</param>
     /// <returns>The catalog.</returns>
-    public static ToolCatalog ForBridge(bool includeTestSleep)
+    public static ToolCatalog ForBridge(bool includeTestSleep, bool includeTestJob = false, bool includeSlotArgument = false)
     {
         var list = LoadShared();
         if (includeTestSleep)
             list.Tools.Add(TestSleepDefinition());
+        if (includeTestJob)
+            list.Tools.Add(TestJobDefinition());
+        if (includeSlotArgument)
+        {
+            for (var i = 0; i < list.Tools.Count; i++)
+            {
+                if (list.Tools[i].Name == "sw_query")
+                    list.Tools[i] = WithSlotArgument(list.Tools[i]);
+            }
+        }
         return new ToolCatalog(list);
     }
 
@@ -117,6 +138,48 @@ internal sealed class ToolCatalog
             Description = "Debug builds with --test-sleep-job only: a synthetic job that holds the worker for seconds (default 180). A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
             InputSchema = schema.RootElement.Clone(),
             Annotations = new ToolAnnotations { ReadOnlyHint = true },
+        };
+    }
+
+    private static Tool TestJobDefinition()
+    {
+        using var schema = JsonDocument.Parse("""
+            {
+              "type": "object",
+              "properties": {
+                "what": { "type": "string", "enum": ["setPreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall"], "description": "The test job (SPEC/02 §7.3)." },
+                "args": { "type": "object", "description": "Its arguments: setPreference {kind, id, value, holdMs}, setGraphics {path, kind, holdMs}, setCommandInProgress {holdMs}, messageBox {text}, busyCall {path}." },
+                "timeoutSeconds": { "type": "integer", "default": 30, "minimum": 1, "maximum": 3600, "description": "Compute deadline in seconds; default 30." }
+              },
+              "required": ["what"]
+            }
+            """);
+        return new Tool
+        {
+            Name = TestJobTool,
+            Title = "Test: a journaled change, a dialog or a long call in the worker",
+            Description = "Debug builds with --test-jobs only: queued and run as any job (deadline, kill and recovery apply), so a kill can land inside a journaled change. A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
+            InputSchema = schema.RootElement.Clone(),
+        };
+    }
+
+    // sw_query with the Debug slot argument (SPEC/02 §3.4): which slot's worker runs it; user when left out.
+    private static Tool WithSlotArgument(Tool query)
+    {
+        var schema = System.Text.Json.Nodes.JsonNode.Parse(query.InputSchema.GetRawText())!.AsObject();
+        schema["properties"]!.AsObject()[SlotArgument] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["type"] = "string",
+            ["description"] = "Debug builds with --test-slots only: the slot that runs the query (user, or test-<n>); user when left out.",
+        };
+        using var document = JsonDocument.Parse(schema.ToJsonString());
+        return new Tool
+        {
+            Name = query.Name,
+            Title = query.Title,
+            Description = query.Description,
+            InputSchema = document.RootElement.Clone(),
+            Annotations = query.Annotations,
         };
     }
 

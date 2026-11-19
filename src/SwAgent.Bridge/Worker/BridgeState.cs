@@ -34,6 +34,12 @@ internal enum BridgeState
 
     /// <summary>The bridge is quitting.</summary>
     Stopping,
+
+    /// <summary>
+    /// The worker is being replaced between jobs (SPEC/02 §8: its memory or loaded scripts passed their
+    /// threshold, or tray Restart worker): no job is sent until the new worker is ready.
+    /// </summary>
+    Recycling,
 }
 
 /// <summary>Names and agent-facing texts of <see cref="BridgeState"/>.</summary>
@@ -52,6 +58,7 @@ internal static class BridgeStates
         BridgeState.LeftOpen => "left_open",
         BridgeState.StartFailed => "start_failed",
         BridgeState.Stopping => "stopping",
+        BridgeState.Recycling => "recycling",
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
     };
 
@@ -68,6 +75,7 @@ internal static class BridgeStates
         BridgeState.LeftOpen => "SolidWorks was left with documents open or settings changed; restart SolidWorks",
         BridgeState.StartFailed => "worker failed to start",
         BridgeState.Stopping => "SW-Agent is shutting down",
+        BridgeState.Recycling => "the SolidWorks worker is restarting",
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
     };
 
@@ -79,5 +87,5 @@ internal static class BridgeStates
     /// supervisor makes the first seconds of waiting waitable itself (most waits end in milliseconds).
     /// </returns>
     public static bool IsWaitable(this BridgeState state) =>
-        state is BridgeState.Starting or BridgeState.Ready or BridgeState.Recovering;
+        state is BridgeState.Starting or BridgeState.Ready or BridgeState.Recovering or BridgeState.Recycling;
 }

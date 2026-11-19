@@ -39,7 +39,7 @@ internal sealed record WorkerServices(
     /// <summary>How often the connection looks for SolidWorks while it has none.</summary>
     public TimeSpan PollInterval { get; init; } = SolidWorksConnection.DefaultPollInterval;
 
-    /// <summary>How often status is sent while idle and attached (SPEC/01 §5.1: at most every 5 s).</summary>
+    /// <summary>How often status is sent while idle (SPEC/01 §5.1: at most every 5 s; while not attached it carries only the recycle inputs, SPEC/02 §8).</summary>
     public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>How long shutdown waits for the job in flight to end after cancelling it.</summary>
@@ -120,7 +120,7 @@ internal sealed record WorkerServices(
 /// The worker side of the private pipe (SPEC/01 §5.1, DESIGN.md §4.1): attaches, sends
 /// <c>ready</c>, then runs one job at a time from <c>run</c>, sets a job's cancellation on
 /// <c>cancel</c>, sends <c>state</c> on every connection change and <c>status</c> after every job
-/// and every 5 s while idle and attached, and on <c>shutdown</c> (or the pipe closing) cancels the
+/// and every 5 s while idle (while not attached, only the recycle inputs), and on <c>shutdown</c> (or the pipe closing) cancels the
 /// job in flight, releases SolidWorks and ends. Every message goes out through one queue, so frames
 /// never interleave and no thread blocks on the pipe.
 /// </summary>
@@ -145,6 +145,8 @@ internal sealed class WorkerHost
     private bool _selectionApplying;
     private Task _selectionApply = Task.CompletedTask;
     private TaskCompletionSource _selectionDecided = Decided();
+    private bool _selectionPastReplay;
+    private TaskCompletionSource _selectionRest = Decided();
     private InstanceSelection _appliedSelection = InstanceSelection.None;
 
     /// <summary>Creates the worker side of the pipe.</summary>
@@ -464,8 +466,12 @@ internal sealed class WorkerHost
             }
             // A selection still to apply goes first (between jobs, SPEC/02 §9.2): the job waits until it is
             // decided, which is never longer than a switch; one that turns into a replay refuses the job.
+            // Once a round's replay has ended, the job waits for the rest of that round (short STA work:
+            // the switch itself), so it never runs beside the switch on an instance the slot let go.
             StartSelectionApplyLocked();
-            var selecting = _selectionApplying ? _selectionDecided.Task : Task.CompletedTask;
+            var selecting = !_selectionApplying ? Task.CompletedTask
+                : _selectionPastReplay ? _selectionRest.Task
+                : _selectionDecided.Task;
             if (!selecting.IsCompleted)
                 _services.Log.Event("job.waitsForSelection", $"{run.JobId}: a selection is being applied first");
             var cancel = new CancellationTokenSource();
@@ -592,7 +598,7 @@ internal sealed class WorkerHost
                 lock (_gate)
                     idle = _active is null;
                 if (idle)
-                    await SendStatusAsync().ConfigureAwait(false);
+                    await SendStatusAsync(tick: true).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -601,10 +607,17 @@ internal sealed class WorkerHost
         }
     }
 
-    private async Task SendStatusAsync()
+    // After every job and every tick while attached: what SolidWorks shows, with the recycle inputs. While not
+    // attached only the ticks send one (at most every 5 s, SPEC/02 §8): no documents, the recycle inputs alone,
+    // so the bridge can recycle a worker by its memory whether or not a SolidWorks runs.
+    private async Task SendStatusAsync(bool tick = false)
     {
         if (_services.Connection.Instance is not { } instance)
+        {
+            if (tick)
+                PostUnattachedStatus();
             return;
+        }
         try
         {
             var status = await _services.Sta.RunAsync(() => StatusReader.Read((ISldWorks)instance.App, _services.Time)).ConfigureAwait(false);
@@ -671,6 +684,18 @@ internal sealed class WorkerHost
         _outbox.Writer.TryWrite(message);
     }
 
+    // Under _gate, so an attach's state (posted under it too, after the instance is set) cannot be overtaken:
+    // a status sent here always reaches the bridge while it still thinks the worker is not attached.
+    private void PostUnattachedStatus()
+    {
+        var bytes = PrivateBytes();
+        lock (_gate)
+        {
+            if (_ready && _services.Connection.Instance is null)
+                Post(new StatusMessage(0, _services.Time.GetUtcNow(), PrivateBytes: bytes, ScriptsLoaded: 0));
+        }
+    }
+
     // The worker's private bytes (SPEC/02 §8's recycle input), read fresh.
     private static long PrivateBytes()
     {
@@ -735,6 +760,7 @@ internal sealed class WorkerHost
                 {
                     _selectionApplying = false;
                     _selectionDecided.TrySetResult();
+                    EndRoundLocked();
                     return;
                 }
                 answering = _selectionsPending;
@@ -753,7 +779,10 @@ internal sealed class WorkerHost
             catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
             {
                 lock (_gate)
+                {
                     _selectionApplying = false;
+                    EndRoundLocked();
+                }
                 decided.TrySetResult();
                 return; // stopping
             }
@@ -766,9 +795,31 @@ internal sealed class WorkerHost
             }
             for (var i = 1; i < answering; i++)
                 Post(new SelectionResultMessage(false, "A newer selection replaced it before it was applied."));
-            Post(outcome);
+            lock (_gate)
+            {
+                Post(outcome);
+                EndRoundLocked(); // a job that waited for the rest of the round runs after the answer
+            }
             decided.TrySetResult();
         }
+    }
+
+    // Under _gate: a round's decided signal fires early because a replay runs (or starts) first. Jobs sent
+    // from now on wait for the rest of the round once the replay has ended; one waiting already is let go,
+    // to be refused while the new replay runs.
+    private void PastReplayLocked(TaskCompletionSource decided)
+    {
+        decided.TrySetResult();
+        _selectionRest.TrySetResult();
+        _selectionRest = Decided();
+        _selectionPastReplay = true;
+    }
+
+    // Under _gate: the round is answered (or stopped); jobs waiting for its rest go on.
+    private void EndRoundLocked()
+    {
+        _selectionPastReplay = false;
+        _selectionRest.TrySetResult();
     }
 
     // One selection: the attached instance is let go when the new choice asks it, after its journal
@@ -781,9 +832,11 @@ internal sealed class WorkerHost
         {
             Task later;
             lock (_gate)
+            {
                 later = _laterRecovery;
-            if (!later.IsCompleted)
-                decided.TrySetResult();
+                if (!later.IsCompleted)
+                    PastReplayLocked(decided);
+            }
             await later.WaitAsync(_stopping).ConfigureAwait(false); // a replay at a later attach ends first
             var (answer, instance, why) = await _services.Sta.RunAsync(() => DecideSelection(previous, next)).ConfigureAwait(false);
             if (answer is not null)
@@ -795,7 +848,7 @@ internal sealed class WorkerHost
                 if (!_laterRecovery.IsCompleted)
                     continue; // an attach started a replay meanwhile: wait for it, then decide again
                 replay = _laterRecovery = RecoverLaterAsync(instance!, $"has journal entries and the slot's selection lets it go ({why})");
-                decided.TrySetResult();
+                PastReplayLocked(decided);
             }
             _services.Log.Event("selection.replay", $"SolidWorks PID {instance!.Pid} has journal entries: replayed through recovery before the switch");
             await replay.WaitAsync(_stopping).ConfigureAwait(false);

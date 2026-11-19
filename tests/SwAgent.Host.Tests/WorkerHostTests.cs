@@ -142,7 +142,7 @@ public sealed class WorkerHostTests : IAsyncDisposable
         Assert.Equal(ConnectionState.NoSolidWorks, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
 
         _finder.Next(instance); // the attach loop finds it
-        Assert.Equal(ConnectionState.Attached, Assert.IsType<StateMessage>(await ReceiveAsync()).State);
+        Assert.Equal(ConnectionState.Attached, (await NextStateAsync()).State);
         var held = await ReceiveRecoveryAsync();
         Assert.Equal((RecoveryStage.Waiting, "Options"), (held.Stage, held.Dialog)); // the same hold as at the start, reported
         await Task.Delay(200, Ct);
@@ -338,13 +338,43 @@ public sealed class WorkerHostTests : IAsyncDisposable
         }
         Assert.True(heartbeats >= 3, $"{heartbeats} heartbeats before the result");
 
-        var next = _bridge!.ReceiveAsync(Ct);
-        await Task.WhenAny(next, Task.Delay(300, Ct));
-        Assert.False(next.IsCompleted, "a message followed the result");
+        // Nothing of the job follows its result (the idle status, with the recycle inputs, may).
+        var after = new List<IpcMessage>();
+        var quiet = DateTime.UtcNow + TimeSpan.FromMilliseconds(300);
+        Task<IpcMessage?>? next = null;
+        while (DateTime.UtcNow < quiet)
+        {
+            next ??= _bridge!.ReceiveAsync(Ct);
+            if (await Task.WhenAny(next, Task.Delay(50, Ct)) == next)
+            {
+                after.Add((await next)!);
+                next = null;
+            }
+        }
+        Assert.DoesNotContain(after, m => m is HeartbeatMessage);
         await SendAsync(new ShutdownMessage());
         Assert.Equal(ExitCodes.Ok, await ExitCodeAsync());
         await _client.DisposeAsync();
-        await DrainAfterAsync(next);
+        if (next is not null)
+            await DrainAfterAsync(next);
+        else
+            await DrainAsync();
+    }
+
+    [Fact]
+    public async Task While_not_attached_the_idle_status_carries_the_recycle_inputs_and_no_documents()
+    {
+        await StartAsync();
+        Assert.Equal(ConnectionState.NoSolidWorks, Assert.IsType<ReadyMessage>(await ReceiveAsync()).State);
+
+        StatusMessage? status = null;
+        while (status is null)
+            status = await ReceiveAsync() as StatusMessage;
+        Assert.Equal(0, status.OpenDocuments);
+        Assert.Null(status.ActiveDocument);
+        Assert.True(status.PrivateBytes > 0); // SPEC/02 §8: recycle by memory has its input with no SolidWorks too
+        Assert.Equal(0, status.ScriptsLoaded);
+        await ShutdownAsync();
     }
 
     [Fact]
@@ -597,6 +627,60 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_job_sent_after_a_selections_replay_ends_waits_for_the_switch_and_runs_after_it()
+    {
+        var first = FakeFinder.Instance(4242);
+        var second = FakeFinder.Instance(4343);
+        _finder.Next(first);
+        var replayer = new FakeReplayer(hasEntries: false, ReplayOutcome.Done) { EntriesGoWhenDone = true };
+        await StartAsync(replayer: replayer);
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+
+        var a = Tool("hold");
+        await SendAsync(a);
+        Assert.True(_holding.Wait(Generous, Ct));
+        replayer.Entries = true; // a change job A could not set back: the switch replays first
+        _finder.Next(second);
+        using var switching = new ManualResetEventSlim(false);
+        var checks = 0;
+        replayer.OnHasEntries = () =>
+        {
+            if (Interlocked.Increment(ref checks) == 2)
+                switching.Wait(Generous); // the switch after the replay (its entries check) is slow
+        };
+        await SendAsync(new SelectionMessage([Ref(first)]));
+        _release.Set();
+        Assert.Null((await ResultOfAsync(a.JobId)).Result.Error);
+        Assert.Equal(RecoveryStage.Done, (await ReceiveRecoveryUntilAsync(RecoveryStage.Done)).Stage);
+        await Until(() => Volatile.Read(ref checks) == 2, "the switch's entries check");
+
+        // B comes after the replay ended, while the switch is still being made (as the bridge sends it on reading done).
+        var b = Tool("count");
+        await SendAsync(b);
+        await LoggedAsync("job.waitsForSelection");
+        await Task.Delay(200, Ct);
+        Assert.Equal(0, Volatile.Read(ref _counted)); // held back: it must not run beside the switch
+        switching.Set();
+
+        var seen = new List<IpcMessage>();
+        ResultMessage? done = null;
+        while (done is null)
+        {
+            var message = await ReceiveAsync();
+            seen.Add(message);
+            done = message is ResultMessage r && r.JobId == b.JobId ? r : null;
+        }
+        Assert.Null(done.Error);
+        var answered = seen.FindIndex(m => m is SelectionResultMessage);
+        Assert.True(answered >= 0, "the switch was answered before B's result");
+        Assert.Equal(new SelectionResultMessage(true, Attached: Ref(second)), seen[answered]);
+        Assert.Equal(1, Volatile.Read(ref _counted));
+        Assert.Same(second, _connection.Instance);
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task A_job_waiting_for_a_selections_decision_can_be_cancelled_and_never_runs()
     {
         var first = FakeFinder.Instance(4242);
@@ -784,6 +868,17 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     private Task SendAsync(IpcMessage message) => _bridge!.SendAsync(message, Ct);
+
+    private static async Task Until(Func<bool> condition, string what)
+    {
+        var until = DateTime.UtcNow + Generous;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > until)
+                throw new TimeoutException("Timed out waiting for: " + what);
+            await Task.Delay(10, Ct);
+        }
+    }
 
     // Waits until the worker has logged the event.
     private async Task LoggedAsync(string name)

@@ -3,9 +3,10 @@ using System.Globalization;
 using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
-using SwAgent.Bridge.Worker;
+using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
@@ -23,8 +24,7 @@ internal sealed record DispatcherOptions(TimeSpan InlineWindow)
 
 /// <summary>What the dispatcher needs.</summary>
 /// <param name="Catalog">The tool definitions.</param>
-/// <param name="Scheduler">The job queue.</param>
-/// <param name="Worker">What the supervisor knows (for <c>sw_status</c>).</param>
+/// <param name="Slots">The instance slots: their job queues, and the <c>user</c> slot's state for <c>sw_status</c>.</param>
 /// <param name="Knowledge">The knowledge tools.</param>
 /// <param name="KitHelp">The Kit reference.</param>
 /// <param name="Cut">The result cap.</param>
@@ -35,8 +35,7 @@ internal sealed record DispatcherOptions(TimeSpan InlineWindow)
 /// <param name="Options">The timings.</param>
 internal sealed record DispatcherServices(
     ToolCatalog Catalog,
-    JobScheduler Scheduler,
-    Func<SupervisorSnapshot> Worker,
+    BridgeSlots Slots,
     KnowledgeService Knowledge,
     KitHelp KitHelp,
     ResultCut Cut,
@@ -44,7 +43,17 @@ internal sealed record DispatcherServices(
     BridgeVersions Versions,
     IPathSystem? Drives,
     IBridgeLog Log,
-    DispatcherOptions Options);
+    DispatcherOptions Options)
+{
+    /// <summary>How many agent sessions are connected (for <c>sw_status</c>).</summary>
+    public Func<int> Sessions { get; init; } = () => 0;
+
+    /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3).</summary>
+    public bool BridgeElevated { get; init; }
+
+    /// <summary>Called at the start of every tool call (<c>status.json</c>'s <c>lastCallAt</c>).</summary>
+    public Action? Called { get; init; }
+}
 
 /// <summary>
 /// Answers <c>tools/call</c> for every session (SPEC/01 §7): checks the arguments against the shared
@@ -70,6 +79,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(request);
         var clock = Stopwatch.StartNew();
+        services.Called?.Invoke();
         var answer = await AnswerAsync(session, request, cancellationToken).ConfigureAwait(false);
         var text = answer.Result.ToJsonString();
         Log(session, request.Name, answer, text.Length, clock.ElapsedMilliseconds);
@@ -98,17 +108,32 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         switch (request.Name)
         {
             case "sw_status":
-                return new(StatusTool.Answer(services.Worker(), services.Scheduler.Running, session.Caller, services.Versions, services.Knowledge.IsLoaded, services.Drives));
+                var user = services.Slots.User;
+                return new(StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions, services.Knowledge.IsLoaded, services.Drives,
+                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full")));
             case "sw_query":
+                // SPEC/02 §3.2: every SolidWorks tool goes to the user slot; Debug --test-slots lets a query name another (§3.4).
+                var slot = services.Slots.User;
+                if (args.Has(ToolCatalog.SlotArgument))
+                {
+                    var name = args.String(ToolCatalog.SlotArgument);
+                    if (!SlotId.TryParse(name, out var id) || services.Slots.Find(id) is not { } named)
+                        return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"sw_query: there is no slot '{name}'; the slots are: {string.Join(", ", services.Slots.All.Select(s => s.Id))}."));
+                    slot = named;
+                }
                 var timeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
-                return await RunJobAsync(session, request.Name, JobKind.Query, args, new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
-                return await RunJobAsync(session, request.Name, JobKind.Tool, args, ReadToolDeadlines, cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, cancellationToken).ConfigureAwait(false);
             case ToolCatalog.TestSleepTool:
                 // The synthetic long job holds the worker on purpose; its deadline is its length plus the usual 30 s.
                 var seconds = args.Int("seconds", 180);
-                return await RunJobAsync(session, request.Name, JobKind.Tool, args, new JobDeadlines((seconds + 30) * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), new JobDeadlines((seconds + 30) * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
+            case ToolCatalog.TestJobTool:
+                // SPEC/02 §7.3: run {kind: "test", tool: null, payload: {what, args}}, queued and deadlined as any job.
+                var testTimeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), cancellationToken).ConfigureAwait(false);
             case "sw_change":
                 return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
@@ -139,22 +164,23 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         return new(services.Cut.Apply(result, JobId.New().Value, session.Caller));
     }
 
-    private async Task<Answer> RunJobAsync(AgentSession session, string tool, JobKind kind, ToolArguments args, JobDeadlines deadlines, CancellationToken cancellationToken)
+    private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines, CancellationToken cancellationToken)
     {
-        var job = services.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, args.ToPayload(), session.Caller, deadlines));
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines));
         await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
-        return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null);
+        return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null) with { Slot = slot.Id };
     }
 
     private async Task<Answer> ChangeAsync(string id, int waitSeconds, CancellationToken cancellationToken)
     {
         if (!JobId.TryParse(id.Trim(), out var jobId))
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
-        if (services.Scheduler.Find(jobId) is not { } job)
-            return new(ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {jobId}: it never existed, or finished more than an hour ago."));
+        if (services.Slots.FindJob(jobId) is not { } found)
+            return new(ToolResult.Failure(ErrorCode.NotFound, $"No call has the id {jobId}: it never existed, or finished more than an hour ago (SW-Agent may have restarted since it was started)."));
 
+        var job = found.Job;
         await WaitAsync(job, TimeSpan.FromSeconds(waitSeconds), untilDone: false, cancellationToken).ConfigureAwait(false);
-        return Outcome(job, "", job.Request.Tool);
+        return Outcome(job, "", job.Request.Tool) with { Slot = found.Slot.Id };
     }
 
     // The stage is read once: a job that finishes between two reads is never answered as pending
@@ -171,8 +197,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     {
         if (!JobId.TryParse(id.Trim(), out var jobId))
             return new(ToolResult.Failure(ErrorCode.InvalidArgument, $"'{id}' is not a call id (j_ followed by 26 characters, from a pending answer)."));
-        var result = services.Scheduler.Cancel(jobId, session.SessionId);
-        return new(result, services.Scheduler.Find(jobId), JobTool: services.Scheduler.Find(jobId)?.Request.Tool);
+        var result = services.Slots.Cancel(jobId, session.SessionId);
+        var found = services.Slots.FindJob(jobId);
+        return new(result, found?.Job, JobTool: found?.Job.Request.Tool, Slot: found?.Slot.Id);
     }
 
     private static ToolResult Pending(Job job, JobStage stage, string still) => ToolResult.Success(
@@ -221,6 +248,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             characters,
             job?.Id.Value,
             answer.JobTool,
+            answer.Slot?.Value,
             job?.DispatchedAt is not null || final ? (long)job!.QueueWait.TotalMilliseconds : null,
             final ? job!.Timing?.CompileMs : null,
             final ? job!.Timing?.RunMs : null,
@@ -228,5 +256,5 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             final ? job!.Timing?.TotalMs : null));
     }
 
-    private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null);
+    private sealed record Answer(ToolResult Result, Job? Job = null, bool Final = false, string? JobTool = null, SlotId? Slot = null);
 }

@@ -40,7 +40,8 @@ public sealed class ToolArgumentsTests
     [InlineData("sw_references", """{"file":"a","search":"yes"}""", "true or false")]
     [InlineData("gotchas_for", """{"members":["a",1]}""", "array of strings")]
     [InlineData("db_search", """{"k":3}""", "'query' is required")]
-    [InlineData("sw_status", """{"x":1}""", "It takes: no arguments")]
+    [InlineData("sw_status", """{"x":1}""", "It takes: detail")]
+    [InlineData("sw_status", """{"detail":"everything"}""", "'detail' must be one of")]
     [InlineData("sw_change", """{"id":"j_x","waitSeconds":301}""", "at most 300")]
     public void Arguments_outside_the_definition_are_refused_by_name(string tool, string json, string expected)
     {

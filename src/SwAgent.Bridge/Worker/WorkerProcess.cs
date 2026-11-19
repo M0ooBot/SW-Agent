@@ -13,8 +13,11 @@ namespace SwAgent.Bridge.Worker;
 /// <param name="Arguments">More arguments: the forwarded test switches.</param>
 internal sealed record WorkerLaunch(string ExePath, IReadOnlyList<string> Arguments)
 {
-    /// <summary>The instance slot the worker serves (<c>--slot</c>, SPEC/02 §4.1); only <see cref="SlotId.User"/> until the bridge has slots (batch B3).</summary>
+    /// <summary>The instance slot the worker serves (<c>--slot</c>, SPEC/02 §4.1).</summary>
     public SlotId Slot { get; init; } = SlotId.User;
+
+    /// <summary>The slot's instance choice the worker starts with (<c>--selection</c>, SPEC/02 §4.1), applied before its first ranking, bind or replay; none when null.</summary>
+    public SelectionMessage? Selection { get; init; }
 }
 
 /// <summary>
@@ -80,6 +83,11 @@ internal sealed class WorkerProcess : IAsyncDisposable
         info.ArgumentList.Add(name);
         info.ArgumentList.Add(WorkerSwitches.Slot);
         info.ArgumentList.Add(launch.Slot.Value ?? throw new ArgumentException("The launch names no slot.", nameof(launch)));
+        if (launch.Selection is { } selection && (selection.Pinned is not null || selection.Excluded.Count > 0 || selection.AllowedOnly is not null))
+        {
+            info.ArgumentList.Add(WorkerSwitches.Selection);
+            info.ArgumentList.Add(selection.ToCommandLine());
+        }
         if (recovering)
         {
             info.ArgumentList.Add(Endpoints.WorkerRecoveringSwitch);

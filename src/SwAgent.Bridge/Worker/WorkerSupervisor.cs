@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Threading.Channels;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 
@@ -53,18 +54,24 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     public TimeSpan WaitingWaitableFor { get; init; } = TimeSpan.FromSeconds(5);
 }
 
-/// <summary>What the bridge knows of the worker, for <c>sw_status</c> and the tray.</summary>
+/// <summary>What the bridge knows of the slot's worker, for <c>sw_status</c>, <c>status.json</c> and the tray.</summary>
 /// <param name="State">The bridge state.</param>
 /// <param name="Since">Since when.</param>
 /// <param name="Problem">The last start failure or why the worker ended, when it matters.</param>
 /// <param name="Notice">Something the user should know while the state lasts (a deadline the switched-off kill could not enforce).</param>
 /// <param name="WorkerPid">The worker's process id.</param>
 /// <param name="KitVersion">The worker's Kit version, from <c>ready</c>.</param>
-/// <param name="ConnectionState">The SolidWorks connection state: from the last <c>state</c>, else from <c>ready</c>; null before either.</param>
+/// <param name="ConnectionState">The worker's SolidWorks connection state: from the last <c>state</c>, else from <c>ready</c>; null before either.</param>
 /// <param name="Connection">The last <c>state</c>, with the SolidWorks process and revision.</param>
-/// <param name="Status">The last <c>status</c>.</param>
+/// <param name="Status">The last <c>status</c> read while attached (documents); null while not attached.</param>
+/// <param name="Answer">The slot's row of SPEC/02 §5.1's table: its connection state and what a call gets.</param>
 /// <param name="Dialog">While waiting for SolidWorks: the dialog replay is holding for, as the worker saw it.</param>
 /// <param name="RecoveryReport">What the last recovery found and left alone on purpose (documents that look stray, entries too old), for the user; null when nothing.</param>
+/// <param name="Selection">The slot's instance choice as the worker has it or will get it (pin, exclusions, Debug allow list).</param>
+/// <param name="PinWaitingFor">The pinned instance the slot waits for while it is not usable (SPEC/02 §9.2), or null.</param>
+/// <param name="Instances">The worker's last <c>instances</c> report; it outlives the worker that sent it.</param>
+/// <param name="PrivateBytes">The worker's private bytes from its last <c>status</c> (attached or not), a recycle input (SPEC/02 §8).</param>
+/// <param name="ScriptsLoaded">The packaged scripts the worker has loaded, from its last <c>status</c>.</param>
 internal sealed record SupervisorSnapshot(
     BridgeState State,
     DateTimeOffset Since,
@@ -75,18 +82,23 @@ internal sealed record SupervisorSnapshot(
     ConnectionState? ConnectionState,
     StateMessage? Connection,
     StatusMessage? Status,
+    SlotAnswer Answer,
     string? Dialog = null,
-    string? RecoveryReport = null)
+    string? RecoveryReport = null,
+    SelectionMessage? Selection = null,
+    InstanceRef? PinWaitingFor = null,
+    InstancesMessage? Instances = null,
+    long PrivateBytes = 0,
+    int ScriptsLoaded = 0)
 {
-    /// <summary>What the state means for the agent and the tray: the <c>what</c> of <c>sw_busy</c>, naming the dialog replay holds for.</summary>
-    public string What => WhatOf(State, Dialog);
+    /// <summary>What the state means for the agent and the tray: the <c>what</c> of <c>sw_busy</c> (SPEC/02 §5.1).</summary>
+    public string What => Answer.What;
 
-    /// <summary>The <c>what</c> of a state; while waiting for SolidWorks with a dialog up, "a SolidWorks dialog is waiting: &lt;title&gt;" (SPEC/01 §5.4).</summary>
-    /// <param name="state">The state.</param>
-    /// <param name="dialog">The dialog's title, while waiting.</param>
-    /// <returns>The text.</returns>
-    public static string WhatOf(BridgeState state, string? dialog) =>
-        state == BridgeState.WaitingForSolidWorks && dialog is not null ? "a SolidWorks dialog is waiting: " + dialog : state.What();
+    /// <summary>The instance the user pinned, or null.</summary>
+    public InstanceRef? Pinned => Selection?.Pinned;
+
+    /// <summary>The SolidWorks the worker is attached to, or null.</summary>
+    public InstanceRef? Attached => Connection is { State: Core.Ipc.ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
 }
 
 /// <summary>
@@ -131,20 +143,55 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _recoveryReport;
     private (int Pid, DateTimeOffset Start)? _lastAttached;
     private volatile bool _killedAtStop;
+    private ConnectionState? _lastKnownConnection;
+    private SelectionMessage _selection;
+    private long _selectionVersion;
+    private long _launchedVersion;
+    private long _sentVersion;
+    private readonly Queue<long> _sentVersions = new();
+    private readonly List<(long Version, TaskCompletionSource<SelectionResultMessage> Done)> _selectionWaiters = [];
+    private bool _connected;
+    private InstancesMessage? _instances;
+    private long _privateBytes;
+    private int _scriptsLoaded;
+    private string? _recycleRequested;
+    private readonly List<TaskCompletionSource<string?>> _recycleWaiters = [];
+    private WorkerProcess? _previous;
+    private JobId? _markerJob;
+
+    private readonly InflightMarker? _inflight;
+    private readonly SemaphoreSlim _selectionSend = new(1, 1);
 
     /// <summary>A supervisor; <see cref="Start"/> starts the first worker.</summary>
     /// <param name="options">The settings.</param>
     /// <param name="job">The kill-on-close job workers go into (null only in tests).</param>
     /// <param name="log">The bridge log.</param>
     /// <param name="time">The clock.</param>
-    public WorkerSupervisor(SupervisorOptions options, IProcessJob? job, IBridgeLog log, TimeProvider time)
+    /// <param name="selection">The slot's instance choice at start (the first worker's <c>--selection</c>); none when null.</param>
+    /// <param name="inflight">The slot's in-flight marker (SPEC/02 §4.1), or null for none (tests).</param>
+    public WorkerSupervisor(SupervisorOptions options, IProcessJob? job, IBridgeLog log, TimeProvider time, SelectionMessage? selection = null, InflightMarker? inflight = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _job = job;
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _since = time.GetUtcNow();
+        _selection = selection ?? SelectionMessage.None;
+        _selection.Validate();
+        _inflight = inflight;
     }
+
+    /// <summary>The slot this supervisor's workers serve.</summary>
+    public Core.SlotId Slot => _options.Launch.Slot;
+
+    /// <summary>Raised for each <c>instances</c> report (SPEC/02 §9.1), on the reading thread.</summary>
+    public event Action<InstancesMessage>? InstancesReceived;
+
+    /// <summary>Raised for each <c>status</c> (the recycle inputs, SPEC/02 §8), on the reading thread.</summary>
+    public event Action<StatusMessage>? StatusReceived;
+
+    /// <summary>Raised for each <c>state</c> (the exclusions between slots, SPEC/02 §3.3), on the reading thread.</summary>
+    public event Action<StateMessage>? StateReceived;
 
     /// <inheritdoc/>
     public event Action? AvailabilityChanged;
@@ -167,14 +214,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         get
         {
             lock (_gate)
-            {
-                var state = EffectiveStateLocked();
-                if (state == BridgeState.Ready)
-                    return WorkerAvailability.ReadyNow(_since);
-                var waitable = state.IsWaitable()
-                    || (state == BridgeState.WaitingForSolidWorks && _waitingDialog is null && _time.GetUtcNow() - _since < _options.WaitingWaitableFor);
-                return new WorkerAvailability(false, waitable, SupervisorSnapshot.WhatOf(state, _waitingDialog), _since);
-            }
+                return AnswerLocked().ToAvailability(_since);
         }
     }
 
@@ -186,16 +226,107 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             var state = EffectiveStateLocked();
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
-                state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport);
+                AnswerLocked(), state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport, _selection, PinWaitLocked(), _instances,
+                _privateBytes, _scriptsLoaded);
         }
     }
 
     /// <summary>Starts the first worker.</summary>
-    public void Start()
+    /// <param name="recoverFirst">
+    /// The SolidWorks a job of the previous bridge was running in when that bridge ended (its in-flight marker,
+    /// SPEC/02 §4.1): the first worker starts recovering, waiting for it; null for a plain start.
+    /// </param>
+    public void Start((int Pid, DateTimeOffset Start)? recoverFirst = null)
     {
         if (_loop is not null)
             throw new InvalidOperationException("The supervisor is already started.");
-        _loop = Task.Run(RunAsync);
+        if (recoverFirst is { } instance)
+        {
+            lock (_gate)
+                _lastAttached = instance;
+        }
+        _loop = Task.Run(() => RunAsync(recoverFirst is not null));
+    }
+
+    /// <summary>The slot's instance choice now (what the worker has, or gets at its next start).</summary>
+    public SelectionMessage Selection
+    {
+        get
+        {
+            lock (_gate)
+                return _selection;
+        }
+    }
+
+    /// <summary>
+    /// A change of the slot's instance choice (SPEC/02 §9): kept at once (a worker started from now on gets it on
+    /// its command line) and sent to the connected worker, which applies it between jobs.
+    /// </summary>
+    /// <param name="selection">The new choice.</param>
+    /// <returns>
+    /// The outcome: the worker's <c>selectionResult</c> for it (or for a newer choice that replaced it); or, when it
+    /// reached the worker on its command line instead, applied once that worker is ready.
+    /// </returns>
+    public Task<SelectionResultMessage> ChangeSelectionAsync(SelectionMessage selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        selection.Validate();
+        var done = new TaskCompletionSource<SelectionResultMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        WorkerProcess? worker;
+        lock (_gate)
+        {
+            _selection = selection;
+            var version = ++_selectionVersion;
+            _selectionWaiters.Add((version, done));
+            worker = _connected ? _worker : null;
+        }
+        _log.Event("slot.selection", $"{Slot}: {Describe(selection)}");
+        RaiseChanged();
+        RaiseAvailability();
+        if (worker is not null)
+            _ = SendLatestSelectionAsync(worker);
+        return done.Task;
+    }
+
+    /// <summary>
+    /// After the worker refused a change (it keeps the pin and allow list it had, SPEC/02 §9.2): the slot's choice
+    /// becomes <paramref name="kept"/> again without sending it, unless a newer choice came meanwhile.
+    /// </summary>
+    /// <param name="refused">The choice the worker refused.</param>
+    /// <param name="kept">The choice the worker kept.</param>
+    public void KeepSelection(SelectionMessage refused, SelectionMessage kept)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_selection, refused))
+                return;
+            _selection = kept;
+        }
+        RaiseChanged();
+        RaiseAvailability();
+    }
+
+    /// <summary>
+    /// Recycles the worker (SPEC/02 §8): no job is sent from now on (<c>recycling</c>); once the running job's
+    /// result is in, the worker is asked to shut down, waited for (30 s, then killed: the next one recovers), and
+    /// only after its process has exited is the new one started. Not counted against the restart cap.
+    /// </summary>
+    /// <param name="why">Why, for the log (its memory, tray Restart worker).</param>
+    /// <returns>Null once the new worker is ready; else why not (the worker was not ready, the new one did not start, the bridge stopped).</returns>
+    public Task<string?> RecycleAsync(string why)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            var state = EffectiveStateLocked();
+            if (_recycleRequested is null && (state != BridgeState.Ready || _worker is null))
+                return Task.FromResult<string?>($"the worker is not running and ready ({state.ToWire()}): {state.What()}");
+            _recycleWaiters.Add(done);
+        }
+        _commands.Writer.TryWrite(Command.RecycleFor(why));
+        return done.Task;
     }
 
     /// <summary>Whether Quit had to kill the worker (it did not exit when asked): a quit report may be due (SPEC/01 §6).</summary>
@@ -227,7 +358,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync().ConfigureAwait(false);
+        EndWaiters("SW-Agent is shutting down");
         _stop.Dispose();
+        _selectionSend.Dispose();
     }
 
     /// <inheritdoc/>
@@ -235,13 +368,21 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(run);
         WorkerProcess worker;
+        InstanceRef? attached;
         lock (_gate)
         {
-            if (EffectiveStateLocked() != BridgeState.Ready || _worker is null || _jobInFlight is not null)
+            if (AnswerLocked().Call != CallAnswer.Run || _worker is null || _jobInFlight is not null)
                 return false;
             worker = _worker;
             _jobInFlight = run.JobId;
+            attached = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
+            if (attached is not null && _inflight is not null)
+                _markerJob = run.JobId;
         }
+        // Written before the run goes out, while the slot is attached (SPEC/02 §4.1): a bridge that dies during the
+        // job leaves it, and the next bridge's first worker for the slot starts recovering for that SolidWorks.
+        if (attached is not null)
+            _inflight?.Write(run.JobId, attached, _time.GetUtcNow());
         if (await worker.SendAsync(run).ConfigureAwait(false))
             return true;
         lock (_gate)
@@ -249,6 +390,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (_jobInFlight == run.JobId)
                 _jobInFlight = null;
         }
+        DeleteMarkerFor(run.JobId);
         return false;
     }
 
@@ -278,11 +420,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         _ = CancelAsync(jobId);
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(bool recoverFirst)
     {
         var failures = 0;
-        var recovering = false; // the bridge shows "recovering" while the next worker starts
-        var recoverNext = false; // the next worker gets --recovering: it waits and replays (SPEC/01 §5.4)
+        var recovering = recoverFirst; // the bridge shows "recovering" while the next worker starts
+        var recoverNext = recoverFirst; // the next worker gets --recovering: it waits and replays (SPEC/01 §5.4)
+        var recycling = false; // the bridge shows "recycling" until the new worker is ready (SPEC/02 §8)
         var cap = _options.RestartBackoff.Count;
         while (true)
         {
@@ -293,12 +436,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 _log.Event("worker.restartWait", string.Create(CultureInfo.InvariantCulture, $"restart {failures} of {cap} in {delay.TotalSeconds:0.#} s"));
                 var wait = await WaitAsync(delay).ConfigureAwait(false);
                 if (wait == Command.Stop)
+                {
+                    EndWaiters("SW-Agent is shutting down");
                     break;
+                }
             }
             else
             {
-                SetState(recovering ? BridgeState.Recovering : BridgeState.Starting, keepProblem: recovering);
+                SetState(recycling ? BridgeState.Recycling : recovering ? BridgeState.Recovering : BridgeState.Starting, keepProblem: recovering);
             }
+            recycling = false;
 
             Outcome outcome;
             try
@@ -321,7 +468,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 case OutcomeKind.Stopped:
                     _log.Event("worker.supervisorStopped");
+                    EndWaiters("SW-Agent is shutting down");
                     return;
+                case OutcomeKind.Recycled:
+                    // Not a failure: the cap is untouched. A worker that had to be killed leaves the next one recovering.
+                    failures = 0;
+                    recovering = false;
+                    recoverNext = outcome.Killed;
+                    recycling = true;
+                    continue;
                 case OutcomeKind.Replaced:
                     // Retry in left_open: the new worker waits and replays again (SPEC/01 §5.1).
                     failures = 0;
@@ -356,9 +511,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (failures > cap)
             {
                 SetState(BridgeState.StartFailed, keepProblem: true);
+                FailRecycleWaiters("the new worker failed to start");
                 _log.Event("worker.startFailed", $"{failures} failed starts in a row; waiting for Retry. Last: {Snapshot().Problem}");
                 if (await WaitForRetryAsync().ConfigureAwait(false) == Command.Stop)
+                {
+                    EndWaiters("SW-Agent is shutting down");
                     break;
+                }
                 _log.Event("worker.retry", "tray Retry");
                 failures = 0;
                 recovering = false;
@@ -372,12 +531,21 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private async Task<Outcome> RunWorkerAsync(bool recovering)
     {
         (int Pid, DateTimeOffset Start)? predecessor;
+        SelectionMessage selection;
+        long version;
         lock (_gate)
+        {
             predecessor = _lastAttached;
+            selection = _selection;
+            version = _selectionVersion;
+            // Never two workers (SPEC/02 §8): a process of this slot whose handle is not signalled yet is still a worker.
+            if (_previous is { } previous && !previous.Exited.IsCompleted)
+                throw new InvalidOperationException($"The slot's previous worker (pid {previous.Pid}) has not exited; a second worker is never started beside it.");
+        }
         WorkerProcess worker;
         try
         {
-            worker = WorkerProcess.Start(_options.Launch, _job, recovering, recovering ? predecessor : null);
+            worker = WorkerProcess.Start(_options.Launch with { Selection = selection }, _job, recovering, recovering ? predecessor : null);
         }
         catch (WorkerStartException ex)
         {
@@ -386,6 +554,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
         lock (_gate)
         {
+            _previous = worker;
+            _launchedVersion = version;
+            _sentVersion = version;
+            _sentVersions.Clear();
+            _connected = false;
+            _recycleRequested = null;
             _worker = worker;
             _ready = false;
             _readyAt = null;
@@ -412,6 +586,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             lock (_gate)
             {
                 _worker = null;
+                _connected = false;
+                _sentVersions.Clear();
                 _waitingDialog = null;
                 _ready = false;
                 _jobInFlight = null;
@@ -437,6 +613,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             await StopWorkerAsync(worker, notConnected).ConfigureAwait(false);
             return FailedStart(notConnected);
         }
+
+        bool sendSelection;
+        lock (_gate)
+        {
+            _connected = true;
+            sendSelection = _selectionVersion > _launchedVersion; // changed after the launch: the command line has an older one
+        }
+        if (sendSelection)
+            _ = SendLatestSelectionAsync(worker);
 
         var reader = worker.ReadAsync(OnMessage);
         while (true)
@@ -574,6 +759,26 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
                 return new Outcome(OutcomeKind.Replaced);
 
+            case CommandKind.Recycle:
+                bool busy;
+                lock (_gate)
+                {
+                    if (_recycleRequested is null)
+                    {
+                        _recycleRequested = command.Why;
+                        SetStateLocked(BridgeState.Recycling);
+                    }
+                    busy = _jobInFlight is not null;
+                }
+                RaiseChanged();
+                RaiseAvailability();
+                if (busy)
+                {
+                    _log.Event("worker.recycleAfterJob", $"pid={worker.Pid}: {command.Why}; after the running job");
+                    return null; // its result wakes this loop again
+                }
+                return await RecycleWorkerAsync(worker).ConfigureAwait(false);
+
             case CommandKind.Kill:
                 bool current;
                 lock (_gate)
@@ -586,24 +791,42 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 return await EndedAsync(worker, WorkerEndKind.DeadlineKill, $"killed: job {command.JobId} passed its deadline").ConfigureAwait(false);
 
             default:
-                return null; // Wake: re-evaluate the ready clock
+                // Wake: re-evaluate the ready clock; a recycle that waited for the running job goes now.
+                bool due;
+                lock (_gate)
+                    due = _recycleRequested is not null && _jobInFlight is null && _state == BridgeState.Recycling;
+                return due ? await RecycleWorkerAsync(worker).ConfigureAwait(false) : null;
         }
     }
 
+    // SPEC/02 §8: shutdown, the exit waited for (then the kill); the new worker starts only after this returns.
+    private async Task<Outcome> RecycleWorkerAsync(WorkerProcess worker)
+    {
+        string why;
+        lock (_gate)
+            why = _recycleRequested ?? "recycle";
+        _log.Event("worker.recycle", $"pid={worker.Pid}: {why}");
+        var killed = await StopWorkerAsync(worker, "recycling: " + why).ConfigureAwait(false);
+        if (!worker.Exited.IsCompleted)
+            return new Outcome(OutcomeKind.Stopped); // the bridge is stopping while a worker that cannot be killed runs on
+        _log.Event("worker.recycled", $"pid={worker.Pid} exited{(killed ? " after a kill: the next worker recovers" : "")}; starting the new worker");
+        return new Outcome(OutcomeKind.Recycled, Killed: killed);
+    }
+
     // Graceful first: shutdown, the pipe closed, then the exit awaited. A worker that does not exit is
-    // killed (with the kill switched off, the supervisor waits for it, or for the bridge to quit).
-    private async Task StopWorkerAsync(WorkerProcess worker, string why)
+    // killed (with the kill switched off, the supervisor waits for it, or for the bridge to quit). True when killed.
+    private async Task<bool> StopWorkerAsync(WorkerProcess worker, string why)
     {
         _ = await worker.SendAsync(new ShutdownMessage()).ConfigureAwait(false);
         worker.ClosePipe();
         if (await WaitForExitAsync(worker, _options.ShutdownWait).ConfigureAwait(false))
-            return;
+            return false;
         if (_options.KillEnabled)
         {
             _log.Event("worker.kill", $"pid={worker.Pid}: {why}; it did not exit within {_options.ShutdownWait.TotalSeconds:0} s");
             worker.Kill();
             await worker.Exited.ConfigureAwait(false);
-            return;
+            return true;
         }
         _log.Event("worker.killGated", $"pid={worker.Pid}: {why}; it did not exit and the kill is switched off. Waiting for it to end.");
         lock (_gate)
@@ -617,6 +840,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             // The bridge is quitting: the job object ends the worker.
         }
+        return false;
     }
 
     private async Task<bool> WaitForExitAsync(WorkerProcess worker, TimeSpan timeout)
@@ -681,6 +905,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
                 _log.Event("worker.ready", $"kit={ready.KitVersion} state={ready.State}");
                 readyReceived.TrySetResult();
+                // A fresh worker has no job: any in-flight marker's job has been recovered (SPEC/02 §4.1).
+                _inflight?.Delete();
+                AnswerAtReady();
                 RaiseChanged();
                 RaiseAvailability();
                 break;
@@ -690,6 +917,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     _connection = state;
+                    _lastKnownConnection = state.State;
                     if (state is { State: ConnectionState.Attached, SwPid: { } attachedPid, SwStart: { } attachedStart })
                         _lastAttached = (attachedPid, attachedStart);
                     if (state.State != ConnectionState.Attached)
@@ -698,14 +926,22 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 }
                 _log.Event("worker.state", $"{state.State} pid={state.SwPid?.ToString(CultureInfo.InvariantCulture) ?? "-"} revision={state.Revision ?? "-"}");
                 RaiseChanged();
-                if (cleared)
-                    RaiseAvailability();
+                RaiseAvailability(); // the connection is a row of the table, and the pin's wait ends with an attach
+                Raise(StateReceived, state, "state");
                 break;
 
             case StatusMessage status:
                 lock (_gate)
-                    _status = status;
+                {
+                    // The recycle inputs always; documents only while attached (a worker with no SolidWorks
+                    // sends the recycle inputs alone, SPEC/02 §8).
+                    _privateBytes = status.PrivateBytes;
+                    _scriptsLoaded = status.ScriptsLoaded;
+                    if (_connection is { State: ConnectionState.Attached })
+                        _status = status;
+                }
                 RaiseChanged();
+                Raise(StatusReceived, status, "status");
                 break;
 
             case RecoveryMessage recovery:
@@ -718,29 +954,38 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
             case ResultMessage result:
                 bool noticeCleared;
+                bool recycleDue;
                 lock (_gate)
                 {
                     if (_jobInFlight == result.JobId)
                         _jobInFlight = null;
                     noticeCleared = _notice is not null;
                     _notice = null;
+                    recycleDue = _recycleRequested is not null && _jobInFlight is null;
                 }
+                DeleteMarkerFor(result.JobId);
                 if (noticeCleared)
                     RaiseChanged(); // the tray drops the "past its deadline" notice
                 ResultReceived?.Invoke(result);
+                if (recycleDue)
+                    _commands.Writer.TryWrite(Command.Wake); // the recycle waited for this job
                 break;
 
-            case HeartbeatMessage or ProgressMessage or InstancesMessage:
-                // Phase B's worker messages (SPEC/02 §4.1): the watchdog and deadlines (batch B4), progress
-                // notifications (B4) and the instance menu and pins (B3) consume them; until then they are
-                // read and set aside, every second while a job runs, so they are not logged.
+            case InstancesMessage instances:
+                lock (_gate)
+                    _instances = instances;
+                RaiseChanged();
+                RaiseAvailability(); // a pinned instance may have become usable (§5.1 row 7a)
+                Raise(InstancesReceived, instances, "instances");
+                break;
+
+            case HeartbeatMessage or ProgressMessage:
+                // The watchdog's and deadlines' input and MCP progress (batch B4); read and set aside until then,
+                // every second while a job runs, so they are not logged.
                 break;
 
             case SelectionResultMessage selected:
-                // The tray and the Debug pin/allow commands wait for it (B3); until then it is logged.
-                _log.Event("worker.selectionResult", selected.Applied
-                    ? $"applied; attached to {(selected.Attached is { } on ? $"PID {on.Pid}" : "no SolidWorks")}"
-                    : $"refused: {selected.Reason}");
+                OnSelectionResult(selected);
                 break;
 
             default:
@@ -748,6 +993,144 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 break;
         }
     }
+
+    // At ready: the choice the worker was launched with holds; a recycle that asked for this worker is done.
+    private void AnswerAtReady()
+    {
+        List<TaskCompletionSource<SelectionResultMessage>> applied;
+        List<TaskCompletionSource<string?>> recycled;
+        lock (_gate)
+        {
+            applied = TakeSelectionWaitersLocked(_launchedVersion);
+            recycled = [.. _recycleWaiters];
+            _recycleWaiters.Clear();
+        }
+        var result = new SelectionResultMessage(true);
+        foreach (var waiter in applied)
+            waiter.TrySetResult(result);
+        foreach (var waiter in recycled)
+            waiter.TrySetResult(null);
+    }
+
+    private void OnSelectionResult(SelectionResultMessage selected)
+    {
+        List<TaskCompletionSource<SelectionResultMessage>> answered;
+        lock (_gate)
+        {
+            if (!_sentVersions.TryDequeue(out var version))
+            {
+                _log.Event("worker.selectionResultStray", "a selectionResult for no selection sent; ignored");
+                return;
+            }
+            // Each selection gets one answer in order; a waiter for an older choice gets the newer one's. A choice
+            // not applied while a newer one is on its way (the worker says it was replaced) is answered by the newer.
+            answered = !selected.Applied && _sentVersions.Count > 0 ? [] : TakeSelectionWaitersLocked(version);
+        }
+        _log.Event("worker.selectionResult", selected.Applied
+            ? $"applied; attached to {(selected.Attached is { } on ? $"PID {on.Pid}" : "no SolidWorks")}"
+            : $"refused: {selected.Reason}");
+        foreach (var waiter in answered)
+            waiter.TrySetResult(selected);
+    }
+
+    // Holds _gate.
+    private List<TaskCompletionSource<SelectionResultMessage>> TakeSelectionWaitersLocked(long upTo)
+    {
+        var taken = _selectionWaiters.Where(w => w.Version <= upTo).Select(w => w.Done).ToList();
+        _selectionWaiters.RemoveAll(w => w.Version <= upTo);
+        return taken;
+    }
+
+    // The newest choice goes to the connected worker once (sends are serialised, so they reach it in order).
+    private async Task SendLatestSelectionAsync(WorkerProcess worker)
+    {
+        await _selectionSend.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            SelectionMessage selection;
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_worker, worker) || !_connected || _selectionVersion <= _sentVersion)
+                    return;
+                selection = _selection;
+                _sentVersion = _selectionVersion;
+                _sentVersions.Enqueue(_sentVersion);
+            }
+            if (!await worker.SendAsync(selection).ConfigureAwait(false))
+                _log.Event("worker.selectionNotSent", "the pipe is closed; the next worker gets the choice on its command line");
+        }
+        finally
+        {
+            _selectionSend.Release();
+        }
+    }
+
+    private void FailRecycleWaiters(string why)
+    {
+        List<TaskCompletionSource<string?>> waiters;
+        lock (_gate)
+        {
+            waiters = [.. _recycleWaiters];
+            _recycleWaiters.Clear();
+        }
+        foreach (var waiter in waiters)
+            waiter.TrySetResult(why);
+    }
+
+    // The supervisor ends: whoever waits is answered.
+    private void EndWaiters(string why)
+    {
+        FailRecycleWaiters(why);
+        List<TaskCompletionSource<SelectionResultMessage>> waiters;
+        lock (_gate)
+        {
+            waiters = [.. _selectionWaiters.Select(w => w.Done)];
+            _selectionWaiters.Clear();
+        }
+        foreach (var waiter in waiters)
+            waiter.TrySetResult(new SelectionResultMessage(false, why));
+    }
+
+    private void DeleteMarkerFor(JobId jobId)
+    {
+        lock (_gate)
+        {
+            if (_markerJob != jobId)
+                return;
+            _markerJob = null;
+        }
+        _inflight?.Delete();
+    }
+
+    // Holds _gate. SPEC/02 §5.1's row for the slot now.
+    private SlotAnswer AnswerLocked()
+    {
+        var state = EffectiveStateLocked();
+        var waitable = state == BridgeState.WaitingForSolidWorks && _waitingDialog is null && _time.GetUtcNow() - _since < _options.WaitingWaitableFor;
+        return SlotAnswer.For(new SlotSituation(
+            state,
+            _connection?.State ?? _readyConnectionState,
+            _lastKnownConnection,
+            state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null,
+            waitable,
+            PinWaitLocked()));
+    }
+
+    // Holds _gate. The pinned instance while the worker waits for it to become usable (SPEC/02 §9.2: it does not
+    // fall back to another); null when nothing is pinned or the worker is attached to it or can be.
+    private InstanceRef? PinWaitLocked()
+    {
+        if (_selection.Pinned is not { } pin)
+            return null;
+        if (_connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } && pid == pin.Pid && start == pin.Start)
+            return null;
+        var seen = _instances?.List.FirstOrDefault(i => i.Pid == pin.Pid && (i.Start is null || i.Start == pin.Start));
+        return seen is { Usable: true } ? null : pin;
+    }
+
+    private static string Describe(SelectionMessage selection) =>
+        $"pinned={(selection.Pinned is { } p ? Endpoints.FormatInstance(p.Pid, p.Start) : "-")} excluded=[{string.Join(",", selection.Excluded.Select(e => Endpoints.FormatInstance(e.Pid, e.Start)))}]"
+        + (selection.AllowedOnly is { } allowed ? $" allowedOnly=[{string.Join(",", allowed.Select(e => Endpoints.FormatInstance(e.Pid, e.Start)))}]" : "");
 
     private void OnRecovery(RecoveryMessage recovery)
     {
@@ -885,6 +1268,20 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     private void RaiseChanged() => Raise(Changed, "changed");
 
+    private void Raise<T>(Action<T>? handler, T argument, string what)
+    {
+        try
+        {
+            handler?.Invoke(argument);
+        }
+#pragma warning disable CA1031 // A listener must not break the supervisor.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("worker.listenerFailed", $"{what}: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     private void Raise(Action? handler, string what)
     {
         try
@@ -909,6 +1306,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         Ended,
         Replaced,
         Stopped,
+        Recycled,
     }
 
     /// <param name="Kind">How the worker's run ended.</param>
@@ -916,7 +1314,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <param name="Uptime">How long it had been ready.</param>
     /// <param name="HadJob">Whether a job was in flight when it ended.</param>
     /// <param name="Stage">The last recovery stage it reported, if any.</param>
-    private sealed record Outcome(OutcomeKind Kind, WorkerEnd? End = null, TimeSpan Uptime = default, bool HadJob = false, RecoveryStage? Stage = null);
+    /// <param name="Killed">A recycled worker had to be killed: the next one recovers.</param>
+    private sealed record Outcome(OutcomeKind Kind, WorkerEnd? End = null, TimeSpan Uptime = default, bool HadJob = false, RecoveryStage? Stage = null, bool Killed = false);
 
     private enum CommandKind
     {
@@ -924,10 +1323,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         Stop,
         Retry,
         Kill,
+        Recycle,
     }
 
-    private sealed record Command(CommandKind Kind, JobId? JobId = null)
+    private sealed record Command(CommandKind Kind, JobId? JobId = null, string? Why = null)
     {
+        public static Command RecycleFor(string why) => new(CommandKind.Recycle, Why: why);
+
         public static Command Wake { get; } = new(CommandKind.Wake);
 
         public static Command Stop { get; } = new(CommandKind.Stop);

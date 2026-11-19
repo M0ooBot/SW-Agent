@@ -63,6 +63,19 @@ internal sealed class JobScheduler : IDisposable
         _deadlineTimer = _time.CreateTimer(_ => CheckDeadline(), null, _options.DeadlineCheck, _options.DeadlineCheck);
     }
 
+    /// <summary>Raised when a job is queued, dispatched or finished (for <c>status.json</c> and the recycle check), outside the lock.</summary>
+    public event Action? Changed;
+
+    /// <summary>Whether no job runs and none waits (SPEC/02 §8: a recycle waits for this).</summary>
+    public bool IsIdle
+    {
+        get
+        {
+            lock (_gate)
+                return _running is null && _waiting.Count == 0;
+        }
+    }
+
     /// <summary>The job the worker is running, if any.</summary>
     public Job? Running
     {
@@ -100,10 +113,14 @@ internal sealed class JobScheduler : IDisposable
             }
         }
         if (refused is not null)
+        {
+            RaiseChanged();
             return job;
+        }
 
         StartQueueWait(job);
         Pump();
+        RaiseChanged();
         return job;
     }
 
@@ -152,6 +169,7 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.cancel", $"{id} by {sessionId}: {(removed ? "removed from the queue" : sendCancel ? "sent to the worker" : "not running")}");
         if (removed)
         {
+            RaiseChanged();
             return ToolResult.Success($"Call {id} was cancelled before it started.", ("id", id.Value));
         }
         if (sendCancel)
@@ -191,7 +209,22 @@ internal sealed class JobScheduler : IDisposable
             next.MarkDispatched(_time.GetUtcNow());
         }
         _log.Event("job.dispatched", $"{next.Id} {next.Request.Tool} queueWait={next.QueueWait.TotalMilliseconds:0}ms");
+        RaiseChanged();
         _ = SendAsync(next);
+    }
+
+    private void RaiseChanged()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+#pragma warning disable CA1031 // A listener must not break the queue.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("job.listenerFailed", $"{ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private async Task SendAsync(Job job)
@@ -231,6 +264,7 @@ internal sealed class JobScheduler : IDisposable
             job.Complete(busy, null, _time.GetUtcNow());
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
+        RaiseChanged();
     }
 
     // Holds _gate.
@@ -277,6 +311,7 @@ internal sealed class JobScheduler : IDisposable
             job.Complete(result, message.Timing, _time.GetUtcNow());
         _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
         Pump();
+        RaiseChanged();
     }
 
     private void OnWorkerEnded(WorkerEnd end)
@@ -293,6 +328,7 @@ internal sealed class JobScheduler : IDisposable
         }
         if (job is null)
             return;
+        RaiseChanged();
         _log.Event("job.workerEnded", $"{job.Id} {job.Request.Tool}: {end.Kind} exit={end.ExitCode?.ToString("X8", CultureInfo.InvariantCulture) ?? "-"} {end.Reason}");
     }
 

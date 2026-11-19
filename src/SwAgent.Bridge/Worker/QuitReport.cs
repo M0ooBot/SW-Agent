@@ -13,8 +13,8 @@ namespace SwAgent.Bridge.Worker;
 internal sealed record QuitReportFound(string Text, string? KeptAt);
 
 /// <summary>
-/// What a Quit that had to kill the worker may have left in SolidWorks (SPEC/01 §6): the bridge reads
-/// the journal once the worker is gone and, when it holds entries for a SolidWorks that still runs
+/// What a Quit that had to kill a worker may have left in SolidWorks (SPEC/01 §6): the bridge reads
+/// every slot's journal once the workers are gone and, when it holds entries for a SolidWorks that still runs
 /// (<c>DocumentVisible</c> left off, documents opened hidden), writes
 /// <c>&lt;data root&gt;\quit-report.txt</c>. The next bridge start writes it to the log in full and only then
 /// removes the file; the tray says once where to read it: the log, or the file when the log could
@@ -47,20 +47,22 @@ internal static class QuitReport
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(time);
         isRunning ??= ProcessIdentity.IsRunning;
-        JournalDocument? journal;
-        try
+        // Every slot's journal (SPEC/02 §7.1): journal\<slot>.json.
+        var instances = new List<JournalInstance>();
+        foreach (var path in JournalFiles(dataRoot))
         {
-            // The user slot's journal: the only slot until B3 makes the quit report read every slot's file.
-            journal = new JournalStore(dataRoot.JournalPath(SlotId.User)).Load();
-        }
-        catch (IOException ex)
-        {
-            log.Event("quit.journalUnreadable", ex.Message);
-            return null;
+            try
+            {
+                instances.AddRange(new JournalStore(path).Load()?.Instances ?? []);
+            }
+            catch (IOException ex)
+            {
+                log.Event("quit.journalUnreadable", $"{path}: {ex.Message}");
+            }
         }
 
         var lines = new List<string>();
-        foreach (var instance in journal?.Instances ?? [])
+        foreach (var instance in instances)
         {
             if (isRunning(instance.SwPid, instance.SwStart) == false)
                 continue;
@@ -99,6 +101,19 @@ internal static class QuitReport
             log.Event("quit.reportFailed", $"{ex.Message}: {report}");
         }
         return report;
+    }
+
+    // The slots' journal files; none when the folder is not there yet.
+    private static IEnumerable<string> JournalFiles(DataRoot dataRoot)
+    {
+        try
+        {
+            return Directory.Exists(dataRoot.JournalDir) ? [.. Directory.EnumerateFiles(dataRoot.JournalDir, "*.json").Order(StringComparer.OrdinalIgnoreCase)] : [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
     }
 
     /// <summary>At bridge start: the report a forced Quit left, written to the log in full and removed only after that; null when there is none.</summary>

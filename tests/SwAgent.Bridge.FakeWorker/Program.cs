@@ -29,7 +29,17 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
 /// <item><c>--fake-exit-after-ready &lt;ms&gt;</c>: exit with code 9 that long after ready (an idle crash).</item>
 /// <item><c>--fake-no-connect</c>: never connect to the pipe; sleep until killed.</item>
+/// <item><c>--fake-instances &lt;pid,…&gt;</c>: the SolidWorks it "sees" (all started 2026-11-18 08:00 UTC), reported in
+/// <c>instances</c>; <c>--fake-unusable &lt;pid&gt;</c> reports one of them still starting.</item>
+/// <item><c>--fake-refuse-switch</c>: every <c>selection</c> that would switch the attached instance is refused.</item>
+/// <item><c>--fake-private-bytes &lt;n&gt;</c>: a <c>status</c> every 200 ms carrying these private bytes (the recycle input);
+/// with <c>--fake-private-bytes-first-only</c>, only the first start (no line in the starts file before its own) reports them.</item>
+/// <item><c>--fake-slow-exit &lt;ms&gt;</c>: a shutdown or a closed pipe ends it only after this long.</item>
 /// </list>
+/// A <c>selection</c> (on the command line or as a message) is applied as the real worker applies it between jobs:
+/// a pin attaches to the pinned instance (none while it is unusable); no pin ranks the first instance it sees that
+/// the exclusions and the allow list admit; each message gets a <c>selectionResult</c>. The starts file line also
+/// records <c>selection=&lt;json&gt;</c> when the bridge passed <c>--selection</c>.
 /// Like the real worker it sends Phase B's messages (SPEC/02 §4.1), which the bridge must take without
 /// breaking: an <c>instances</c> report after ready, and while a job runs a <c>heartbeat</c> every 100 ms
 /// and a <c>progress</c> line.
@@ -45,9 +55,16 @@ internal static class Program
     private static readonly string[] ReferenceColumns = ["path", "type", "exists"];
     private static readonly string[] FeatureColumns = ["name", "type", "suppressed", "error"];
     private static readonly int[] QueryValue = [1, 2, 3];
+    private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
     private static FramedChannel? _channel;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
     private static bool _ignoreCancel;
+    private static int? _attached;
+    private static List<int> _seen = [];
+    private static int? _unusable;
+    private static bool _refuseSwitch;
+    private static long _privateBytes;
+    private static SelectionMessage _selection = SelectionMessage.None;
 
     private static int Main(string[] args)
     {
@@ -65,6 +82,9 @@ internal static class Program
         string? recoveringInstance = null;
         string? afterReady = null;
         string? slot = null;
+        string? selectionArg = null;
+        var slowExit = 0;
+        var firstOnly = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -85,7 +105,14 @@ internal static class Program
                 case "--recovering-instance": recoveringInstance = args[++i]; break;
                 case "--fake-after-ready": afterReady = args[++i]; break;
                 case "--slot": slot = args[++i]; break;
-                case "--instance" or "--sw-pid" or "--test-delay-open" or "--selection": i++; break;
+                case "--selection": selectionArg = args[++i]; break;
+                case "--fake-instances": _seen = [.. args[++i].Split(',').Select(p => int.Parse(p, CultureInfo.InvariantCulture))]; break;
+                case "--fake-unusable": _unusable = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-refuse-switch": _refuseSwitch = true; break;
+                case "--fake-private-bytes": _privateBytes = long.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-slow-exit": slowExit = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-private-bytes-first-only": firstOnly = true; break;
+                case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
         }
@@ -95,8 +122,19 @@ internal static class Program
             noReady = true;
             recovery = null;
         }
+        if (selectionArg is not null)
+            _selection = SelectionMessage.FromCommandLine(selectionArg);
+        if (firstOnly && starts is not null && StartsBefore(starts))
+            _privateBytes = 0; // a later start: lean
         if (starts is not null)
-            AppendStart(starts, recovering, recoveringInstance);
+            AppendStart(starts, recovering, recoveringInstance, selectionArg);
+        _attached = attached;
+        if (attached is { } given && !_seen.Contains(given))
+            _seen.Insert(0, given);
+        if (_selection.Pinned is { } pinnedAtStart)
+            _attached = _seen.Contains(pinnedAtStart.Pid) && pinnedAtStart.Pid != _unusable ? pinnedAtStart.Pid : null;
+        else if (_attached is { } current && !Admits(current))
+            _attached = Rank();
         if (exit is { } code)
             return code;
         if (pipe is null || !SlotId.TryParse(slot, out _))
@@ -116,15 +154,28 @@ internal static class Program
 
         if (!noReady)
         {
-            Send(new ReadyMessage("0.1.0", attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
-            if (attached is { } pid)
+            lock (Gate)
             {
-                Send(new StateMessage(ConnectionState.Attached, pid, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.0.0"));
-                Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default")));
+                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
+                if (_attached is { } pid)
+                {
+                    Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+                    Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
+                }
+                SendInstances();
             }
-            Send(new InstancesMessage(
-                attached is { } shown ? [new InstanceInfo(shown, InRot: true, Usable: true, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026")] : [],
-                DateTimeOffset.UtcNow));
+            if (_privateBytes > 0)
+            {
+                _ = Task.Run(async () =>
+                {
+                    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+                    while (await timer.WaitForNextTickAsync().ConfigureAwait(false))
+                    {
+                        lock (Gate)
+                            Send(_attached is null ? new StatusMessage(0, DateTimeOffset.UtcNow, PrivateBytes: _privateBytes) : new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
+                    }
+                });
+            }
             // The bridge sends no selection yet (B3); a worker's answer to one must still be read without harm.
             Send(new SelectionResultMessage(true, Attached: attached is { } on ? new InstanceRef(on, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero)) : null));
             if (afterReady is not null)
@@ -161,9 +212,17 @@ internal static class Program
                 case null:
                 case ShutdownMessage:
                     if (!ignoreShutdown)
+                    {
+                        if (slowExit > 0)
+                            Thread.Sleep(slowExit);
                         return 0;
+                    }
                     Thread.Sleep(Timeout.Infinite);
                     return 0;
+                case SelectionMessage selection:
+                    lock (Gate)
+                        ApplySelection(selection);
+                    break;
                 case RunMessage run:
                     var cancel = new CancellationTokenSource();
                     lock (Gate)
@@ -212,9 +271,80 @@ internal static class Program
         return false;
     }
 
-    private static void AppendStart(string path, bool recovering, string? recoveringInstance)
+    // As the real worker: the pin wins (and waits while its instance is unusable); else the attached instance stays
+    // while it is admitted, and otherwise the first admitted instance is ranked. Under Gate.
+    private static void ApplySelection(SelectionMessage selection)
     {
-        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + (recovering ? " recovering" : "") + (recoveringInstance is null ? "" : " instance=" + recoveringInstance) + "\n");
+        var next = selection.Pinned is { } pin
+            ? (_seen.Contains(pin.Pid) && pin.Pid != _unusable ? pin.Pid : null)
+            : _attached is { } current && Admits(current, selection) ? current : Rank(selection);
+        if (next != _attached && _refuseSwitch && _attached is not null)
+        {
+            Send(new SelectionResultMessage(false, "fake: the attached SolidWorks still has journal entries", Ref(_attached)));
+            return;
+        }
+        _selection = selection;
+        if (next != _attached)
+        {
+            if (_attached is not null)
+                Send(new StateMessage(ConnectionState.NoSolidWorks));
+            _attached = next;
+            if (next is { } pid)
+                Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
+        }
+        SendInstances();
+        Send(new SelectionResultMessage(true, Attached: Ref(_attached)));
+    }
+
+    private static bool Admits(int pid, SelectionMessage? selection = null)
+    {
+        selection ??= _selection;
+        var instance = new InstanceRef(pid, Started);
+        return !selection.Excluded.Contains(instance) && (selection.AllowedOnly is null || selection.AllowedOnly.Contains(instance));
+    }
+
+    private static int? Rank(SelectionMessage? selection = null)
+    {
+        foreach (var pid in _seen)
+        {
+            if (pid != _unusable && Admits(pid, selection))
+                return pid;
+        }
+        return null;
+    }
+
+    private static InstanceRef? Ref(int? pid) => pid is { } p ? new InstanceRef(p, Started) : null;
+
+    // Under Gate: what it sees, the allow list applied (SPEC/02 §9.1).
+    private static void SendInstances() => Send(new InstancesMessage(
+        [.. _seen.Where(p => _selection.AllowedOnly is null || _selection.AllowedOnly.Contains(new InstanceRef(p, Started))).Select(p => p == _unusable
+            ? new InstanceInfo(p, InRot: true, Usable: false, Started, "34.1.0.53", Reason: "still starting", Title: "SOLIDWORKS")
+            : new InstanceInfo(p, InRot: true, Usable: true, Started, "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026"))],
+        DateTimeOffset.UtcNow));
+
+    private static bool StartsBefore(string path)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return stream.Length > 0;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (IOException) when (attempt < 100)
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
+
+    private static void AppendStart(string path, bool recovering, string? recoveringInstance, string? selection)
+    {
+        var line = System.Text.Encoding.UTF8.GetBytes(Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + (recovering ? " recovering" : "") + (recoveringInstance is null ? "" : " instance=" + recoveringInstance) + (selection is null ? "" : " selection=" + selection) + "\n");
         for (var attempt = 1; ; attempt++)
         {
             try

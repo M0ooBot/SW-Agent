@@ -2,9 +2,11 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Win32.Processes;
 
 namespace SwAgent.Bridge.Tools;
 
@@ -24,6 +26,12 @@ internal sealed record BridgeVersions(string Bridge, int Protocol, string Packag
         package);
 }
 
+/// <summary>What <c>sw_status</c> takes from the bridge beside the slot (SPEC/02 §12.1).</summary>
+/// <param name="Sessions">How many agent sessions are connected.</param>
+/// <param name="BridgeElevated">Whether the bridge runs elevated (SPEC/02 §9.3).</param>
+/// <param name="Full">Whether <c>detail: "full"</c> was asked: the instances report is added.</param>
+internal sealed record StatusExtras(int Sessions, bool BridgeElevated, bool Full);
+
 /// <summary>
 /// <c>sw_status()</c> (SPEC/01 §7.2): from the bridge's cache only, never queued: the connection or
 /// recovery state, the SolidWorks revision and PID, the active document, the open-document count,
@@ -32,17 +40,19 @@ internal sealed record BridgeVersions(string Bridge, int Protocol, string Packag
 /// </summary>
 internal static class StatusTool
 {
-    /// <summary>Answers <c>sw_status</c>.</summary>
-    /// <param name="snapshot">What the supervisor knows.</param>
-    /// <param name="running">The job the worker is running, if any.</param>
+    /// <summary>Answers <c>sw_status</c> for the <c>user</c> slot (SPEC/02 §3.2, §12.1).</summary>
+    /// <param name="snapshot">What the slot's supervisor knows.</param>
+    /// <param name="running">The job the slot's worker is running, if any.</param>
     /// <param name="caller">The calling session's caller.</param>
     /// <param name="versions">The versions.</param>
     /// <param name="packageLoaded">Whether the knowledge package is loaded.</param>
     /// <param name="drives">Mapped-drive answers for rendering paths for WSL callers.</param>
+    /// <param name="bridge">What the bridge adds: its sessions and elevation, and how much detail was asked for.</param>
     /// <returns>The result.</returns>
-    public static ToolResult Answer(SupervisorSnapshot snapshot, Job? running, CallerInfo caller, BridgeVersions versions, bool packageLoaded, IPathSystem? drives)
+    public static ToolResult Answer(SupervisorSnapshot snapshot, Job? running, CallerInfo caller, BridgeVersions versions, bool packageLoaded, IPathSystem? drives, StatusExtras? bridge = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        bridge ??= new StatusExtras(0, false, false);
         ArgumentNullException.ThrowIfNull(caller);
         ArgumentNullException.ThrowIfNull(versions);
         var status = snapshot.Status;
@@ -54,8 +64,26 @@ internal static class StatusTool
         [
             ("state", snapshot.State.ToWire()),
             ("since", Time(snapshot.Since)),
-            ("connection", snapshot.ConnectionState?.ToString()),
+            ("connection", snapshot.Answer.Connection is { } connection ? SlotAnswer.ToWire(connection) : null),
+            ("pinned", snapshot.Pinned is not null),
         ];
+        if (snapshot.PinWaitingFor is { } waiting)
+        {
+            var seen = snapshot.Instances?.List.FirstOrDefault(i => i.Pid == waiting.Pid);
+            fields.Add(("waitingFor", new JsonObject
+            {
+                ["pid"] = waiting.Pid,
+                ["started"] = Time(waiting.Start),
+                ["reason"] = seen?.Reason ?? (seen is null ? "not seen yet" : null),
+            }));
+        }
+        var unreachable = UnreachableOf(snapshot);
+        fields.Add(("elevation", new JsonObject
+        {
+            ["bridge"] = bridge.BridgeElevated,
+            ["unreachable"] = new JsonArray([.. unreachable.Select(i => (JsonNode)new JsonObject { ["pid"] = i.Pid, ["reason"] = i.Reason, ["certain"] = i.Certain })]),
+        }));
+        fields.Add(("sessions", bridge.Sessions));
         if (attached is not null)
         {
             fields.Add(("solidWorks", new JsonObject
@@ -92,6 +120,25 @@ internal static class StatusTool
             fields.Add(("notice", snapshot.Notice));
         if (snapshot.RecoveryReport is not null)
             fields.Add(("recoveryReport", snapshot.RecoveryReport));
+        if (bridge.Full)
+        {
+            fields.Add(("instances", snapshot.Instances is not { } report ? null : new JsonArray([.. report.List.Select(i => (JsonNode)new JsonObject
+            {
+                ["pid"] = i.Pid,
+                ["started"] = i.Start is { } at ? Time(at) : null,
+                ["exeVersion"] = i.ExeVersion,
+                ["revision"] = i.Revision,
+                ["inRot"] = i.InRot,
+                ["startupDone"] = i.StartupDone,
+                ["usable"] = i.Usable,
+                ["reason"] = i.Reason,
+                ["certain"] = i.Certain,
+                ["title"] = i.Title,
+                ["pinned"] = snapshot.Pinned is { } pin && pin.Pid == i.Pid,
+            })])));
+            if (snapshot.Instances is { } seenAt)
+                fields.Add(("instancesAsOf", Time(seenAt.AsOf)));
+        }
         fields.Add(("caller", new JsonObject { ["kind"] = caller.Kind == CallerPlatform.Wsl ? "wsl" : "windows", ["distro"] = caller.Distro }));
         fields.Add(("versions", new JsonObject
         {
@@ -101,13 +148,34 @@ internal static class StatusTool
             ["package"] = versions.Package,
             ["packageInstalled"] = packageLoaded,
         }));
-        return ToolResult.Success(Summary(snapshot, attached, status, activePath), fields);
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Elevation(bridge, unreachable), fields);
+    }
+
+    // The SolidWorks processes SW-Agent sees but cannot reach (SPEC/02 §9.3), from the instances report.
+    private static List<InstanceInfo> UnreachableOf(SupervisorSnapshot snapshot) =>
+        [.. (snapshot.Instances?.List ?? []).Where(i => i.Reason is ElevationClassifier.ElevationMismatch or ElevationClassifier.NotRegistered)];
+
+    // In the summary only when there is something to say (SPEC/02 §9.3).
+    private static string Elevation(StatusExtras bridge, List<InstanceInfo> unreachable)
+    {
+        var text = "";
+        if (bridge.BridgeElevated)
+            text += " SW-Agent is running as administrator; it cannot see a SolidWorks started normally.";
+        var mismatched = unreachable.Where(i => i.Reason == ElevationClassifier.ElevationMismatch).ToList();
+        if (mismatched.Count > 0)
+            text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", mismatched.Select(i => i.Pid))} runs at a different elevation than SW-Agent (one as administrator): restart SolidWorks normally.");
+        var unregistered = unreachable.Where(i => i.Reason == ElevationClassifier.NotRegistered).ToList();
+        if (unregistered.Count > 0)
+            text += string.Create(CultureInfo.InvariantCulture, $" SolidWorks PID {string.Join(", ", unregistered.Select(i => i.Pid))} runs but never registered for automation (still starting, or broken).");
+        return text;
     }
 
     private static string Summary(SupervisorSnapshot snapshot, StateMessage? attached, StatusMessage? status, string? activePath)
     {
         if (snapshot.State != BridgeState.Ready)
             return $"{snapshot.State.ToWire()}: {snapshot.What} (since {Time(snapshot.Since)}).";
+        if (snapshot.PinWaitingFor is not null)
+            return $"Pinned: {snapshot.What}.";
         return snapshot.ConnectionState switch
         {
             ConnectionState.Attached when attached is not null =>

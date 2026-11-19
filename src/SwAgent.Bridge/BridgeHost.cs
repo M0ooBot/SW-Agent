@@ -3,22 +3,26 @@ using System.IO;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Slots;
+using SwAgent.Bridge.Status;
 using SwAgent.Bridge.Timing;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Processes;
 
 namespace SwAgent.Bridge;
 
 /// <summary>
-/// The bridge without its tray (DESIGN.md §4, SPEC/01 §5): the agent pipe and its MCP sessions, the job
-/// queue, the worker supervisor, the knowledge tools, <c>kit_help</c>, the result cap and the timing
-/// log, wired together. UI-free: the tray shows <see cref="Supervisor"/>'s state and calls
-/// <see cref="Retry"/>, <see cref="QuitByUser"/> and <see cref="StopAsync"/>; tests build it with a fake worker
-/// and their own pipe name. A quit, from whatever asks for it (tray Quit, the quit event, a Debug pipe
-/// command), is raised as <see cref="QuitRequested"/> for the application to end.
+/// The bridge without its tray (DESIGN.md §4, SPEC/01 §5, SPEC/02 §3): the agent pipe and its MCP sessions, the
+/// instance slots (each with its worker supervisor and job queue), the knowledge tools, <c>kit_help</c>, the result
+/// cap, the timing log and <c>status.json</c>, wired together. UI-free: the tray shows the <c>user</c> slot's state
+/// and calls <see cref="Retry"/>, <see cref="RestartWorkerAsync"/>, <see cref="PinAsync"/>, <see cref="QuitByUser"/>
+/// and <see cref="StopAsync"/>, the handlers the Debug pipe commands call too; tests build it with a fake worker and
+/// their own pipe name. A quit, from whatever asks for it (tray Quit, the quit event, a Debug pipe command), is
+/// raised as <see cref="QuitRequested"/> for the application to end.
 /// </summary>
 internal sealed class BridgeHost : IAsyncDisposable
 {
@@ -27,8 +31,11 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     private readonly IBridgeLog _log;
     private readonly WorkerJob? _job; // disposed last: it ends any worker still running
-    private readonly JobScheduler _scheduler;
     private readonly KnowledgeService _knowledge;
+    private readonly StatusFile _status;
+    private readonly int _pid = Environment.ProcessId;
+    private readonly DateTimeOffset _processStart = ProcessStart();
+    private long _lastCallTicks;
     private readonly AgentPipeServer _pipeServer;
     private readonly CancellationTokenSource _stop = new();
     private readonly DataRoot _dataRoot;
@@ -47,16 +54,20 @@ internal sealed class BridgeHost : IAsyncDisposable
         _log = config.Log;
         _time = config.Time;
         _job = config.UseJobObject ? new WorkerJob() : null;
-        Supervisor = new WorkerSupervisor(config.Supervisor, _job, _log, config.Time);
+        BridgeElevated = config.BridgeElevated;
         var cut = new ResultCut(_dataRoot.ResultsDir, config.Drives);
-        _scheduler = new JobScheduler(Supervisor, _log, config.Drives, cut, config.Time, config.Scheduler);
+        Settings = new BridgeSettings(_dataRoot.SettingsJsonPath, _log);
+        Slots = new BridgeSlots([.. SlotConfigs(config).Select(slot => new InstanceSlot(
+            slot, _dataRoot, _job, _log, config.Time, cut, config.Drives, config.Scheduler, Settings, config.IsRunning))], _log);
+        foreach (var slot in Slots.All)
+            slot.Notice += line => Notice?.Invoke(line);
         _knowledge = config.Knowledge;
         var versions = BridgeVersions.Current(_knowledge.PackageVersion);
         Versions = versions;
+        Sessions = new SessionRegistry(_log, config.Time);
         var dispatcher = new ToolDispatcher(new DispatcherServices(
             config.Catalog,
-            _scheduler,
-            Supervisor.Snapshot,
+            Slots,
             _knowledge,
             config.KitHelp,
             cut,
@@ -64,9 +75,19 @@ internal sealed class BridgeHost : IAsyncDisposable
             versions,
             config.Drives,
             _log,
-            config.Dispatcher));
+            config.Dispatcher)
+        {
+            Sessions = () => Sessions.ConnectedAgents,
+            BridgeElevated = config.BridgeElevated,
+            Called = OnCall,
+        });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        Sessions = new SessionRegistry(_log, config.Time);
+
+        // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
+        _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
+        Supervisor.Changed += _status.Changed;
+        UserSlot.Scheduler.Changed += _status.Changed;
+        Sessions.Changed += _status.Changed;
 #if DEBUG
         TestCommands = config.TestCommands ? NewTestCommands() : null;
         _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { TestCommands = TestCommands };
@@ -78,6 +99,21 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>Raised once, on any thread, when something asks the bridge to quit; the argument says what.</summary>
     public event Action<string>? QuitRequested;
 
+    /// <summary>Raised, on any thread, with a line for the user's tray balloon (a pin cleared, a switch refused).</summary>
+    public event Action<string>? Notice;
+
+    /// <summary>The instance slots (SPEC/02 §3).</summary>
+    public BridgeSlots Slots { get; }
+
+    /// <summary>The <c>user</c> slot: the one the tray, <c>sw_status</c> and <c>status.json</c> show.</summary>
+    public InstanceSlot UserSlot => Slots.User;
+
+    /// <summary>The settings (the pin, the recycle thresholds).</summary>
+    public BridgeSettings Settings { get; }
+
+    /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3): it then cannot see a SolidWorks started normally.</summary>
+    public bool BridgeElevated { get; }
+
     /// <summary>The agent sessions, connected and in their grace.</summary>
     public SessionRegistry Sessions { get; }
 
@@ -86,8 +122,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     public TestCommands? TestCommands { get; }
 #endif
 
-    /// <summary>The worker supervisor (state for the tray).</summary>
-    public WorkerSupervisor Supervisor { get; }
+    /// <summary>The <c>user</c> slot's worker supervisor (state for the tray).</summary>
+    public WorkerSupervisor Supervisor => UserSlot.Supervisor;
 
     /// <summary>The versions <c>sw_status</c> reports.</summary>
     public BridgeVersions Versions { get; }
@@ -109,6 +145,10 @@ internal sealed class BridgeHost : IAsyncDisposable
             if (File.Exists(marker) && BridgeStartMarkers.TryDelete(marker) is { } problem)
                 _log.Event("bridge.markerNotDeleted", $"{marker}: {problem}");
         }
+        if (BridgeElevated)
+            _log.Event("bridge.elevated", "SW-Agent runs as administrator: it cannot see a SolidWorks started normally (SPEC/02 §9.3)");
+        // Before any worker starts (SPEC/02 §7.1): Phase A's journal becomes the user slot's.
+        JournalMigration.Run(_dataRoot, _log);
         WriteToolsJson();
         QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
         PruneResults();
@@ -119,7 +159,8 @@ internal sealed class BridgeHost : IAsyncDisposable
             else
                 _log.Event("knowledge.loaded", _knowledge.PackageVersion);
         });
-        Supervisor.Start();
+        Slots.Start();
+        _status.Changed();
         _pipeTask = Task.Run(() => _pipeServer.RunAsync(_stop.Token));
         _pipeTask.ContinueWith(
             t => _log.Event("pipe.failed", t.Exception?.GetBaseException().Message ?? "unknown"),
@@ -129,8 +170,17 @@ internal sealed class BridgeHost : IAsyncDisposable
         return _pipeTask;
     }
 
-    /// <summary>Tray Retry.</summary>
+    /// <summary>Tray Retry (the <c>user</c> slot).</summary>
     public void Retry() => Supervisor.Retry();
+
+    /// <summary>Tray Restart worker (SPEC/02 §8; the Debug <c>restart-worker</c> command calls this too): now if idle, else after the running job.</summary>
+    /// <returns>Null once the new worker is ready; else why not.</returns>
+    public Task<string?> RestartWorkerAsync() => UserSlot.RestartWorkerAsync();
+
+    /// <summary>Tray SolidWorks instance (SPEC/02 §9.2; the Debug <c>pin</c>/<c>unpin</c> commands call this too).</summary>
+    /// <param name="pin">The instance, or null for Automatic.</param>
+    /// <returns>Null when the worker works by the new choice; else why not (the old choice is kept).</returns>
+    public Task<string?> PinAsync(InstanceRef? pin) => UserSlot.PinAsync(pin);
 
     /// <summary>
     /// Tray Quit (SPEC/02 §11.3): the user's choice, kept. Writes <c>quit-by-user.json</c>, so shims do not start
@@ -181,9 +231,10 @@ internal sealed class BridgeHost : IAsyncDisposable
                 _log.Event("bridge.pipeStop", ex.GetType().Name);
             }
         }
-        await Supervisor.StopAsync().ConfigureAwait(false);
-        if (Supervisor.KilledAtStop)
+        await Task.WhenAll(Slots.All.Select(slot => slot.Supervisor.StopAsync())).ConfigureAwait(false);
+        if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop))
             QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
+        _status.WriteStopped(); // the last state (SPEC/02 §12.2)
         if (_knowledgeLoad is { } load)
         {
             try
@@ -201,8 +252,11 @@ internal sealed class BridgeHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync().ConfigureAwait(false);
-        _scheduler.Dispose();
-        await Supervisor.DisposeAsync().ConfigureAwait(false);
+        Supervisor.Changed -= _status.Changed;
+        UserSlot.Scheduler.Changed -= _status.Changed;
+        Sessions.Changed -= _status.Changed;
+        _status.Dispose();
+        await Slots.DisposeAsync().ConfigureAwait(false);
         _knowledge.Dispose();
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
@@ -210,15 +264,129 @@ internal sealed class BridgeHost : IAsyncDisposable
     }
 
 #if DEBUG
+    // SPEC/02 §16: each command calls the handler the tray uses and answers when its action has finished.
     private TestCommands NewTestCommands()
     {
         var commands = new TestCommands();
         commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
             ? TestCommandOutcome.Ok(after: QuitByUser)
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));
+        commands.Add("restart-worker", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("restart-worker takes no arguments");
+            var why = await RestartWorkerAsync().WaitAsync(cancel).ConfigureAwait(false);
+            return why is null ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("the worker was not restarted: " + why);
+        });
+        commands.Add("pin", async (args, cancel) =>
+        {
+            if (args.Count != 1 || !Endpoints.TryParseInstance(args[0], out var parsed))
+                return TestCommandOutcome.Fail("pin takes one <pid>@<start>");
+            var pin = new InstanceRef(parsed.Pid, parsed.Start);
+            var why = await PinAsync(pin).WaitAsync(cancel).ConfigureAwait(false);
+            if (why is not null)
+                return TestCommandOutcome.Fail("not pinned: " + why);
+            await UntilAsync(() => Supervisor.Snapshot().Attached == pin, cancel).ConfigureAwait(false); // attached to the chosen instance
+            return TestCommandOutcome.Ok();
+        });
+        commands.Add("unpin", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("unpin takes no arguments");
+            var why = await PinAsync(null).WaitAsync(cancel).ConfigureAwait(false); // answered once the worker has re-ranked
+            return why is null ? TestCommandOutcome.Ok() : TestCommandOutcome.Fail("not unpinned: " + why);
+        });
+        commands.Add("allow", async (args, cancel) =>
+        {
+            if (args.Count == 0)
+                return TestCommandOutcome.Fail("allow takes one or more <pid>@<start> (allow-none is the empty list)");
+            var allowed = new List<InstanceRef>();
+            foreach (var arg in args)
+            {
+                if (!Endpoints.TryParseInstance(arg, out var instance))
+                    return TestCommandOutcome.Fail($"'{arg}' is not <pid>@<start>");
+                allowed.Add(new InstanceRef(instance.Pid, instance.Start));
+            }
+            return await AllowAsync(allowed, cancel).ConfigureAwait(false);
+        });
+        commands.Add("allow-none", async (args, cancel) => args.Count != 0
+            ? TestCommandOutcome.Fail("allow-none takes no arguments")
+            : await AllowAsync([], cancel).ConfigureAwait(false));
         return commands;
     }
+
+    // The Debug allow list goes to every slot (SPEC/02 §2): answered once each worker has the new list.
+    private async Task<TestCommandOutcome> AllowAsync(IReadOnlyList<InstanceRef> allowed, CancellationToken cancel)
+    {
+        var outcomes = await Task.WhenAll(Slots.All.Select(slot => slot.AllowOnlyAsync(allowed))).WaitAsync(cancel).ConfigureAwait(false);
+        return outcomes.FirstOrDefault(o => o is not null) is { } why ? TestCommandOutcome.Fail("the allow list was not taken: " + why) : TestCommandOutcome.Ok();
+    }
+
+    // Waits for the user slot's state to satisfy a condition, re-checked at each change.
+    private async Task UntilAsync(Func<bool> condition, CancellationToken cancel)
+    {
+        while (true)
+        {
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Signal() => changed.TrySetResult();
+            Supervisor.Changed += Signal;
+            try
+            {
+                if (condition())
+                    return;
+                await changed.Task.WaitAsync(TimeSpan.FromSeconds(1), cancel).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // looked at again
+            }
+            finally
+            {
+                Supervisor.Changed -= Signal;
+            }
+        }
+    }
 #endif
+
+    // The slots this bridge runs: user (its pin from settings.json unless refused or gone), then the Debug test slots.
+    private IEnumerable<SlotConfig> SlotConfigs(BridgeConfig config)
+    {
+        var pinned = Settings.Pinned(SlotId.User);
+        if (pinned is not null && config.PinRefused is { } refused)
+        {
+            _log.Event("slot.pinIgnored", $"user: {Endpoints.FormatInstance(pinned.Pid, pinned.Start)} in settings.json is ignored: {refused}");
+            pinned = null;
+        }
+        else if (pinned is not null && config.IsRunning(pinned.Pid, pinned.Start) == false)
+        {
+            // SPEC/02 §9.2: a pin is to a process; one read at start for a process no longer running is dropped.
+            _log.Event("slot.pinDropped", $"user: SolidWorks PID {pinned.Pid} pinned in settings.json no longer runs; back to Automatic");
+            Settings.SetPinned(SlotId.User, null);
+            pinned = null;
+        }
+        yield return new SlotConfig(SlotId.User, config.Supervisor, pinned, config.AllowedOnly, config.PinRefused, Settings.Recycle, PersistsPin: true);
+        foreach (var test in config.TestSlots)
+            yield return test with { Recycle = test.Recycle ?? Settings.Recycle };
+    }
+
+    private void OnCall()
+    {
+        Interlocked.Exchange(ref _lastCallTicks, _time.GetUtcNow().UtcTicks);
+        _status.Changed();
+    }
+
+    private StatusView StatusView()
+    {
+        var last = Interlocked.Read(ref _lastCallTicks);
+        return new StatusView(Versions.Bridge, _pid, _processStart, Supervisor.Snapshot(), UserSlot.Scheduler.Running, Sessions.ConnectedAgents,
+            last == 0 ? null : new DateTimeOffset(last, TimeSpan.Zero));
+    }
+
+    private static DateTimeOffset ProcessStart()
+    {
+        using var self = System.Diagnostics.Process.GetCurrentProcess();
+        return new DateTimeOffset(self.StartTime.ToUniversalTime(), TimeSpan.Zero); // as ProcessIdentity reads it
+    }
 
     private void WriteToolsJson()
     {
@@ -273,6 +441,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 /// <param name="Dispatcher">The inline window.</param>
 /// <param name="UseJobObject">Whether workers go into a kill-on-close job object (always, in the product).</param>
 /// <param name="TestCommands">Whether the Debug pipe commands are served (<c>--test-commands</c>).</param>
+/// <remarks><see cref="Supervisor"/> is the <c>user</c> slot's; Debug test slots come in <see cref="TestSlots"/>.</remarks>
 internal sealed record BridgeConfig(
     DataRoot DataRoot,
     string PipeName,
@@ -290,6 +459,21 @@ internal sealed record BridgeConfig(
 {
     /// <summary>The worker's file name.</summary>
     public const string WorkerFileName = "SwAgent.Host.exe";
+
+    /// <summary>Debug <c>--test-slots</c>: the test slots beside <c>user</c> (SPEC/02 §3.4).</summary>
+    public IReadOnlyList<SlotConfig> TestSlots { get; init; } = [];
+
+    /// <summary>The Debug allow list every slot's worker starts with (SPEC/02 §2): null for no limit.</summary>
+    public IReadOnlyList<InstanceRef>? AllowedOnly { get; init; }
+
+    /// <summary>Why the <c>user</c> slot takes no pin (Debug <c>--sw-pid</c> wins, SPEC/02 §9.2), or null.</summary>
+    public string? PinRefused { get; init; }
+
+    /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3).</summary>
+    public bool BridgeElevated { get; init; }
+
+    /// <summary>Whether a process with that id and start time runs (null: cannot tell): the pin and in-flight checks.</summary>
+    public Func<int, DateTimeOffset, bool?> IsRunning { get; init; } = ProcessIdentity.IsRunning;
 
     /// <summary>
     /// The worker's folder under the bridge's: the worker is a self-contained app with its own
@@ -311,13 +495,13 @@ internal sealed record BridgeConfig(
         ArgumentNullException.ThrowIfNull(options);
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var drives = new WindowsPathSystem();
+        var exe = WorkerExePath(AppContext.BaseDirectory);
+        SupervisorOptions Supervising(SlotId slot) => new(new WorkerLaunch(exe, options.WorkerArguments(slot)) { Slot = slot }, KillGate.Spike1Settled);
         return new BridgeConfig(
             dataRoot,
             Endpoints.AgentPipeName(CurrentUser.Sid(), options.Instance),
-            ToolCatalog.ForBridge(options.TestSleepJob),
-            new SupervisorOptions(
-                new WorkerLaunch(WorkerExePath(AppContext.BaseDirectory), options.WorkerArguments()),
-                KillGate.Spike1Settled),
+            ToolCatalog.ForBridge(options.TestSleepJob, options.TestJobs, options.TestSlots > 0),
+            Supervising(SlotId.User),
             KnowledgeService.ForPinnedPackage(dataRoot),
             KitHelp.NextToBridge(drives),
             log,
@@ -325,6 +509,12 @@ internal sealed record BridgeConfig(
             TimeProvider.System,
             SchedulerOptions.Default,
             DispatcherOptions.Default,
-            TestCommands: options.TestCommands);
+            TestCommands: options.TestCommands)
+        {
+            TestSlots = [.. options.Slots.Where(s => s.IsTest).Select(s => new SlotConfig(s, Supervising(s), AllowedOnly: options.AllowedOnly, PinRefused: "a test slot takes no pin"))],
+            AllowedOnly = options.AllowedOnly,
+            PinRefused = options.SwPid is not null ? "--sw-pid names the only SolidWorks this test bridge's worker may attach to; it wins over a pin" : null,
+            BridgeElevated = Win32.Processes.ProcessScan.SelfElevated(),
+        };
     }
 }

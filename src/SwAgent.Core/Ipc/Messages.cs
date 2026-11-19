@@ -71,7 +71,10 @@ public sealed record StateMessage(
     }
 }
 
-/// <summary>Worker → bridge: what SolidWorks shows; after every job and at most every 5 s while idle and attached.</summary>
+/// <summary>
+/// Worker → bridge: what SolidWorks shows; after every job and at most every 5 s while idle and attached. While not
+/// attached, at most every 5 s with no documents: the recycle inputs alone (SPEC/02 §8).
+/// </summary>
 /// <param name="OpenDocuments">How many documents are open.</param>
 /// <param name="AsOf">When this was read.</param>
 /// <param name="ActiveDocument">The active document, or null when none.</param>
