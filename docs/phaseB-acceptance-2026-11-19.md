@@ -45,8 +45,9 @@ Worth knowing from the runs:
   affects the title-bar search box. The user's value (true) was read before and was true again after every run.
 - **recycle:** `restart-worker` was answered 1.2 s after it was sent. The old worker exited at 09:11:10.723 and
   the new one was created at 09:11:10.732. The 50 ms sampling never saw two workers.
-- **pin:** a 1,000-call query that was running when the pin came finished on the first instance (1000), and the
-  worker switched to the pinned one after it.
+- **pin:** a 1,000-call query that was running when the pin came finished on the instance it started on, the second
+  one (the one with the document open: each of the 1,000 counts was 1, so the sum was 1000), and the worker switched
+  to the pinned first instance after it.
 - **Second SolidWorks 2026:** a second 2026 instance on this machine shows SolidWorks' own box at start-up, "A
   journal file could not be created. Auto recover will not work. Another session of SOLIDWORKS may already be
   running on this machine." (#32770, OK only), and its start-up does not complete until it is answered. Smoke
