@@ -20,17 +20,20 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="serve">Serves one accepted connection's MCP session until it ends.</param>
 /// <param name="log">The bridge log.</param>
 /// <param name="sessions">The session registry.</param>
-/// <param name="testCommands">The Debug pipe commands, or null when the <c>test</c> role is refused.</param>
 internal sealed class AgentPipeServer(
     string pipeName,
     Func<AgentSession, Stream, CancellationToken, Task> serve,
     IBridgeLog log,
-    SessionRegistry sessions,
-    TestCommands? testCommands = null)
+    SessionRegistry sessions)
 {
     /// <summary>How long a connection has to send its hello.</summary>
     public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
 
+#if DEBUG
+    /// <summary>The Debug pipe commands, or null when the <c>test</c> role is refused (Debug builds only: a Release bridge refuses the role always).</summary>
+    public TestCommands? TestCommands { get; init; }
+
+#endif
     private readonly Lock _gate = new();
     private readonly HashSet<Task> _connections = [];
 
@@ -118,7 +121,12 @@ internal sealed class AgentPipeServer(
             return;
         }
 
-        if (Refusal(hello, testCommands is not null) is { } reason)
+#if DEBUG
+        var servesTestRole = TestCommands is not null;
+#else
+        const bool servesTestRole = false;
+#endif
+        if (Refusal(hello, servesTestRole) is { } reason)
         {
             log.Event("session.refused", $"{hello.Role} protocol={hello.Protocol} client={hello.Client}: {reason}");
             await TryRefuseAsync(pipe, reason).ConfigureAwait(false);
@@ -135,11 +143,13 @@ internal sealed class AgentPipeServer(
             return;
         }
 
+#if DEBUG
         if (hello.Role == ClientRole.Test)
         {
             await ServeTestCommandAsync(pipe, cancellationToken).ConfigureAwait(false);
             return;
         }
+#endif
 
         var session = new AgentSession(hello.SessionId, hello.ToCallerInfo(), hello.Client);
         using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -169,17 +179,19 @@ internal sealed class AgentPipeServer(
         log.Event("session.closed", session.SessionId);
     }
 
+#if DEBUG
     private async Task ServeTestCommandAsync(Stream pipe, CancellationToken cancellationToken)
     {
         try
         {
-            await testCommands!.ServeAsync(pipe, log, cancellationToken).ConfigureAwait(false);
+            await TestCommands!.ServeAsync(pipe, log, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
             log.Event("test.lost", ex.GetType().Name);
         }
     }
+#endif
 
     /// <summary>
     /// Why a hello is refused, or null to accept it (DESIGN.md §6.2: the current and the previous protocol).

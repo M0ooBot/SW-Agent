@@ -95,6 +95,7 @@ public sealed class SessionsAndCommandsTests
         Assert.Contains("--test-commands", reply.Reason, StringComparison.Ordinal);
     }
 
+#if DEBUG
     [Fact]
     public async Task Quit_by_user_answers_then_writes_the_marker_and_quits_as_the_tray_does()
     {
@@ -127,8 +128,23 @@ public sealed class SessionsAndCommandsTests
         Assert.Equal("""{"ok":false,"error":"why"}""", Encoding.UTF8.GetString(TestCommands.AnswerJson(TestCommandOutcome.Fail("why"))));
     }
 
+#else
+    [Fact]
+    public async Task A_release_bridge_refuses_the_test_role_even_when_its_config_asks_for_commands()
+    {
+        // Review B2 #13: Release has no pipe-command code at all; the role stays parsed and refused.
+        await using var bridge = await BridgeUnderTest.StartAsync(null, null, null, testCommands: true, beforeStart: null);
+        await using var pipe = await FakeShim.ConnectAsync(bridge.PipeName, Ct);
+        await HelloLine.WriteAsync(pipe, TestHello(), Ct);
+        var reply = await HelloLine.ReadReplyAsync(pipe, Ct);
+        Assert.False(reply.Ok);
+        Assert.Contains("Debug bridge", reply.Reason, StringComparison.Ordinal);
+    }
+#endif
+
     private static AgentHello TestHello() => new(ClientRole.Test, HelloLine.ProtocolVersion, "test", Guid.NewGuid().ToString());
 
+#if DEBUG
     private static async Task<JsonElement> CommandAsync(BridgeUnderTest bridge, string command)
     {
         await using var pipe = await bridge.HelloAsync(TestHello());
@@ -138,6 +154,7 @@ public sealed class SessionsAndCommandsTests
         using var document = JsonDocument.Parse(line);
         return document.RootElement.Clone();
     }
+#endif
 
     private static async Task<string> ReadLineAsync(Stream pipe)
     {

@@ -1,3 +1,5 @@
+#if DEBUG
+// Debug builds only (review B2 #13): a Release bridge has no pipe commands at all, not merely none switched on.
 using System.Buffers;
 using System.IO;
 using System.Text;
@@ -145,3 +147,4 @@ internal sealed record TestCommandOutcome(string? Error, Action? After = null)
     /// <returns>The outcome.</returns>
     public static TestCommandOutcome Fail(string error) => new(error);
 }
+#endif

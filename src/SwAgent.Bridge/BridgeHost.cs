@@ -67,8 +67,12 @@ internal sealed class BridgeHost : IAsyncDisposable
             config.Dispatcher));
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
         Sessions = new SessionRegistry(_log, config.Time);
+#if DEBUG
         TestCommands = config.TestCommands ? NewTestCommands() : null;
-        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions, TestCommands);
+        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { TestCommands = TestCommands };
+#else
+        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions); // no pipe commands in Release, whatever the config says
+#endif
     }
 
     /// <summary>Raised once, on any thread, when something asks the bridge to quit; the argument says what.</summary>
@@ -77,8 +81,10 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>The agent sessions, connected and in their grace.</summary>
     public SessionRegistry Sessions { get; }
 
+#if DEBUG
     /// <summary>The Debug pipe commands, or null when they are off (SPEC/02 §16).</summary>
     public TestCommands? TestCommands { get; }
+#endif
 
     /// <summary>The worker supervisor (state for the tray).</summary>
     public WorkerSupervisor Supervisor { get; }
@@ -203,6 +209,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         _stop.Dispose();
     }
 
+#if DEBUG
     private TestCommands NewTestCommands()
     {
         var commands = new TestCommands();
@@ -211,6 +218,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));
         return commands;
     }
+#endif
 
     private void WriteToolsJson()
     {
