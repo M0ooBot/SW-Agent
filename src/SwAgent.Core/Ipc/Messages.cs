@@ -25,6 +25,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(ProgressMessage), "progress")]
 [JsonDerivedType(typeof(InstancesMessage), "instances")]
 [JsonDerivedType(typeof(SelectionMessage), "selection")]
+[JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
 public abstract record IpcMessage
 {
     /// <summary>Checks what JSON cannot: defined enum values, fields that belong together.</summary>
@@ -407,6 +408,27 @@ public sealed record SelectionMessage(IReadOnlyList<InstanceRef> Excluded, Insta
             throw new IpcProtocolException("The selection was JSON null.");
         selection.Validate();
         return selection;
+    }
+}
+
+/// <summary>
+/// Worker → bridge: the outcome of a `selection` change (SPEC/02 §4.1, §9.2), sent once for each
+/// `selection` message, once it has been applied or refused. Refused while the attached instance still
+/// has journal entries after its replay (left open, or a dialog held the replay past its wait): the
+/// worker then keeps the choice it had. A selection a newer one replaced before it was applied is
+/// answered as not applied, the newer one with the outcome.
+/// </summary>
+/// <param name="Applied">Whether the worker now works by the new choice.</param>
+/// <param name="Reason">Why it was not applied; absent when it was.</param>
+/// <param name="Attached">The SolidWorks the worker is attached to afterwards, or absent when none.</param>
+public sealed record SelectionResultMessage(bool Applied, string? Reason = null, InstanceRef? Attached = null) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Require(Applied == (Reason is null), "selectionResult: a refused selection says why, an applied one does not.");
+        Wire.Require(Reason is null || !string.IsNullOrWhiteSpace(Reason), "selectionResult: reason is empty.");
+        Wire.Require(Attached is null || Attached.Pid > 0, "selectionResult: attached needs a positive pid.");
     }
 }
 

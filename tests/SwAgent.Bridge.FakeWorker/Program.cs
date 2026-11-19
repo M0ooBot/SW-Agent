@@ -125,6 +125,8 @@ internal static class Program
             Send(new InstancesMessage(
                 attached is { } shown ? [new InstanceInfo(shown, InRot: true, Usable: true, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026")] : [],
                 DateTimeOffset.UtcNow));
+            // The bridge sends no selection yet (B3); a worker's answer to one must still be read without harm.
+            Send(new SelectionResultMessage(true, Attached: attached is { } on ? new InstanceRef(on, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero)) : null));
             if (afterReady is not null)
             {
                 _ = Task.Run(() =>

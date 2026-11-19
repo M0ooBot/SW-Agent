@@ -736,6 +736,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 // read and set aside, every second while a job runs, so they are not logged.
                 break;
 
+            case SelectionResultMessage selected:
+                // The tray and the Debug pin/allow commands wait for it (B3); until then it is logged.
+                _log.Event("worker.selectionResult", selected.Applied
+                    ? $"applied; attached to {(selected.Attached is { } on ? $"PID {on.Pid}" : "no SolidWorks")}"
+                    : $"refused: {selected.Reason}");
+                break;
+
             default:
                 _log.Event("worker.unexpectedMessage", message.GetType().Name);
                 break;

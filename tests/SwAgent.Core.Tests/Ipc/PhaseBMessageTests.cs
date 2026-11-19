@@ -33,6 +33,9 @@ public sealed class PhaseBMessageTests
         { "selection", SelectionMessage.None },
         { "selection", new SelectionMessage([Second], First, [First, Second]) },
         { "status", new StatusMessage(2, When, PrivateBytes: 1_600_000_000, ScriptsLoaded: 3) },
+        { "selectionResult", new SelectionResultMessage(true) },
+        { "selectionResult", new SelectionResultMessage(true, Attached: First) },
+        { "selectionResult", new SelectionResultMessage(false, "SolidWorks PID 4242 still has journal entries", First) },
     };
 
     [Theory]
@@ -53,6 +56,7 @@ public sealed class PhaseBMessageTests
         var item = json["list"]![0]!.AsObject();
         Assert.Equal(["pid", "inRot", "usable", "reason"], item.Select(p => p.Key));
         Assert.Null(JsonNode.Parse(IpcSerializer.Serialize(new HeartbeatMessage(Job)))!["inComCallSince"]);
+        Assert.Equal(["type", "applied"], JsonNode.Parse(IpcSerializer.Serialize(new SelectionResultMessage(true)))!.AsObject().Select(p => p.Key));
     }
 
     [Theory]
@@ -69,6 +73,11 @@ public sealed class PhaseBMessageTests
     [InlineData("""{"type":"selection","excluded":[{"pid":-1,"start":"2026-11-19T09:30:15Z"}]}""")]
     [InlineData("""{"type":"selection","excluded":[{"pid":5,"start":"2026-11-19T09:30:15Z"}],"pinned":{"pid":5,"start":"2026-11-19T09:30:15Z"}}""")]
     [InlineData("""{"type":"status","openDocuments":0,"asOf":"2026-11-19T09:30:15Z","privateBytes":-1}""")]
+    [InlineData("""{"type":"selectionResult"}""")]
+    [InlineData("""{"type":"selectionResult","applied":false}""")]
+    [InlineData("""{"type":"selectionResult","applied":true,"reason":"x"}""")]
+    [InlineData("""{"type":"selectionResult","applied":false,"reason":" "}""")]
+    [InlineData("""{"type":"selectionResult","applied":true,"attached":{"pid":0,"start":"2026-11-19T09:30:15Z"}}""")]
     [InlineData("""{"type":"run","jobId":"j_01ARYZ6S410000000000000000","kind":"test","payload":{},"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1}}""")]
     [InlineData("""{"type":"run","jobId":"j_01ARYZ6S410000000000000000","kind":"test","payload":{"what":"busyCall"},"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1},"tool":"x"}""")]
     public void Invalid_messages_are_refused(string json) =>
