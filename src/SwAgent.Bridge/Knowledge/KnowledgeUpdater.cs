@@ -212,11 +212,20 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         Volatile.Write(ref _started, true);
         _ = Task.Run(async () =>
         {
-            var outcome = await RunAsync("start", async (repair, cancel) =>
-                _options.Source is not null && NeedsPinned(repair)
-                    ? await PinnedCoreAsync(cancel).ConfigureAwait(false)
-                    : new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, StatusLine), CancellationToken.None).ConfigureAwait(false);
-            _log.Event("knowledge.started", outcome.Text);
+            try
+            {
+                var outcome = await RunAsync("start", async (repair, cancel) =>
+                    _options.Source is not null && NeedsPinned(repair)
+                        ? await PinnedCoreAsync(cancel).ConfigureAwait(false)
+                        : new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, StatusLine), CancellationToken.None).ConfigureAwait(false);
+                _log.Event("knowledge.started", outcome.Text);
+            }
+#pragma warning disable CA1031 // The bridge runs on without knowledge rather than not at all; the schedule tries again.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _log.Event("knowledge.startError", ex.ToString());
+            }
             Reschedule(atStart: true);
         });
     }
@@ -486,15 +495,16 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         {
             return Stopping();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgePackageException or Microsoft.Data.Sqlite.SqliteException)
         {
+            // The disk, or a package verified moments ago that no longer opens: nothing is recorded; the next operation repairs.
             _log.Event("knowledge.failed", $"{what}: {ex.Message}");
             return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"{what} failed: {ex.Message}");
         }
         finally
         {
+            RefreshStatus(); // before the next operation can change the folders
             _queue.Release();
-            RefreshStatus();
         }
     }
 
@@ -587,10 +597,10 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             lock (_gate)
                 _pinnedFailure = why;
             _log.Event("knowledge.pinnedFailed", why);
-            var retry = _time.GetUtcNow() + _options.RetryDelay;
-            WriteCache(c => c with { LastOutcome = $"the pinned install failed: {why}", RetryAfter = retry });
             if (!_service.IsLoaded)
                 _service.Unavailable(NoPackageProblem());
+            var retry = _time.GetUtcNow() + _options.RetryDelay;
+            WriteCache(c => c with { LastOutcome = $"the pinned install failed: {why}", RetryAfter = retry });
             return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"the pinned knowledge {pin.Version.Text} was not installed: {why}; tried again at {Clock(retry)}");
         }
         finally
@@ -738,14 +748,26 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     private void RefreshStatus()
     {
         KnowledgeStatus next;
-        var cache = UpdateCache.Read(_root.KnowledgeUpdatePath, _log);
-        var pending = _store.PendingVersion();
-        lock (_gate)
+        try
         {
-            next = new KnowledgeStatus(_service.PackageVersion, _state.Previous, pending, _installing, cache.LastCheck, cache.LastOutcome, _store.RollbackTarget(_state));
-            if (next == _status)
-                return;
-            _status = next;
+            var cache = UpdateCache.Read(_root.KnowledgeUpdatePath, _log);
+            var pending = _store.PendingVersion();
+            CurrentState state;
+            lock (_gate)
+                state = _state;
+            var rollbackTo = _store.RollbackTarget(state);
+            lock (_gate)
+            {
+                next = new KnowledgeStatus(_service.PackageVersion, _state.Previous, pending, _installing, cache.LastCheck, cache.LastOutcome, rollbackTo);
+                if (next == _status)
+                    return;
+                _status = next;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Event("knowledge.statusNotRead", ex.Message); // the last status stays; the next operation reads it again
+            return;
         }
         Changed?.Invoke();
     }

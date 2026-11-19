@@ -35,7 +35,9 @@ public sealed class StatusFileTests : IDisposable
 
     private volatile bool _viewThrows;
 
-    private StatusView View() => _viewThrows ? throw new InvalidOperationException("the view broke") : new("0.1.0+test", 1234, When, _slot, _running, 2, When.AddSeconds(5));
+    private StatusView View() => _viewThrows
+        ? throw new InvalidOperationException("the view broke")
+        : new("0.1.0+test", 1234, When, _slot, _running, 2, When.AddSeconds(5)) { KnowledgeVersion = "2.0.0", KnowledgePending = "2.1.0" };
 
     // The file as a reader sees it: one being replaced this moment (the move, a sharing violation) is read again.
     private JsonElement Read()
@@ -80,6 +82,7 @@ public sealed class StatusFileTests : IDisposable
         Assert.Null(json["currentWrite"]);
         Assert.Equal(0, json["flags"]!.GetValue<int>());
         Assert.Equal(2, json["sessions"]!["agent"]!.GetValue<int>());
+        Assert.Equal(("2.0.0", "2.1.0"), (json["knowledge"]!["version"]!.GetValue<string>(), json["knowledge"]!["pending"]!.GetValue<string>())); // SPEC/03 §17
         Assert.Equal(When.AddSeconds(5), DateTimeOffset.Parse(json["lastCallAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
     }
 

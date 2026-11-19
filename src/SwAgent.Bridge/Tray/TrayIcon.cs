@@ -17,11 +17,11 @@ namespace SwAgent.Bridge.Tray;
 /// worker failed to start, when SolidWorks was left with documents open, when SolidWorks has not answered for 2
 /// minutes, when a dialog holds a call or a kill waits for one, when a pin was cleared or a switch refused, when a
 /// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated; when every SolidWorks is
-/// unreachable for elevation the status line says so too. Windows shows a balloon for a few seconds and keeps none in
-/// the notification centre, so each balloon asked for is logged too; the knowledge side's balloons (installed, waiting for
-/// review, refused, current unusable) come from <see cref="Knowledge.KnowledgeUpdater.Notice"/>, each once per version. A
-/// balloon click acts on the balloon shown last (<c>BalloonTipClicked</c> does not say which was clicked): each balloon
-/// sets or clears that action. Windows keeps no balloon, so each one asked for is logged too (`tray.balloon`: asked for, not necessarily shown;
+/// unreachable for elevation the status line says so too. The knowledge side's balloons (installed, waiting for review,
+/// refused, current unusable) come from <see cref="Knowledge.KnowledgeUpdater.Notice"/>, each once per version. A balloon
+/// click acts on the balloon shown last (<c>BalloonTipClicked</c> does not say which was clicked): each balloon sets or
+/// clears that action. Windows shows a balloon for a few seconds and keeps none in the notification centre, so each
+/// balloon asked for is logged too (`tray.balloon`: asked for, not necessarily shown;
 /// Windows drops one while the icon is absent or Focus is on), and the log says whether the notification area has the
 /// icon and where (`tray.shown`, or `tray.notShown`, <see cref="TrayShownCheck"/>; Windows 11 puts a new icon under
 /// the taskbar's ^ until the user turns it on in Settings). The icon is SwAgent.ico, the executable's icon too.

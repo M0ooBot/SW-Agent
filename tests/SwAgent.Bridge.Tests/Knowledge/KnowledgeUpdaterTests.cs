@@ -501,6 +501,34 @@ public sealed class KnowledgeUpdaterTests
         Assert.Empty(failures);
     }
 
+    [Fact]
+    public async Task A_due_check_runs_after_the_start_delay()
+    {
+        await using var rig = await KnowledgeRig.StartAsync(shape: o => o with { StartDelay = TimeSpan.FromMilliseconds(300) });
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
+
+        rig.Updater.Start();
+
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Service.PackageVersion == "2.1.0", TimeSpan.FromSeconds(30), "the scheduled check");
+        Assert.NotNull(rig.Cache.LastCheck);
+        Assert.Equal(1, rig.Feed.Requests.Count(r => r.Path == "/releases/latest")); // the next is a day later
+    }
+
+    [Fact]
+    public async Task A_pinned_install_that_fails_at_start_is_tried_again_at_retry_after()
+    {
+        await using var rig = await KnowledgeRig.StartAsync(installPinned: false, shape: o => o with { RetryDelay = TimeSpan.FromMilliseconds(500) });
+        rig.Feed.FailWith500 = true;
+
+        rig.Updater.Start();
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Cache.RetryAfter is not null, TimeSpan.FromSeconds(30), "the pinned install at start to fail");
+        Assert.StartsWith("The knowledge package could not be installed: ", rig.Service.Problem, StringComparison.Ordinal);
+        rig.Feed.FailWith500 = false;
+
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Service.PackageVersion == "2.0.0", TimeSpan.FromSeconds(30), "the pinned install to be tried again");
+        Assert.True(rig.Feed.Requests.Count(r => r.Path == "/releases/download/v2.0.0/sw-macro-database-2.0.0.zip") >= 2);
+    }
+
     private static void AssertNothingInstalled(KnowledgeRig rig)
     {
         Assert.Equal(new CurrentState("2.0.0", null, []).ToString(), rig.Current!.ToString());
