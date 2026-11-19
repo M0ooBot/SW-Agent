@@ -1,9 +1,9 @@
 # Spike 7 — Bridge start and shim life from WSL
 
-**Status: finished (2026-11-19).** All three questions are answered. The first two runs
-(2026-11-18) used the **JIT build** of the stand-in shim, because the Native AOT publish needed the
-MSVC linker, which was not installed. Once the C++ build tools were installed, a third run
-(2026-11-19) used the **Native AOT** shim (`"shimKind": "native-aot"`, `"nativeAot": true` in
+**Status: finished (2026-11-18).** All three questions are answered. The first two runs used
+the **JIT build** of the stand-in shim, because the Native AOT publish needed the MSVC linker,
+which was not installed. Once the C++ build tools were installed, a third run later the same day
+used the **Native AOT** shim (`"shimKind": "native-aot"`, `"nativeAot": true` in
 the shim's own facts; a 2.4 MB self-contained exe). Every result held under AOT.
 
 ## Answers
@@ -11,8 +11,8 @@ the shim's own facts; a 2.4 MB self-contained exe). Every result held under AOT.
 | Question | Answer |
 |---|---|
 | Does a shim launched through WSL interop start the bridge through the scheduled task, detached, with the user's interactive non-elevated token, without holding the interop call or its stdio? | **Yes, by both triggers, in all 12 starts (3 runs × 4; 4 of them by the Native AOT shim).** The WSL command returned with exit 0 in **0.05–0.17 s**, its pipes reaching end-of-file at the same moment, with stdio as pipes or `/dev/null` alike. The bridge ran as the user, **not elevated** (limited token, medium integrity), in the interactive session (1), with **no stdin/stdout/stderr handles**, no console window, **working directory `C:\…\bridge`** (the task's; the shim's own was `\\wsl.localhost\Ubuntu\home\…`), no `WSLENV`, normal priority, its parent the Task Scheduler service. A second trigger while it ran started no second bridge (`IgnoreNew`). |
-| Which trigger works under Native AOT? | **Both.** The Task Scheduler COM API (`ITaskService` → `GetFolder` → `GetTask` → `IRegisteredTask.Run`, through source-generated COM interop: `[GeneratedComInterface]`, `ComWrappers`) returned `S_OK` and a running task whose `EnginePID` was the bridge's, and the detached `schtasks /run` (`CreateProcess`, no handle inheritance, `DETACHED_PROCESS \| CREATE_NO_WINDOW \| CREATE_BREAKAWAY_FROM_JOB`, `0x09000008`) started and exited 0, in both stdio wirings. AOT against JIT (same code; the table below) is a little faster everywhere, and nothing else differs. |
-| Does the Windows shim exit when its WSL client dies? | **Yes, within 3–10 ms, in all five ways tried** (stdin closed, the shell killed, the shell hung up, the WSL process tree killed, the interop proxy killed), never orphaned, in all three runs (AOT: 3–8 ms). When stdin closed or the shell was killed, it saw stdin end and exited by itself (exit 0). In the other three ways it was **ended from outside** (exit 1): WSL interop terminates the Windows process when its Linux-side proxy goes. Under JIT the shim never got to log its own exit in those three. The faster AOT shim saw stdin end and logged its exit in two of them (tree killed, proxy killed), 0.3–0.4 ms after the WSL side ended, and was still terminated (exit 1). So whether the shim's own exit path runs is a race. |
+| Which trigger works under Native AOT? | **Both.** The Task Scheduler COM API (`ITaskService` → `GetFolder` → `GetTask` → `IRegisteredTask.Run`, through source-generated COM interop: `[GeneratedComInterface]`, `ComWrappers`) returned `S_OK` and a running task whose `EnginePID` was the bridge's, and the detached `schtasks /run` (`CreateProcess`, no handle inheritance, `DETACHED_PROCESS \| CREATE_NO_WINDOW \| CREATE_BREAKAWAY_FROM_JOB`, `0x09000008`) started and exited 0, in both stdio wirings. AOT against JIT (same code; the table below) is faster in everything the shim itself does, and nothing else differs. |
+| Does the Windows shim exit when its WSL client dies? | **Yes, within 3–10 ms, in all five ways tried** (stdin closed, the shell killed, the shell hung up, the WSL process tree killed, the interop proxy killed), never orphaned, in all three runs (AOT: 3–8 ms). When stdin closed or the shell was killed, it saw stdin end and exited by itself (exit 0). In the other three ways it was **ended from outside** (exit 1): WSL interop terminates the Windows process when its Linux-side proxy goes. Under JIT the shim never got to log its own exit in those three. The faster AOT shim saw stdin end and logged its exit in two of them (tree killed, proxy killed), and was still terminated (exit 1). So whether the shim's own exit path runs is a race. |
 
 Native AOT against JIT (runs 232132 against 141310 and 141030; the same code and machine):
 
@@ -23,10 +23,10 @@ Native AOT against JIT (runs 232132 against 141310 and 141030; the same code and
 | COM trigger, connect → `Run` → running task read | 14–37 ms (`Run` itself 0.7–1.2 ms) | 24–48 ms (`Run` 1.4–1.8 ms) |
 | `schtasks /run`: `CreateProcess` / schtasks' exit after it | 5.5–5.9 ms / 12–15 ms | 6.0–9.8 ms / 10–14 ms |
 | Windows shim gone after its WSL client dies | 3–8 ms | 5–10 ms |
-| Shim's first stdin line after `Main` (life part) | 16 ms | 44 ms |
+| Shim's first stdin line after `Main` (life part; includes the COM trigger, and depends on when the script writes its line) | 16–45 ms | 44–79 ms |
 
 The WSL interop launch dominates the start. With stdio on `/dev/null` both builds returned in about
-0.115 s; with pipes, AOT returned in 0.05 s and JIT in 0.09 s.
+0.115 s (one JIT start 0.165 s); with pipes, AOT returned in 0.05 s and JIT in 0.09 s.
 
 ## Decision
 
@@ -40,7 +40,7 @@ The WSL interop launch dominates the start. With stdio on `/dev/null` both build
   priority value (P7-2).
 - **§19** Phase 0 status; **§20** question 3, with the AOT build as a question for the user.
 
-`DESIGN.md` edits made on 2026-11-19, after the Native AOT run:
+`DESIGN.md` edits made later on 2026-11-18, after the Native AOT run:
 - **§6.3**: the AOT timings, and the race: even a shim that has seen stdin end can be terminated
   before its own exit finishes.
 - **§6.4**: both triggers proven under Native AOT. The COM trigger is the shim's trigger, and the
@@ -50,7 +50,7 @@ The WSL interop launch dominates the start. With stdio on `/dev/null` both build
 
 **Decided by the coordinator (2026-11-18):**
 - **P7-1. Finishing the AOT half: left to the user**, as an open question in §20: install the MSVC
-  build tools (the C++ workload) on the development machine? **Resolved 2026-11-19:** the user
+  build tools (the C++ workload) on the development machine? **Resolved the same day:** the user
   installed them. The AOT shim was published and the spike re-run (run 232132); both triggers work
   under Native AOT.
 - **P7-2. Task priority: adopted.** The installer's task XML writes `<Priority>5</Priority>`
@@ -100,11 +100,11 @@ interop as a coprocess):
 Run 141030: shim exited after 0.005–0.009 s in all five, never orphaned; all four starts returned
 in 0.085–0.165 s with a non-elevated bridge in `C:\…\bridge`.
 
-**2026-11-19, Native AOT run**, automatic, by a builder agent with the user's consent, no manual
+**2026-11-18, Native AOT run**, automatic, by a builder agent with the user's consent, no manual
 steps, the same task XML registered the same way (with the bridge's `--root`). The run:
 `C:\SwAgentSpikes7\runs\spike07\wsl-20261118-232132-summary.json` (with
 `wsl-20261118-232132.jsonl`, `bridge-*.jsonl`, `shim-20261118-232132-*.jsonl`; the stamp is
-local time, 2026-11-18 23:21, which is 2026-11-19 04:21 UTC). The task was removed afterwards
+local time, 2026-11-18 23:21; the logs' UTC times read 2026-11-19 04:21). The task was removed afterwards
 (`-Action Status`: "No task \SwAgentSpike07 is registered"), and no stand-in process was left.
 
 Excerpts (`wsl-20261118-232132-summary.json`; fields trimmed, values unchanged):
