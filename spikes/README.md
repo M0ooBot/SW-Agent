@@ -426,9 +426,9 @@ priority, `IgnoreNew`, your interactive token, not elevated; it starts
 (`C:\SwAgentSpikes` by default): Task Scheduler starts the bridge with your user's environment, not the caller's, so
 the root is passed on its command line, and `spike07_wsl.py` refuses a task registered for another root.
 
-**Native AOT needs the MSVC linker, and installing it is your decision.** The spike is about the shim *under Native
-AOT*, and publishing it needs Visual Studio's "Desktop development with C++" workload (or the C++ build tools), which
-this machine does not have. The spikes do not install it. Without it `-Action Build` warns ("Platform linker not
+**Native AOT needs the MSVC linker.** The spike is about the shim *under Native AOT*, and publishing it needs Visual
+Studio's "Desktop development with C++" workload (or the C++ build tools; on the development machine since
+2026-11-19). The spikes do not install it. Without it `-Action Build` warns ("Platform linker not
 found") and goes on with the JIT build of the same shim, which `spike07_wsl.py` then uses and labels "does NOT answer
 the Native AOT question": the answer for Native AOT needs that workload installed and `-Action Build` run again. The shim's code is AOT-correct either way: the project has
 `PublishAot=true`, so the trimming and AOT analyzers run at every build with warnings as errors, all P/Invoke and COM

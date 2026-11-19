@@ -255,11 +255,12 @@ working directory of a WSL-launched exe is unreliable).
   connected.
 - **Lifetime.** The shim exits when its stdin closes. Spike 7
   (`docs/spikes/07-bridge-start-wsl.md`): whichever way a WSL client dies (stdin closed, shell
-  killed or hung up, process tree or interop proxy killed) the Windows shim is gone within 10 ms, by
-  its own exit or ended by WSL interop, and is never orphaned. So the shim has **no parent-liveness
-  check** (its Windows parent is one shared, long-lived `wsl.exe`, useless for one anyway), and
-  nothing depends on the shim's own exit path running: the dropped pipe is the bridge's signal, and
-  session grace covers it.
+  killed or hung up, process tree or interop proxy killed) the Windows shim is gone within 10 ms
+  (3–8 ms as Native AOT), by its own exit or ended by WSL interop, and is never orphaned. So the shim
+  has **no parent-liveness check** (its Windows parent is one shared, long-lived `wsl.exe`, useless
+  for one anyway), and nothing depends on the shim's own exit path running: even an AOT shim that
+  had already seen stdin end and begun to exit was terminated before it finished. The dropped pipe
+  is the bridge's signal, and session grace covers it.
 - `--hook` forwards one hook event (§13.2) and exits. It never starts the bridge and exits at once
   when the pipe is absent.
 
@@ -272,14 +273,14 @@ working directory of a WSL-launched exe is unreliable).
   registered from explicit XML: runs on battery and keeps running on battery, no execution time
   limit, normal priority (`<Priority>5</Priority>` written explicitly: Task Scheduler's default, 7,
   is below normal; spike 7), `MultipleInstances = IgnoreNew`, interactive token, not elevated.
-  Trigger: preferred, the Task Scheduler COM API from the shim (source-generated COM interop);
-  fallback, `schtasks /run` started fully detached (`CreateProcess`, no inherited handles,
+  Trigger: the Task Scheduler COM API from the shim (source-generated COM interop); fallback,
+  `schtasks /run` started fully detached (`CreateProcess`, no inherited handles,
   `DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`, never waited on). Spike 7
-  proved both from a WSL-launched shim built with JIT: the WSL call returns in about 0.1 s, and the
-  bridge runs as the user, not elevated, in the interactive session, with no stdio and the task's
-  working directory; a second trigger starts nothing (`IgnoreNew`). Whether the COM trigger works
-  under Native AOT is still open (no AOT build yet, §20); if it does not, the shim uses the
-  fallback.
+  proved both from a WSL-launched shim, built with JIT and **as Native AOT** (2026-11-19): the WSL
+  call returns in 0.05–0.12 s (AOT; JIT 0.09–0.17 s), the COM trigger takes 14–37 ms (AOT; JIT
+  24–48 ms; `Run` itself about 1 ms), and the bridge runs as the user, not elevated, in the interactive session, with no
+  stdio and the task's working directory; a second trigger starts nothing (`IgnoreNew`). The
+  fallback is equally proven under AOT; the shim uses it only if the COM call fails.
 - **Elevation.** When SolidWorks and the bridge run at different elevation the bridge cannot
   attach. `sw_status` detects a SolidWorks process it cannot reach for that reason and says so.
 - **Updates.** A bridge update waits until the write slot is not held (a pending dialog,
@@ -1469,7 +1470,7 @@ automatic, with the user's consent:
 | 2 | `02-undo.md`, partial (user half to do; re-runs done 2026-11-18) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop) and a recording is not one undoable step (§12.8) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4–6 | not run yet (they need the user at the keyboard) | — |
-| 7 | `07-bridge-start-wsl.md`, partial (Native AOT untested) | Both triggers start the bridge correctly from WSL under JIT; the shim needs no parent-liveness check (§6.3, §6.4) |
+| 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-19) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9); support through `\\wsl$` (P8-4) kept as an option for a later phase (§20) |
 
 Follow-up re-runs, all automatic (no user steps):
@@ -1721,7 +1722,8 @@ file name from the user's machine in it.
    not contain the interop, so recipes compiling against it still need the DLLs from an install.
 3. **Phase 0 outcomes** (§19): each decides between a preferred design and its fallback. Settled
    2026-11-18: spike 1 (preferred), spike 3 (preferred), spike 8 (fallback), spike 2 (fallback for
-   the undo route), spike 7 except Native AOT; status table in §19. Still open:
+   the undo route), spike 7 (its Native AOT half 2026-11-19: both triggers work); status table in
+   §19. Still open:
    - spikes 4, 5 and 6 (they need the user at the keyboard);
    - spike 2's user half: which hand edits move the stamp, count and save flag;
    - ~~the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0~~ (done 2026-11-18).
@@ -1751,10 +1753,8 @@ file name from the user's machine in it.
      read the positions of components mated to a restored file and report any that did not move. The
      user may check visually, in a visible session, whether the assembly shows the stale position and
      whether Ctrl+Q re-solves it;
-   - **for the user: install the MSVC linker** (Visual Studio's "Desktop development with C++"
-     workload, or the C++ build tools) on the development machine? Spike 7's Native AOT half needs
-     it, and so does Phase A's AOT shim. Until it is answered the COM trigger stays preferred and
-     `schtasks /run` is the proven fallback (§6.4).
+   - ~~for the user: install the MSVC linker~~ (installed 2026-11-19; spike 7's Native AOT half
+     then ran, and Phase A's AOT shim publishes).
 4. **Worker recycle thresholds** (200 scripts, 1.5 GB): defaults proposed, not confirmed.
 5. **To verify while building:** whether Claude Code passes a session or agent id to MCP servers,
    which would bring back monitor hooks (§13.2); Claude Code's description limit, 2,048 or 4,096
