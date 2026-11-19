@@ -403,7 +403,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         _log.Event("worker.started", $"pid={worker.Pid} recovering={recovering}{(recovering && predecessor is { } p ? $" for SolidWorks PID {p.Pid}" : "")} exe={_options.Launch.ExePath}");
         try
         {
-            var outcome = await ServeAsync(worker).ConfigureAwait(false);
+            var outcome = await ServeAsync(worker, recovering).ConfigureAwait(false);
             lock (_gate)
                 return outcome with { Stage = _recoveryStage };
         }
@@ -425,7 +425,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
-    private async Task<Outcome> ServeAsync(WorkerProcess worker)
+    /// <summary>Serves one started worker until it ends: its connection, ready, the start timeout, the not-answering report, and the supervisor's commands.</summary>
+    /// <param name="worker">The started worker.</param>
+    /// <param name="recovering">The bridge started it with <c>--recovering</c>: it is never reported as not answering (SPEC/01 §5.4).</param>
+    private async Task<Outcome> ServeAsync(WorkerProcess worker, bool recovering)
     {
         if (await worker.WaitForConnectionAsync(_options.ConnectTimeout, _stop.Token).ConfigureAwait(false) is { } notConnected)
         {
@@ -452,8 +455,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 var remaining = _ready ? null : _startClock!.Remaining(now, _options.ReadyTimeout);
                 readyTimeout = remaining is { } r ? Task.Delay(r, _time, pass.Token) : Task.Delay(Timeout.Infinite, pass.Token);
                 // A start that reports nothing (not recovering) and is not ready 20 s in: SolidWorks is
-                // not answering its attach (SPEC/01 §5.4).
-                notAnswering = _ready || _recoveryStage is not null || _state == BridgeState.NotAnswering
+                // not answering its attach (SPEC/01 §5.4). A start the bridge made recovering is never
+                // one: its worker says waiting before it binds, however late its process gets there.
+                notAnswering = recovering || _ready || _recoveryStage is not null || _state == BridgeState.NotAnswering
                     ? Task.Delay(Timeout.Infinite, pass.Token)
                     : Task.Delay(Max(_options.NotAnsweringAfter - (now - _startedAt), TimeSpan.Zero), _time, pass.Token);
             }
@@ -462,7 +466,14 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             await pass.CancelAsync().ConfigureAwait(false);
 
             if (first == worker.Exited)
+            {
+                // What the worker wrote before it exited (a recovery stage, a result) is read before the
+                // end is judged: the exit can be seen before the reader has caught up, and a stage it
+                // missed would make the next start not recovering. The pipe closed with the process, so
+                // the reader ends as soon as it has read what is there.
+                await Task.WhenAny(reader, Task.Delay(TimeSpan.FromSeconds(2), _time)).ConfigureAwait(false);
                 return await EndedAsync(worker, WorkerEndKind.Exited, "it exited").ConfigureAwait(false);
+            }
 
             if (first == reader)
             {

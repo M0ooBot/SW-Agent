@@ -16,6 +16,7 @@ namespace SwAgent.FakeWorker;
 /// (tests count starts and read how each was started).</item>
 /// <item><c>--fake-exit &lt;code&gt;</c>: exit at once with that code.</item>
 /// <item><c>--fake-no-ready</c>: connect, never send ready.</item>
+/// <item><c>--fake-silent-when-recovering</c>: when started with <c>--recovering</c>, connect and send nothing (no recovery stages, no ready).</item>
 /// <item><c>--fake-recovery &lt;stages&gt;</c>: before ready, send recovery stages, comma-separated
 /// <c>stage:ms</c> (waiting, replaying, left_open, done), each held for ms; <c>waiting=&lt;title&gt;</c>
 /// names a dialog replay holds for, <c>done=&lt;text&gt;</c> and <c>left_open=&lt;text&gt;</c> carry a report;
@@ -49,6 +50,7 @@ internal static class Program
         string? starts = null;
         int? exit = null;
         var noReady = false;
+        var silentWhenRecovering = false;
         string? recovery = null;
         int? attached = null;
         var ignoreShutdown = false;
@@ -66,6 +68,7 @@ internal static class Program
                 case "--fake-exit": exit = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--test-crash-at-start": exit ??= 70; break;
                 case "--fake-no-ready": noReady = true; break;
+                case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
@@ -78,6 +81,12 @@ internal static class Program
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
+        }
+        if (recovering && silentWhenRecovering)
+        {
+            // A recovering worker whose process is slow to say anything: it connects, then says nothing.
+            noReady = true;
+            recovery = null;
         }
         if (starts is not null)
             AppendStart(starts, recovering, recoveringInstance);

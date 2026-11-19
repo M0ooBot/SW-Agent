@@ -73,9 +73,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     /// <summary>A supervisor with the kill switched off (the mode the bridge ran in before the gate opened).</summary>
     private WorkerSupervisor StartKillOff(params string[] args) => Start(FakeWorkers.Options(false, ["--fake-starts", StartsFile, .. args]));
 
-    private WorkerSupervisor Start(SupervisorOptions options)
+    private WorkerSupervisor Start(SupervisorOptions options, TimeProvider? time = null)
     {
-        _supervisor = new WorkerSupervisor(options, _job, _log, TimeProvider.System);
+        _supervisor = new WorkerSupervisor(options, _job, _log, time ?? TimeProvider.System);
         _scheduler = new JobScheduler(_supervisor, _log, null, new ResultCut(Path.Combine(_temp.Path, "results"), null), TimeProvider.System,
             new SchedulerOptions(TimeSpan.FromSeconds(5), TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)));
         _supervisor.Start();
@@ -448,17 +448,57 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_recovering_start_is_never_reported_as_not_answering()
+    public async Task A_start_that_reports_waiting_is_not_reported_as_not_answering_after_it()
     {
+        // The worker finds journal entries itself: the bridge learns it is recovering from its first
+        // message. The supervisor's clock moves only when the test says, so the 20 s rule (200 ms
+        // here) cannot fire before that message however slow the machine is; once waiting is in, the
+        // clock is moved far past it.
+        var clock = new ManualClock();
         var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-recovery", "waiting:1500,done") with
         {
             NotAnsweringAfter = TimeSpan.FromMilliseconds(200),
-        });
+        }, clock);
         var seen = new System.Collections.Concurrent.ConcurrentQueue<BridgeState>();
         supervisor.Changed += () => seen.Enqueue(supervisor.Snapshot().State);
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.WaitingForSolidWorks, Wait, "waiting_for_solidworks");
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+
         await Ready();
         Assert.DoesNotContain(BridgeState.NotAnswering, seen);
-        Assert.Contains(BridgeState.WaitingForSolidWorks, seen);
+        Assert.False(_log.Has("worker.notAnswering"));
+    }
+
+    [Fact]
+    public async Task A_start_the_bridge_makes_recovering_is_never_reported_as_not_answering_however_long_it_is_silent()
+    {
+        // A deadline kill makes the next start recovering (--recovering); that worker connects and then
+        // says nothing, as a recovering worker whose process is slow to get to its first message would.
+        // Only that start is judged: the first one may rightly be reported not answering on a slow machine.
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-ignore-cancel", "--fake-silent-when-recovering") with
+        {
+            NotAnsweringAfter = TimeSpan.FromMilliseconds(200),
+        });
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<(int? Pid, BridgeState State)>();
+        supervisor.Changed += () =>
+        {
+            var snapshot = supervisor.Snapshot();
+            seen.Enqueue((snapshot.WorkerPid, snapshot.State));
+        };
+        await Ready();
+        var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"hang"}""", new JobDeadlines(200, 600_000)));
+        Assert.Equal(ErrorCode.Timeout, job.Result!.Error);
+        await FakeWorkers.Until(() => Starts == 2, Wait, "the recovering start");
+        Assert.Equal([false, true], RecoveringStarts);
+        var pid = int.Parse(StartLines[1].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+
+        await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken); // five times the 200 ms
+
+        Assert.Equal(pid, supervisor.Snapshot().WorkerPid);
+        Assert.NotEqual(BridgeState.NotAnswering, supervisor.Snapshot().State);
+        Assert.DoesNotContain((pid, BridgeState.NotAnswering), seen);
+        Assert.DoesNotContain(_log.Lines, l => l.StartsWith($"worker.notAnswering pid={pid}:", StringComparison.Ordinal));
     }
 
     [Fact]
