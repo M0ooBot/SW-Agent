@@ -69,11 +69,13 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// </summary>
     public TimeSpan HoldGrace { get; init; } = Job.HoldGrace;
 
+#if DEBUG
     /// <summary>
-    /// Tests only: awaited after a job is marked in flight and before its run is written, to hold the moment a stop or a
-    /// cancel can come between the two. Null in the product.
+    /// Tests only (Debug builds): awaited after a job is marked in flight and before its run is written, to hold the moment
+    /// a stop or a cancel can come between the two. Null in the product; a Release build has no such hook.
     /// </summary>
     public Func<JobId, Task>? BeforeRunSent { get; init; }
+#endif
 
     /// <summary>A start that is not recovering and has sent nothing this long after it started is reported <c>starting</c>, "SolidWorks is not answering" (SPEC/01 §5.4).</summary>
     public TimeSpan NotAnsweringAfter { get; init; } = TimeSpan.FromSeconds(20);
@@ -661,8 +663,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (attached is not null)
                 _inflight?.Write(run.JobId, attached, _time.GetUtcNow());
             Raise(WatchTargetChanged, "watchTarget"); // the watchdog looks every 500 ms while a job runs
+#if DEBUG
             if (_options.BeforeRunSent is { } beforeSent)
                 await beforeSent(run.JobId).ConfigureAwait(false);
+#endif
             written = await worker.SendAsync(run).ConfigureAwait(false);
             if (!written)
             {

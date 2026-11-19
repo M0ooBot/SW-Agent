@@ -799,6 +799,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.False(supervisor.KilledAtStop);
     }
 
+#if DEBUG // BeforeRunSent, the hook that holds a run before it is written, is in Debug builds only
     [Fact]
     public async Task A_stop_that_comes_while_a_job_is_being_sent_cancels_it_after_its_run_and_kills_nothing()
     {
@@ -857,6 +858,7 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var done = await Done(job).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken); // well before its 60 s
         Assert.Equal(ErrorCode.Cancelled, done.Result!.Error);
     }
+#endif
 
     [Fact]
     public async Task On_its_clock_a_stop_kills_a_job_that_outlives_its_cancel_by_thirty_seconds_not_counting_a_dialog_shown_meanwhile()
