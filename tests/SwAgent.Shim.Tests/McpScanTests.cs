@@ -90,4 +90,16 @@ public sealed class McpScanTests
         var message = Scan($$$"""{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{{{big}}}"}]}}""").Single!;
         Assert.Equal(MessageKind.Response, message.Kind);
     }
+
+    [Theory]
+    [InlineData("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5,"reason":"r"}}""", "n:5")]
+    [InlineData("""{"params":{"reason":{"requestId":1},"requestId":"a\u0062"},"method":"notifications/cancelled","jsonrpc":"2.0"}""", "s:ab")]
+    [InlineData("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"reason":"r"}}""", null)]
+    [InlineData("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":null}}""", null)]
+    [InlineData("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":[5]}""", null)]
+    [InlineData("""not json""", null)]
+    public void The_request_a_cancellation_names_is_read_from_params(string line, string? key)
+    {
+        Assert.Equal(key, McpScan.CancelledRequestId(Encoding.UTF8.GetBytes(line))?.Key);
+    }
 }

@@ -87,6 +87,43 @@ internal static class McpScan
         }
     }
 
+    /// <summary>The <c>params.requestId</c> of a <c>notifications/cancelled</c> line (the request it cancels), or null when it has none usable.</summary>
+    /// <param name="line">The line, a single message.</param>
+    /// <returns>The id.</returns>
+    public static McpId? CancelledRequestId(ReadOnlySpan<byte> line)
+    {
+        var reader = new Utf8JsonReader(line, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow, MaxDepth = 256 });
+        try
+        {
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return null;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isParams = reader.ValueTextEquals("params"u8);
+                reader.Read();
+                if (!isParams || reader.TokenType != JsonTokenType.StartObject)
+                {
+                    reader.Skip();
+                    continue;
+                }
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    var isId = reader.ValueTextEquals("requestId"u8);
+                    reader.Read();
+                    if (isId)
+                        return ReadId(ref reader).Id;
+                    reader.Skip();
+                }
+                return null;
+            }
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static ScannedMessage ScanValue(ref Utf8JsonReader reader)
     {
         if (reader.TokenType != JsonTokenType.StartObject)

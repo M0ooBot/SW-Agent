@@ -11,7 +11,13 @@ public sealed class StartPolicyTests
     private bool _quit;
     private StartFailure? _failed;
 
-    private StartPolicy Policy() => new(ShimTimings.Default, () => _quit, () => _failed);
+    /// <summary>A policy whose session has had its first look (before it, a start always counts as under way).</summary>
+    private StartPolicy Policy()
+    {
+        var policy = new StartPolicy(ShimTimings.Default, () => _quit, () => _failed);
+        policy.Looked();
+        return policy;
+    }
 
     [Fact]
     public void The_spec_values_are_the_defaults()
@@ -91,12 +97,68 @@ public sealed class StartPolicyTests
         policy.Dropped(T0 + TimeSpan.FromMinutes(1));
         // A killed bridge Task Scheduler has not seen end yet: Run would be ignored.
         policy.Triggered(TriggerOutcome.Running, T0 + TimeSpan.FromMinutes(1));
-        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromMinutes(2)));
+        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(29)));
         Assert.False(policy.ShouldTrigger(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(400)));
         Assert.True(policy.ShouldTrigger(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(500)));
         policy.Triggered(TriggerOutcome.Started, T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromMilliseconds(500));
         Assert.Equal(TimeSpan.FromSeconds(30), policy.Interval);
         Assert.Equal(BridgeUnavailable.StartingTimedOut(), policy.Answer(T0 + TimeSpan.FromMinutes(2)));
+    }
+
+    [Fact]
+    public void A_task_running_for_longer_than_the_start_window_stops_counting_as_a_start_under_way()
+    {
+        // Review B2 #6: a bridge hung while starting keeps its task Running with no pipe; the shim must not wait and poll forever.
+        var policy = Policy();
+        policy.Triggered(TriggerOutcome.Running, T0);
+        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromSeconds(29)));
+        Assert.True(policy.ShouldTrigger(T0 + TimeSpan.FromMilliseconds(500)));
+        policy.Triggered(TriggerOutcome.Running, T0 + TimeSpan.FromSeconds(29.5)); // still running: continuous
+
+        Assert.False(policy.StartUnderWay(T0 + TimeSpan.FromSeconds(30)));
+        Assert.Equal(BridgeUnavailable.StartingTimedOut(), policy.Answer(T0 + TimeSpan.FromSeconds(30)));
+        // Looked at once per interval now, not every 500 ms.
+        Assert.False(policy.ShouldTrigger(T0 + TimeSpan.FromSeconds(30)));
+        Assert.False(policy.ShouldTrigger(T0 + TimeSpan.FromSeconds(59)));
+        Assert.True(policy.ShouldTrigger(T0 + TimeSpan.FromSeconds(59.5)));
+        policy.Triggered(TriggerOutcome.Running, T0 + TimeSpan.FromSeconds(60));
+        Assert.False(policy.StartUnderWay(T0 + TimeSpan.FromSeconds(60)));
+        Assert.Equal(TimeSpan.FromSeconds(30), policy.Interval); // nothing was run: no doubling
+
+        // Another outcome ends the run of Running; a later Running is young again.
+        policy.Triggered(TriggerOutcome.Started, T0 + TimeSpan.FromSeconds(90));
+        policy.Triggered(TriggerOutcome.Running, T0 + TimeSpan.FromSeconds(200));
+        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromSeconds(220)));
+        Assert.True(policy.ShouldTrigger(T0 + TimeSpan.FromSeconds(200.5)));
+    }
+
+    [Fact]
+    public void Before_the_first_look_a_start_is_under_way_unless_a_hold_says_none_will_come()
+    {
+        var policy = new StartPolicy(ShimTimings.Default, () => _quit, () => _failed);
+        Assert.True(policy.StartUnderWay(T0));
+        _quit = true;
+        Assert.False(policy.StartUnderWay(T0));
+        _quit = false;
+        policy.Looked();
+        Assert.False(policy.StartUnderWay(T0));
+    }
+
+    [Fact]
+    public void A_trigger_in_progress_and_a_pipe_seen_are_starts_under_way()
+    {
+        var policy = Policy();
+        policy.BeginTrigger();
+        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromHours(1)));
+        policy.Triggered(TriggerOutcome.Missing, T0);
+        Assert.False(policy.StartUnderWay(T0));
+
+        policy.PipeSeen(T0 + TimeSpan.FromMinutes(1));
+        Assert.True(policy.StartUnderWay(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(29)));
+        Assert.False(policy.StartUnderWay(T0 + TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(30)));
+        policy.PipeSeen(T0 + TimeSpan.FromMinutes(2));
+        policy.Reached();
+        Assert.False(policy.StartUnderWay(T0 + TimeSpan.FromMinutes(2)));
     }
 
     [Fact]

@@ -41,9 +41,16 @@ internal sealed class FakeTrigger(FakeProbe probe) : ITaskTrigger
 
     public int Runs => Volatile.Read(ref _runs);
 
+    /// <summary>While not null and not set, a run blocks inside the trigger (a Task Scheduler that is slow to answer).</summary>
+    public ManualResetEventSlim? Gate { get; set; }
+
+    /// <summary>Lets every blocked and later run through.</summary>
+    public void Release() => Gate?.Set();
+
     public (TriggerOutcome Outcome, string Detail) Run()
     {
         Interlocked.Increment(ref _runs);
+        Gate?.Wait(TimeSpan.FromSeconds(30));
         if (Outcome == TriggerOutcome.Started && StartsBridge)
             probe.Present = true;
         return (Outcome, "fake");
@@ -94,14 +101,23 @@ internal sealed class FakeConnector : IBridgeConnector
 
     public int Attempts => Volatile.Read(ref _attempts);
 
-    public Task<ConnectResult> ConnectAsync(AgentHello hello, CancellationToken cancellationToken)
+    /// <summary>How long each attempt takes before it answers (a busy pipe, a slow hello).</summary>
+    public TimeSpan Delay { get; set; }
+
+    /// <summary>The hellos of every attempt, failed ones included.</summary>
+    public System.Collections.Concurrent.ConcurrentQueue<AgentHello> Hellos { get; } = new();
+
+    public async Task<ConnectResult> ConnectAsync(AgentHello hello, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _attempts);
+        Hellos.Enqueue(hello);
+        if (Delay > TimeSpan.Zero)
+            await Task.Delay(Delay, cancellationToken);
         if (Failure is { } failure)
-            return Task.FromResult(failure);
+            return failure;
         var (shim, bridge) = ChannelStream.CreatePair();
         _ends.Writer.TryWrite(new FakeBridgeEnd(bridge, hello));
-        return Task.FromResult(new ConnectResult(shim, ConnectFailure.None, ""));
+        return new ConnectResult(shim, ConnectFailure.None, "");
     }
 
     public async Task<FakeBridgeEnd> NextAsync(CancellationToken ct)
@@ -124,7 +140,7 @@ internal sealed class ShimRig : IAsyncDisposable
     private readonly ChannelStream _agentIn;
     private readonly ChannelStream _agentOut;
     private readonly CancellationTokenSource _stop = new();
-    private readonly StringWriter _logText = new();
+    private readonly LockedLog _logText = new();
 
     public ShimRig(ShimTimings? timings = null)
     {
@@ -139,7 +155,7 @@ internal sealed class ShimRig : IAsyncDisposable
         (Client, _agentIn) = ChannelStream.CreatePair();
         (_agentOut, ClientOut) = ChannelStream.CreatePair();
         var hello = new AgentHello(ClientRole.Agent, HelloLine.ProtocolVersion, "0.1.0", SessionId, CallerPlatform.Windows);
-        Log = TextWriter.Synchronized(_logText);
+        Log = _logText;
         Session = new ShimSession(new ShimSessionSetup(hello, ShimCatalog.BuiltIn("0.1.0"), Timings), _agentIn, _agentOut, Log, Probe, Connector, Trigger, policy, TimeProvider.System);
     }
 
@@ -230,6 +246,7 @@ internal sealed class ShimRig : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Trigger.Release();
         Client.CloseOutput();
         if (Running is { } running)
         {
@@ -252,5 +269,44 @@ internal sealed class ShimRig : IAsyncDisposable
         {
             // a marker being written as the test ends
         }
+    }
+}
+
+/// <summary>The shim's log in a test: written from the session's threads while the test reads it, every access under one lock.</summary>
+internal sealed class LockedLog : TextWriter
+{
+    private readonly System.Text.StringBuilder _text = new();
+    private readonly Lock _gate = new();
+
+    public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+    public override void Write(char value)
+    {
+        lock (_gate)
+            _text.Append(value);
+    }
+
+    public override void Write(string? value)
+    {
+        lock (_gate)
+            _text.Append(value);
+    }
+
+    public override void Write(char[] buffer, int index, int count)
+    {
+        lock (_gate)
+            _text.Append(buffer, index, count);
+    }
+
+    public override void WriteLine(string? value)
+    {
+        lock (_gate)
+            _text.Append(value).Append(NewLine);
+    }
+
+    public override string ToString()
+    {
+        lock (_gate)
+            return _text.ToString();
     }
 }

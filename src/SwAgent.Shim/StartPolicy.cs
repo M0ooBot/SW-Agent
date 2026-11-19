@@ -56,11 +56,15 @@ internal sealed record StartHold(BridgeUnavailable Answer, string What);
 /// <item><c>start-failed.json</c> under 10 minutes old: never; its reason is the answer;</item>
 /// <item>the task disabled (an update is swapping files): no fallback, tried again every 2 s, "being updated";</item>
 /// <item>the task running already with no pipe (a bridge coming up, or a killed one Task Scheduler has not seen end):
-/// nothing is run (<c>IgnoreNew</c> would ignore it), a start counts as under way, and it is looked at again in
-/// 500 ms, without touching the interval;</item>
+/// nothing is run (<c>IgnoreNew</c> would ignore it), and it is looked at again in 500 ms without touching the
+/// interval, for at most <see cref="ShimTimings.StartWindow"/> of continuous <c>Running</c>; after that (a bridge
+/// hung while starting) it is looked at once per interval and no longer counts as a start under way;</item>
 /// <item>otherwise at most once per interval, the interval starting at 30 s and doubling up to 10 minutes each
 /// time a trigger brought no pipe (reset when a bridge is reached).</item>
 /// </list>
+/// Whether a start is under way (what decides that a tool call waits) is kept here as one "under way until" time,
+/// moved on by a started trigger, a task found running, a drop and a pipe seen with a connect due; plus a trigger
+/// in progress, the session's first look not yet done, and an update.
 /// </summary>
 /// <param name="timings">The intervals.</param>
 /// <param name="quitByUser">Whether <c>quit-by-user.json</c> is there now.</param>
@@ -72,8 +76,10 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
     private TriggerOutcome? _lastOutcome;
     private TimeSpan _interval = timings.TriggerInterval;
     private bool _triggeredSinceReached;
-    private DateTimeOffset? _droppedAt;
     private bool _triggering;
+    private bool _firstLookPending = true;
+    private DateTimeOffset? _runningSince;
+    private DateTimeOffset _underWayUntil = DateTimeOffset.MinValue;
 
     /// <summary>The interval before the next trigger after a started one.</summary>
     public TimeSpan Interval
@@ -134,11 +140,18 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
             var wait = _lastOutcome switch
             {
                 TriggerOutcome.Disabled => timings.DisabledRetry,
-                TriggerOutcome.Running => timings.RunningRetry,
+                TriggerOutcome.Running when RunningIsYoung(now) => timings.RunningRetry,
                 _ => _interval,
             };
             return now - last >= wait;
         }
+    }
+
+    /// <summary>The session's first look at the pipe (and its trigger, if one was due) is done: until then a start counts as under way.</summary>
+    public void Looked()
+    {
+        lock (_gate)
+            _firstLookPending = false;
     }
 
     /// <summary>A trigger is about to run: a start counts as under way until <see cref="Triggered"/> says how it went.</summary>
@@ -160,24 +173,37 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
     private void Record(TriggerOutcome outcome, DateTimeOffset now)
     {
         _triggering = false;
-        if (outcome is TriggerOutcome.Disabled or TriggerOutcome.Running)
+        _lastTrigger = now;
+        _lastOutcome = outcome;
+        if (outcome == TriggerOutcome.Running)
         {
-            // Nothing was run: the interval stays as it is, and the next look comes soon.
-            _lastTrigger = now;
-            _lastOutcome = outcome;
+            // Nothing was run: the interval stays as it is, and the next look comes soon while the run is young.
+            _runningSince ??= now;
+            UnderWayUntil(_runningSince.Value + timings.StartWindow);
             return;
         }
+        _runningSince = null;
+        if (outcome == TriggerOutcome.Disabled)
+            return; // nothing was run either; an update is under way while the task stays disabled
         if (_triggeredSinceReached)
         {
             // The previous trigger brought no pipe (else the bridge would have been reached and this reset).
             _interval = _interval * 2 > timings.TriggerIntervalMax ? timings.TriggerIntervalMax : _interval * 2;
         }
         _triggeredSinceReached = true;
-        _lastTrigger = now;
-        _lastOutcome = outcome;
+        if (outcome == TriggerOutcome.Started)
+            UnderWayUntil(now + timings.StartWindow);
     }
 
-    /// <summary>A bridge was reached: the interval starts again from its first value.</summary>
+    private bool RunningIsYoung(DateTimeOffset now) => _runningSince is { } since && now - since < timings.StartWindow;
+
+    private void UnderWayUntil(DateTimeOffset until)
+    {
+        if (until > _underWayUntil)
+            _underWayUntil = until;
+    }
+
+    /// <summary>A bridge was reached: the interval starts again from its first value, and no start is under way.</summary>
     public void Reached()
     {
         lock (_gate)
@@ -186,7 +212,8 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
             _triggeredSinceReached = false;
             _lastTrigger = null;
             _lastOutcome = null;
-            _droppedAt = null;
+            _runningSince = null;
+            _underWayUntil = DateTimeOffset.MinValue;
         }
     }
 
@@ -195,10 +222,22 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
     public void Dropped(DateTimeOffset now)
     {
         lock (_gate)
-            _droppedAt = now;
+            UnderWayUntil(now + timings.StartWindow);
     }
 
-    /// <summary>Whether a start is under way: a trigger in the last 30 s, a reconnect after a drop, or an update.</summary>
+    /// <summary>The pipe is there and a connect is due (one about to begin, or one that failed for a moment): a start is under way.</summary>
+    /// <param name="now">When the pipe was seen.</param>
+    public void PipeSeen(DateTimeOffset now)
+    {
+        lock (_gate)
+            UnderWayUntil(now + timings.StartWindow);
+    }
+
+    /// <summary>
+    /// Whether a start is under way: the session's first look not yet done, a trigger in progress, a started trigger in the
+    /// last 30 s, the task found running for less than 30 s, a reconnect after a drop, the pipe seen with a connect due, or
+    /// an update. Never while a hold says no start will come.
+    /// </summary>
     /// <param name="now">The time now.</param>
     /// <returns>True while one is.</returns>
     public bool StartUnderWay(DateTimeOffset now)
@@ -206,13 +245,7 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
         if (Hold(now) is not null)
             return false;
         lock (_gate)
-        {
-            if (_triggering || _lastOutcome is TriggerOutcome.Disabled or TriggerOutcome.Running)
-                return true;
-            if (_lastTrigger is { } last && _lastOutcome == TriggerOutcome.Started && now - last < timings.StartWindow)
-                return true;
-            return _droppedAt is { } dropped && now - dropped < timings.StartWindow;
-        }
+            return _firstLookPending || _triggering || _lastOutcome == TriggerOutcome.Disabled || now < _underWayUntil;
     }
 
     /// <summary>What a tool call gets now when it cannot be relayed.</summary>

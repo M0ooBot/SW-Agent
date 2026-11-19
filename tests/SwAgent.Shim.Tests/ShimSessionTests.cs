@@ -25,14 +25,24 @@ public sealed class ShimSessionTests
         }
     }
 
+    /// <summary>Timings where a waiting call's own 20 s (here 10 s) is far longer than anything the test waits for, so "answered before its wait ran out" is not a race.</summary>
+    private static ShimTimings LongWait => ShimRig.Fast with { CallWait = TimeSpan.FromSeconds(10), StartWindow = TimeSpan.FromSeconds(30) };
+
+    private static string Message(JsonElement answer) => ShimRig.FailureBody(answer).GetProperty("error").GetProperty("message").GetString()!;
+
     [Fact]
     public async Task Initialize_is_answered_by_the_shim_at_once_with_list_changed_and_no_bridge()
     {
-        await using var rig = new ShimRig().Start();
+        // "At once" without a clock: the answer comes while the session's first trigger is still inside the Task Scheduler.
+        using var gate = new ManualResetEventSlim(false);
+        await using var rig = new ShimRig();
+        rig.Trigger.Gate = gate;
         rig.Trigger.Outcome = TriggerOutcome.Missing;
-        var clock = Stopwatch.StartNew();
+        rig.Start();
+        await Until(() => rig.Trigger.Runs == 1, "the first trigger");
         var result = await rig.InitializeAsync(Ct);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"initialize took {clock.Elapsed}");
+        Assert.False(gate.IsSet);
+        Assert.Equal(1, rig.Trigger.Runs);
         Assert.True(result.GetProperty("capabilities").GetProperty("tools").GetProperty("listChanged").GetBoolean());
         Assert.Equal(ShimCatalog.EmbeddedInstructions, result.GetProperty("instructions").GetString());
         Assert.Equal(0, rig.Connector.Attempts);
@@ -187,7 +197,7 @@ public sealed class ShimSessionTests
         var clock = Stopwatch.StartNew();
         await rig.SendAsync("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
         var next = ShimRig.FailureBody(await rig.ReadAsync(Ct));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"the call waited {clock.Elapsed}");
+        Assert.True(clock.Elapsed < rig.Timings.CallWait, $"the call waited {clock.Elapsed}");
         Assert.Equal(BridgeUnavailable.QuitFromTray().Message, next.GetProperty("error").GetProperty("message").GetString());
         await Task.Delay(500, Ct);
         Assert.Equal(0, rig.Trigger.Runs);
@@ -243,7 +253,7 @@ public sealed class ShimSessionTests
         var clock = Stopwatch.StartNew();
         await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
         var body = ShimRig.FailureBody(await rig.ReadAsync(Ct));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"the call waited {clock.Elapsed}");
+        Assert.True(clock.Elapsed < rig.Timings.CallWait, $"the call waited {clock.Elapsed}");
         Assert.Equal(BridgeUnavailable.NoStartPossible().Message, body.GetProperty("error").GetProperty("message").GetString());
         Assert.Contains("missing", rig.LogText, StringComparison.Ordinal);
 
@@ -388,6 +398,165 @@ public sealed class ShimSessionTests
         await StreamText.WriteAsync(bridge.Stream, new string('x', LocalServer.MaxLineBytes + 10) + "\n", Ct);
         var again = await rig.AcceptAsync(Ct);
         Assert.True(again.Hello.Resumed);
+    }
+
+    [Fact]
+    public async Task A_call_waits_at_most_its_own_wait_while_connects_keep_failing()
+    {
+        // Review B2 #1: a call that waited through a failed connect used to start a fresh wait each time, without limit.
+        await using var rig = new ShimRig().Start();
+        rig.Connector.Failure = ConnectResult.Fail(ConnectFailure.Unavailable, "busy");
+        rig.Connector.Delay = TimeSpan.FromMilliseconds(800);
+        rig.Probe.Present = true;
+        await rig.InitializeAsync(Ct);
+        var clock = Stopwatch.StartNew();
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        var answer = await rig.ReadAsync(Ct);
+        Assert.Equal(5, answer.GetProperty("id").GetInt32());
+        Assert.True(clock.Elapsed >= rig.Timings.CallWait - TimeSpan.FromMilliseconds(50), $"answered after {clock.Elapsed}");
+        Assert.True(clock.Elapsed < rig.Timings.CallWait + TimeSpan.FromSeconds(1), $"answered after {clock.Elapsed} (CallWait {rig.Timings.CallWait}); connects {rig.Connector.Attempts}");
+        Assert.Equal(BridgeUnavailable.StartingTimedOut().Message, Message(answer));
+        Assert.True(rig.Connector.Attempts >= 2, "the connects went on meanwhile");
+    }
+
+    [Fact]
+    public async Task A_first_connection_after_a_failed_attempt_is_not_resumed()
+    {
+        // Review B2 #3: resumed means connected before, not tried before.
+        await using var rig = new ShimRig().Start();
+        rig.Connector.Failure = ConnectResult.Fail(ConnectFailure.Unavailable, "busy");
+        rig.Probe.Present = true;
+        await rig.InitializeAsync(Ct);
+        await Until(() => rig.Connector.Attempts >= 1, "a failed attempt");
+        rig.Connector.Failure = null;
+        var bridge = await rig.AcceptAsync(Ct);
+        Assert.Null(bridge.Hello.Resumed);
+        Assert.True(rig.Connector.Attempts >= 2);
+        Assert.DoesNotContain("resumed", rig.LogText, StringComparison.Ordinal);
+
+        // After a real connection, the next one is resumed.
+        bridge.Drop();
+        var again = await rig.AcceptAsync(Ct);
+        Assert.True(again.Hello.Resumed);
+    }
+
+    [Fact]
+    public async Task A_waiting_call_is_answered_as_soon_as_quit_by_user_appears()
+    {
+        // Review B2 #2: a hold that appears mid-wait ends the wait, instead of costing the whole 20 s.
+        await using var rig = new ShimRig(LongWait).Start();
+        await Until(() => rig.Trigger.Runs == 1, "the trigger at start");
+        await rig.InitializeAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await Task.Delay(300, Ct);
+        var clock = Stopwatch.StartNew();
+        rig.WriteQuitByUser();
+        var answer = await rig.ReadAsync(Ct);
+        Assert.Equal(BridgeUnavailable.QuitFromTray().Message, Message(answer));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"answered {clock.Elapsed} after the hold appeared (CallWait {rig.Timings.CallWait})");
+    }
+
+    [Fact]
+    public async Task A_waiting_call_is_answered_as_soon_as_the_hello_is_refused()
+    {
+        await using var rig = new ShimRig(LongWait).Start();
+        await Until(() => rig.Trigger.Runs == 1, "the trigger at start");
+        await rig.InitializeAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await Task.Delay(300, Ct);
+        var clock = Stopwatch.StartNew();
+        rig.Connector.Failure = ConnectResult.Fail(ConnectFailure.Refused, "this session's shim is older than the bridge; restart the agent session");
+        rig.Probe.Present = true;
+        var answer = await rig.ReadAsync(Ct);
+        Assert.Contains("refused this session", Message(answer), StringComparison.Ordinal);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"answered {clock.Elapsed} after the refusal");
+    }
+
+    [Fact]
+    public async Task A_call_made_during_the_first_trigger_is_answered_as_soon_as_it_finds_the_task_missing()
+    {
+        using var gate = new ManualResetEventSlim(false);
+        await using var rig = new ShimRig(LongWait);
+        rig.Trigger.Gate = gate;
+        rig.Trigger.Outcome = TriggerOutcome.Missing;
+        rig.Start();
+        await Until(() => rig.Trigger.Runs == 1, "the first trigger");
+        await rig.InitializeAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await Task.Delay(300, Ct); // waiting: the first look is still under way
+        var clock = Stopwatch.StartNew();
+        gate.Set();
+        var answer = await rig.ReadAsync(Ct);
+        Assert.Equal(BridgeUnavailable.NoStartPossible().Message, Message(answer));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"answered {clock.Elapsed} after the look");
+    }
+
+    [Fact]
+    public async Task A_waiting_call_reaches_the_bridge_before_a_later_call_sent_while_connecting()
+    {
+        // Review B2 #4: one queue, in the client's order.
+        await using var rig = new ShimRig(LongWait).Start();
+        await Until(() => rig.Trigger.Runs == 1, "the trigger at start");
+        await rig.InitializeAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await Task.Delay(200, Ct);
+        rig.Probe.Present = true;
+        var bridge = await rig.Connector.NextAsync(Ct);
+        var replay = await bridge.ReadAsync(Ct);
+        Assert.Equal(ShimState.Connecting, rig.Session.State);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await Task.Delay(100, Ct);
+        await bridge.SendAsync($$$"""{"jsonrpc":"2.0","id":{{{replay.GetProperty("id").GetRawText()}}},"result":{"protocolVersion":"2025-06-18"}}""", Ct);
+        Assert.Equal("a", (await bridge.ReadAsync(Ct)).GetProperty("id").GetString());
+        Assert.Equal("b", (await bridge.ReadAsync(Ct)).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task A_call_cancelled_while_it_waits_with_no_bridge_is_dropped_never_relayed()
+    {
+        await using var rig = new ShimRig(LongWait).Start();
+        await Until(() => rig.Trigger.Runs == 1, "the trigger at start");
+        await rig.InitializeAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5,"reason":"the user cancelled"}}""", Ct);
+        await Until(() => rig.LogText.Contains("was cancelled while it waited", StringComparison.Ordinal), "the cancellation");
+        rig.Probe.Present = true;
+        var bridge = await rig.AcceptAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":"p","method":"ping"}""", Ct);
+        Assert.Equal("p", (await bridge.ReadAsync(Ct)).GetProperty("id").GetString()); // neither the call nor its cancellation
+        await bridge.SendAsync("""{"jsonrpc":"2.0","id":"p","result":{}}""", Ct);
+        Assert.Equal("p", (await rig.ReadAsync(Ct)).GetProperty("id").GetString()); // and the client got no answer for 5
+    }
+
+    [Fact]
+    public async Task A_call_cancelled_while_connecting_is_dropped_never_relayed()
+    {
+        await using var rig = new ShimRig().Start();
+        rig.Probe.Present = true;
+        await rig.InitializeAsync(Ct);
+        var bridge = await rig.Connector.NextAsync(Ct);
+        var replay = await bridge.ReadAsync(Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"sw_status"}}""", Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"reason":"r","requestId":"x"}}""", Ct);
+        await rig.SendAsync("""{"jsonrpc":"2.0","id":"p","method":"ping"}""", Ct);
+        await Task.Delay(100, Ct);
+        await bridge.SendAsync($$$"""{"jsonrpc":"2.0","id":{{{replay.GetProperty("id").GetRawText()}}},"result":{"protocolVersion":"2025-06-18"}}""", Ct);
+        Assert.Equal("p", (await bridge.ReadAsync(Ct)).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task Closing_stdin_ends_the_session_promptly_while_a_trigger_is_still_inside_the_task_scheduler()
+    {
+        // Review B2 #9: the COM trigger can take up to 30 s; the shim does not wait for it to exit.
+        using var gate = new ManualResetEventSlim(false);
+        var rig = new ShimRig();
+        rig.Trigger.Gate = gate;
+        rig.Start();
+        await Until(() => rig.Trigger.Runs == 1, "the trigger");
+        rig.Client.CloseOutput();
+        Assert.Equal(ShimSession.ExitAgentClosed, await rig.Running!.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        Assert.False(gate.IsSet);
+        await rig.DisposeAsync();
     }
 
     [Fact]

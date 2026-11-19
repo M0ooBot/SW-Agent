@@ -16,12 +16,12 @@ internal enum ShimState
     /// <summary>Relaying, with in-flight requests tracked.</summary>
     Connected,
 
-    /// <summary>No bridge: the shim answers, and a tool call waits up to 20 s while a start is under way.</summary>
+    /// <summary>No bridge: the shim answers, and a tool call waits (queued, in order) up to 20 s while a start is under way.</summary>
     NoBridge,
 }
 
 /// <summary>What a session is built from.</summary>
-/// <param name="Hello">The hello sent at each connect (its <c>resumed</c> is set from the second connect on).</param>
+/// <param name="Hello">The hello sent at each connect (its <c>resumed</c> is set once the session has been connected before).</param>
 /// <param name="Catalog">What <c>initialize</c> and a bridge-less <c>tools/list</c> answer with.</param>
 /// <param name="Timings">The waits and intervals.</param>
 internal sealed record ShimSessionSetup(AgentHello Hello, ShimCatalog Catalog, ShimTimings Timings);
@@ -50,9 +50,10 @@ internal sealed class ShimSession : IDisposable
     private readonly ShimWriter _writer;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly SemaphoreSlim _changed = new(0, 1);
     private readonly Lock _wakeGate = new();
     private readonly CancellationTokenSource _stop = new();
-    private readonly List<byte[]> _buffer = [];
+    private readonly List<Queued> _queue = []; // client lines for the bridge, in order, while there is none (under the gate)
     private readonly Dictionary<string, (string IdJson, string Method)> _inFlight = new(StringComparer.Ordinal);
     private readonly Lock _backgroundGate = new();
     private readonly List<Task> _background = [];
@@ -61,15 +62,13 @@ internal sealed class ShimSession : IDisposable
     private volatile byte[]? _initializeLine;
     private byte[]? _initializedNotification;
     private Connection? _connection;
-    private TaskCompletionSource _connected = NewSignal();
     private volatile BridgeUnavailable? _permanent;
     private volatile NotOwnedHold? _notOwned;
-    private long _pipeSeenTicks; // UTC ticks of the last look that found the pipe, 0 for none
     private int _connects;
+    private bool _connectedBefore;
     private string? _lastHold;
     private bool _missingLogged;
     private TriggerOutcome? _lastTriggerOutcome;
-    private volatile bool _looked; // the watcher has looked at the pipe (and triggered, if due) once
 
     /// <summary>A session over the client's stdio.</summary>
     /// <param name="setup">What it is built from.</param>
@@ -108,15 +107,18 @@ internal sealed class ShimSession : IDisposable
         var ct = linked.Token;
         _log.WriteLine($"SwAgent.Shim {_setup.Hello.Client}: session {_setup.Hello.SessionId}; {_setup.Catalog.Source} tool list; watching for SW-Agent.");
         var watcher = Task.Run(() => WatchAsync(ct), CancellationToken.None);
+        var pump = Task.Run(() => PumpAsync(ct), CancellationToken.None);
         var reading = Task.Run(() => ReadClientAsync(ct), CancellationToken.None);
         var stopped = new TaskCompletionSource();
         using (ct.Register(() => stopped.TrySetResult()))
             await Task.WhenAny(reading, stopped.Task).ConfigureAwait(false);
 
         // Stdin closed: the session is over. A read of a console or anonymous-pipe stdin cannot be cancelled,
-        // so a reader still blocked is left behind; the process exits right after.
+        // so a reader still blocked is left behind; the process exits right after. So is a trigger still inside
+        // the Task Scheduler (its own thread, up to 30 s): the watcher stops waiting for it.
         Stop();
         await Quietly(watcher).ConfigureAwait(false);
+        await Quietly(pump).ConfigureAwait(false);
         Task[] background;
         lock (_backgroundGate)
             background = [.. _background];
@@ -135,10 +137,9 @@ internal sealed class ShimSession : IDisposable
         _writer.Dispose();
         _gate.Dispose();
         _wake.Dispose();
+        _changed.Dispose();
         _stop.Dispose();
     }
-
-    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static async Task Quietly(Task task)
     {
@@ -172,12 +173,24 @@ internal sealed class ShimSession : IDisposable
         }
     }
 
-    private void Wake()
+    private void Wake() => Pulse(_wake);
+
+    /// <summary>Something that decides what a queued call gets has changed (a hold, a trigger's outcome, the first look, a refused hello): the queue is looked at again.</summary>
+    private void Changed() => Pulse(_changed);
+
+    private void Pulse(SemaphoreSlim signal)
     {
         lock (_wakeGate)
         {
-            if (_wake.CurrentCount == 0)
-                _wake.Release();
+            try
+            {
+                if (signal.CurrentCount == 0)
+                    signal.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // the session has ended
+            }
         }
     }
 
@@ -226,7 +239,7 @@ internal sealed class ShimSession : IDisposable
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await HandleLockedAsync(line, answers, ct).ConfigureAwait(false);
+            await HandleLockedAsync(line, answers).ConfigureAwait(false);
         }
         finally
         {
@@ -236,14 +249,17 @@ internal sealed class ShimSession : IDisposable
     }
 
     /// <summary>Handles one client line; the caller holds the gate. Lines for the client are added to <paramref name="answers"/>.</summary>
-    private async Task HandleLockedAsync(byte[] line, List<byte[]> answers, CancellationToken ct)
+    private async Task HandleLockedAsync(byte[] line, List<byte[]> answers)
     {
         var scan = McpScan.Scan(line);
         var single = scan.Single;
         switch (_state)
         {
             case ShimState.Connecting:
-                _buffer.Add(line);
+                // Buffered in order; a tool call's wait counts from now, whatever the connect does.
+                if (DropCancelledLocked(single, line))
+                    return;
+                Enqueue(line, single, IsToolCall(single) ? _time.GetUtcNow() + _setup.Timings.CallWait : null);
                 return;
             case ShimState.Connected:
                 await RelayLockedAsync(line, scan, answers).ConfigureAwait(false);
@@ -255,10 +271,11 @@ internal sealed class ShimSession : IDisposable
             _initializedNotification ??= line;
             return;
         }
-        if (_negotiated is not null && single is { Kind: MessageKind.Request, Method: "tools/call", Id: not null } && ShouldWait())
+        if (_negotiated is not null && DropCancelledLocked(single, line))
+            return;
+        if (_negotiated is not null && IsToolCall(single) && ShouldWait())
         {
-            var deadline = _time.GetUtcNow() + _setup.Timings.CallWait;
-            Track(Task.Run(() => WaitThenRelayAsync(line, deadline, ct), CancellationToken.None));
+            Enqueue(line, single, _time.GetUtcNow() + _setup.Timings.CallWait);
             return;
         }
 
@@ -273,6 +290,31 @@ internal sealed class ShimSession : IDisposable
         }
         if (answer.Answer is { } bytes)
             answers.Add(bytes);
+    }
+
+    private static bool IsToolCall(ScannedMessage? single) => single is { Kind: MessageKind.Request, Method: "tools/call", Id: not null };
+
+    private void Enqueue(byte[] line, ScannedMessage? single, DateTimeOffset? deadline)
+    {
+        _queue.Add(new Queued(line, single is { Kind: MessageKind.Request } ? single.Id : null, deadline));
+        if (deadline is not null)
+            Changed(); // the pump learns the new deadline
+    }
+
+    /// <summary>
+    /// A <c>notifications/cancelled</c> for a request still queued (never sent to a bridge): the request is dropped,
+    /// unanswered (as MCP lets a cancelled request go), and so is the notification. False for any other line.
+    /// </summary>
+    private bool DropCancelledLocked(ScannedMessage? single, byte[] line)
+    {
+        if (single is not { Kind: MessageKind.Notification, Method: "notifications/cancelled" } || McpScan.CancelledRequestId(line) is not { } id)
+            return false;
+        var index = _queue.FindIndex(q => q.Id?.Key == id.Key);
+        if (index < 0)
+            return false;
+        _queue.RemoveAt(index);
+        _log.WriteLine($"SwAgent.Shim: request {id.Json} was cancelled while it waited for SW-Agent; dropped.");
+        return true;
     }
 
     private async Task RelayLockedAsync(byte[] line, ScannedLine scan, List<byte[]> answers)
@@ -316,19 +358,9 @@ internal sealed class ShimSession : IDisposable
         }
     }
 
-    private bool ShouldWait()
-    {
-        if (_permanent is not null || _notOwned is not null)
-            return false;
-        if (!_looked)
-            return true; // the session has only just started: its first look at the pipe, and its trigger, are under way
-        var now = _time.GetUtcNow();
-        if (_policy.StartUnderWay(now))
-            return true;
-        // The pipe is there and a connect is due (a connect that failed for a moment, or one about to begin).
-        var seen = Interlocked.Read(ref _pipeSeenTicks);
-        return seen != 0 && now.UtcTicks - seen < _setup.Timings.StartWindow.Ticks && _policy.Hold(now) is null;
-    }
+    /// <summary>Whether a tool call made now waits for the connection: a start is under way and nothing says the session will not get one.</summary>
+    private bool ShouldWait() =>
+        _permanent is null && _notOwned is null && _policy.StartUnderWay(_time.GetUtcNow());
 
     private BridgeUnavailable AnswerNow()
     {
@@ -339,49 +371,62 @@ internal sealed class ShimSession : IDisposable
         return _policy.Answer(_time.GetUtcNow());
     }
 
-    /// <summary>A tool call made with no bridge while a start is under way: waits for the connection up to the deadline, then is relayed as it is, or answered.</summary>
-    private async Task WaitThenRelayAsync(byte[] line, DateTimeOffset deadline, CancellationToken ct)
+    /// <summary>
+    /// The waiting calls' clock: answers each queued tool call whose deadline has passed, and, with no bridge, every
+    /// one once nothing is under way any more (a hold appeared, the task is missing, a hello was refused). Woken by
+    /// the earliest deadline and by <see cref="Changed"/>. A connect relays the queue in order (<see cref="ConnectAsync"/>).
+    /// </summary>
+    private async Task PumpAsync(CancellationToken ct)
     {
-        try
+        while (true)
         {
-            while (true)
+            var answers = new List<byte[]>();
+            DateTimeOffset? next;
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                var connected = Volatile.Read(ref _connected).Task;
-                var remaining = deadline - _time.GetUtcNow();
-                if (remaining > TimeSpan.Zero)
-                    await Task.WhenAny(connected, Task.Delay(remaining, ct)).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                next = ExpireLocked(answers);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+            await _writer.WriteLinesAsync(answers).ConfigureAwait(false);
+            var wait = next is { } deadline ? deadline - _time.GetUtcNow() : Timeout.InfiniteTimeSpan;
+            if (wait == Timeout.InfiniteTimeSpan || wait > TimeSpan.Zero)
+                await _changed.WaitAsync(wait, ct).ConfigureAwait(false);
+        }
+    }
 
-                var answers = new List<byte[]>();
-                await _gate.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    if (_state is ShimState.Connected or ShimState.Connecting)
-                    {
-                        await HandleLockedAsync(line, answers, ct).ConfigureAwait(false);
-                    }
-                    else if (_time.GetUtcNow() >= deadline || !ShouldWait())
-                    {
-                        if (_local.Handle(line, new LocalState(_negotiated, AnswerNow())).Answer is { } answer)
-                            answers.Add(answer);
-                    }
-                    else
-                    {
-                        continue; // woken by a connection that has dropped again: wait on
-                    }
-                }
-                finally
-                {
-                    _gate.Release();
-                }
-                await _writer.WriteLinesAsync(answers).ConfigureAwait(false);
-                return;
+    /// <summary>Answers the queued calls that wait no more; the caller holds the gate. Returns the earliest deadline left.</summary>
+    private DateTimeOffset? ExpireLocked(List<byte[]> answers)
+    {
+        if (_state == ShimState.Connected || _queue.Count == 0)
+            return null;
+        var now = _time.GetUtcNow();
+        var giveUp = _state != ShimState.Connecting && !ShouldWait();
+        DateTimeOffset? next = null;
+        for (var i = 0; i < _queue.Count; i++)
+        {
+            if (_queue[i].Deadline is not { } deadline)
+                continue;
+            if (giveUp || now >= deadline)
+            {
+                AnswerLocally(_queue[i].Line, answers);
+                _queue.RemoveAt(i--);
+            }
+            else if (next is null || deadline < next)
+            {
+                next = deadline;
             }
         }
-        catch (OperationCanceledException)
-        {
-            // the session is ending
-        }
+        return next;
+    }
+
+    private void AnswerLocally(byte[] line, List<byte[]> answers)
+    {
+        if (_local.Handle(line, new LocalState(_negotiated, AnswerNow())).Answer is { } answer)
+            answers.Add(answer);
     }
 
     // ------------------------------------------------------------------ watching the pipe
@@ -413,8 +458,8 @@ internal sealed class ShimSession : IDisposable
 
             if (_probe.Check() == PipeState.Present)
             {
-                Interlocked.Exchange(ref _pipeSeenTicks, now.UtcTicks);
-                _looked = true;
+                _policy.PipeSeen(now);
+                _policy.Looked();
                 if (_negotiated is null)
                 {
                     // Not before the client's initialize: a session the bridge would count for a client that never initializes.
@@ -431,8 +476,9 @@ internal sealed class ShimSession : IDisposable
                 continue;
             }
 
-            var triggered = await MaybeTriggerAsync(now).ConfigureAwait(false);
-            _looked = true;
+            var triggered = await MaybeTriggerAsync(now, ct).ConfigureAwait(false);
+            _policy.Looked();
+            Changed(); // a hold, the trigger's outcome or the end of a start under way may change what queued calls get
             if (triggered)
                 delay = timings.ProbeFirst;
             var wait = _policy.StartUnderWay(_time.GetUtcNow()) ? delay : timings.ProbeIdle;
@@ -446,7 +492,7 @@ internal sealed class ShimSession : IDisposable
     private async Task WaitWakeAsync(TimeSpan timeout, CancellationToken ct) =>
         await _wake.WaitAsync(timeout, ct).ConfigureAwait(false);
 
-    private async Task<bool> MaybeTriggerAsync(DateTimeOffset now)
+    private async Task<bool> MaybeTriggerAsync(DateTimeOffset now, CancellationToken ct)
     {
         var hold = _policy.Hold(now);
         var holdText = hold?.What;
@@ -459,7 +505,8 @@ internal sealed class ShimSession : IDisposable
             return false;
 
         _policy.BeginTrigger();
-        var (outcome, detail) = await Task.Run(_trigger.Run).ConfigureAwait(false);
+        // Not awaited past the session's end: the COM trigger can take up to 30 s, and the shim exits as soon as stdin closes.
+        var (outcome, detail) = await Task.Run(_trigger.Run, CancellationToken.None).WaitAsync(ct).ConfigureAwait(false);
         _policy.Triggered(outcome, _time.GetUtcNow());
         if (outcome == TriggerOutcome.Missing)
         {
@@ -494,7 +541,8 @@ internal sealed class ShimSession : IDisposable
         }
 
         var number = ++_connects;
-        var hello = _setup.Hello with { Resumed = number > 1 ? true : null };
+        var resumed = _connectedBefore;
+        var hello = _setup.Hello with { Resumed = resumed ? true : null };
         var result = await _connector.ConnectAsync(hello, ct).ConfigureAwait(false);
         if (result.Failure != ConnectFailure.None)
         {
@@ -548,14 +596,14 @@ internal sealed class ShimSession : IDisposable
             // The tool list may have changed since the client last read it (harmless when it has not).
             answers.Add(LocalServer.ListChanged());
             answers.AddRange(early);
-            var buffered = _buffer.ToArray();
-            _buffer.Clear();
-            foreach (var line in buffered)
-                await HandleLockedAsync(line, answers, ct).ConfigureAwait(false);
+            // The lines buffered while connecting and the calls that waited with no bridge, in the order the client sent them.
+            var queued = _queue.ToArray();
+            _queue.Clear();
+            foreach (var item in queued)
+                await HandleLockedAsync(item.Line, answers).ConfigureAwait(false);
             _policy.Reached();
             _notOwned = null;
-            Interlocked.Exchange(ref _pipeSeenTicks, 0);
-            Volatile.Read(ref _connected).TrySetResult();
+            _connectedBefore = true;
         }
         finally
         {
@@ -563,7 +611,7 @@ internal sealed class ShimSession : IDisposable
         }
         await _writer.WriteLinesAsync(answers).ConfigureAwait(false);
         Track(Task.Run(() => ReadBridgeAsync(connection, ct), CancellationToken.None));
-        _log.WriteLine($"SwAgent.Shim: connected to SW-Agent (connect {number}{(number > 1 ? ", resumed" : "")}); relaying.");
+        _log.WriteLine($"SwAgent.Shim: connected to SW-Agent (connect {number}{(resumed ? ", resumed" : "")}); relaying.");
         return true;
     }
 
@@ -610,7 +658,11 @@ internal sealed class ShimSession : IDisposable
         }
     }
 
-    /// <summary>Back to no bridge after a failed connect: the lines buffered meanwhile are handled as no-bridge lines, in order.</summary>
+    /// <summary>
+    /// Back to no bridge after a failed connect: the lines buffered meanwhile are handled as no-bridge lines, in order,
+    /// except the tool calls, which keep their own deadlines: one still within it waits on (in its place in the queue)
+    /// while a start is under way, the others are answered.
+    /// </summary>
     private async Task FailConnectingAsync()
     {
         var answers = new List<byte[]>();
@@ -618,10 +670,19 @@ internal sealed class ShimSession : IDisposable
         try
         {
             _state = ShimState.NoBridge;
-            var buffered = _buffer.ToArray();
-            _buffer.Clear();
-            foreach (var line in buffered)
-                await HandleLockedAsync(line, answers, _stop.Token).ConfigureAwait(false);
+            var queued = _queue.ToArray();
+            _queue.Clear();
+            var now = _time.GetUtcNow();
+            var wait = ShouldWait();
+            foreach (var item in queued)
+            {
+                if (item.Deadline is not { } deadline)
+                    await HandleLockedAsync(item.Line, answers).ConfigureAwait(false);
+                else if (wait && now < deadline)
+                    _queue.Add(item);
+                else
+                    AnswerLocally(item.Line, answers);
+            }
         }
         finally
         {
@@ -687,7 +748,6 @@ internal sealed class ShimSession : IDisposable
                 return;
             _connection = null;
             _state = ShimState.NoBridge;
-            Volatile.Write(ref _connected, NewSignal());
             _policy.Dropped(_time.GetUtcNow());
             var quit = _policy.QuitByUser;
             foreach (var (idJson, method) in _inFlight.Values)
@@ -707,6 +767,12 @@ internal sealed class ShimSession : IDisposable
         await _writer.WriteLinesAsync(answers).ConfigureAwait(false);
         Wake();
     }
+
+    /// <summary>A client line waiting for a bridge: buffered while connecting, or a tool call waiting with no bridge.</summary>
+    /// <param name="Line">The line, as the client sent it.</param>
+    /// <param name="Id">Its id when it is a request (for a <c>notifications/cancelled</c>).</param>
+    /// <param name="Deadline">A tool call's: when it is answered if no bridge has taken it; null for other lines.</param>
+    private sealed record Queued(byte[] Line, McpId? Id, DateTimeOffset? Deadline);
 
     /// <summary>A pipe owned by another user or elevation: what calls get, and when to try again.</summary>
     private sealed record NotOwnedHold(DateTimeOffset Until, BridgeUnavailable Answer);
