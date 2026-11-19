@@ -43,6 +43,16 @@
   </ItemGroup>
 
   <!--
+    The Claude Code plugin sources PluginGenerator reads beside the bridge (SPEC/03 §15): plugin/ into
+    plugin\, and the shim's WSL deny-hook template into plugin\wsl-templates\. Published into app\plugin\,
+    and copied into the build output too, so a bridge run from bin\ (tests, Debug) has them.
+  -->
+  <ItemGroup>
+    <None Include="$(RepoRoot)plugin\**\*" Link="plugin\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\SwAgent.Shim\wsl\sw-agent-deny-check.sh" Link="plugin\wsl-templates\sw-agent-deny-check.sh" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
     The pinned SW-Macro-Database release (knowledge.pin, SPEC/03 §13.5): one line, "<tag> <digest>", compiled in
     (KnowledgePin): the package the bridge installs as its floor. Read at evaluation time, so a changed pin changes
     the generated assembly info and the bridge recompiles. Beside it the Kit version, which a package's minKit must

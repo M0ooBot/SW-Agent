@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "swagent": {
+      "command": "<DATA_ROOT>\\bin\\SwAgent.Shim.exe",
+      "args": ["--caller", "windows"]
+    }
+  }
+}

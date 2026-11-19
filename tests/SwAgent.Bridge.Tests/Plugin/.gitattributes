@@ -1,0 +1,2 @@
+# The golden outputs are compared byte for byte (LF, as the generator writes them): no line-ending conversion.
+golden/** -text
