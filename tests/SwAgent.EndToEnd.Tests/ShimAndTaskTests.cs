@@ -157,6 +157,51 @@ public sealed class ShimAndTaskTests
     }
 
     [Fact]
+    public async Task Status_json_follows_a_call_through_the_shim_and_says_stopped_after_the_quit_event()
+    {
+        // SPEC/02 §12.2 end to end: the bridge started by the task writes status.json; readers check its pid.
+        RealBridge.SkipUnlessSafe();
+        await using var task = Register();
+        var path = task.DataRoot.StatusJsonPath;
+        int pid;
+        await using (var shim = ShimClient.Start(task.Instance))
+        {
+            await shim.InitializeAsync();
+            var (status, isError) = await shim.CallAsync("sw_status", timeout: BridgeStart);
+            Assert.False(isError, status.ToJsonString() + "\n" + shim.Stderr);
+            pid = task.BridgePid() ?? throw new InvalidOperationException("no engine PID");
+
+            // sw_status answers from the cache at once, so the call may come while the worker still starts: status.json follows it to ready.
+            await WaitUntilAsync(() => ReadStatus(path) is { } json && json["lastCallAt"] is not null && json["sessions"]?["agent"]?.GetValue<int>() == 1
+                && json["solidWorks"]?["state"]?.GetValue<string>() == "ready", BridgeStart, "status.json after the call, the worker ready");
+            var json = ReadStatus(path)!;
+            Assert.Equal(1, json["schema"]!.GetValue<int>());
+            Assert.Equal(pid, json["bridge"]!["pid"]!.GetValue<int>());
+            Assert.Equal("ready", json["solidWorks"]!["state"]!.GetValue<string>());
+            Assert.Equal("no_solidworks", json["solidWorks"]!["connection"]!.GetValue<string>()); // --sw-pid names this test process
+        }
+
+        using var bridge = Process.GetProcessById(pid);
+        Assert.True(task.SetQuitEvent());
+        await bridge.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        var last = ReadStatus(path)!;
+        Assert.Equal("stopped", last["solidWorks"]!["state"]!.GetValue<string>());
+        Assert.Equal(pid, last["bridge"]!["pid"]!.GetValue<int>());
+    }
+
+    private static JsonNode? ReadStatus(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
+        }
+        catch (IOException)
+        {
+            return null; // being replaced this moment
+        }
+    }
+
+    [Fact]
     public async Task Tools_json_written_by_the_bridge_is_what_the_shim_answers_initialize_and_tools_list_with()
     {
         RealBridge.SkipUnlessSafe();

@@ -1,3 +1,4 @@
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
@@ -12,8 +13,10 @@ public sealed class StatusToolTests
     private static readonly BridgeVersions Versions = new("0.1.0", HelloLine.ProtocolVersion, "0.0.0+abcdef0");
     private static readonly DateTimeOffset When = new(2026, 11, 18, 9, 0, 0, TimeSpan.Zero);
 
-    private static SupervisorSnapshot Snapshot(BridgeState state, ConnectionState? connection = null, StateMessage? instance = null, StatusMessage? status = null) =>
-        new(state, When, "the worker exited with code 70", null, 1234, "0.1.0", connection, instance, status);
+    private static SupervisorSnapshot Snapshot(BridgeState state, ConnectionState? connection = null, StateMessage? instance = null, StatusMessage? status = null,
+        string? dialog = null, SelectionMessage? selection = null, InstancesMessage? instances = null, InstanceRef? pinWait = null) =>
+        new(state, When, "the worker exited with code 70", null, 1234, "0.1.0", connection, instance, status,
+            SlotAnswer.For(new SlotSituation(state, connection, connection, dialog, PinWaitingFor: pinWait)), dialog, null, selection, pinWait, instances);
 
     [Fact]
     public void An_attached_solidworks_is_described_with_its_active_document_for_the_caller()
@@ -31,6 +34,58 @@ public sealed class StatusToolTests
         Assert.Equal(When, DateTimeOffset.Parse(json["asOf"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
         Assert.Null(json["problem"]); // only shown while not ready
         Assert.True(json["versions"]!["packageInstalled"]!.GetValue<bool>());
+        Assert.Equal("attached", json["connection"]!.GetValue<string>()); // SPEC/02 §5.1's wire name
+        Assert.False(json["pinned"]!.GetValue<bool>());
+        Assert.Null(json["waitingFor"]);
+        Assert.Null(json["instances"]); // only with detail "full"
+    }
+
+    [Fact]
+    public void A_pin_waiting_for_its_instance_says_so_and_why()
+    {
+        var pin = new InstanceRef(5151, When);
+        var instances = new InstancesMessage([new InstanceInfo(5151, InRot: true, Usable: false, When, "34.1.0.53", Reason: "still starting")], When);
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks, selection: new SelectionMessage([], pin), instances: instances, pinWait: pin);
+
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, packageLoaded: true, null).ToJson();
+
+        Assert.True(json["pinned"]!.GetValue<bool>());
+        Assert.Equal(5151, json["waitingFor"]!["pid"]!.GetValue<int>());
+        Assert.Equal("still starting", json["waitingFor"]!["reason"]!.GetValue<string>());
+        Assert.Equal("no_solidworks", json["connection"]!.GetValue<string>());
+        Assert.Equal("Pinned: waiting for the pinned SolidWorks (PID 5151) to finish starting.", json["summary"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Elevation_sessions_and_with_full_detail_the_instances_are_reported()
+    {
+        var instances = new InstancesMessage(
+        [
+            new InstanceInfo(4242, InRot: true, Usable: true, When, "34.1.0.53", "34.0.0", StartupDone: true, Title: "SOLIDWORKS Premium 2026"),
+            new InstanceInfo(6161, InRot: false, Usable: false, When, "34.1.0.53", Reason: "elevation-mismatch", Certain: true),
+        ], When);
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"), instances: instances);
+
+        var summary = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null, new StatusExtras(2, BridgeElevated: false, Full: false)).ToJson();
+        var full = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null, new StatusExtras(2, BridgeElevated: true, Full: true)).ToJson();
+
+        Assert.Equal(2, summary["sessions"]!.GetValue<int>());
+        var unreachable = Assert.Single(summary["elevation"]!["unreachable"]!.AsArray())!;
+        Assert.Equal((6161, "elevation-mismatch", true), (unreachable["pid"]!.GetValue<int>(), unreachable["reason"]!.GetValue<string>(), unreachable["certain"]!.GetValue<bool>()));
+        Assert.Contains("PID 6161 runs at a different elevation", summary["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(summary["instances"]);
+        Assert.True(full["elevation"]!["bridge"]!.GetValue<bool>());
+        Assert.Contains("running as administrator", full["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal([4242, 6161], full["instances"]!.AsArray().Select(i => i!["pid"]!.GetValue<int>()));
+    }
+
+    [Fact]
+    public void Recycling_is_a_state_of_its_own()
+    {
+        var json = StatusTool.Answer(Snapshot(BridgeState.Recycling, ConnectionState.Attached), null, CallerInfo.Windows, Versions, true, null).ToJson();
+        Assert.Equal("recycling", json["state"]!.GetValue<string>());
+        Assert.StartsWith("recycling: the SolidWorks worker is restarting", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Equal("attached", json["connection"]!.GetValue<string>()); // as last known
     }
 
     [Theory]
@@ -52,7 +107,7 @@ public sealed class StatusToolTests
     [Fact]
     public void A_dialog_replay_holds_for_is_named()
     {
-        var snapshot = Snapshot(BridgeState.WaitingForSolidWorks) with { Dialog = "SOLIDWORKS" };
+        var snapshot = Snapshot(BridgeState.WaitingForSolidWorks, dialog: "SOLIDWORKS");
         var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, packageLoaded: false, null).ToJson();
         Assert.StartsWith("waiting_for_solidworks: a SolidWorks dialog is waiting: SOLIDWORKS (since ", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
     }

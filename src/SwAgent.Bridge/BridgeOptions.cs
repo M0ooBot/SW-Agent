@@ -1,5 +1,6 @@
 using System.Globalization;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
 
 namespace SwAgent.Bridge;
 
@@ -12,8 +13,13 @@ namespace SwAgent.Bridge;
 /// <c>--test-headless</c> (no tray icon and no message box; the bridge quits, shutting its worker down, on its
 /// quit event, or when the standard input it was started with closes), <c>--test-crash-after &lt;s&gt;</c> (fails fast
 /// after that long, for the <c>RegisterApplicationRestart</c> check), <c>--test-commands</c> (the Debug pipe
-/// commands; needs <c>--sw-pid</c>, SPEC/02 §2), and, forwarded to the worker, <c>--sw-pid &lt;pid&gt;</c>,
-/// <c>--test-crash-at-start</c>, <c>--test-delay-open &lt;s&gt;</c> and <c>--test-sleep-job</c>.
+/// commands), <c>--test-jobs</c> (the <c>test_job</c> tool, SPEC/02 §7.3), <c>--test-allow &lt;pid&gt;@&lt;start&gt;</c>
+/// (repeatable) or <c>--test-allow-none</c> (the only SolidWorks every slot's worker may see, SPEC/02 §2),
+/// <c>--test-slots &lt;n&gt;</c> and <c>--test-slot-sw-pid &lt;slot&gt;=&lt;pid&gt;</c> (repeatable; test slots beside
+/// <c>user</c>, SPEC/02 §3.4), and, forwarded to the worker, <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>,
+/// <c>--test-delay-open &lt;s&gt;</c> and <c>--test-sleep-job</c>. A bridge a test drives (<c>--test-commands</c>,
+/// <c>--test-jobs</c>, <c>--test-slots</c>) must have <c>--sw-pid</c>, <c>--test-allow</c> or <c>--test-allow-none</c>, so its
+/// workers can reach no SolidWorks the test did not choose (SPEC/02 §2).
 /// </summary>
 /// <param name="DumpToolsPath">Where <c>--dump-tools</c> writes the tool list; null to run the bridge.</param>
 /// <param name="Instance">The test instance name.</param>
@@ -26,6 +32,11 @@ namespace SwAgent.Bridge;
 /// <param name="StartedByTask">Started by the scheduled task (<c>--started-by-task</c>): a failed start is logged and written to <c>start-failed.json</c>, with no message box.</param>
 /// <param name="TestCrashAfter">Fail fast this long after the start (<c>--test-crash-after</c>); a test instance registers <c>RegisterApplicationRestart</c> only with it.</param>
 /// <param name="TestCommands">Serve the Debug pipe commands (<c>--test-commands</c>, the <c>test</c> role).</param>
+/// <param name="TestJobs">List the <c>test_job</c> tool (<c>--test-jobs</c>, SPEC/02 §7.3).</param>
+/// <param name="TestAllow">The Debug allow list (<c>--test-allow</c>, repeatable), or null.</param>
+/// <param name="TestAllowNone">The empty Debug allow list (<c>--test-allow-none</c>): no SolidWorks at all.</param>
+/// <param name="TestSlots">How many test slots run beside <c>user</c> (<c>--test-slots</c>).</param>
+/// <param name="TestSlotSwPids">Each test slot's <c>--sw-pid</c> (<c>--test-slot-sw-pid</c>), by slot.</param>
 internal sealed record BridgeOptions(
     string? DumpToolsPath = null,
     string? Instance = null,
@@ -37,12 +48,35 @@ internal sealed record BridgeOptions(
     string? WriteToolsJsonPath = null,
     bool StartedByTask = false,
     TimeSpan? TestCrashAfter = null,
-    bool TestCommands = false)
+    bool TestCommands = false,
+    bool TestJobs = false,
+    IReadOnlyList<InstanceRef>? TestAllow = null,
+    bool TestAllowNone = false,
+    int TestSlots = 0,
+    IReadOnlyDictionary<SlotId, int>? TestSlotSwPids = null)
 {
+    /// <summary>The most test slots a bridge takes.</summary>
+    public const int MaxTestSlots = 8;
+
+    /// <summary>The switches a command line may repeat.</summary>
+    private static readonly HashSet<string> RepeatableSwitches = new(StringComparer.Ordinal) { "--test-allow", "--test-slot-sw-pid" };
+
+    /// <summary>The Debug allow list every slot's worker starts with (SPEC/02 §2): null for no limit, empty for none.</summary>
+    public IReadOnlyList<InstanceRef>? AllowedOnly => TestAllowNone ? [] : TestAllow;
+
+    /// <summary>The slots this bridge runs: <c>user</c>, then <c>test-1…</c>.</summary>
+    public IReadOnlyList<SlotId> Slots => [SlotId.User, .. Enumerable.Range(1, TestSlots).Select(SlotId.Test)];
+
+    /// <summary>The <c>--sw-pid</c> a slot's worker gets, or null.</summary>
+    /// <param name="slot">The slot.</param>
+    /// <returns>The process id.</returns>
+    public int? SwPidOf(SlotId slot) => slot == SlotId.User ? SwPid : TestSlotSwPids?.GetValueOrDefault(slot) is { } pid and > 0 ? pid : null;
+
     /// <summary>The usage text.</summary>
     public const string Usage =
         "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file>] [--started-by-task]\n" +
-        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands]";
+        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
+        "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...";
 
     /// <summary>The switches every build takes; the rest are Debug-only test switches.</summary>
     private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task" };
@@ -69,13 +103,15 @@ internal sealed record BridgeOptions(
     public const bool TestSwitchesAllowed = false;
 #endif
 
-    /// <summary>The arguments the worker gets besides <c>--pipe</c>: the test switches it takes, forwarded.</summary>
-    public IReadOnlyList<string> WorkerArguments()
+    /// <summary>The arguments a slot's worker gets besides <c>--pipe</c>, <c>--slot</c> and <c>--selection</c>: the test switches it takes, forwarded.</summary>
+    /// <param name="slot">The slot (its own <c>--sw-pid</c>); <c>user</c> when not given.</param>
+    /// <returns>The arguments.</returns>
+    public IReadOnlyList<string> WorkerArguments(SlotId slot = default)
     {
         var args = new List<string>();
         if (Instance is not null)
             args.AddRange(["--instance", Instance]);
-        if (SwPid is { } pid)
+        if (SwPidOf(slot.Value is null ? SlotId.User : slot) is { } pid)
             args.AddRange(["--sw-pid", pid.ToString(CultureInfo.InvariantCulture)]);
         if (TestCrashAtStart)
             args.Add("--test-crash-at-start");
@@ -99,7 +135,7 @@ internal sealed record BridgeOptions(
         for (var i = 0; i < args.Count; i++)
         {
             var name = args[i];
-            if (!seen.Add(name))
+            if (!seen.Add(name) && !RepeatableSwitches.Contains(name))
                 throw new ArgumentException($"{name} is given twice.");
             if (!ReleaseSwitches.Contains(name) && !testSwitchesAllowed)
                 throw new ArgumentException($"{name} is not accepted by a Release build (test switches exist in Debug builds only).");
@@ -150,6 +186,35 @@ internal sealed record BridgeOptions(
                 case "--test-commands":
                     options = options with { TestCommands = true };
                     break;
+                case "--test-jobs":
+                    options = options with { TestJobs = true };
+                    break;
+                case "--test-allow":
+                    var allowText = Value(args, ref i, name);
+                    if (!Endpoints.TryParseInstance(allowText, out var allowed))
+                        throw new ArgumentException($"--test-allow takes <pid>@<start>, as Endpoints.FormatInstance writes it (got '{allowText}').");
+                    options = options with { TestAllow = [.. options.TestAllow ?? [], new InstanceRef(allowed.Pid, allowed.Start)] };
+                    break;
+                case "--test-allow-none":
+                    options = options with { TestAllowNone = true };
+                    break;
+                case "--test-slots":
+                    var slotsText = Value(args, ref i, name);
+                    if (!int.TryParse(slotsText, NumberStyles.None, CultureInfo.InvariantCulture, out var slots) || slots is < 1 or > MaxTestSlots)
+                        throw new ArgumentException($"--test-slots must be 1 to {MaxTestSlots} (got '{slotsText}').");
+                    options = options with { TestSlots = slots };
+                    break;
+                case "--test-slot-sw-pid":
+                    var slotPidText = Value(args, ref i, name);
+                    var parts = slotPidText.Split('=', 2);
+                    if (parts.Length != 2 || !SlotId.TryParse(parts[0], out var testSlot) || !testSlot.IsTest
+                        || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var slotPid) || slotPid <= 0)
+                        throw new ArgumentException($"--test-slot-sw-pid takes test-<n>=<pid> (got '{slotPidText}').");
+                    var pids = new Dictionary<SlotId, int>(options.TestSlotSwPids ?? new Dictionary<SlotId, int>());
+                    if (!pids.TryAdd(testSlot, slotPid))
+                        throw new ArgumentException($"--test-slot-sw-pid gives {testSlot} twice.");
+                    options = options with { TestSlotSwPids = pids };
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{name}'.");
             }
@@ -157,9 +222,25 @@ internal sealed record BridgeOptions(
 
         if (options.DumpToolsPath is not null && options.WriteToolsJsonPath is not null)
             throw new ArgumentException("--dump-tools and --write-tools-json are separate runs; give one.");
-        // A bridge a test drives must not be able to reach any SolidWorks (SPEC/02 §2).
-        if (options.TestCommands && options.SwPid is null)
-            throw new ArgumentException("--test-commands needs --sw-pid, so the worker of a bridge a test drives attaches to nothing else (SPEC/02 §2).");
+        if (options.TestAllow is not null && options.TestAllowNone)
+            throw new ArgumentException("--test-allow and --test-allow-none are one allow list; give one.");
+        // A bridge a test drives must not be able to reach any SolidWorks the test did not choose (SPEC/02 §2).
+        var limited = options.SwPid is not null || options.AllowedOnly is not null;
+        foreach (var (driven, what) in new[] { (options.TestCommands, "--test-commands"), (options.TestJobs, "--test-jobs"), (options.TestSlots > 0, "--test-slots") })
+        {
+            if (driven && !limited)
+                throw new ArgumentException($"{what} needs --sw-pid, --test-allow or --test-allow-none, so the worker of a bridge a test drives attaches to nothing else (SPEC/02 §2).");
+        }
+        foreach (var slot in options.TestSlotSwPids?.Keys ?? [])
+        {
+            if (!options.Slots.Contains(slot))
+                throw new ArgumentException($"--test-slot-sw-pid names {slot}, but --test-slots {options.TestSlots} has no such slot.");
+        }
+        foreach (var slot in options.Slots.Where(s => s.IsTest))
+        {
+            if (options.SwPidOf(slot) is null && options.AllowedOnly is null)
+                throw new ArgumentException($"{slot} has no --test-slot-sw-pid and there is no allow list (--test-allow or --test-allow-none): its worker could attach to any SolidWorks (SPEC/02 §2).");
+        }
         return options;
     }
 

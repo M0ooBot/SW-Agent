@@ -71,7 +71,10 @@ public sealed record StateMessage(
     }
 }
 
-/// <summary>Worker → bridge: what SolidWorks shows; after every job and at most every 5 s while idle and attached.</summary>
+/// <summary>
+/// Worker → bridge: what SolidWorks shows; after every job and at most every 5 s while idle and attached. While not
+/// attached, at most every 5 s with no documents: the recycle inputs alone (SPEC/02 §8).
+/// </summary>
 /// <param name="OpenDocuments">How many documents are open.</param>
 /// <param name="AsOf">When this was read.</param>
 /// <param name="ActiveDocument">The active document, or null when none.</param>
@@ -370,9 +373,19 @@ public sealed record SelectionMessage(IReadOnlyList<InstanceRef> Excluded, Insta
     /// <summary>No pin, no exclusions, no limit: the worker ranks every SolidWorks it sees.</summary>
     public static SelectionMessage None { get; } = new([]);
 
+    /// <summary>
+    /// The bridge's number for this choice, echoed by its <see cref="SelectionResultMessage"/> so an answer is
+    /// paired by number, never by order (SPEC/02 §4.1). Each change sent to a worker has a higher one than the
+    /// last; on the command line it is the number of the choice the worker starts with (no answer is due for it).
+    /// </summary>
+    [JsonRequired]
+    [JsonPropertyOrder(-1)]
+    public long Seq { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
+        Wire.Require(Seq >= 0, "selection: seq is negative.");
         Wire.Require(Excluded is not null, "selection: excluded is missing (an empty list when there are none).");
         foreach (var instance in (Pinned is null ? [] : new[] { Pinned }).Concat(Excluded!).Concat(AllowedOnly ?? []))
             Wire.Require(instance is not null && instance.Pid > 0, "selection: an instance needs a positive pid.");
@@ -413,7 +426,7 @@ public sealed record SelectionMessage(IReadOnlyList<InstanceRef> Excluded, Insta
 
 /// <summary>
 /// Worker → bridge: the outcome of a `selection` change (SPEC/02 §4.1, §9.2), sent once for each
-/// `selection` message, once it has been applied or refused. Refused while the attached instance still
+/// `selection` message, once it has been applied or refused, carrying that message's `seq`. Refused while the attached instance still
 /// has journal entries after its replay (left open, or a dialog held the replay past its wait): the
 /// worker then keeps the choice it had. A selection a newer one replaced before it was applied is
 /// answered as not applied, the newer one with the outcome.
@@ -423,9 +436,15 @@ public sealed record SelectionMessage(IReadOnlyList<InstanceRef> Excluded, Insta
 /// <param name="Attached">The SolidWorks the worker is attached to afterwards, or absent when none.</param>
 public sealed record SelectionResultMessage(bool Applied, string? Reason = null, InstanceRef? Attached = null) : IpcMessage
 {
+    /// <summary>The <see cref="SelectionMessage.Seq"/> of the selection this answers.</summary>
+    [JsonRequired]
+    [JsonPropertyOrder(-1)]
+    public long Seq { get; init; }
+
     /// <inheritdoc/>
     public override void Validate()
     {
+        Wire.Require(Seq >= 0, "selectionResult: seq is negative.");
         Wire.Require(Applied == (Reason is null), "selectionResult: a refused selection says why, an applied one does not.");
         Wire.Require(Reason is null || !string.IsNullOrWhiteSpace(Reason), "selectionResult: reason is empty.");
         Wire.Require(Attached is null || Attached.Pid > 0, "selectionResult: attached needs a positive pid.");

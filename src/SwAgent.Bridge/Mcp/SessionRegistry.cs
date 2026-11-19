@@ -40,6 +40,19 @@ internal sealed class SessionRegistry : IDisposable
         _grace = grace ?? Grace;
     }
 
+    /// <summary>Raised after a session opens, closes or expires (for <c>status.json</c>'s session counts), outside the lock.</summary>
+    public event Action? Changed;
+
+    /// <summary>How many agent sessions are connected now.</summary>
+    public int ConnectedAgents
+    {
+        get
+        {
+            lock (_gate)
+                return _entries.Values.Count(e => e.Current is not null && e.Info.Role == ClientRole.Agent);
+        }
+    }
+
     /// <summary>The sessions known now, connected or in their grace.</summary>
     /// <returns>A snapshot, in no particular order.</returns>
     public IReadOnlyList<SessionInfo> Snapshot()
@@ -86,6 +99,7 @@ internal sealed class SessionRegistry : IDisposable
             entry.Current = lease;
         }
         closeOld?.Invoke();
+        RaiseChanged();
         return lease;
     }
 
@@ -111,6 +125,21 @@ internal sealed class SessionRegistry : IDisposable
             entry.Info = entry.Info with { DisconnectedAt = _time.GetUtcNow() };
             entry.ExpiryTimer = _time.CreateTimer(_ => Expire(lease.SessionId, entry), null, _grace, Timeout.InfiniteTimeSpan);
         }
+        RaiseChanged();
+    }
+
+    private void RaiseChanged()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+#pragma warning disable CA1031 // A listener must not break the registry.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("session.listenerFailed", $"{ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     private void Expire(string sessionId, Entry expected)
@@ -123,6 +152,7 @@ internal sealed class SessionRegistry : IDisposable
             _entries.Remove(sessionId);
         }
         _log.Event("session.expired", $"{sessionId}: not back within {_grace.TotalSeconds:0} s");
+        RaiseChanged();
     }
 
     private sealed class Entry

@@ -136,6 +136,23 @@ public sealed class WorkerRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task An_attach_that_answers_only_after_recovery_gave_it_up_is_let_go()
+    {
+        _finder.Block = _hold;
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: true), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
+        Assert.Equal("Waiting,LeftOpen", Stages);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+
+        _hold.Set(); // the bind answers at last, past the wait and its 1 s grace, after left_open was reported
+        await Until(() => _log.Has("recovery.lateAttachLetGo"), "the late attach to be let go");
+
+        // Let go in the same STA work item: the worker is never attached behind a recovery that said it was not.
+        Assert.Equal(ConnectionState.NoSolidWorks, await _sta.RunAsync(() => _connection.State));
+        Assert.Null(_connection.Instance);
+        Assert.Equal("Waiting,LeftOpen", Stages);
+    }
+
+    [Fact]
     public async Task Replay_holds_while_a_dialog_is_up_and_the_hold_is_not_replay_time()
     {
         _dialogs.Show("Save changes?");

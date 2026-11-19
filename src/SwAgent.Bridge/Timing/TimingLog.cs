@@ -15,6 +15,7 @@ namespace SwAgent.Bridge.Timing;
 /// <param name="ResultCharacters">The answer's length in characters.</param>
 /// <param name="JobId">The job the call ran or answered for, if any.</param>
 /// <param name="JobTool">For <c>sw_change</c>: the tool of the job it answered for.</param>
+/// <param name="Slot">The instance slot that ran the job (SPEC/02 §3.1), if any.</param>
 /// <param name="QueueWaitMs">How long the job waited for the worker.</param>
 /// <param name="CompileMs">Compiling the query, in the worker.</param>
 /// <param name="SolidWorksMs">Running the job (SolidWorks calls included), in the worker.</param>
@@ -29,6 +30,7 @@ internal sealed record TimingRecord(
     int ResultCharacters,
     string? JobId = null,
     string? JobTool = null,
+    string? Slot = null,
     long? QueueWaitMs = null,
     long? CompileMs = null,
     long? SolidWorksMs = null,
@@ -61,6 +63,7 @@ internal sealed class TimingLog(DataRoot dataRoot, IBridgeLog log)
             ["tool"] = record.Tool,
             ["jobId"] = record.JobId,
             ["jobTool"] = record.JobTool,
+            ["slot"] = record.Slot,
             ["queueWaitMs"] = record.QueueWaitMs,
             ["compileMs"] = record.CompileMs,
             ["solidWorksMs"] = record.SolidWorksMs,

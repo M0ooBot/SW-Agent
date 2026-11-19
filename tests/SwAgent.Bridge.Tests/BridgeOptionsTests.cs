@@ -127,4 +127,76 @@ public sealed class BridgeOptionsTests
     [Fact]
     public void A_switch_given_twice_is_refused() =>
         Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(["--test-sleep-job", "--test-sleep-job"], testSwitchesAllowed: true));
+
+    [Fact]
+    public void Allow_lists_test_slots_and_their_pids_are_read_and_may_repeat()
+    {
+        var start = new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
+        var instance = Core.Ipc.Endpoints.FormatInstance(4242, start);
+        var options = BridgeOptions.Parse(
+            ["--sw-pid", "11", "--test-allow", instance, "--test-allow", Core.Ipc.Endpoints.FormatInstance(4343, start), "--test-jobs", "--test-commands",
+             "--test-slots", "2", "--test-slot-sw-pid", "test-1=22", "--test-slot-sw-pid", "test-2=33"],
+            testSwitchesAllowed: true);
+
+        Assert.Equal([new Core.Ipc.InstanceRef(4242, start), new Core.Ipc.InstanceRef(4343, start)], options.AllowedOnly);
+        Assert.True(options.TestJobs);
+        Assert.Equal([Core.SlotId.User, Core.SlotId.Test(1), Core.SlotId.Test(2)], options.Slots);
+        Assert.Equal(["--sw-pid", "11"], options.WorkerArguments(Core.SlotId.User));
+        Assert.Equal(["--sw-pid", "22"], options.WorkerArguments(Core.SlotId.Test(1)));
+        Assert.Equal(["--sw-pid", "33"], options.WorkerArguments(Core.SlotId.Test(2)));
+        Assert.Empty(BridgeOptions.Parse(["--test-allow-none", "--test-jobs"], testSwitchesAllowed: true).AllowedOnly!);
+    }
+
+    [Theory]
+    [InlineData("--test-commands")]
+    [InlineData("--test-jobs")]
+    [InlineData("--test-slots", "1", "--test-slot-sw-pid", "test-1=5")]
+    public void A_bridge_a_test_drives_needs_sw_pid_or_an_allow_list(params string[] args)
+    {
+        // SPEC/02 §2: its workers must reach no SolidWorks the test did not choose.
+        var ex = Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: true));
+        Assert.Contains("--sw-pid, --test-allow or --test-allow-none", ex.Message, StringComparison.Ordinal);
+        Assert.NotNull(BridgeOptions.Parse([.. args, "--test-allow-none"], testSwitchesAllowed: true));
+        Assert.NotNull(BridgeOptions.Parse([.. args, "--sw-pid", "9"], testSwitchesAllowed: true));
+    }
+
+    [Theory]
+    [InlineData("a test slot with neither its own pid nor an allow list", "--sw-pid", "9", "--test-slots", "1")]
+    [InlineData("a pid for a slot that is not there", "--sw-pid", "9", "--test-slots", "1", "--test-slot-sw-pid", "test-2=5")]
+    [InlineData("a pid given twice for one slot", "--sw-pid", "9", "--test-slots", "1", "--test-slot-sw-pid", "test-1=5", "--test-slot-sw-pid", "test-1=6")]
+    [InlineData("the user slot named as a test slot", "--sw-pid", "9", "--test-slots", "1", "--test-slot-sw-pid", "user=5")]
+    [InlineData("both allow forms", "--test-allow-none", "--test-allow", "1@2026-11-18T08:00:00.0000000+00:00")]
+    [InlineData("an allow entry that is not pid@start", "--test-allow", "1234")]
+    [InlineData("too many test slots", "--sw-pid", "9", "--test-allow-none", "--test-slots", "9")]
+    public void Bad_slot_and_allow_switches_are_refused(string why, params string[] args)
+    {
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: true));
+        Assert.False(string.IsNullOrEmpty(why));
+    }
+
+    [Theory]
+    [InlineData("--test-jobs")]
+    [InlineData("--test-allow-none")]
+    [InlineData("--test-slots", "1")]
+    public void A_release_build_refuses_the_test_jobs_allow_and_slot_switches(params string[] args)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: false));
+        Assert.Contains("Release", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_product_config_gives_each_test_slot_its_own_worker_and_the_debug_tools()
+    {
+        var config = BridgeConfig.ForProduct(
+            BridgeOptions.Parse(["--instance", FakeWorkers.NewInstance(), "--sw-pid", "11", "--test-slots", "1", "--test-slot-sw-pid", "test-1=22", "--test-jobs"], testSwitchesAllowed: true),
+            new MemoryLog());
+        using var knowledge = config.Knowledge;
+        var slot = Assert.Single(config.TestSlots);
+        Assert.Equal(Core.SlotId.Test(1), slot.Id);
+        Assert.Equal(Core.SlotId.Test(1), slot.Supervisor.Launch.Slot);
+        Assert.Contains("22", slot.Supervisor.Launch.Arguments);
+        Assert.NotNull(config.PinRefused); // --sw-pid wins over a pin
+        Assert.NotNull(config.Catalog.Find(Bridge.Mcp.ToolCatalog.TestJobTool));
+        Assert.Contains("\"slot\"", config.Catalog.Find("sw_query")!.InputSchema.GetRawText(), StringComparison.Ordinal);
+    }
 }

@@ -6,6 +6,7 @@ using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
@@ -14,34 +15,115 @@ using Xunit;
 
 namespace SwAgent.Bridge.Tests.Support;
 
-/// <summary>A whole bridge (pipe, sessions, queue, supervisor, knowledge) over a fake worker, on its own pipe and data root.</summary>
+/// <summary>How a <see cref="BridgeUnderTest"/> is built; every part has a test default.</summary>
+internal sealed record BridgeSetup
+{
+    public TimeSpan InlineWindow { get; init; } = TimeSpan.FromSeconds(20);
+
+    public TimeSpan QueueWait { get; init; } = TimeSpan.FromSeconds(5);
+
+    public string? KitXml { get; init; }
+
+    public bool TestCommands { get; init; }
+
+    /// <summary>Runs before the bridge starts, with its data root (files a start finds).</summary>
+    public Action<DataRoot>? BeforeStart { get; init; }
+
+    /// <summary>The user slot's fake worker arguments.</summary>
+    public IReadOnlyList<string> WorkerArgs { get; init; } = [];
+
+    /// <summary>Whether workers may be killed (the product's setting; off by default in these tests).</summary>
+    public bool KillEnabled { get; init; }
+
+    /// <summary>One entry per Debug test slot (<c>test-1…</c>): that slot's fake worker arguments.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> TestSlots { get; init; } = [];
+
+    /// <summary>The Debug allow list every slot starts with.</summary>
+    public IReadOnlyList<InstanceRef>? AllowedOnly { get; init; }
+
+    /// <summary>The process check behind the pin and the in-flight marker; every process "runs" when null.</summary>
+    public Func<int, DateTimeOffset, bool?>? IsRunning { get; init; }
+
+    /// <summary>Whether <c>test_job</c> is listed.</summary>
+    public bool TestJobs { get; init; }
+
+    /// <summary>Why the user slot takes no pin (as <c>--sw-pid</c> gives it), or null.</summary>
+    public string? PinRefused { get; init; }
+
+    /// <summary>The worker timings.</summary>
+    public Func<SupervisorOptions, SupervisorOptions>? Supervisor { get; init; }
+}
+
+/// <summary>A whole bridge (pipe, sessions, slots with their queues and supervisors, knowledge) over fake workers, on its own pipe and data root.</summary>
 internal sealed class BridgeUnderTest : IAsyncDisposable
 {
     private readonly TempFolder _temp = new();
 
-    private BridgeUnderTest(TimeSpan inlineWindow, TimeSpan queueWait, string? kitXml, string[] workerArgs, bool testCommands = false, Action<DataRoot>? beforeStart = null)
+    private BridgeUnderTest(BridgeSetup setup)
     {
         DataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
         TempFolder.Copy(TestPaths.FixturePackage, DataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");
-        if (kitXml is not null)
-            File.WriteAllText(kitXmlPath, kitXml);
+        if (setup.KitXml is not null)
+            File.WriteAllText(kitXmlPath, setup.KitXml);
         PipeName = Endpoints.AgentPipeName(CurrentUser.Sid(), FakeWorkers.NewInstance());
+        StartsFile = Path.Combine(_temp.Path, "starts.txt");
+        var shape = setup.Supervisor ?? (o => o);
+        SupervisorOptions Options(SlotId slot, IReadOnlyList<string> args)
+        {
+            var options = shape(FakeWorkers.Options(setup.KillEnabled, [.. args, "--fake-starts", StartsFile]));
+            return options with { Launch = options.Launch with { Slot = slot } };
+        }
+        setup.BeforeStart?.Invoke(DataRoot); // before the host: it reads settings.json when it is built
         Host = new BridgeHost(new BridgeConfig(
             DataRoot,
             PipeName,
-            ToolCatalog.ForBridge(includeTestSleep: true),
-            FakeWorkers.Options(false, workerArgs),
+            ToolCatalog.ForBridge(includeTestSleep: true, includeTestJob: setup.TestJobs, includeSlotArgument: setup.TestSlots.Count > 0),
+            Options(SlotId.User, setup.WorkerArgs),
             new KnowledgeService(DataRoot, TestPaths.FixtureVersion, null),
             new KitHelp(kitXmlPath, null),
             Log,
             null,
             TimeProvider.System,
-            new SchedulerOptions(queueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)),
-            new DispatcherOptions(inlineWindow),
-            TestCommands: testCommands));
+            new SchedulerOptions(setup.QueueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)),
+            new DispatcherOptions(setup.InlineWindow),
+            TestCommands: setup.TestCommands)
+        {
+            TestSlots = [.. setup.TestSlots.Select((args, i) => new SlotConfig(SlotId.Test(i + 1), Options(SlotId.Test(i + 1), args), AllowedOnly: setup.AllowedOnly, PinRefused: "a test slot takes no pin"))],
+            AllowedOnly = setup.AllowedOnly,
+            PinRefused = setup.PinRefused,
+            IsRunning = setup.IsRunning ?? ((_, _) => true),
+        });
         Host.QuitRequested += why => QuitRequests.Enqueue(why);
-        beforeStart?.Invoke(DataRoot);
+    }
+
+    /// <summary>The fake workers' starts file: a line per start (pid, how it was started).</summary>
+    public string StartsFile { get; }
+
+    /// <summary>The lines of <see cref="StartsFile"/>.</summary>
+    public IReadOnlyList<string> Starts
+    {
+        get
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    using var stream = new FileStream(StartsFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    var text = reader.ReadToEnd();
+                    return text[..(text.LastIndexOf('\n') + 1)].Split('\n', StringSplitOptions.RemoveEmptyEntries); // whole lines only
+                }
+                catch (FileNotFoundException)
+                {
+                    return [];
+                }
+                catch (IOException) when (attempt < 100)
+                {
+                    Thread.Sleep(20); // a fake worker is creating it
+                }
+            }
+        }
     }
 
     /// <summary>What asked the bridge to quit, in order (the application would end on the first).</summary>
@@ -59,11 +141,24 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         StartAsync(inlineWindow, queueWait, kitXml, testCommands: false, beforeStart: null, workerArgs);
 
     /// <summary>Starts a bridge with the Debug pipe commands on, or with files placed in its data root before it starts.</summary>
-    public static async Task<BridgeUnderTest> StartAsync(TimeSpan? inlineWindow, TimeSpan? queueWait, string? kitXml, bool testCommands, Action<DataRoot>? beforeStart, params string[] workerArgs)
+    public static Task<BridgeUnderTest> StartAsync(TimeSpan? inlineWindow, TimeSpan? queueWait, string? kitXml, bool testCommands, Action<DataRoot>? beforeStart, params string[] workerArgs) =>
+        StartAsync(new BridgeSetup
+        {
+            InlineWindow = inlineWindow ?? TimeSpan.FromSeconds(20),
+            QueueWait = queueWait ?? TimeSpan.FromSeconds(5),
+            KitXml = kitXml,
+            TestCommands = testCommands,
+            BeforeStart = beforeStart,
+            WorkerArgs = workerArgs,
+        });
+
+    /// <summary>Starts a bridge as the setup says, and waits until every slot's worker is ready.</summary>
+    public static async Task<BridgeUnderTest> StartAsync(BridgeSetup setup)
     {
-        var bridge = new BridgeUnderTest(inlineWindow ?? TimeSpan.FromSeconds(20), queueWait ?? TimeSpan.FromSeconds(5), kitXml, workerArgs, testCommands, beforeStart);
+        ArgumentNullException.ThrowIfNull(setup);
+        var bridge = new BridgeUnderTest(setup);
         _ = bridge.Host.Start();
-        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().State == BridgeState.Ready, TimeSpan.FromSeconds(30), "the worker to be ready");
+        await FakeWorkers.Until(() => bridge.Host.Slots.All.All(s => s.Supervisor.Snapshot().State == BridgeState.Ready), TimeSpan.FromSeconds(30), "every slot's worker to be ready");
         return bridge;
     }
 
@@ -86,6 +181,24 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         Assert.True(reply.Ok, reply.Reason);
         return pipe;
     }
+
+#if DEBUG
+    /// <summary>Sends one Debug pipe command (SPEC/02 §16) and returns its answer line.</summary>
+    public async Task<JsonElement> CommandAsync(string command)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var pipe = await HelloAsync(new AgentHello(ClientRole.Test, HelloLine.ProtocolVersion, "test", Guid.NewGuid().ToString()));
+        await pipe.WriteAsync(System.Text.Encoding.UTF8.GetBytes(command + "\n"), ct);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(130));
+        var bytes = new List<byte>();
+        var one = new byte[1];
+        while (await pipe.ReadAsync(one, limit.Token) == 1 && one[0] != (byte)'\n')
+            bytes.Add(one[0]);
+        using var document = JsonDocument.Parse(bytes.ToArray());
+        return document.RootElement.Clone();
+    }
+#endif
 
     public async ValueTask DisposeAsync()
     {

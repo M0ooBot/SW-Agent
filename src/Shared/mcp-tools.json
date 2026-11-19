@@ -3,10 +3,20 @@
     {
       "name": "sw_status",
       "title": "SolidWorks status",
-      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection or recovery state, the SolidWorks revision and PID, the active document, the open-document count, asOf (when the worker last reported), this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions.",
+      "description": "Start here. SW-Agent's state from the bridge's cache; never waits for SolidWorks or queues behind other calls. Gives the connection state (attached, no_solidworks, lost, unresponsive, modal_dialog) and the worker's state (ready, starting, recovering, recycling, …), the SolidWorks revision and PID, whether an instance is pinned and what it waits for, elevation problems, the active document, the open-document count, asOf (when the worker last reported), the connected agent sessions, this session's caller kind and distro, and the bridge, protocol, Kit and knowledge-package versions. detail \"full\" adds every SolidWorks process SW-Agent can see.",
       "inputSchema": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "detail": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "full"
+            ],
+            "default": "summary",
+            "description": "summary (default), or full: also the SolidWorks processes SW-Agent sees (instances)."
+          }
+        }
       },
       "annotations": {
         "readOnlyHint": true

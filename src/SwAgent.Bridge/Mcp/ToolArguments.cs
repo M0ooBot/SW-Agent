@@ -87,7 +87,7 @@ internal sealed class ToolArguments
                     throw new InvalidOperationException($"Tool {tool.Name}: the argument checker does not know the keyword '{keyword.Name}' on '{property.Name}'.");
             }
             var type = property.Value.TryGetProperty("type", out var t) ? t.GetString() : null;
-            if (type is not ("string" or "integer" or "boolean" or "array"))
+            if (type is not ("string" or "integer" or "boolean" or "array" or "object"))
                 throw new InvalidOperationException($"Tool {tool.Name}: '{property.Name}' has type '{type}', which the argument checker does not support.");
             if (type == "array" && (!property.Value.TryGetProperty("items", out var items) || items.GetProperty("type").GetString() != "string"))
                 throw new InvalidOperationException($"Tool {tool.Name}: '{property.Name}' is an array of something other than strings.");
@@ -131,12 +131,16 @@ internal sealed class ToolArguments
         Get(name) is { ValueKind: JsonValueKind.Array } value ? [.. value.EnumerateArray().Select(v => v.GetString()!)] : null;
 
     /// <summary>The arguments the call gave, as a JSON object (the payload of a worker job).</summary>
+    /// <param name="except">Arguments the bridge itself takes and the worker never sees (the Debug <c>slot</c>).</param>
     /// <returns>A JSON object element.</returns>
-    public JsonElement ToPayload()
+    public JsonElement ToPayload(params string[] except)
     {
         var payload = new JsonObject();
         foreach (var (name, value) in _given)
-            payload[name] = JsonNode.Parse(value.GetRawText());
+        {
+            if (!except.Contains(name, StringComparer.Ordinal))
+                payload[name] = JsonNode.Parse(value.GetRawText());
+        }
         using var document = JsonDocument.Parse(payload.ToJsonString());
         return document.RootElement.Clone();
     }
@@ -190,6 +194,11 @@ internal sealed class ToolArguments
             case "boolean":
                 if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw Bad(tool, name, "must be true or false");
+                break;
+            case "object":
+                // Any JSON object (the Debug test_job's args, SPEC/02 §7.3): the worker checks what is inside.
+                if (value.ValueKind != JsonValueKind.Object)
+                    throw Bad(tool, name, "must be a JSON object");
                 break;
             case "array":
                 if (value.ValueKind != JsonValueKind.Array || value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String))

@@ -24,7 +24,7 @@ public sealed class BridgeHostTests
         var (status, isError) = await client.CallAsync("sw_status");
         Assert.False(isError);
         Assert.Equal("ready", status["state"]!.GetValue<string>());
-        Assert.Equal("Attached", status["connection"]!.GetValue<string>());
+        Assert.Equal("attached", status["connection"]!.GetValue<string>()); // SPEC/02 §5.1's wire name
         Assert.Equal(4242, status["solidWorks"]!["pid"]!.GetValue<int>());
         Assert.Equal("/mnt/c/Work/part.SLDPRT", status["activeDocument"]!["path"]!.GetValue<string>());
         Assert.Equal("wsl", status["caller"]!["kind"]!.GetValue<string>());

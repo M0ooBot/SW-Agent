@@ -16,6 +16,7 @@ namespace SwAgent.Bridge.Tests.Worker;
 public sealed class WorkerSupervisorTests : IAsyncDisposable
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+    private static readonly DateTimeOffset Started = new(2026, 11, 18, 8, 0, 0, TimeSpan.Zero);
     private readonly TempFolder _temp = new();
     private readonly MemoryLog _log = new();
     private readonly WorkerJob _job = new();
@@ -108,9 +109,88 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.True(job.Result!.Ok, job.Result.ToJsonString());
         Assert.Equal(3, job.Result.ToJson()["rows"]!.AsArray().Count);
 
-        // The fake worker answers a selection after ready (SPEC/02 §4.1 selectionResult): read and logged, not unexpected.
-        await FakeWorkers.Until(() => _log.Has("worker.selectionResult"), Wait, "the selection result");
+        // A selection change gets the worker's selectionResult (SPEC/02 §4.1), read and logged, not unexpected.
+        var result = await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4242, Started))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal(new SelectionOutcome(true, Attached: new InstanceRef(4242, Started)), result);
+        Assert.True(_log.Has("worker.selectionResult"));
         Assert.False(_log.Has("worker.unexpectedMessage"));
+        Assert.False(_log.Has("worker.selectionResultStray"));
+        Assert.False(supervisor.Snapshot().SelectionPending);
+    }
+
+    [Fact]
+    public async Task An_answer_nobody_asked_for_is_logged_and_ignored_and_never_taken_for_the_real_one()
+    {
+        // The review's repro: an extra applied answer read while a refused switch is on its way. Paired by order, it was
+        // taken for the switch's answer; paired by seq, it is a stray.
+        var supervisor = Start("--fake-attached", "4242", "--fake-instances", "4242,4343", "--fake-refuse-switch", "--fake-stray-selection-results");
+        await Ready();
+
+        var result = await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4343, Started))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Applied);
+        Assert.Contains("journal entries", result.Reason, StringComparison.Ordinal);
+        Assert.Contains(_log.Lines, l => l.StartsWith("worker.selectionResultStray seq 0:", StringComparison.Ordinal));
+        Assert.Equal(new InstanceRef(4242, Started), supervisor.Snapshot().Attached);
+    }
+
+    [Fact]
+    public async Task A_missing_answer_is_made_good_by_the_next_and_shifts_nothing()
+    {
+        var supervisor = Start("--fake-attached", "4242", "--fake-instances", "4242,4343", "--fake-skip-selection-result", "1");
+        await Ready();
+
+        var first = supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4343, Started)));
+        await FakeWorkers.Until(() => supervisor.Snapshot().Attached?.Pid == 4343, Wait, "the first switch, never answered");
+        Assert.False(first.IsCompleted);
+        Assert.True(supervisor.Snapshot().SelectionPending);
+
+        var second = await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4242, Started))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal(new SelectionOutcome(true, Attached: new InstanceRef(4242, Started)), second);
+        Assert.Equal(second, await first.WaitAsync(Wait, TestContext.Current.CancellationToken)); // answered by the newer one
+        Assert.False(supervisor.Snapshot().SelectionPending);
+
+        // Each later change is answered by its own answer.
+        var third = await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4343, Started))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal(new SelectionOutcome(true, Attached: new InstanceRef(4343, Started)), third);
+        Assert.False(_log.Has("worker.selectionResultStray"));
+    }
+
+    [Fact]
+    public async Task In_start_failed_a_change_of_choice_is_answered_at_once_and_kept_for_the_next_start()
+    {
+        var supervisor = Start("--test-crash-at-start");
+        var early = supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4242, Started))); // while the starts fail
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.StartFailed, Wait, "start_failed");
+
+        var waited = await early.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        var late = await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4343, Started))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.Equal(SelectionOutcome.NextStart, waited); // waited for a ready that never came: answered on entering start_failed
+        Assert.Equal(SelectionOutcome.NextStart, late);
+        Assert.True(_log.Has("slot.selectionDeferred"));
+        var snapshot = supervisor.Snapshot();
+        Assert.Equal(new InstanceRef(4343, Started), snapshot.Pinned);
+        Assert.True(snapshot.SelectionPending);
+        Assert.Equal(" (applies at the next start)", SwAgent.Bridge.Tray.TrayIcon.PendingNote(snapshot));
+
+        supervisor.Retry(); // the next start has it on its command line
+        await FakeWorkers.Until(() => Starts == 8, Wait, "the retried starts");
+        Assert.Contains("\"pid\":4343", StartLines[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_second_worker_is_never_started_beside_one_that_has_not_exited()
+    {
+        await using var worker = WorkerProcess.Start(FakeWorkers.Options(false, "--fake-no-connect").Launch, _job);
+
+        var refused = Assert.Throws<InvalidOperationException>(() => WorkerSupervisor.EnsureNoWorkerBeside(worker));
+        Assert.Contains($"pid {worker.Pid}", refused.Message, StringComparison.Ordinal);
+
+        worker.Kill();
+        await worker.Exited.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        WorkerSupervisor.EnsureNoWorkerBeside(worker); // exited: the next may start
+        WorkerSupervisor.EnsureNoWorkerBeside(null);
     }
 
     [Fact]
@@ -573,5 +653,111 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         {
             return true;
         }
+    }
+
+    [Fact]
+    public async Task A_recycle_starts_the_new_worker_only_after_the_old_one_has_exited_and_queued_calls_then_run()
+    {
+        // SPEC/02 §8: never two workers; the running job finishes first, the queued ones wait and then run.
+        var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "400");
+        await Ready();
+        var firstPid = supervisor.Snapshot().WorkerPid!.Value;
+        using var first = Process.GetProcessById(firstPid);
+        var states = new System.Collections.Concurrent.ConcurrentQueue<BridgeState>();
+        supervisor.Changed += () => states.Enqueue(supervisor.Snapshot().State);
+
+        var running = Submit("sw_query", JobKind.Query, """{"code":"sleep:600"}""");
+        await FakeWorkers.Until(() => running.Stage == JobStage.Running, Wait, "the running job");
+        bool? firstAliveAtSecondStart = null;
+        using var watching = new CancellationTokenSource();
+        var watcher = Task.Run(async () =>
+        {
+            // From outside (SPEC/02 §16): at the moment the second worker's start shows, the first must be gone.
+            while (!watching.IsCancellationRequested && firstAliveAtSecondStart is null)
+            {
+                if (StartLines.Length >= 2)
+                    firstAliveAtSecondStart = !first.HasExited;
+                await Task.Delay(2, CancellationToken.None);
+            }
+        }, CancellationToken.None);
+        var recycled = supervisor.RecycleAsync("test");
+        var queued = Enumerable.Range(0, 3).Select(_ => Submit("sw_query", JobKind.Query, """{"code":"1"}""")).ToList();
+
+        Assert.Null(await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.True((await Done(running)).Result!.Ok, running.Result!.ToJsonString()); // the running job was not cut short
+        foreach (var job in queued)
+            Assert.True((await Done(job)).Result!.Ok, job.Result!.ToJsonString());
+
+        Assert.Contains(BridgeState.Recycling, states);
+        Assert.Equal(2, Starts);
+        var secondPid = int.Parse(StartLines[1].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.NotEqual(firstPid, secondPid);
+        await watching.CancelAsync();
+        await watcher;
+        Assert.False(firstAliveAtSecondStart, "the new worker started while the old one ran");
+        Assert.True(first.HasExited);
+        Assert.DoesNotContain(" recovering", StartLines[1], StringComparison.Ordinal);
+        Assert.NotEqual(BridgeState.StartFailed, supervisor.Snapshot().State);
+    }
+
+    [Fact]
+    public async Task A_worker_that_will_not_exit_for_a_recycle_is_killed_and_the_next_one_recovers()
+    {
+        var supervisor = Start("--fake-attached", "4242", "--fake-ignore-shutdown");
+        await Ready();
+
+        Assert.Null(await supervisor.RecycleAsync("test").WaitAsync(Wait, TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, Starts);
+        Assert.True(StartLines[1].Contains(" recovering", StringComparison.Ordinal), string.Join("\n", _log.Lines)); // killed: its SolidWorks may still be busy
+        Assert.True(_log.Has("worker.kill"));
+    }
+
+    [Fact]
+    public async Task Quit_during_a_recycle_never_starts_a_new_worker()
+    {
+        var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "1500");
+        await Ready();
+
+        var recycled = supervisor.RecycleAsync("test");
+        await FakeWorkers.Until(() => _log.Has("worker.recycle"), Wait, "the recycle to stop the old worker");
+        await supervisor.StopAsync();
+
+        Assert.Equal("SW-Agent is shutting down", await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Equal(1, Starts);
+        Assert.Single(_log.Lines, l => l.StartsWith("worker.started ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Restart_worker_asked_twice_recycles_once()
+    {
+        var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "600");
+        await Ready();
+
+        // Asked again while the old worker exits: the same recycle answers both.
+        var first = supervisor.RecycleAsync("first click");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.Recycling, Wait, "recycling");
+        var second = supervisor.RecycleAsync("second click");
+        Assert.Null(await first.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Null(await second.WaitAsync(Wait, TestContext.Current.CancellationToken));
+
+        // Asked twice before either was read: one command.
+        var third = supervisor.RecycleAsync("third click");
+        var fourth = supervisor.RecycleAsync("fourth click");
+        Assert.Null(await third.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Null(await fourth.WaitAsync(Wait, TestContext.Current.CancellationToken));
+
+        await Task.Delay(1500, TestContext.Current.CancellationToken); // a stray Recycle would stop the new worker by now
+        Assert.Equal(3, Starts);
+        Assert.Equal(BridgeState.Ready, supervisor.Snapshot().State);
+    }
+
+    [Fact]
+    public async Task A_recycle_is_refused_while_the_worker_is_not_ready()
+    {
+        var supervisor = Start("--fake-no-ready");
+        await FakeWorkers.Until(() => supervisor.Snapshot().WorkerPid is not null, Wait, "the worker");
+        var why = await supervisor.RecycleAsync("test").WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Contains("not running and ready", why, StringComparison.Ordinal);
     }
 }

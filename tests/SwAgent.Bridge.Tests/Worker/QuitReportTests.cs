@@ -41,6 +41,22 @@ public sealed class QuitReportTests : IDisposable
     }
 
     [Fact]
+    public void Every_slots_journal_is_read()
+    {
+        // SPEC/02 §7.1: a test slot's entries count as much as the user slot's.
+        new JournalStore(Root.JournalPath(SlotId.Test(1))).Save(JournalDocument.Empty
+            .WithEntry(77, Started, new CommandInProgressEntry("c", Started, false)));
+        new JournalStore(Root.JournalPath(SlotId.User)).Save(JournalDocument.Empty
+            .WithEntry(42, Started, new DocumentVisibleEntry("v", Started, 1, true)));
+
+        var written = QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true);
+
+        Assert.Contains("SolidWorks PID 77", written, StringComparison.Ordinal);
+        Assert.Contains("CommandInProgress set", written, StringComparison.Ordinal);
+        Assert.Contains("SolidWorks PID 42", written, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Nothing_is_reported_for_a_solidworks_that_has_gone_or_an_empty_journal()
     {
         Assert.Null(QuitReport.WriteIfNeeded(Root, _log, TimeProvider.System, (_, _) => true));

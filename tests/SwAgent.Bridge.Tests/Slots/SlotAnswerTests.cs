@@ -1,0 +1,82 @@
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Slots;
+
+/// <summary>SPEC/02 §5.1's table, every row this batch builds (B4 adds 4's sw_modal_dialog, 10 and 11), first match wins.</summary>
+public sealed class SlotAnswerTests
+{
+    private static readonly DateTimeOffset Since = new(2026, 11, 19, 9, 0, 0, TimeSpan.Zero);
+    private static readonly InstanceRef Pin = new(5151, Since);
+
+    private static readonly Dictionary<string, (SlotSituation Situation, string Row, SlotConnection? Connection, CallAnswer Call, string What)> Cases = new()
+    {
+        ["1"] = (new(BridgeState.Stopping, ConnectionState.Attached, ConnectionState.Attached), "1", SlotConnection.Attached, CallAnswer.Busy, "SW-Agent is shutting down"),
+        ["2"] = (new(BridgeState.StartFailed, null, ConnectionState.Lost), "2", SlotConnection.Lost, CallAnswer.Busy, "worker failed to start"),
+        ["3"] = (new(BridgeState.LeftOpen, ConnectionState.Attached, ConnectionState.Attached), "3", SlotConnection.Attached, CallAnswer.Busy, "SolidWorks was left with documents open or settings changed; restart SolidWorks"),
+        ["4 (A's answer until B4)"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached, RecoveryDialog: "SOLIDWORKS"), "4", SlotConnection.ModalDialog, CallAnswer.Busy, "a SolidWorks dialog is waiting: SOLIDWORKS"),
+        ["5, its first 5 s"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached, WaitingWaitable: true), "5", SlotConnection.Unresponsive, CallAnswer.Wait, "waiting for SolidWorks to respond"),
+        ["5, later"] = (new(BridgeState.WaitingForSolidWorks, null, ConnectionState.Attached), "5", SlotConnection.Unresponsive, CallAnswer.Busy, "waiting for SolidWorks to respond"),
+        ["6"] = (new(BridgeState.Recycling, ConnectionState.Attached, ConnectionState.Attached), "6", SlotConnection.Attached, CallAnswer.Wait, "the SolidWorks worker is restarting"),
+        ["7 recovering"] = (new(BridgeState.Recovering, null, ConnectionState.NoSolidWorks), "7", SlotConnection.NoSolidWorks, CallAnswer.Wait, "recovering after a stopped call"),
+        ["7 starting"] = (new(BridgeState.Starting, null, null), "7", null, CallAnswer.Wait, "the SolidWorks worker is starting"),
+        ["7 not answering"] = (new(BridgeState.NotAnswering, null, null), "7", null, CallAnswer.Busy, "SolidWorks is not answering"),
+        ["7a"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached, PinWaitingFor: Pin), "7a", SlotConnection.NoSolidWorks, CallAnswer.Busy, "waiting for the pinned SolidWorks (PID 5151) to finish starting"),
+        ["8"] = (new(BridgeState.Ready, ConnectionState.NoSolidWorks, ConnectionState.NoSolidWorks), "8", SlotConnection.NoSolidWorks, CallAnswer.Run, "ready"),
+        ["8 before any state"] = (new(BridgeState.Ready, null, null), "8", SlotConnection.NoSolidWorks, CallAnswer.Run, "ready"),
+        ["9"] = (new(BridgeState.Ready, ConnectionState.Lost, ConnectionState.Lost), "9", SlotConnection.Lost, CallAnswer.Run, "ready"),
+        ["12"] = (new(BridgeState.Ready, ConnectionState.Attached, ConnectionState.Attached), "12", SlotConnection.Attached, CallAnswer.Run, "ready"),
+    };
+
+    public static TheoryData<string> Rows() => [.. Cases.Keys];
+
+    [Theory]
+    [MemberData(nameof(Rows))]
+    public void Each_row_maps_the_situation_to_its_connection_and_answer(string name)
+    {
+        var (situation, row, connection, call, what) = Cases[name];
+        var answer = SlotAnswer.For(situation);
+        Assert.Equal((row, connection, call, what), (answer.Row, answer.Connection, answer.Call, answer.What));
+    }
+
+    [Fact]
+    public void The_table_has_every_row_of_this_batch()
+    {
+        Assert.Equal(["1", "2", "3", "4", "5", "6", "7", "7a", "8", "9", "12"], Cases.Values.Select(c => c.Row).Distinct());
+    }
+
+    [Fact]
+    public void Every_lifecycle_state_has_a_row()
+    {
+        foreach (var state in Enum.GetValues<BridgeState>())
+            Assert.NotNull(SlotAnswer.For(new SlotSituation(state, null, null)));
+    }
+
+    [Fact]
+    public void The_scheduler_sees_run_as_ready_wait_as_waitable_and_busy_as_neither()
+    {
+        Assert.Equal(WorkerAvailability.ReadyNow(Since), new SlotAnswer("12", SlotConnection.Attached, CallAnswer.Run, "ready").ToAvailability(Since));
+        Assert.Equal(new WorkerAvailability(false, true, "x", Since), new SlotAnswer("6", null, CallAnswer.Wait, "x").ToAvailability(Since));
+        Assert.Equal(new WorkerAvailability(false, false, "y", Since), new SlotAnswer("1", null, CallAnswer.Busy, "y").ToAvailability(Since));
+    }
+
+    [Fact]
+    public void The_connection_wire_names_are_designs()
+    {
+        Assert.Equal(["no_solidworks", "attached", "lost", "unresponsive", "modal_dialog"], Enum.GetValues<SlotConnection>().Select(SlotAnswer.ToWire));
+    }
+
+    [Fact]
+    public void The_error_codes_have_one_unique_snake_case_wire_name_each()
+    {
+        var names = Enum.GetValues<ErrorCode>().Select(c => c.ToWire()).ToList();
+        Assert.Equal(names.Count, names.Distinct(StringComparer.Ordinal).Count());
+        Assert.All(names, n => Assert.Matches("^[a-z]+(_[a-z]+)*$", n));
+        Assert.Contains("sw_modal_dialog", names);
+        Assert.Contains("bridge_restarted", names);
+    }
+}

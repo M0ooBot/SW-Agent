@@ -41,4 +41,29 @@ public sealed class ToolCatalogTests
         Assert.NotNull(withSleep.Find(ToolCatalog.TestSleepTool));
         Assert.Equal(ToolCatalog.Shared().List.Tools.Count + 1, withSleep.List.Tools.Count);
     }
+
+    [Fact]
+    public void Test_job_and_the_slot_argument_are_served_only_when_asked_and_never_dumped()
+    {
+        var shared = ToolCatalog.Shared();
+        Assert.Null(shared.Find(ToolCatalog.TestJobTool));
+        Assert.DoesNotContain("\"slot\"", shared.Find("sw_query")!.InputSchema.GetRawText(), StringComparison.Ordinal);
+
+        var debug = ToolCatalog.ForBridge(includeTestSleep: false, includeTestJob: true, includeSlotArgument: true);
+        Assert.NotNull(debug.Find(ToolCatalog.TestJobTool));
+        Assert.Contains("\"slot\"", debug.Find("sw_query")!.InputSchema.GetRawText(), StringComparison.Ordinal);
+
+        var args = ToolArguments.Bind(debug.Find(ToolCatalog.TestJobTool)!, new Dictionary<string, JsonElement>
+        {
+            ["what"] = JsonDocument.Parse("\"setPreference\"").RootElement,
+            ["args"] = JsonDocument.Parse("""{"kind":"toggle","id":7,"value":true}""").RootElement,
+        });
+        Assert.Equal("""{"what":"setPreference","args":{"kind":"toggle","id":7,"value":true}}""", args.ToPayload("timeoutSeconds").GetRawText());
+        Assert.Equal(30, args.Int("timeoutSeconds", 0));
+        Assert.Throws<ToolArgumentException>(() => ToolArguments.Bind(debug.Find(ToolCatalog.TestJobTool)!, new Dictionary<string, JsonElement>
+        {
+            ["what"] = JsonDocument.Parse("\"messageBox\"").RootElement,
+            ["args"] = JsonDocument.Parse("[1]").RootElement,
+        }));
+    }
 }
