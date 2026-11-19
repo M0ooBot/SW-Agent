@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
@@ -11,12 +12,35 @@ namespace SwAgent.Bridge.Jobs;
 /// <summary>Turns what the worker answered, or how it ended, into the agent's result (DESIGN.md §10.1, §10.5).</summary>
 internal static class JobResults
 {
+    /// <summary>The <c>reason</c> of a <c>sw_not_running</c> when every running SolidWorks runs at another elevation (SPEC/02 §9.3).</summary>
+    public const string ElevationMismatch = Win32.Processes.ElevationClassifier.ElevationMismatch;
+
+    /// <summary>
+    /// <c>sw_modal_dialog {title, text}</c> (SPEC/02 §5.1 rows 4 and 10, §5.4): a SolidWorks dialog holds the running call or
+    /// recovery, so the answer will not come within 5 s; the agent should tell the user. <c>text</c> may be null for a
+    /// moment while the dialog reader works.
+    /// </summary>
+    /// <param name="dialog">The dialog.</param>
+    /// <param name="recovery">It holds recovery after a stopped call (row 4), not a running call (row 10).</param>
+    /// <returns>The result.</returns>
+    public static ToolResult ModalDialog(SeenDialog dialog, bool recovery)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        var why = recovery
+            ? "SW-Agent restores SolidWorks after a stopped call once it closes"
+            : "SW-Agent's running call waits for the user's answer";
+        return ToolResult.Failure(ErrorCode.SwModalDialog,
+            $"SolidWorks is showing a dialog, “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}, and {why}. Tell the user to answer it in SolidWorks (SW-Agent never answers a SolidWorks dialog), then retry.",
+            [("title", dialog.Title), ("text", dialog.Text)]);
+    }
+
     /// <summary>The result of a job the worker answered.</summary>
     /// <param name="job">The job.</param>
     /// <param name="message">The worker's result.</param>
     /// <param name="drives">Mapped-drive answers for rendering <c>fullResultPath</c>; null treats every drive as fixed.</param>
+    /// <param name="notRunningReason">Why SolidWorks cannot be reached, when the bridge knows (SPEC/02 §9.3): added to a <c>sw_not_running</c>.</param>
     /// <returns>The result (before the bridge's cap).</returns>
-    public static ToolResult FromWorker(Job job, ResultMessage message, IPathSystem? drives)
+    public static ToolResult FromWorker(Job job, ResultMessage message, IPathSystem? drives, string? notRunningReason = null)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
@@ -25,6 +49,11 @@ internal static class JobResults
             var error = message.Error!;
             if (error.Code == ErrorCode.Cancelled && job.CancelReason == CancelReason.Deadline)
                 return DeadlineStopped(job);
+            if (error.Code == ErrorCode.SwNotRunning && notRunningReason == ElevationMismatch)
+            {
+                return ToolResult.Failure(ErrorCode.SwNotRunning,
+                    "SolidWorks and SW-Agent run at different elevation (one as administrator); restart SolidWorks normally.", [("reason", ElevationMismatch)]);
+            }
             return ToolResult.Failure(error.Code, error.Message);
         }
 
@@ -69,6 +98,11 @@ internal static class JobResults
             return ToolResult.Failure(ErrorCode.Timeout,
                 $"{Capitalised(job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
                 "which restores SolidWorks first. Check sw_status before retrying; a query that loops needs fixing.");
+        }
+        if (end.Kind == WorkerEndKind.StoppedFromTray || job.CancelReason == CancelReason.Tray)
+        {
+            return ToolResult.Failure(ErrorCode.Cancelled,
+                "The call was stopped from the tray (Stop now): SW-Agent stopped the worker and is starting a new one, which restores SolidWorks first. Check sw_status before retrying.");
         }
         if (end.IsStackOverflow && job.Request.Kind == JobKind.Query)
         {

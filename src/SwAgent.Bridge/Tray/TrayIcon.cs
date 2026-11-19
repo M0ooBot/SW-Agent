@@ -8,13 +8,14 @@ namespace SwAgent.Bridge.Tray;
 
 /// <summary>
 /// The tray icon (SPEC/01 §5.1, SPEC/02 §14): a WinForms <see cref="NotifyIcon"/> (WPF has none) on the WPF
-/// dispatcher thread, showing the <c>user</c> slot. Menu, top to bottom: the status line, Retry (shown in
-/// <c>start_failed</c> and <c>left_open</c>), SolidWorks instance ▸ (Automatic, then each SolidWorks of the last
-/// instances report, SPEC/02 §9.2), Restart worker (while a worker runs, §8), Open data folder, Quit. (Stop now
-/// arrives with batch B4.) A balloon, once per occurrence, says when the worker failed to start, when SolidWorks
-/// was left with documents open, when SolidWorks has not answered for 2 minutes, when a pin was cleared or a
-/// switch refused, when a SolidWorks is unreachable at another elevation, and when the bridge itself runs
-/// elevated. Minimal on purpose: the look comes later.
+/// dispatcher thread, showing the <c>user</c> slot. Menu, top to bottom: the status line (naming a SolidWorks dialog
+/// while one holds a call, SPEC/02 §5.3), Stop now (while a job runs, §6), Retry (shown in <c>start_failed</c> and
+/// <c>left_open</c>), SolidWorks instance ▸ (Automatic, then each SolidWorks of the last instances report, §9.2),
+/// Restart worker (while a worker runs, §8), Open data folder, Quit. A balloon, once per occurrence, says when the
+/// worker failed to start, when SolidWorks was left with documents open, when SolidWorks has not answered for 2
+/// minutes, when a dialog holds a call or a kill waits for one, when a pin was cleared or a switch refused, when a
+/// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated. Minimal on purpose: the
+/// look comes later.
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -25,6 +26,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly Action _quit;
     private readonly NotifyIcon _icon;
     private readonly ToolStripMenuItem _status;
+    private readonly ToolStripMenuItem _stopNow;
     private readonly ToolStripMenuItem _retry;
     private readonly ToolStripMenuItem _instances;
     private readonly ToolStripMenuItem _restart;
@@ -43,6 +45,7 @@ internal sealed class TrayIcon : IDisposable
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _quit = quit ?? throw new ArgumentNullException(nameof(quit));
         _status = new ToolStripMenuItem("Starting…") { Enabled = false };
+        _stopNow = new ToolStripMenuItem("Stop now", null, (_, _) => StopNow()) { Visible = false };
         _retry = new ToolStripMenuItem("Retry", null, (_, _) => _host.Retry()) { Visible = false };
         _instances = new ToolStripMenuItem("SolidWorks instance");
         _instances.DropDownItems.Add(new ToolStripMenuItem("Automatic")); // filled when it opens
@@ -51,6 +54,7 @@ internal sealed class TrayIcon : IDisposable
         var menu = new ContextMenuStrip();
         menu.Items.Add(_status);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(_stopNow);
         menu.Items.Add(_retry);
         menu.Items.Add(_instances);
         menu.Items.Add(_restart);
@@ -155,6 +159,24 @@ internal sealed class TrayIcon : IDisposable
 
     private void Pin(InstanceRef? pin) => _ = _host.PinAsync(pin); // a refusal comes back as a notice
 
+    private void StopNow() => _ = StopNowAsync();
+
+    // SPEC/02 §6: kills the running job's worker (after the dialog holding its call closes, which the supervisor says).
+    private async Task StopNowAsync()
+    {
+        try
+        {
+            if (await _host.StopNowAsync().ConfigureAwait(true) is { } why)
+                _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
+        }
+#pragma warning disable CA1031 // A menu click must not bring the tray down.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("The call was not stopped: " + ex.Message, 250), ToolTipIcon.Error);
+        }
+    }
+
     private void RestartWorker() => _ = RestartWorkerAsync();
 
     private async Task RestartWorkerAsync()
@@ -179,6 +201,8 @@ internal sealed class TrayIcon : IDisposable
         var line = StatusLine(snapshot);
         _status.Text = Fit(line, 120);
         _icon.Text = Fit("SW-Agent: " + line, 127);
+        _stopNow.Visible = snapshot.RunningJob is not null;
+        _stopNow.Enabled = snapshot.KillWaitsFor is null;
         _retry.Visible = snapshot.State is BridgeState.StartFailed or BridgeState.LeftOpen;
         _restart.Visible = snapshot.WorkerPid is not null;
         _restart.Enabled = snapshot.State == BridgeState.Ready;
@@ -246,10 +270,23 @@ internal sealed class TrayIcon : IDisposable
         return "When SW-Agent was last quit, SolidWorks may have been left with settings changed or documents open hidden. Details: " + where + ".";
     }
 
-    private static string StatusLine(SupervisorSnapshot snapshot)
+    /// <summary>The menu's status line: connection and lifecycle, the dialog's title while one holds a call or recovery (SPEC/02 §14).</summary>
+    /// <param name="snapshot">The user slot now.</param>
+    /// <returns>The line.</returns>
+    internal static string StatusLine(SupervisorSnapshot snapshot)
     {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return Line(snapshot) + (snapshot.NotResponding ? " · SolidWorks is not responding" : "");
+    }
+
+    private static string Line(SupervisorSnapshot snapshot)
+    {
+        if (snapshot.KillWaitsFor is { } waiting)
+            return $"SW-Agent will stop its call when you answer “{waiting.Title}” in SolidWorks";
         if (snapshot.Notice is { } notice)
             return notice;
+        if (snapshot.ModalDialog is { } dialog)
+            return $"SolidWorks dialog waiting: “{dialog.Title}”";
         if (snapshot.State != BridgeState.Ready || snapshot.PinWaitingFor is not null)
             return Capitalised(snapshot.What);
         return snapshot.Connection is { State: Core.Ipc.ConnectionState.Attached } attached

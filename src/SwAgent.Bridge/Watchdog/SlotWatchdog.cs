@@ -1,0 +1,282 @@
+using System.Globalization;
+using SwAgent.Core;
+using SwAgent.Win32.Windows;
+
+namespace SwAgent.Bridge.Watchdog;
+
+/// <summary>The SolidWorks a slot's watchdog watches, and how often.</summary>
+/// <param name="Pid">Its process id.</param>
+/// <param name="Start">Its start time (a reused id is another process).</param>
+/// <param name="Fast">A job runs or recovery holds: every 500 ms, else every 2 s (SPEC/02 §5.2).</param>
+internal sealed record WatchTarget(int Pid, DateTimeOffset Start, bool Fast);
+
+/// <summary>A SolidWorks dialog the watchdog sees (SPEC/02 §5.2).</summary>
+/// <param name="Hwnd">Its window.</param>
+/// <param name="Title">Its caption (its window class when it has none), read at once.</param>
+/// <param name="Text">Its text, cut at 500 characters; null while the dialog reader works on it.</param>
+/// <param name="Since">When the watchdog first saw it.</param>
+internal sealed record SeenDialog(nint Hwnd, string Title, string? Text, DateTimeOffset Since);
+
+/// <summary>What a slot's watchdog last saw (SPEC/02 §5.2), for §5.1's table, §5.3's deadlines and the tray.</summary>
+/// <param name="Dialog">The dialog SolidWorks shows (A§5.4's rule), or null.</param>
+/// <param name="Hung">The main frame is not answering (<c>IsHungAppWindow</c>).</param>
+/// <param name="AsOf">When it looked.</param>
+/// <param name="Pid">The SolidWorks it looked at, or null when there was none to watch.</param>
+internal sealed record WatchdogReport(SeenDialog? Dialog, bool Hung, DateTimeOffset AsOf, int? Pid = null)
+{
+    /// <summary>Nothing seen.</summary>
+    /// <param name="at">When.</param>
+    /// <returns>The report.</returns>
+    public static WatchdogReport None(DateTimeOffset at) => new(null, false, at);
+
+    /// <summary>Whether it says the same as another (the time aside).</summary>
+    /// <param name="other">The other report.</param>
+    /// <returns>True when the dialog, the hung state and the process are the same.</returns>
+    public bool SameAs(WatchdogReport other) =>
+        other is not null && Dialog == other.Dialog && Hung == other.Hung && Pid == other.Pid;
+}
+
+/// <summary>
+/// One slot's watchdog (SPEC/02 §5.2, DESIGN.md §7.3): a dedicated thread, Win32 only, never a COM call to SolidWorks
+/// and never a message to its windows. It watches the process the slot's worker reports attached, or the one recovery
+/// waits for (<see cref="WatchTarget"/>), every 500 ms while a job runs or recovery holds and every 2 s otherwise: a
+/// dialog by A§5.4's rule (<see cref="DialogRule"/>, the one copy the worker's replay hold uses too), with its title read
+/// at once and its text asked of the <see cref="DialogReader"/>, which never makes it wait; and a hung main frame. It
+/// publishes what it saw (<see cref="Changed"/>) when that changes. It never activates, focuses or answers anything:
+/// the bridge never answers a SolidWorks dialog.
+/// </summary>
+internal sealed class SlotWatchdog : IDisposable
+{
+    /// <summary>The interval while a job runs or recovery holds.</summary>
+    public static readonly TimeSpan FastInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>The interval otherwise.</summary>
+    public static readonly TimeSpan SlowInterval = TimeSpan.FromSeconds(2);
+
+    private readonly SlotId _slot;
+    private readonly Func<WatchTarget?> _target;
+    private readonly IWindowSource _windows;
+    private readonly DialogReader? _reader;
+    private readonly TimeProvider _time;
+    private readonly IBridgeLog _log;
+    private readonly AutoResetEvent _wake = new(false);
+    private readonly Lock _gate = new();
+    private Thread? _thread;
+    private volatile bool _stopping;
+    private WatchdogReport _report;
+    private WatchTarget? _lastTarget;
+    private string? _lastFailure;
+
+    /// <summary>A watchdog; <see cref="Start"/> starts its thread (tests call <see cref="Poll"/> instead).</summary>
+    /// <param name="slot">The slot, for the log.</param>
+    /// <param name="target">What to watch now (asked before each look).</param>
+    /// <param name="windows">The desktop, read through Win32.</param>
+    /// <param name="reader">The dialog reader, or null to report dialogs without their text.</param>
+    /// <param name="time">The clock.</param>
+    /// <param name="log">The bridge log.</param>
+    public SlotWatchdog(SlotId slot, Func<WatchTarget?> target, IWindowSource windows, DialogReader? reader, TimeProvider time, IBridgeLog log)
+    {
+        _slot = slot;
+        _target = target ?? throw new ArgumentNullException(nameof(target));
+        _windows = windows ?? throw new ArgumentNullException(nameof(windows));
+        _reader = reader;
+        _time = time ?? throw new ArgumentNullException(nameof(time));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _report = WatchdogReport.None(time.GetUtcNow());
+        if (_reader is not null)
+            _reader.TextRead += OnTextRead;
+    }
+
+    /// <summary>Raised, on the watchdog's thread, when what it sees changes (a dialog, its text, the hung state).</summary>
+    public event Action<WatchdogReport>? Changed;
+
+    /// <summary>What it saw last.</summary>
+    public WatchdogReport Report
+    {
+        get
+        {
+            lock (_gate)
+                return _report;
+        }
+    }
+
+    /// <summary>Starts the watchdog's thread.</summary>
+    public void Start()
+    {
+        if (_thread is not null)
+            throw new InvalidOperationException("The watchdog is already started.");
+        _thread = new Thread(Run) { IsBackground = true, Name = $"SW-Agent watchdog ({_slot})" };
+        _thread.Start();
+    }
+
+    /// <summary>Looks again now (the target changed, a job started, a dialog's text was read).</summary>
+    public void Wake()
+    {
+        if (!_stopping)
+            _wake.Set();
+    }
+
+    /// <inheritdoc/>
+    public void Dispose()
+    {
+        _stopping = true;
+        if (_reader is not null)
+            _reader.TextRead -= OnTextRead;
+        _wake.Set();
+        if (_thread is null || _thread.Join(TimeSpan.FromSeconds(2)))
+            _wake.Dispose();
+    }
+
+    /// <summary>One look: the dialog and the hung state of the watched SolidWorks; raises <see cref="Changed"/> when they changed.</summary>
+    /// <returns>What it saw.</returns>
+    internal WatchdogReport Poll()
+    {
+        var now = _time.GetUtcNow();
+        var target = _target();
+        WatchdogReport previous;
+        lock (_gate)
+        {
+            previous = _report;
+            _lastTarget = target;
+        }
+        var next = target is null || !_windows.IsRunning(target.Pid, target.Start) ? WatchdogReport.None(now) : Look(target, previous, now);
+        if (previous.Dialog is { } gone && gone.Hwnd != next.Dialog?.Hwnd)
+            _reader?.Forget(gone.Hwnd);
+        bool changed;
+        lock (_gate)
+        {
+            changed = !next.SameAs(_report);
+            _report = next;
+        }
+        if (!changed)
+            return next;
+        LogChange(previous, next);
+        try
+        {
+            Changed?.Invoke(next);
+        }
+#pragma warning disable CA1031 // A listener must not stop the watchdog.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("watchdog.listenerFailed", $"{_slot}: {ex.GetType().Name}: {ex.Message}");
+        }
+        return next;
+    }
+
+    private WatchdogReport Look(WatchTarget target, WatchdogReport previous, DateTimeOffset now)
+    {
+        var windows = _windows.TopLevel();
+        SeenDialog? dialog = null;
+        if (DialogRule.FindHold(windows, target.Pid) is { } hold)
+        {
+            var same = previous.Pid == target.Pid && previous.Dialog is { } seen && seen.Hwnd == hold.Hwnd;
+            var caption = _windows.Caption(hold.Hwnd);
+            var title = caption.Length > 0 ? caption : hold.ClassName;
+            dialog = new SeenDialog(hold.Hwnd, title, _reader?.TextFor(hold.Hwnd), same ? previous.Dialog!.Since : now);
+        }
+        var frame = windows.FirstOrDefault(w => w.Pid == target.Pid && w.Owner == 0 && w.Visible);
+        var hung = frame.Hwnd != 0 && _windows.IsHung(frame.Hwnd);
+        return new WatchdogReport(dialog, hung, now, target.Pid);
+    }
+
+    private void LogChange(WatchdogReport previous, WatchdogReport next)
+    {
+        if (next.Dialog is { } dialog && previous.Dialog?.Hwnd != dialog.Hwnd)
+            _log.Event("watchdog.dialog", string.Create(CultureInfo.InvariantCulture, $"{_slot}: SolidWorks PID {next.Pid} shows “{dialog.Title}” (0x{dialog.Hwnd:X})"));
+        else if (next.Dialog is { Text: { } text } && previous.Dialog?.Text is null)
+            _log.Event("watchdog.dialogText", $"{_slot}: “{next.Dialog.Title}”: {text}");
+        if (previous.Dialog is { } closed && next.Dialog?.Hwnd != closed.Hwnd)
+            _log.Event("watchdog.dialogClosed", $"{_slot}: “{closed.Title}” is gone");
+        if (next.Hung != previous.Hung && (next.Hung || previous.Pid == next.Pid))
+            _log.Event(next.Hung ? "watchdog.hung" : "watchdog.responding", string.Create(CultureInfo.InvariantCulture, $"{_slot}: SolidWorks PID {next.Pid ?? previous.Pid}"));
+    }
+
+    private void OnTextRead(nint hwnd)
+    {
+        lock (_gate)
+        {
+            if (_report.Dialog?.Hwnd != hwnd)
+                return;
+        }
+        Wake();
+    }
+
+    private void Run()
+    {
+        while (!_stopping)
+        {
+            try
+            {
+                Poll();
+                _lastFailure = null;
+            }
+#pragma warning disable CA1031 // The watchdog outlives any one look that fails; it is logged once per kind.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                var failure = $"{ex.GetType().Name}: {ex.Message}";
+                if (failure != _lastFailure)
+                    _log.Event("watchdog.failed", $"{_slot}: {failure}");
+                _lastFailure = failure;
+            }
+            WatchTarget? target;
+            lock (_gate)
+                target = _lastTarget;
+            try
+            {
+                _wake.WaitOne(target?.Fast == true ? FastInterval : SlowInterval);
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+        }
+    }
+}
+
+/// <summary>The running job's last heartbeat, as the bridge received it (SPEC/02 §4.2).</summary>
+/// <param name="JobId">The job.</param>
+/// <param name="At">When it arrived (the bridge's clock).</param>
+/// <param name="InComCallSince">Since when the job's STA is in one outgoing COM call; null when not in one.</param>
+internal sealed record Heartbeat(Core.Jobs.JobId JobId, DateTimeOffset At, DateTimeOffset? InComCallSince);
+
+/// <summary>Whether a dialog of the slot's SolidWorks is up, and whether it holds the running job's call (SPEC/02 §5.3).</summary>
+/// <param name="Dialog">The dialog the watchdog sees, or null.</param>
+/// <param name="Held">The running job's call is held by it.</param>
+internal sealed record HoldState(SeenDialog? Dialog, bool Held)
+{
+    /// <summary>No dialog.</summary>
+    public static HoldState None { get; } = new(null, false);
+
+    /// <summary>A dialog is up.</summary>
+    public bool DialogSeen => Dialog is not null;
+}
+
+/// <summary>
+/// SPEC/02 §5.3's rule: a job's call is <b>held</b> when the watchdog sees a dialog of that SolidWorks, and the job's
+/// last heartbeat arrived within the last 3 s and carries <c>inComCallSince</c> at least 2 s old. Spike 1 showed the
+/// signal: <c>MessagePending</c> is called only inside an outgoing call. Its limit stands (DESIGN.md §7.3): a call merely
+/// long while a dialog is up counts as held.
+/// </summary>
+internal static class HoldRule
+{
+    /// <summary>How fresh the last heartbeat must be.</summary>
+    public static readonly TimeSpan HeartbeatFresh = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long the job must have been in one COM call.</summary>
+    public static readonly TimeSpan InCallFor = TimeSpan.FromSeconds(2);
+
+    /// <summary>Whether the job's call is held.</summary>
+    /// <param name="dialogSeen">The watchdog sees a dialog of the slot's SolidWorks.</param>
+    /// <param name="job">The running job.</param>
+    /// <param name="heartbeat">Its last heartbeat, or null.</param>
+    /// <param name="now">The time.</param>
+    /// <returns>True when held.</returns>
+    public static bool IsHeld(bool dialogSeen, Core.Jobs.JobId job, Heartbeat? heartbeat, DateTimeOffset now) =>
+        dialogSeen
+        && heartbeat is { InComCallSince: { } since } beat
+        && beat.JobId == job
+        && now - beat.At <= HeartbeatFresh
+        && now - since >= InCallFor;
+}

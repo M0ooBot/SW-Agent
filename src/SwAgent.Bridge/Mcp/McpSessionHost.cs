@@ -37,7 +37,9 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.List),
-                CallToolHandler = async (request, ct) => await dispatcher.CallAsync(session, request.Params!, ct).ConfigureAwait(false),
+                // SPEC/02 §10.6: progress only for a call that carries _meta.progressToken.
+                CallToolHandler = async (request, ct) => await dispatcher.CallAsync(session, request.Params!, ct,
+                    request.Params?.ProgressToken is { } token ? new McpProgress(request.Server, token) : null).ConfigureAwait(false),
             },
         };
         var transport = new StreamServerTransport(pipe, pipe, ServerName);
@@ -56,5 +58,12 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
                 }
             }
         }
+    }
+
+    // notifications/progress for one call's token, through the session's server.
+    private sealed class McpProgress(McpServer server, ProgressToken token) : IProgressSink
+    {
+        public Task SendAsync(int progress, string message) =>
+            server.NotifyProgressAsync(token, new ModelContextProtocol.ProgressNotificationValue { Progress = progress, Message = message });
     }
 }

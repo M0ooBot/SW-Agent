@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
@@ -25,6 +26,9 @@ internal enum JobStage
     /// <summary>Converting the value to JSON.</summary>
     Serialising,
 
+    /// <summary>Its call is held by a SolidWorks dialog (SPEC/02 §5.3): its deadline is suspended until the dialog closes.</summary>
+    WaitingForDialog,
+
     /// <summary>Finished: <see cref="Job.Result"/> holds the answer.</summary>
     Done,
 }
@@ -40,6 +44,9 @@ internal enum CancelReason
 
     /// <summary>The job passed its deadline and the kill is not available (SPEC/01 gate): it was asked to stop instead.</summary>
     Deadline,
+
+    /// <summary>Tray Stop now (SPEC/02 §6): its worker is killed; it ends <c>cancelled</c>, "stopped from the tray".</summary>
+    Tray,
 }
 
 /// <summary>What a session asks the worker to do.</summary>
@@ -54,14 +61,24 @@ internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, J
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once
 /// finished, its result. Mutated only by <see cref="JobScheduler"/> under its lock; readers wait for
-/// changes through <see cref="ChangedAsync"/>.
+/// changes through <see cref="ChangedAsync"/> and follow its stages and the worker's progress lines through
+/// <see cref="Observe"/> (MCP progress, SPEC/02 §10.6). While a dialog holds its call (SPEC/02 §5.3) its deadline
+/// clock stands still: the time held is added to the deadline of its current phase.
 /// </summary>
 internal sealed class Job
 {
+    /// <summary>The grace a job past its deadline gets when a hold ends (SPEC/02 §5.3).</summary>
+    public static readonly TimeSpan HoldGrace = TimeSpan.FromSeconds(30);
+
+    private readonly Lock _observersGate = new();
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _computeMs;
     private DateTimeOffset? _computeSince;
     private DateTimeOffset? _openSince;
+    private DateTimeOffset? _heldSince;
+    private JobStage _stageBeforeHold;
+    private SeenDialog? _heldDialog;
+    private List<Action<string>> _observers = [];
 
     public Job(JobId id, JobRequest request, DateTimeOffset createdAt)
     {
@@ -102,6 +119,18 @@ internal sealed class Job
     /// <summary>What deadline passed, for the agent (set with <see cref="DeadlinePassed"/>).</summary>
     public string? DeadlineWhat { get; set; }
 
+    /// <summary>Whether a dialog holds its call now (SPEC/02 §5.3).</summary>
+    public bool IsHeld => _heldSince is not null;
+
+    /// <summary>The dialog holding its call, while one does (its text may come a moment later).</summary>
+    public SeenDialog? HeldDialog => Volatile.Read(ref _heldDialog);
+
+    /// <summary>A hold ended past a deadline: no kill before this (SPEC/02 §5.3's 30 s grace).</summary>
+    public DateTimeOffset? GraceUntil { get; private set; }
+
+    /// <summary>A kill fell due with a dialog seen but the call not held: it is decided at this time, after waiting for heartbeats (SPEC/02 §5.3).</summary>
+    public DateTimeOffset? DecideBy { get; set; }
+
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
@@ -136,6 +165,8 @@ internal sealed class Job
 
     internal void EnterPhase(JobPhase phase, DateTimeOffset now)
     {
+        if (IsHeld)
+            Rebase(now); // the time held so far counts for the phase it was held in
         var opening = phase == JobPhase.OpeningDocument;
         if (opening && _openSince is null)
         {
@@ -147,14 +178,85 @@ internal sealed class Job
             _openSince = null;
             _computeSince = now;
         }
-        SetStage(phase switch
+        var stage = phase switch
         {
             JobPhase.Compiling => JobStage.Compiling,
             JobPhase.OpeningDocument => JobStage.OpeningDocument,
             JobPhase.Serialising => JobStage.Serialising,
             _ => JobStage.Running,
-        });
+        };
+        if (IsHeld)
+            _stageBeforeHold = stage; // still waiting for the dialog; the stage comes back when it closes
+        else
+            SetStage(stage);
     }
+
+    /// <summary>A dialog holds the job's call (SPEC/02 §5.3): its deadline clock stops; its stage is <c>waiting-for-dialog</c>.</summary>
+    /// <param name="now">The time.</param>
+    /// <param name="dialog">The dialog.</param>
+    internal void HoldBegin(DateTimeOffset now, SeenDialog dialog)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        if (IsHeld || IsDone)
+            return;
+        _heldSince = now;
+        Volatile.Write(ref _heldDialog, dialog);
+        DecideBy = null;
+        _stageBeforeHold = Stage;
+        SetStage(JobStage.WaitingForDialog);
+    }
+
+    /// <summary>The dialog holding the call, seen again (its text read meanwhile).</summary>
+    /// <param name="dialog">The dialog.</param>
+    internal void UpdateHeldDialog(SeenDialog dialog)
+    {
+        if (IsHeld && HeldDialog != dialog)
+        {
+            Volatile.Write(ref _heldDialog, dialog);
+            Notify(ProgressText());
+        }
+    }
+
+    /// <summary>
+    /// The hold ends: the time held is added to the current phase's deadline and the stage comes back; a job already
+    /// past a deadline gets <see cref="HoldGrace"/> from now (SPEC/02 §5.3).
+    /// </summary>
+    /// <param name="now">The time.</param>
+    /// <returns>How long it was held.</returns>
+    internal TimeSpan HoldEnd(DateTimeOffset now)
+    {
+        if (_heldSince is not { } since)
+            return TimeSpan.Zero;
+        Rebase(now);
+        _heldSince = null;
+        Volatile.Write(ref _heldDialog, null);
+        if (!IsDone)
+            SetStage(_stageBeforeHold);
+        if (IsPastDeadline(now, out _))
+            GraceUntil = now + HoldGrace;
+        return now - since;
+    }
+
+    /// <summary>Follows the job: each stage it enters (by its wire name) and each worker progress line, until disposed.</summary>
+    /// <param name="note">Called with each; must not block (it may run under the scheduler's lock).</param>
+    /// <returns>Ends the following.</returns>
+    internal IDisposable Observe(Action<string> note)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+        lock (_observersGate)
+            _observers = [.. _observers, note];
+        return new Unobserve(this, note);
+    }
+
+    /// <summary>A worker progress line for the job's caller (SPEC/02 §4.1, §10.6).</summary>
+    /// <param name="line">The line.</param>
+    internal void AddProgressLine(string line) => Notify(line);
+
+    /// <summary>What the job is doing, as progress says it: its stage, and the dialog's title while one holds its call.</summary>
+    /// <returns>The text.</returns>
+    internal string ProgressText() => Stage == JobStage.WaitingForDialog && HeldDialog is { } dialog
+        ? $"{JobStage.WaitingForDialog.ToWire()}: SolidWorks is showing “{dialog.Title}”{(dialog.Text is { } text ? ": " + text : "")}"
+        : Stage.ToWire();
 
     /// <summary>Whether a deadline has passed (SPEC/01 §5.3: compute time excluding opens; each open separately).</summary>
     /// <param name="now">The time.</param>
@@ -165,6 +267,7 @@ internal sealed class Job
         what = null;
         if (DispatchedAt is null || IsDone)
             return false;
+        now = _heldSince ?? now; // while held the deadline clock stands still
         if (_openSince is { } open && now - open > TimeSpan.FromMilliseconds(Request.Deadlines.OpenMs))
         {
             what = $"opening a document took longer than its {Seconds(Request.Deadlines.OpenMs)} deadline";
@@ -194,11 +297,45 @@ internal sealed class Job
         _computeSince = null;
     }
 
+    // While held: the time held so far is added to the current phase (as if it started that much later), counted from now.
+    private void Rebase(DateTimeOffset now)
+    {
+        if (_heldSince is not { } since)
+            return;
+        var held = now - since;
+        if (_openSince is { } open)
+            _openSince = open + held;
+        if (_computeSince is { } compute)
+            _computeSince = compute + held;
+        _heldSince = now;
+    }
+
     private void SetStage(JobStage stage)
     {
+        var changedStage = _stage != stage;
         _stage = stage;
         var previous = Interlocked.Exchange(ref _changed, stage == JobStage.Done ? _changed : new(TaskCreationOptions.RunContinuationsAsynchronously));
         previous.TrySetResult();
+        if (changedStage && stage != JobStage.Done)
+            Notify(ProgressText());
+    }
+
+    private void Notify(string note)
+    {
+        List<Action<string>> observers;
+        lock (_observersGate)
+            observers = _observers;
+        foreach (var observer in observers)
+            observer(note);
+    }
+
+    private sealed class Unobserve(Job job, Action<string> note) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (job._observersGate)
+                job._observers = [.. job._observers.Where(o => !ReferenceEquals(o, note))];
+        }
     }
 
     private static string Seconds(int ms) => string.Create(CultureInfo.InvariantCulture, $"{ms / 1000.0:0.#} s");
@@ -209,7 +346,7 @@ internal static class JobStages
 {
     /// <summary>The stage as a pending answer names it.</summary>
     /// <param name="stage">The stage.</param>
-    /// <returns><c>queued</c>, <c>compiling</c>, <c>opening-document</c>, <c>running</c>, <c>serialising</c> or <c>done</c>.</returns>
+    /// <returns><c>queued</c>, <c>compiling</c>, <c>opening-document</c>, <c>running</c>, <c>serialising</c>, <c>waiting-for-dialog</c> or <c>done</c>.</returns>
     public static string ToWire(this JobStage stage) => stage switch
     {
         JobStage.Queued => "queued",
@@ -217,6 +354,7 @@ internal static class JobStages
         JobStage.OpeningDocument => "opening-document",
         JobStage.Running => "running",
         JobStage.Serialising => "serialising",
+        JobStage.WaitingForDialog => "waiting-for-dialog",
         JobStage.Done => "done",
         _ => throw new ArgumentOutOfRangeException(nameof(stage), stage, null),
     };

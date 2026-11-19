@@ -52,6 +52,12 @@ internal sealed record BridgeSetup
 
     /// <summary>The worker timings.</summary>
     public Func<SupervisorOptions, SupervisorOptions>? Supervisor { get; init; }
+
+    /// <summary>The desktop the watchdogs read; an empty one (no SolidWorks windows) when null.</summary>
+    public FakeWindows? Windows { get; init; }
+
+    /// <summary>The dialog texts the reader finds; none when null.</summary>
+    public FakeDialogText? DialogText { get; init; }
 }
 
 /// <summary>A whole bridge (pipe, sessions, slots with their queues and supervisors, knowledge) over fake workers, on its own pipe and data root.</summary>
@@ -93,6 +99,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             AllowedOnly = setup.AllowedOnly,
             PinRefused = setup.PinRefused,
             IsRunning = setup.IsRunning ?? ((_, _) => true),
+            Windows = setup.Windows ?? new FakeWindows(),
+            DialogText = setup.DialogText ?? new FakeDialogText(),
         });
         Host.QuitRequested += why => QuitRequests.Enqueue(why);
     }

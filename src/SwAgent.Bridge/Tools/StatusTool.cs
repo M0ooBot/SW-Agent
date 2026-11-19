@@ -66,7 +66,13 @@ internal static class StatusTool
             ("since", Time(snapshot.Since)),
             ("connection", snapshot.Answer.Connection is { } connection ? SlotAnswer.ToWire(connection) : null),
             ("pinned", snapshot.Pinned is not null),
+            ("notResponding", snapshot.NotResponding),
         ];
+        // SPEC/02 §12.1: the dialog while ModalDialog (holding the running call or recovery); a dialog the user opened otherwise.
+        if (snapshot.ModalDialog is { } dialog)
+            fields.Add(("dialog", new JsonObject { ["title"] = dialog.Title, ["text"] = dialog.Text, ["since"] = Time(dialog.Since) }));
+        if (snapshot.UserDialog is { } userDialog)
+            fields.Add(("userDialog", new JsonObject { ["title"] = userDialog }));
         if (snapshot.PinWaitingFor is { } waiting)
         {
             var seen = snapshot.Instances?.List.FirstOrDefault(i => i.Pid == waiting.Pid);
@@ -148,7 +154,7 @@ internal static class StatusTool
             ["package"] = versions.Package,
             ["packageInstalled"] = packageLoaded,
         }));
-        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Elevation(bridge, unreachable), fields);
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + Elevation(bridge, unreachable), fields);
     }
 
     // The SolidWorks processes SW-Agent sees but cannot reach (SPEC/02 §9.3), from the instances report.
@@ -170,8 +176,17 @@ internal static class StatusTool
         return text;
     }
 
+    // What the watchdog adds to the summary (SPEC/02 §5.1): a dialog the user opened, a hung main window; neither changes what calls get.
+    private static string Watched(SupervisorSnapshot snapshot) =>
+        (snapshot.UserDialog is { } title ? $" The user has a SolidWorks dialog open (“{title}”); reads of open documents go on." : "")
+        + (snapshot.NotResponding ? " SolidWorks' main window is not responding (a long rebuild can do this)." : "");
+
     private static string Summary(SupervisorSnapshot snapshot, StateMessage? attached, StatusMessage? status, string? activePath)
     {
+        if (snapshot.State == BridgeState.Ready && snapshot.ModalDialog is { } dialog)
+        {
+            return $"SolidWorks dialog waiting: “{dialog.Title}”{(dialog.Text is { } text ? $" (“{text}”)" : "")}; SW-Agent's running call waits for the user's answer: tell the user.";
+        }
         if (snapshot.State != BridgeState.Ready)
             return $"{snapshot.State.ToWire()}: {snapshot.What} (since {Time(snapshot.Since)}).";
         if (snapshot.PinWaitingFor is not null)

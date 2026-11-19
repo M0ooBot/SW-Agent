@@ -157,9 +157,14 @@ internal sealed class StatusFile : IDisposable
                 ["pid"] = attached?.SwPid,
                 ["revision"] = attached?.Revision,
                 ["pinned"] = slot.Pinned is not null,
-                ["notResponding"] = false, // the watchdog's (batch B4)
-                ["dialog"] = null,
-                ["userDialog"] = null,
+                ["notResponding"] = !view.Stopped && slot.NotResponding,
+                ["dialog"] = view.Stopped || slot.ModalDialog is not { } dialog ? null : new JsonObject
+                {
+                    ["title"] = dialog.Title,
+                    ["text"] = dialog.Text,
+                    ["since"] = Time(dialog.Since),
+                },
+                ["userDialog"] = view.Stopped || slot.UserDialog is not { } userDialog ? null : new JsonObject { ["title"] = userDialog },
             },
             ["activeDocument"] = view.Stopped || active is null ? null : new JsonObject
             {

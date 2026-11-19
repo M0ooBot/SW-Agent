@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
@@ -593,16 +594,18 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task While_replay_holds_for_a_dialog_the_busy_answer_names_it()
+    public async Task While_replay_holds_for_a_dialog_calls_get_sw_modal_dialog_naming_it()
     {
         var supervisor = Start("--fake-recovery", "waiting:300,waiting=Save changes?:4000,replaying:300,done");
         await FakeWorkers.Until(() => supervisor.Snapshot().Dialog is not null, Wait, "the dialog hold");
         var snapshot = supervisor.Snapshot();
         Assert.Equal(BridgeState.WaitingForSolidWorks, snapshot.State);
-        Assert.Equal("a SolidWorks dialog is waiting: Save changes?", snapshot.What);
-        var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
-        Assert.True(busy.IsDone);
-        Assert.Equal("a SolidWorks dialog is waiting: Save changes?", busy.Result!.ToJson()["error"]!["what"]!.GetValue<string>());
+        Assert.Equal("a SolidWorks dialog is waiting: “Save changes?”", snapshot.What);
+        Assert.Equal(("4", SlotConnection.ModalDialog), (snapshot.Answer.Row, snapshot.Answer.Connection));
+        var held = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
+        Assert.True(held.IsDone); // at once (SPEC/02 §5.1 row 4)
+        var error = held.Result!.ToJson()["error"]!;
+        Assert.Equal(("sw_modal_dialog", "Save changes?"), (error["code"]!.GetValue<string>(), error["title"]!.GetValue<string>()));
 
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.Recovering, Wait, "replaying");
         Assert.Null(supervisor.Snapshot().Dialog);

@@ -21,13 +21,19 @@ internal sealed record SchedulerOptions(TimeSpan QueueWait, TimeSpan Retention, 
 /// The job queue (SPEC/01 §5.3, DESIGN.md §4.1, §10.2): every SolidWorks-touching call is a
 /// <see cref="Job"/>; one at a time goes to the worker, in arrival order. A call that cannot reach
 /// the worker within <see cref="SchedulerOptions.QueueWait"/> ends <c>sw_busy {what, since}</c>, at
-/// once when the worker cannot come back by itself (<c>left_open</c>, <c>start_failed</c>). The
-/// running job's deadlines are watched here and reported to the port, which stops the worker (or,
-/// with the kill switched off, asks it to cancel). Finished jobs stay readable for an hour.
-/// Jobs survive their session: nothing here is per connection. Thread-safe.
+/// once when the worker cannot come back by itself (<c>left_open</c>, <c>start_failed</c>), and
+/// <c>sw_modal_dialog {title, text}</c> at once while a SolidWorks dialog holds the running call or recovery
+/// (SPEC/02 §5.1 rows 4 and 10). The running job's deadlines are watched here (SPEC/02 §5.3): suspended while a
+/// dialog holds its call, decided again after waiting up to 3 s for heartbeats when a kill falls due with a dialog
+/// seen, and given 30 s of grace when a hold ends past a deadline; a deadline that passes is reported to the port,
+/// which stops the worker (or, with the kill switched off, asks it to cancel). Finished jobs stay readable for an
+/// hour. Jobs survive their session: nothing here is per connection. Thread-safe.
 /// </summary>
 internal sealed class JobScheduler : IDisposable
 {
+    /// <summary>How long a kill that fell due with a dialog seen waits for heartbeats before it is decided (SPEC/02 §5.3).</summary>
+    public static readonly TimeSpan HeartbeatWait = TimeSpan.FromSeconds(3);
+
     private readonly Lock _gate = new();
     private readonly IWorkerPort _port;
     private readonly IBridgeLog _log;
@@ -60,6 +66,7 @@ internal sealed class JobScheduler : IDisposable
         _port.PhaseReceived += OnPhase;
         _port.ResultReceived += OnResult;
         _port.WorkerEnded += OnWorkerEnded;
+        _port.ProgressReceived += OnProgress;
         _deadlineTimer = _time.CreateTimer(_ => CheckDeadline(), null, _options.DeadlineCheck, _options.DeadlineCheck);
     }
 
@@ -103,7 +110,7 @@ internal sealed class JobScheduler : IDisposable
             var availability = _port.Availability;
             if (!availability.Ready && !availability.Waitable)
             {
-                refused = Busy(availability.What, availability.Since);
+                refused = Refusal(availability);
                 job.Complete(refused, null, now);
             }
             else
@@ -190,7 +197,26 @@ internal sealed class JobScheduler : IDisposable
         _port.PhaseReceived -= OnPhase;
         _port.ResultReceived -= OnResult;
         _port.WorkerEnded -= OnWorkerEnded;
+        _port.ProgressReceived -= OnProgress;
     }
+
+    /// <summary>Tray Stop now (SPEC/02 §6): the running job, if it is this one, ends <c>cancelled</c> "stopped from the tray" when its worker is killed.</summary>
+    /// <param name="id">The job.</param>
+    /// <returns>True when it is the running job.</returns>
+    public bool MarkStoppedFromTray(JobId id)
+    {
+        lock (_gate)
+        {
+            if (_running is not { } job || job.Id != id || job.IsDone)
+                return false;
+            job.CancelReason = CancelReason.Tray;
+            return true;
+        }
+    }
+
+    // What a call gets when the slot cannot take it: sw_modal_dialog while a dialog holds a call or recovery, else sw_busy.
+    private static ToolResult Refusal(WorkerAvailability availability) =>
+        availability.Dialog is { } dialog ? JobResults.ModalDialog(dialog, availability.DialogHoldsRecovery) : Busy(availability.What, availability.Since);
 
     private static ToolResult Busy(string what, DateTimeOffset since) =>
         ToolResult.Failure(ErrorCode.SwBusy, $"SW-Agent cannot take SolidWorks calls now: {what}. Wait and retry; knowledge tools still answer.",
@@ -259,8 +285,15 @@ internal sealed class JobScheduler : IDisposable
         {
             if (!_waiting.Remove(job))
                 return;
-            var (what, since) = Blocker();
-            busy = Busy(what, since);
+            if (_port.Availability is { Dialog: not null } held)
+            {
+                busy = Refusal(held);
+            }
+            else
+            {
+                var (what, since) = Blocker();
+                busy = Busy(what, since);
+            }
             job.Complete(busy, null, _time.GetUtcNow());
         }
         _log.Event("job.busy", $"{job.Id} {job.Request.Tool}: not dispatched within {_options.QueueWait.TotalSeconds:0.#} s");
@@ -291,6 +324,15 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
     }
 
+    private void OnProgress(ProgressMessage message)
+    {
+        lock (_gate)
+        {
+            if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+                job.AddProgressLine(message.Line);
+        }
+    }
+
     private void OnResult(ResultMessage message)
     {
         Job job;
@@ -306,7 +348,7 @@ internal sealed class JobScheduler : IDisposable
         }
 
         // The cap may write the whole result to a file: outside the lock.
-        var result = _cut.Apply(JobResults.FromWorker(job, message, _drives), job.Id.Value, job.Request.Caller);
+        var result = _cut.Apply(JobResults.FromWorker(job, message, _drives, _port.NotRunningReason), job.Id.Value, job.Request.Caller);
         lock (_gate)
             job.Complete(result, message.Timing, _time.GetUtcNow());
         _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
@@ -332,20 +374,76 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.workerEnded", $"{job.Id} {job.Request.Tool}: {end.Kind} exit={end.ExitCode?.ToString("X8", CultureInfo.InvariantCulture) ?? "-"} {end.Reason}");
     }
 
+    // SPEC/02 §5.3, on each check: held suspends the deadline (the time held is added to the current phase's); a hold
+    // that ends past a deadline gives 30 s of grace; a kill that falls due while a dialog is seen but the call is not held
+    // waits up to 3 s for heartbeats (a call that entered the dialog just before its deadline is held, not killed), then
+    // is decided; a dialog that holds no call suspends nothing.
     private void CheckDeadline()
     {
         Job? job;
-        string? what;
         lock (_gate)
         {
             job = _running;
-            if (_disposed || job is null || job.DeadlinePassed || !job.IsPastDeadline(_time.GetUtcNow(), out what))
+            if (_disposed || job is null || job.IsDone || job.DeadlinePassed)
                 return;
-            job.DeadlinePassed = true;
-            job.DeadlineWhat = what;
-            if (job.CancelReason == CancelReason.None)
-                job.CancelReason = CancelReason.Deadline;
         }
+        var hold = _port.HoldOf(job.Id); // outside this lock: the port has its own
+        var now = _time.GetUtcNow();
+        string? what = null;
+        string? held = null;
+        TimeSpan? ended = null;
+        var waits = false;
+        var kill = false;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_running, job) || job.IsDone || job.DeadlinePassed)
+                return;
+            if (hold is { Held: true, Dialog: { } dialog })
+            {
+                if (!job.IsHeld)
+                {
+                    job.HoldBegin(now, dialog);
+                    held = dialog.Title;
+                }
+                else
+                {
+                    job.UpdateHeldDialog(dialog);
+                }
+            }
+            else
+            {
+                if (job.IsHeld)
+                    ended = job.HoldEnd(now);
+                if (job.IsPastDeadline(now, out what) && !(job.GraceUntil is { } grace && now < grace))
+                {
+                    if (hold.DialogSeen && (job.DecideBy ??= now + HeartbeatWait) is var decideBy && now < decideBy)
+                    {
+                        waits = decideBy - now == HeartbeatWait; // logged once, when the wait starts
+                    }
+                    else
+                    {
+                        kill = true;
+                        job.DeadlinePassed = true;
+                        job.DeadlineWhat = what;
+                        if (job.CancelReason == CancelReason.None)
+                            job.CancelReason = CancelReason.Deadline;
+                    }
+                }
+            }
+        }
+        if (held is not null)
+            _log.Event("job.heldByDialog", $"{job.Id} {job.Request.Tool}: SolidWorks shows “{held}”; the deadline is suspended while it holds the call");
+        if (ended is { } duration)
+        {
+            _log.Event("job.holdEnded", string.Create(CultureInfo.InvariantCulture, $"{job.Id} {job.Request.Tool}: held {duration.TotalSeconds:0.#} s")
+                + (job.GraceUntil is { } until && until > now ? string.Create(CultureInfo.InvariantCulture, $"; past its deadline: {Job.HoldGrace.TotalSeconds:0} s of grace") : ""));
+        }
+        if (held is not null || ended is not null)
+            RaiseChanged();
+        if (waits)
+            _log.Event("job.deadlineWaitsForHeartbeat", string.Create(CultureInfo.InvariantCulture, $"{job.Id} {job.Request.Tool}: {what}, with a SolidWorks dialog up; decided within {HeartbeatWait.TotalSeconds:0} s"));
+        if (!kill)
+            return;
         _log.Event("job.deadline", $"{job.Id} {job.Request.Tool}: {what}");
         _port.DeadlinePassed(job.Id, what!);
     }

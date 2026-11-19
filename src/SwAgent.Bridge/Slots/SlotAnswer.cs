@@ -1,5 +1,6 @@
 using System.Globalization;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
 
@@ -35,50 +36,65 @@ internal enum CallAnswer
 
     /// <summary><c>sw_busy</c> with the row's <c>what</c> at once.</summary>
     Busy,
+
+    /// <summary><c>sw_modal_dialog {title, text}</c> at once, with the row's dialog (rows 4 and 10: the answer will not come within 5 s).</summary>
+    ModalDialog,
 }
 
 /// <summary>What the bridge knows of a slot, the input of <see cref="SlotAnswer.For"/>.</summary>
 /// <param name="Lifecycle">The slot's lifecycle state (SPEC/01 §5.4, SPEC/02 §8).</param>
 /// <param name="Worker">The worker's connection state now: from its last <c>state</c>, else from <c>ready</c>; null before either.</param>
 /// <param name="LastKnown">The last connection state any of the slot's workers reported (it outlives a worker): the "as last known" of §5.1.</param>
-/// <param name="RecoveryDialog">While waiting for SolidWorks: the title of the dialog recovery holds for, as the worker saw it.</param>
+/// <param name="RecoveryDialog">While waiting for SolidWorks: the dialog recovery holds for (the watchdog's when it sees it, else the worker's title).</param>
 /// <param name="WaitingWaitable">While waiting for SolidWorks with no dialog: still in its first 5 s, when a call waits rather than being answered at once.</param>
 /// <param name="PinWaitingFor">The pinned instance the slot waits for while it is not usable yet (SPEC/02 §9.2), or null.</param>
+/// <param name="HeldDialog">The dialog that holds the running job's call (SPEC/02 §5.3), or null.</param>
+/// <param name="PastDeadline">The running job is past its deadline, not held, and its kill is under way (until the kill ends).</param>
+/// <param name="UnresponsiveSinceKill">
+/// A deadline kill ended the last worker and the next one has not reached its recovery stage or ready yet: the
+/// "as last known" connection is <c>unresponsive</c> meanwhile (SPEC/02 §6).
+/// </param>
 internal sealed record SlotSituation(
     BridgeState Lifecycle,
     ConnectionState? Worker,
     ConnectionState? LastKnown,
-    string? RecoveryDialog = null,
+    SeenDialog? RecoveryDialog = null,
     bool WaitingWaitable = false,
-    InstanceRef? PinWaitingFor = null);
+    InstanceRef? PinWaitingFor = null,
+    SeenDialog? HeldDialog = null,
+    bool PastDeadline = false,
+    bool UnresponsiveSinceKill = false);
 
 /// <summary>
 /// The one table (SPEC/02 §5.1) that maps a slot's situation to its connection state and to what a SolidWorks
 /// tool gets; the first matching row wins. Applied in one place, <see cref="For"/>, by the supervisor's
-/// availability and snapshot, and pinned row by row by a unit test. Rows 4, 10 and 11 need the watchdog and
-/// arrive with batch B4; until then a recovery held by a dialog keeps Phase A's answer (row 4 below).
+/// availability and snapshot, and pinned row by row by a unit test. Rows 4, 10 and 11 take the watchdog's findings
+/// (SPEC/02 §5.2, §5.3): a dialog holding recovery or the running job's call, a job past its deadline being killed.
 /// </summary>
 /// <param name="Row">The table's row number (<c>7a</c> is the pin's).</param>
 /// <param name="Connection">The connection state reported; null when nothing is known yet.</param>
 /// <param name="Call">What a call gets.</param>
 /// <param name="What">The <c>what</c> of <c>sw_busy</c> (for <see cref="CallAnswer.Run"/>: <c>ready</c>).</param>
-internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAnswer Call, string What)
+/// <param name="Dialog">For <see cref="CallAnswer.ModalDialog"/>: the dialog.</param>
+internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAnswer Call, string What, SeenDialog? Dialog = null)
 {
+    /// <summary>Row 11's <c>what</c> (DESIGN.md §7.1).</summary>
+    public const string NotResponding = "SolidWorks is not responding";
+
     /// <summary>The row that applies.</summary>
     /// <param name="situation">The slot's situation.</param>
     /// <returns>The answer.</returns>
     public static SlotAnswer For(SlotSituation situation)
     {
         ArgumentNullException.ThrowIfNull(situation);
-        var last = Of(situation.LastKnown);
+        var last = situation.UnresponsiveSinceKill ? SlotConnection.Unresponsive : Of(situation.LastKnown);
         return situation.Lifecycle switch
         {
             BridgeState.Stopping => new("1", last, CallAnswer.Busy, BridgeState.Stopping.What()),
             BridgeState.StartFailed => new("2", last, CallAnswer.Busy, BridgeState.StartFailed.What()),
             BridgeState.LeftOpen => new("3", last, CallAnswer.Busy, BridgeState.LeftOpen.What()),
-            // Row 4 (B4 turns its answer into sw_modal_dialog {title, text}): Phase A's sw_busy naming the dialog.
             BridgeState.WaitingForSolidWorks when situation.RecoveryDialog is { } dialog =>
-                new("4", SlotConnection.ModalDialog, CallAnswer.Busy, "a SolidWorks dialog is waiting: " + dialog),
+                new("4", SlotConnection.ModalDialog, CallAnswer.ModalDialog, DialogWhat(dialog), dialog),
             BridgeState.WaitingForSolidWorks =>
                 new("5", SlotConnection.Unresponsive, situation.WaitingWaitable ? CallAnswer.Wait : CallAnswer.Busy, BridgeState.WaitingForSolidWorks.What()),
             BridgeState.Recycling => new("6", last, CallAnswer.Wait, BridgeState.Recycling.What()),
@@ -88,6 +104,8 @@ internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAn
                 string.Create(CultureInfo.InvariantCulture, $"waiting for the pinned SolidWorks (PID {pin.Pid}) to finish starting")),
             BridgeState.Ready => situation.Worker switch
             {
+                ConnectionState.Attached when situation.HeldDialog is { } held => new("10", SlotConnection.ModalDialog, CallAnswer.ModalDialog, DialogWhat(held), held),
+                ConnectionState.Attached when situation.PastDeadline => new("11", SlotConnection.Unresponsive, CallAnswer.Busy, NotResponding),
                 ConnectionState.Attached => new("12", SlotConnection.Attached, CallAnswer.Run, BridgeState.Ready.What()),
                 ConnectionState.Lost => new("9", SlotConnection.Lost, CallAnswer.Run, BridgeState.Ready.What()),
                 _ => new("8", SlotConnection.NoSolidWorks, CallAnswer.Run, BridgeState.Ready.What()),
@@ -103,8 +121,18 @@ internal sealed record SlotAnswer(string Row, SlotConnection? Connection, CallAn
     {
         CallAnswer.Run => WorkerAvailability.ReadyNow(since),
         CallAnswer.Wait => new WorkerAvailability(false, true, What, since),
+        CallAnswer.ModalDialog => new WorkerAvailability(false, false, What, Dialog?.Since ?? since) { Dialog = Dialog, DialogHoldsRecovery = Row == "4" },
         _ => new WorkerAvailability(false, false, What, since),
     };
+
+    /// <summary>The <c>what</c> of a row whose dialog waits (rows 4 and 10), as the tray's status line and <c>sw_status</c> say it.</summary>
+    /// <param name="dialog">The dialog.</param>
+    /// <returns>The text.</returns>
+    public static string DialogWhat(SeenDialog dialog)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        return $"a SolidWorks dialog is waiting: “{dialog.Title}”";
+    }
 
     /// <summary>A connection state's wire name.</summary>
     /// <param name="connection">The state.</param>

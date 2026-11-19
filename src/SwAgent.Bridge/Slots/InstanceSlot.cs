@@ -1,12 +1,18 @@
 using System.Globalization;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tools;
+using SwAgent.Bridge.Watchdog;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Slots;
+
+/// <summary>What a slot's watchdog reads (SPEC/02 §5.2): the desktop, and the bridge's one dialog reader.</summary>
+/// <param name="Windows">The desktop, through Win32.</param>
+/// <param name="Reader">The dialog reader thread (shared by every slot).</param>
+internal sealed record SlotWatching(IWindowSource Windows, DialogReader? Reader);
 
 /// <summary>What one slot is built from.</summary>
 /// <param name="Id">The slot.</param>
@@ -42,6 +48,7 @@ internal sealed class InstanceSlot : IAsyncDisposable
     private readonly Func<int, DateTimeOffset, bool?> _isRunning;
     private readonly RecycleThresholds _recycle;
     private readonly TimeProvider _time;
+    private readonly SlotWatchdog? _watchdog;
     private int? _recycledByThreshold; // the worker (pid) last recycled for a threshold
     private bool _recycleGaveUp; // a recycle did not bring the worker under the threshold: no more until it is under
     private InstanceRef? _pinned;
@@ -59,8 +66,9 @@ internal sealed class InstanceSlot : IAsyncDisposable
     /// <param name="scheduler">The queue timings.</param>
     /// <param name="settings">Where its pin is kept, when <see cref="SlotConfig.PersistsPin"/>.</param>
     /// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell).</param>
+    /// <param name="watching">What its watchdog reads; null for no watchdog.</param>
     public InstanceSlot(SlotConfig config, DataRoot dataRoot, IProcessJob? job, IBridgeLog log, TimeProvider time, ResultCut cut, IPathSystem? drives,
-        SchedulerOptions scheduler, BridgeSettings? settings, Func<int, DateTimeOffset, bool?> isRunning)
+        SchedulerOptions scheduler, BridgeSettings? settings, Func<int, DateTimeOffset, bool?> isRunning, SlotWatching? watching = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(dataRoot);
@@ -77,6 +85,14 @@ internal sealed class InstanceSlot : IAsyncDisposable
         Scheduler = new JobScheduler(Supervisor, log, drives, cut, time, scheduler);
         Supervisor.StatusReceived += OnStatus;
         Supervisor.InstancesReceived += OnInstances;
+        Supervisor.Notice += Tell;
+        if (watching is not null)
+        {
+            // SPEC/02 §5.2: one watchdog thread per slot, watching what the supervisor says.
+            _watchdog = new SlotWatchdog(config.Id, Supervisor.WatchTarget, watching.Windows, watching.Reader, time, log);
+            _watchdog.Changed += Supervisor.OnWatchdog;
+            Supervisor.WatchTargetChanged += _watchdog.Wake;
+        }
     }
 
     /// <summary>Raised with a line for the user (the tray's balloon): a pin cleared, a switch refused.</summary>
@@ -95,7 +111,25 @@ internal sealed class InstanceSlot : IAsyncDisposable
     public JobScheduler Scheduler { get; }
 
     /// <summary>Starts the first worker: recovering when the previous bridge left an in-flight marker for a SolidWorks that still runs (SPEC/02 §4.1).</summary>
-    public void Start() => Supervisor.Start(_inflight.TakeAtStart(_isRunning));
+    public void Start()
+    {
+        Supervisor.Start(_inflight.TakeAtStart(_isRunning));
+        _watchdog?.Start();
+    }
+
+    /// <summary>
+    /// Tray Stop now (SPEC/02 §6; the Debug <c>stop-now</c> command calls this too): kills the running job's worker and
+    /// runs recovery as a deadline kill does; the job ends <c>cancelled</c>, "stopped from the tray". While a dialog
+    /// holds the call, the kill waits for it to close first, and the user is told which.
+    /// </summary>
+    /// <returns>Null once the worker has been stopped; else why not (no call runs, the call finished meanwhile).</returns>
+    public Task<string?> StopNowAsync()
+    {
+        if (Scheduler.Running is not { } job || !Scheduler.MarkStoppedFromTray(job.Id))
+            return Task.FromResult<string?>("no call is running");
+        _log.Event("slot.stopNow", $"{Id}: {job.Id} {job.Request.Tool}");
+        return Supervisor.StopNowAsync(job.Id);
+    }
 
     /// <summary>
     /// Pins the slot to an instance, or (null) back to Automatic (SPEC/02 §9.2): written to settings.json, sent to the
@@ -230,8 +264,15 @@ internal sealed class InstanceSlot : IAsyncDisposable
     {
         Supervisor.StatusReceived -= OnStatus;
         Supervisor.InstancesReceived -= OnInstances;
+        Supervisor.Notice -= Tell;
         Scheduler.Dispose();
-        await Supervisor.DisposeAsync().ConfigureAwait(false);
+        await Supervisor.DisposeAsync().ConfigureAwait(false); // the watchdog runs until the worker is gone: a kill may wait for a dialog
+        if (_watchdog is not null)
+        {
+            Supervisor.WatchTargetChanged -= _watchdog.Wake;
+            _watchdog.Changed -= Supervisor.OnWatchdog;
+            _watchdog.Dispose();
+        }
         _choosing.Dispose();
     }
 
