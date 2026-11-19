@@ -190,7 +190,7 @@ the later cache (§8.3).
 
 **Finding (2026-11-19):** `docs/spikes/05-hidden-docs.md`. **Follow-up, part D (P5-6, decided 2026-11-19; done
 2026-11-19, run `20261119-012618-spike05`, results in the finding: P5-1 and P5-2 ship, P5-5 adopted, D3 got no busy
-open because the user's Open box made `OpenDoc6` fail at once):** D1 inside the window the user opens a part, and the spike sets `IModelDoc2.Visible = true`
+open: `OpenDoc6` failed at once while the user's Open box was up, seen once, no control):** D1 inside the window the user opens a part, and the spike sets `IModelDoc2.Visible = true`
 after the restore (a normal, writable, active window?), on a document with a model view and on
 one without (Explorer gave both in spike 5), and separately the user opens the invisible document
 again with File > Open; D2 hidden opens of the in-context part, the assembly and

@@ -515,8 +515,10 @@ of its own that will not close is recorded as its own and the read fails saying 
   `QuitDoc` a document visible in the listing read just before the close.**
 - **References dragged in by a hidden read-only open load mostly writable, some read-only,
   repeatably** (part D, D2/D4). In a fresh session, `part.SLDPRT`, which the in-context part
-  references, loaded read-only through the assembly and through the drawing, and so did the
-  drawing's assembly; the plain components loaded writable. So read-only is read per document
+  references, loaded read-only through the assembly; the plain components loaded writable. Later in
+  the same session (not fresh), the drawing's open loaded `part.SLDPRT` and its assembly read-only,
+  while `in-context.SLDPRT`, read-only as an earlier target, came back writable, which argues
+  against a carry-over. So read-only is read per document
   (`IsOpenedReadOnly`), never assumed. The user can open and save a writable one, and closing the
   hidden assembly leaves the user's window of it open.
 - **A document the user opens while `DocumentVisible` is off loads invisible, and stays invisible
@@ -531,7 +533,8 @@ of its own that will not close is recorded as its own and the read fails saying 
   of an in-context part loads no context assembly, at that session's external-reference settings
   (P5-8).
 - **`IModelDoc2.Visible = true` on such a document gives a normal window** (part D, D1): view, tree,
-  title, writable, and the active document. It took 4 s for a document that had no model view.
+  title, writable, and it becomes the active document. It took 4 s for a document that had no model
+  view.
 - **`SetReadOnlyState(false)` on the user's read-only window makes it writable in place** (part D,
   D4): "[Read-only]" leaves the title, no message, and Ctrl+S then saves.
 
@@ -544,11 +547,19 @@ of its own that will not close is recorded as its own and the read fails saying 
 - **(P5-2)** Any other document that appeared invisible during the call and is held by no visible
   document, **if it is in the listing read in the same STA work item right after the visibility
   restore**, is **made visible** (`IModelDoc2.Visible = true`), re-checked against a fresh listing
-  first, and named once in the tray. It becomes the active document, as the user's own open would
-  have made it. Part D (D1) showed this gives a normal window. An invisible newcomer that first
-  appears later in the call is reported through the tray, never shown. This is the cut-off: anything
-  SolidWorks opens after the restore loads visible (part D, D3), the user's own, and is never
-  touched. Not for replay (its strays may be SW File Manager's or an add-in's).
+  first, and named once in the tray. Part D (D1) showed this gives a normal window. Showing makes the
+  document active, so **the read then gives the user's previous active document back
+  (`ActivateDoc3`)**, and a read still never changes the user's active document (§8.2; coordinator,
+  review of 2026-11-19). Re-activation after a show is untested, including the case where no document
+  was active before (D1's), where there is nothing to go back to. An invisible newcomer that first
+  appears later in the call is reported through the tray, never shown and never closed. This is the
+  cut-off: anything SolidWorks opens after the restore loads visible (part D, D3), the user's own, and
+  is never touched; a user's load still running at the restore that finishes invisible after the
+  listing is such a late one, reported. Not for replay (its strays may be SW File Manager's or an
+  add-in's). **Order:** the listing right after the visibility restore → (the read's work and the
+  sweep) → show the newcomers → restore the user's active document → verify. A document shown here
+  and a read-only state changed by P5-5 are expected changes: listed in the job's report, never
+  `verify_failed` (§12.1, §12.6).
 - **(P5-3, adopted, decoupled)** A `HiddenDocTests` case pins the target itself turning visible
   during the work; it lands now against today's code (the coordinator schedules it). Reason: nothing pins the hard rule above for the target.
 
@@ -565,9 +576,11 @@ what proves it.
 
 **Proposed (spike 5 part D, not decided):**
 - **(P5-7, with P4-5)** With the user's SolidWorks File > Open box up, `OpenDoc6` returned nothing
-  at once with load error 0 and no warning. Today that reads as "could not open it (error 0)",
-  which blames the file. Proposed: a hidden open that returns nothing with load error 0 while
-  SolidWorks' frame is disabled (§8.4's clause 1a) ends the read `user_busy`, naming the dialog.
+  at once with load error 0 and no warning (seen once, no control). Today that reads as "could not
+  open it (error 0)", which blames the file. Proposed: a hidden open that returns nothing with load
+  error 0 while SolidWorks' frame is disabled (§8.4's clause 1a) ends the read `user_busy`, naming
+  the dialog. The trigger is assumed: part D did not log whether the frame was disabled, only that
+  the box, owned by the frame, was up.
 - **(P5-8)** The external-reference setting (`swLoadExternalReferences`) was not logged in part D.
   A setting that loads an in-context part's context assembly would drag in a document outside the
   scope, which P5-2 would then show the user. Proposed: log the setting with each hidden open, and
@@ -630,7 +643,8 @@ writable (P5-5 above; P5-4's hint when that fails).
     caught only by the stamp-and-snapshot diff afterwards.
   - **Hidden reads of closed files (§8.3) are not gated by it** (*proposed, P4-5, until P4-7(a)*).
     One exception is seen, not yet decided: with the user's File > Open box up, a hidden `OpenDoc6`
-    failed at once with load error 0 (spike 5 part D; P5-7 in §8.3 proposes `user_busy` for it).
+    failed at once with load error 0 (spike 5 part D, seen once, no control; P5-7 in §8.3 proposes
+    `user_busy` for it).
     A hidden open and `QuitDoc` during the Line tool and the Extrude PropertyManager changed nothing
     any route reads (command, page, sketch, active document, selection, stamp, foreground). During
     Measure, the Measure window's title lost its document name (`"Measure - part.SLDPRT"` →
@@ -1114,7 +1128,11 @@ C# recipe for mass properties or a bounding box). It is a job, not a change: no 
 dialog, no backup, no change record. Open targets are read in place (user-busy precheck);
 closed ones are opened hidden and read-only and closed after. A full snapshot brackets it, and
 **any** difference fails it with `verify_failed`: a watched file changed, a document became dirty,
-or the user's active document, visibility or preferences were not restored.
+or the user's active document, visibility or preferences were not restored. Two changes are
+expected, never failures, and are listed in the job's report: a document of the user's that loaded
+invisible during the hidden open and was made visible (P5-2, `shownForUser`), and a read-only
+document of the read that the user took over and that was made writable (P5-5, `madeWritable`)
+(§8.3). The user's active document is restored after the show, before the verify.
 
 **Packaged scripts** without `openTargets: true` in their `script.json` are refused any open
 target, whatever their profile, with "close X first" (they open and close documents themselves:
@@ -1234,7 +1252,9 @@ The dialog is a WPF window from the tray app:
     `dryRun`, an export) → `verify_failed` whatever the evidence;
   - other changes without evidence → `changedDuringJob`, not a failure by itself.
   Also checked: documents the call left open; **a user document the call closed** (a failure);
-  visibility, active document and preferences not restored; `ctx.Wrote` / `ctx.Modified` claims
+  visibility, active document and preferences not restored (a document's visibility changed by
+  P5-2's show and a read-only state changed by P5-5 are expected, reported, never `verify_failed`;
+  §8.3, §12.1); `ctx.Wrote` / `ctx.Modified` claims
   that the diff does not bear out.
 - **File profile:** references of every modified file are re-read; a reference that resolved
   before and does not now is a failure.
@@ -1693,7 +1713,7 @@ automatic, with the user's consent (spikes 4, 5 and 6's manual steps, and spike 
 | 2 | `02-undo.md`, partial (re-runs done 2026-11-18; user half done 2026-11-19 in two runs, one user follow-up below) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop; SolidWorks shows it on screen only, a recording as one entry that `EditUndo2(1)` does not revert as one) and a recording is not one undoable step (§12.8). By hand, every committed edit tried sets the save flag; rename and custom property leave the stamp; the planned snapshot covers them (§8.4, P2-6 adopted); another document turning dirty is listed, never failed (§12.6, P2-7 adopted) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
-| 5 | `05-hidden-docs.md`, finished (part D done 2026-11-19, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target and for some references, repeatably; the takeover makes it writable with `SetReadOnlyState(false)`, P5-5 adopted after D4), and the visible-target check stops every close of it (§8.3). **The race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible. Guard P5-1/P5-2 (live sweep limited to target + `GetDocumentDependencies2`, D2; invisible newcomers in the listing right after the restore made visible, D1) confirmed by part D and to ship; until then the window stays as short as the open and the race is documented. P5-7 and P5-8 proposed |
+| 5 | `05-hidden-docs.md`, finished (part D done 2026-11-19, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target and for some references, repeatably; the takeover makes it writable with `SetReadOnlyState(false)`, P5-5 adopted after D4), and the visible-target check stops every close of it (§8.3). **The race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible. Guard P5-1/P5-2 (live sweep limited to target + `GetDocumentDependencies2`, D2; invisible newcomers in the listing right after the restore made visible, D1, then the user's active document restored) confirmed by part D and to ship; until then the window stays as short as the open and the race is documented. P5-7 and P5-8 proposed |
 | 6 | `06-input-holdoff.md`, answered except the release key; P6-1 to P6-6 decided (re-run P6-7 to do, needs the user) | **Preferred.** A worker-owned window over the frame and a low-level hook each kept the mouse out of SolidWorks, left the user's other app alone, let SolidWorks' message box be answered, and vanished at once on a worker kill. The window does not see keys; the hook blocked them. Mechanism adopted: the window for the mouse plus a keyboard-only hook (P6-1). Ctrl+Alt+Break was never pressed (the keyboard has no Pause/Break key); the way out decided: click SolidWorks then Esc twice, the tray notification's Stop, the automatic end at act's deadline (P6-2, P6-4, untested). SolidWorks' tool windows stay live, and the diff covers them. `CommandInProgress` blocks nothing (§8.4) |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
 | 8 | `08-wsl-paths.md`, finished (re-run 2026-11-18: cause found, `\\wsl.localhost` references never resolve, `\\wsl$` does in every order) | **Fallback:** SolidWorks documents on the WSL filesystem are refused (§9); support through `\\wsl$` (P8-4) kept as an option for a later phase (§20) |
@@ -1707,7 +1727,7 @@ Follow-up re-runs (automatic unless the row says it needs the user):
 | 2 | **(needs the user)** ~~A hand dimension change **committed without a rebuild**~~ (**done 2026-11-19**, second user run `20261119-011520-spike02`: through the Modify box's check the part rebuilt by itself, stamp +11, flag set, as with Ctrl+B). Still open: a hand Ctrl+Z after a save (stamp, flag, depth; P2-4; finding 02, "Still to answer"). The prompt says to click OK and leave no PropertyManager open, and the spike logs `GetRunningCommandInfo` with each read | before Phase D is specced (the snapshot's design) |
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
 | 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | before Phase D is specced |
-| 5 | **Part D (P5-6; needed the user):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | **done 2026-11-19** (run `20261119-012618-spike05`): D2 all in scope; D1 a normal window; D3 no busy open (the user's Open box made `OpenDoc6` fail at once; P5-7); D4 writable in place, saved, and `part.SLDPRT` read-only again on fresh files; D5 the unsaved rename kept in memory, its save flag cleared |
+| 5 | **Part D (P5-6; needed the user):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | **done 2026-11-19** (run `20261119-012618-spike05`): D2 all in scope; D1 a normal window; D3 no busy open (`OpenDoc6` failed at once while the user's Open box was up: seen once, no control; P5-7); D4 writable in place, saved, and `part.SLDPRT` read-only again on fresh files; D5 the unsaved rename kept in memory, its save flag cleared |
 | 6 | **P6-7 (needs the user):** the way out on a keyboard without Pause/Break. From another app's focus, clicking SolidWorks and then pressing Esc Esc ends the hold-off, but a single Esc, a held Esc and two Esc 1 s apart do not, and Esc still answers a SolidWorks dialog. The tray Stop. The window and the keyboard hook together. Keys into SolidWorks under the window alone, after its dialog closes and after a taskbar click. A layout where z-order can be judged (SolidWorks maximised, the box raised while the user is in another app). The wheel. A hold-off thread suspended for 5 s (SolidWorks' input, the desktop's mouse, hook removal). When a killed setter's `CommandInProgress` clears. An undocked FeatureManager and a floating PropertyManager during a hold-off (live, and caught by the diff). Clicks in another app under the mouse hook | before Phase E2 is specced |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
 
@@ -1846,8 +1866,7 @@ reads a closed part's mass properties runs with no dialog and leaves nothing ope
 *Decided (spike 5, P5-1/P5-2, confirmed by part D):* a document outside the open's own scope that the user opens
 (File > Open, Explorer) while a hidden open runs is never closed by the sweep (one inside the scope
 cannot be told from the read's own, P5-1's residual), and ends up visible (it was in the listing read
-right after the visibility restore; it then becomes the active document, the one exception to "a read
-never changes the user's active document", since the user's own open asked for it), or is named to the
+right after the visibility restore; the user's active document is then restored), or is named to the
 user. *Decided (spike 5, P5-5):* a read-only document of the read that the user took over is made
 writable, or the user is told why it is not.
 
@@ -1998,8 +2017,11 @@ file name from the user's machine in it.
      fallback of **P5-5** (`SetReadOnlyState(false)` at takeover), adopted after D4. **P5-6** (part D)
      done. D5: `QuitDoc` of a part a visible assembly holds keeps the user's unsaved edit but clears
      its save flag, so the hard rule of §8.3 stands. **Open:** **P5-7** (a hidden open refused by the
-     user's dialog is `user_busy`; with P4-5) and **P5-8** (the external-reference setting, an
-     automatic run), both proposed. Not run, and no decision waits on them: input queued during a
+     user's dialog is `user_busy`, its trigger assumed, seen once with no control; with P4-5) and
+     **P5-8** (the external-reference setting, an automatic run), both proposed. Decided in review
+     (2026-11-19): after P5-2's show the read restores the user's active document (`ActivateDoc3`),
+     and a shown or made-writable document is an expected change, reported, never `verify_failed`.
+     Not run, and no decision waits on them: re-activation after a show, input queued during a
      busy hidden open (D3), a second File > Open of an invisible document, and `SetReadOnlyState(false)`
      on a document only the user's assembly holds;
    - **spike 2's user half, done 2026-11-19** (`02-undo.md`): by hand, every committed edit tried
