@@ -1,14 +1,15 @@
 # Spike 4 — User-busy detection
 
-**Status: finished for Phase D (the re-run P4-7 done 2026-11-19, the user watching SolidWorks);
-P4-7(d) open.** P4-7(d), in-context editing in an assembly and a drawing, is being run with
-`--preset p47d` (before Phase E2 is specced). A floating layout for P4-8 was not recorded; it is
-checked before the team release. First run 2026-11-19; the coordinator adopted P4-1 (except its
-owned-window test), P4-2, P4-3, P4-4 and P4-6 the same day. The re-run answers P4-7(a), (b), (c) and
-(e) ("Re-run P4-7" below), and from it the coordinator **adopted P4-5 (revised) and P4-8** the same
-night. Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is
-visible to a cheap out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a running
-tool, a PropertyManager command and a modal command; only the active-sketch route sees a sketch
+**Status: finished.** P4-7 is done: the re-run (a), (b), (c), (e) and, in a second run the same
+night, (d) (2026-11-19, the user doing every step). From (a)–(c) the coordinator **adopted P4-5
+(revised) and P4-8**, with a check of a floating layout before the team release (none was
+recorded). (d) found one state the adopted rule misses and one false alarm; **P4-9 and P4-10** are
+proposed for them. First run 2026-11-19; the coordinator adopted P4-1 (except its owned-window
+test), P4-2, P4-3, P4-4 and P4-6 the same day.
+
+Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible
+to a cheap out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a
+running tool, a PropertyManager command and a modal command; only the active-sketch route sees a sketch
 with no tool running; and only the Win32 window list sees **Measure** among the polled routes: it runs as
 a tool window, and although it has a command id (92, `swCommands_Measure`, whose open event
 arrived), `GetRunningCommandInfo` reports -3 while it is open. A hidden open while the user was mid-command changed nothing any route reads for
@@ -47,9 +48,9 @@ Further findings the decision needs:
   `Exit_Measure`), Options, Delete and Escape (-3 each), and the Sketch command. That last one closes at once (-3) when a
   sketch is entered, and again with `PmCancel` or `PmOK` when it is left. **Line and Circle sent
   no close event**, so state built from the events would stay "busy" after them.
-- **Not busy-shaped:** `IModelDoc2.IsEditingSelf` read true in every state (a part; in-context
-  editing in an assembly was not tried). The selection count read 0, 1 or 2 as expected (6.0 ms
-  median).
+- **Not busy-shaped (first run):** `IModelDoc2.IsEditingSelf` read true in every state (a part; in-context
+  editing in an assembly was not tried; P4-7(d) later found it false exactly then, P4-9). The
+  selection count read 0, 1 or 2 as expected (6.0 ms median).
 - **For the stamp-diff fallback:** entering a sketch added a feature (35 → 36) without moving the
   update stamp (138). An Extrude preview moved neither.
 
@@ -148,8 +149,59 @@ miss it). P4-8 below (adopted) follows from this.
 
 ### (d) An assembly with a component edited in context, and a drawing
 
-**Not run**: the spike has no such state. `IsEditingSelf` is not in the rule, so nothing adopted
-waits on it; whether editing a component in context counts as busy is a Phase E2 question.
+Run `C:\SwAgentSpikes\runs\20261119-033751-spike04\` (`spike04.jsonl`, `spike04-summary.json`),
+local 03:37–03:50 (UTC 08:37–08:50), `--preset p47d`, `outcome: completed`. The spike built its
+fixtures, restarted SolidWorks fresh (PID 73956), opened `assembly.SLDASM` visible for the
+assembly states and then `assembly.SLDDRW` (announced) for the drawing states, and closed it at the
+end (`run.solidWorksLeftRunning: []`). The user did every step, the coordinator relaying them. 70
+polls (10 untouched, 10 per state), none blocked, no route error, the frame enabled in all, and no
+window of the process other than the frame and `Internet Explorer_Hidden` in any state; no mouse
+capture, menu or caret in any poll. 11 command events. Polls in an assembly also read
+`IAssemblyDoc.GetEditTargetComponent` (the component's `Name2`), in a drawing
+`IDrawingDoc.ActiveDrawingView` (the view's name).
+
+| State | Command info | `GetActiveSketch2` | `IsEditingSelf` | Edit target / active view | P4-1 as adopted (1a–1c, 2, 3) | The user |
+|---|---|---|---|---|---|---|
+| **asmIdle** | -3 | null | true | `"assembly"` | not busy: right | "i saw nothing like nothing happened" |
+| **asmEditPart** (Edit Component on `part-1`) | **-3** | null | **false** | **`"part-1"`** | **not busy: missed** | "the other parts are not transparent, but part is blue on the left tree and i am indeed editing just part" |
+| **asmMate** | **90** `swCommands_Mate`, `"Mate"`, UI active; page `uiStandardMateDvePage_c` | null | true | `"assembly"` | busy (clause 2): right | "i see the mate page pop up" |
+| **drwIdle** | -3 | **non-null** | true | null | **busy (clause 3): a false alarm** | "nothing not normal, i just see the drawing open" |
+| **drwSketch** (Line on the sheet, timed) | **43** `"Line Properties"`, UI active; page `uiLinePropDlg_c` | non-null | true | null | busy (clause 2; 3 too): right | "yes half drawn line stayed and did not flicker" |
+| **drwDimension** (Smart Dimension, no click) | **1516** `swCommands_Insert_Dim`, `"Dimension"`, UI active; page `uiPowerAssistDveDlg_c` | non-null | true | null | busy (clause 2; 3 too): right | "i am in smart dimensions page, nothing out of the ordinary" |
+
+Every value was the same in all 10 polls of its state. The selection count read 0 throughout; the
+stamp and feature count did not move within a state (assembly 110 / 20, drawing 103 / 7).
+
+- **Editing a component in context is not seen by P4-1.** The command id is -3 (Edit Part, 965,
+  sent its open and its close -3 within 0.08 s on entering; Edit Component, 119, the same on
+  leaving), the assembly's `GetActiveSketch2` is null, and no window, capture or focus shows it.
+  Two routes do: **`IsEditingSelf` read false** in all 10 polls, and true in every other state of
+  all three runs (240 polls in parts, assemblies and drawings); and **`GetEditTargetComponent`**
+  named the component (`"part-1"`, against `"assembly"`, the top level, otherwise). The frame title
+  also changed (`[part -in- assembly.SLDASM]`), a localised hint, not a rule. `ActiveDoc` stayed the
+  assembly. `IsEditingSelf` costs 1.3 ms median, 3.4 ms at most here (1.3–1.7 ms median, under
+  8 ms at most, over the three runs); `GetEditTargetComponent` 2.7 ms median, 4.5 ms at most. The
+  user's report confirms the mode: the part turned blue in the tree. The rest of the assembly did
+  not go see-through, as the instruction expected; that depends on a SolidWorks setting.
+- **In a drawing, `GetActiveSketch2` is non-null even when the user is idle**: in all 10
+  `drwIdle` polls (nothing selected, no command, terminal in front), as in the two drawing commands.
+  So clause 3 as adopted reads every open drawing as busy, and every change with a drawing active
+  would end `user_busy`. In a drawing, the sketch tools themselves are commands (Line 43, the
+  dimension 1516), which clause 2 already sees. `ActiveDrawingView` read null in all 30 drawing
+  polls (no view was activated), so it tells nothing here. Not tried: a drawing view activated or
+  its sketch edited.
+- **Smart Dimension runs under another id than the one it opens with:** the open event named
+  `swCommands_SmartDimension` (38), `GetRunningCommandInfo` read 1516 (`swCommands_Insert_Dim`) with
+  the title `"Dimension"`, and the close came for 1516 (`PmCancel`). Clause 2 does not care which.
+- **The drawing's Line:** the user had no Sketch tab in the drawing and used Tools > Sketch Entities
+  > Line (relayed by the coordinator; their report: "im about to start through tools --> sketch
+  entities --> line"). A first Line (open 08:47:53) sent a close (`PmCancel`, 08:48:14) before the
+  user pressed Enter; the second (08:48:40) sent none, as Line never did in the part. During the
+  polls SolidWorks was in front, the line stayed, with no flicker, as in the part (P4-7(e)).
+- **The Mate PropertyManager** is clause 2's like any other: command 90, the page title `"Mate"`.
+
+So P4-1 as adopted misses one state (a component edited in context) and raises one false alarm
+(any idle drawing). P4-9 and P4-10 below propose the two fixes.
 
 ### (e) Do the polls hide a rubber-band line?
 
@@ -183,6 +235,10 @@ the precheck cannot see, hidden opens during a dialog or Measure as P4-5 adopted
 (P5-7's case under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Phases D and E2) and
 **§20** question 3.
 
+`DESIGN.md` edits made after P4-7(d) (2026-11-19): **§8.4** (P4-9's clause 4 and P4-10's limit on
+clause 3, proposed; the in-context edit leaves "what the precheck cannot see"), **§19** (spike 4's
+status and re-run row; the Phase E2 acceptance line) and **§20** question 3.
+
 **Decided by the coordinator (2026-11-19):**
 - **P4-1. The precheck's rule: adopted, except the owned-window test (clause 1b), which stayed
   proposed until P4-8 narrowed it (adopted after the re-run, below).** Reason: each signal is the only one that sees one of the
@@ -193,7 +249,8 @@ the precheck cannot see, hidden opens during a dialog or Measure as P4-5 adopted
      (Measure; Options). Tooltips and shadows have no title: the measure-disturb listing had a
      `tooltips_class32` owned by the frame and an unowned `SysShadow`, and an unowned
      `swBalloonTip` appeared in two states. The test is "owned and titled", not a list of
-     localised titles. (After the re-run, P4-8 below replaced it with a narrowed test and a clause 1c.)
+     localised titles. (After the re-run, P4-8 below replaced it with a narrowed test and a clause 1c; after
+     P4-7(d), P4-9 and P4-10 propose a clause 4 and a limit on clause 3.)
      Cost: about 2 ms at most (0.8 ms median, 2.06 ms max).
   2. `GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`). The
      reply names the command (from `swCommands_e` in `SolidWorks.Interop.swcommands`, the same
@@ -281,11 +338,29 @@ the precheck cannot see, hidden opens during a dialog or Measure as P4-5 adopted
   the Measure test, tell Measure by its command events instead (open 92, close `Exit_Measure` 2961:
   paired in all six Measures of both runs).
 
+**Proposed after P4-7(d) (2026-11-19), for the coordinator:**
+- **P4-9. A component edited in context is busy: a clause 4.** The active document's
+  `IModelDoc2.IsEditingSelf()` is false. When it is, `IAssemblyDoc.GetEditTargetComponent` names the
+  component for the `user_busy` report ("editing part-1 in context in assembly.SLDASM"). Reason: no
+  clause of P4-1 sees the mode (command -3, no sketch, no window), and it is a mode like a sketch:
+  what the user does in it edits the part inside the assembly, so a change to either document
+  meanwhile would act under the user. `IsEditingSelf` was false in all 10 polls of the state and
+  true in all 240 other polls of the three runs (parts, an assembly, a drawing), at about 1.3 ms
+  median. The name costs 2.7 ms more, and only when the user is busy. Like a sketch, the mode can
+  last long; `user_busy` names it, so the user knows what to leave. Not tried: an in-context edit
+  with a sketch or a feature command open inside it (clauses 2 and 3 should see those too, but the
+  assembly's `GetActiveSketch2` was not read in that case), and a sub-assembly edited in context.
+- **P4-10. Clause 3 (an active sketch) does not apply to a drawing.** In a drawing,
+  `GetActiveSketch2` read non-null in every poll, idle included, so clause 3 as adopted makes every
+  active drawing busy, and every change with a drawing in front would end `user_busy`. In a drawing
+  the sketch tools are commands (Line 43, the dimension 1516), which clause 2 sees. Reason: a false
+  alarm on every drawing is worse than the one case the limit may lose, a drawing view's sketch
+  edited with no tool running, which was not tried (`ActiveDrawingView` read null throughout; a
+  later check could read it). The rule reads the document type, already known from `ActiveDoc`.
+
 **Still open:**
-- **P4-7(d)**: in-context editing in an assembly, and a drawing. Not in the re-run; being run with
-  `--preset p47d`, results to come. The rest of P4-7 is done ("Re-run P4-7" above).
 - **The floating-layout check for P4-8**, before the team release: no floating layout was recorded
-  in either run.
+  in any run.
 
 ## Evidence
 
@@ -453,6 +528,43 @@ Extrude); **Mass Properties (343) open 07:13:19.110 and close -3 at 07:13:19.323
 three times, each closed by `Exit_Measure` (2961): 07:43:46 → 07:45:06, 07:45:15 → 07:45:18,
 07:45:51 → 07:47:22. With the first run's three, all six Measures sent both events.
 
+### P4-7(d) evidence
+
+Per state (`spike04-summary.json` of `20261119-033751-spike04`; each value the same in all 10 polls;
+no window but the frame and `Internet Explorer_Hidden`, no capture, focus or caret, in any):
+
+```json
+{"label":"asmIdle","pollMsMedian":44.1,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","isEditingSelf":true,"editTarget":"assembly","stamp":110,"features":20,"frameTitle":"[assembly.SLDASM *]","foreground":"the terminal"}
+{"label":"asmEditPart","pollMsMedian":49.2,"runningCommand":{"commandId":-3},"activeSketch2":false,"pmPage":"","isEditingSelf":false,"editTarget":"part-1","activeDoc":"assembly.SLDASM","stamp":110,"features":20,"frameTitle":"[part -in- assembly.SLDASM]","foreground":"the terminal"}
+{"label":"asmMate","pollMsMedian":43.9,"runningCommand":{"commandId":90,"pmTitle":"Mate","isUiActive":true},"activeSketch2":false,"pmPage":"uiStandardMateDvePage_c","isEditingSelf":true,"editTarget":"assembly","foreground":"the terminal"}
+{"label":"drwIdle","pollMsMedian":40.1,"runningCommand":{"commandId":-3},"activeSketch2":true,"sketchManagerActiveSketch":true,"pmPage":"","isEditingSelf":true,"activeDrawingView":null,"stamp":103,"features":7,"frameTitle":"[assembly - Sheet1]","foreground":"the terminal"}
+{"label":"drwSketch","timed":true,"pollMsMedian":38.9,"runningCommand":{"commandId":43,"pmTitle":"Line Properties","isUiActive":true},"activeSketch2":true,"pmPage":"uiLinePropDlg_c","isEditingSelf":true,"activeDrawingView":null,"foreground":"SolidWorks"}
+{"label":"drwDimension","pollMsMedian":48.6,"runningCommand":{"commandId":1516,"pmTitle":"Dimension","isUiActive":true},"activeSketch2":true,"pmPage":"uiPowerAssistDveDlg_c","isEditingSelf":true,"activeDrawingView":null,"foreground":"the terminal"}
+```
+
+Full poll 42.9 ms median, 73 ms at most; the Win32 read 0.92 ms median, 3.05 ms at most (70 polls).
+
+The user's answers (`user.stepDone`, `user.answer`):
+
+```json
+{"what":"asmIdle-enter","report":"i mean i saw nothing like nothing happened"}
+{"what":"asmEditPart-enter","report":"the other parts are not transparent, but part is blue on the left tree and i am indeed editing just part"}
+{"what":"asmEditPart-leave","report":"nothing the part on the left is not blue anymore and i think im back in the assembly file itself"}
+{"what":"asmMate-enter","report":"nothing thats not normal, i see the mate page pop up"}
+{"what":"drwIdle-enter","report":"nothing not normal, i just see the drawing open"}
+{"what":"drwSketch-prepare","report":"im about to start through tools --> sketch entities --> line"}
+{"what":"drwSketch-what-you-saw","answer":"yes half drawn line stayed and did not flicker"}
+{"what":"drwSketch-leave","report":"nothing not normal, canceled the line just fine"}
+{"what":"drwDimension-enter","report":"i am in smart dimensions page, nothing out of the ordinary that i see here"}
+{"what":"drwDimension-leave","report":"it stopped normally"}
+```
+
+Command events (11, UTC): Edit Part (965) open 08:42:06.346, close -3 08:42:06.421 (entering the
+in-context edit); Edit Component (119) open and close -3 at 08:44:00 (leaving it); Mate (90) open
+08:44:31, close `PmCancel` 08:45:01; Line (43) open 08:47:53, close `PmCancel` 08:48:14, open again
+08:48:40 with no close; Smart Dimension (38) open 08:50:04; Insert_Dim (1516) close `PmCancel`
+08:50:31.
+
 ## Surprises (for SW-Macro-Database gotchas)
 
 1. **`GetRunningCommandInfo` returns -3 (`swCommands_NoCommand`) while Measure is open** and while
@@ -488,3 +600,13 @@ three times, each closed by `Exit_Measure` (2961): 07:43:46 → 07:45:06, 07:45:
     SolidWorks loses the focus.
 11. **`GetGUIThreadInfo` of SolidWorks' thread reports no focus at all while another app is in front**,
     so the focus and capture are seen only while SolidWorks is.
+12. **`IsEditingSelf` is false while a component is edited in context**, and true in every other
+    state tried (parts, an assembly, a drawing); `GetEditTargetComponent` then names the component
+    (otherwise the top-level assembly). The command id is -3 in that mode: Edit Part (965) sends its
+    open and close at once.
+13. **A drawing always has an active sketch**: `GetActiveSketch2` and `SketchManager.ActiveSketch`
+    are non-null in an idle drawing, with nothing selected and no command running.
+14. **Smart Dimension in a drawing runs as `swCommands_Insert_Dim` (1516)**, though its open event
+    names `swCommands_SmartDimension` (38); the close comes for 1516.
+15. **Line sent a close once**, in a drawing (`PmCancel`), after never sending one in a part; the
+    next Line sent none. A close is not to be counted on.
