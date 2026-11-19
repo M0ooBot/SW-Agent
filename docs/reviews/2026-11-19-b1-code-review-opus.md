@@ -134,3 +134,28 @@ Findings 2 to 7, 10 to 13 and the finding-9 decision are each correct and proven
 - **Findings 6 and 11:** the CI step and the Smoke heartbeat check are correct.
 
 Coordinator: all three fixed before merge; 2 decided: preference entries move only to an instance of the same major version (SPEC/02 §7.2).
+
+## Second verification (4745fa3)
+
+**Verdict: merge.** All three fixes are correct, and their tests prove them. I found one minor gap that the fix for review finding 1 introduced. It can go in as a follow-up.
+
+I ran `check.cmd` on a fresh copy at 4745fa3. The build is clean and all six projects pass: Core, Win32, Host, Bridge, Shim and EndToEnd.
+
+## Finding
+
+1. **Minor: after the selection's replay ends, a new job is no longer held back while the switch finishes.** `src/SwAgent.Host/WorkerHost.cs:798`, `:785-786`, `:468`, `:529`
+   - **The gap:** the round's "decided" signal fires when the replay *starts*, and it stays fired. So a job B that arrives after the replay ends but before the switch is applied gets a finished `selecting` task, and `ReplayRunning()` is false by then. B is accepted and runs alongside the rest of the switch. That means `:802` (`SwitchAfterReplay`, then `Reattach`) on the replay path, and `DecideSelection` on the path at `:785` that waits for a replay an attach started.
+   - **Why a job lands there:** the bridge sends its next job as soon as it reads `Done` (`WorkerSupervisor.cs:774-784`). The worker posts `Done` (`WorkerRecovery.cs:150`) before `_laterRecovery` completes. A job arriving right after that point lands in this window.
+   - **Effect:** B can run on the old instance after the slot's choice has already let it go (a new pin, or later an exclusion), and its result arrives before the switch's `selectionResult`. On the attach-replay path, `DecideSelection` could also start the selection's replay (`:797`) while B is running. `JobRunner`'s `ReplayRunning` check only runs once at B's start (`JobRunner.cs:318`), so it doesn't catch that.
+   - **How likely:** it's a regression, because before the fix B awaited the whole `_selectionApply`. In practice the switch's step is usually queued to the STA before B's job is, so B ends up running after the switch. The window is a thread-pool hop, which is why this is minor. No test covers it.
+   - **Fix:** under `_gate`, mark the round as "past a replay" when the signal fires early (`:786`, `:798`). In `StartJob`, while that mark is set and `_laterRecovery` is done, either wait on `_selectionApply` (the rest of the switch is short STA work) or refuse with `SwBusy` / `ReplayRunningMessage`. Clear the mark when the round is answered.
+
+## Checked and fine
+- **Fix 1, otherwise:** the new tests show that a job waiting for the decision is refused when the apply turns into a replay, before `left_open`. They also show that cancelling it works and the tool never runs. The decided signal fires on every way out: the answer, a stop (OCE), an unexpected exception (refused, then fired after `Post`), and leaving the loop. `RunContinuationsAsynchronously` means no continuation runs inside `_gate`. I found no deadlock and no lost result.
+- **Fix 2:** a section's major is recorded on its first entry, and filled in on an older section that had none. Preference entries move only when both majors are known and equal. Entries of another major are kept as preference-only sections and are not logged as `otherInstance`. The replay test shows a 2024 entry is never replayed on 2026. Instances of the same major are told apart by pid and start time, as before.
+- **Fix 3:** `Restore` keeps the refused selection's exclusions and puts back only the pin and allow list, and it still does nothing when a newer choice has arrived.
+  - The restored pin can end up in the exclusion list (the tray moves the attached instance to another slot, and the switch is refused).
+  - That case is handled: `InstanceRanking.ToBind:81` ranks as usual when the pin is excluded. It also needs exclusions, which Phase B's product doesn't send.
+- **Release exposure:** none. The new code adds no Debug-only paths, and the test helpers (`OnHasEntries`, `count`, `LoggedAsync`) live only in the test project.
+
+Coordinator: merged; the minor gap goes to the Phase B follow-up list (fixed with B3, which owns the bridge side of selection).
