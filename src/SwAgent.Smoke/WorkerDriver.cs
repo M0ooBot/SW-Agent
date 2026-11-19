@@ -105,6 +105,18 @@ internal sealed class WorkerDriver : IAsyncDisposable
         return run.JobId;
     }
 
+    /// <summary>Sends one Debug test job (SPEC/02 §7.3: <c>run {kind: "test", payload: {what, args}}</c>) without waiting for it.</summary>
+    public async Task<JobId> SendTestJobAsync(string what, object args, int computeMs = 30_000)
+    {
+        var run = new RunMessage(JobId.New(), JobKind.Test, JsonSerializer.SerializeToElement(new { what, args }), CallerInfo.Windows, new JobDeadlines(computeMs, 600_000));
+        await _channel.SendAsync(run).ConfigureAwait(false);
+        return run.JobId;
+    }
+
+    /// <summary>Waits for a message the worker sends that <paramref name="wanted"/> accepts (messages before it are passed over).</summary>
+    public Task<T> MessageAsync<T>(Func<T, bool> wanted, TimeSpan timeout)
+        where T : IpcMessage => NextAsync(wanted, timeout);
+
     /// <summary>Sends one <c>sw_query</c> job, as the bridge does (payload <c>{code}</c>), without waiting for it.</summary>
     public async Task<JobId> SendQueryAsync(string code, CallerInfo caller, int computeMs = 30_000)
     {

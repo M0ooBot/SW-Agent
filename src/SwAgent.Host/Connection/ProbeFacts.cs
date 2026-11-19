@@ -25,14 +25,6 @@ internal sealed class ProbeFacts
         _facts[candidate.Pid] = new ProbeFact(candidate.Started, candidate.Revision, startupDone, candidate.Problem);
     }
 
-    /// <summary>Records what an attach read of the instance it attached to.</summary>
-    /// <param name="instance">The attached instance.</param>
-    public void Record(AttachedInstance instance)
-    {
-        ArgumentNullException.ThrowIfNull(instance);
-        _facts[instance.Pid] = new ProbeFact(instance.Started, instance.Revision, true, null);
-    }
-
     /// <summary>The last probe of a process, when its start time matches (a reused id is another process).</summary>
     /// <param name="pid">The process id.</param>
     /// <param name="start">Its start time, or null when unreadable.</param>
