@@ -958,22 +958,23 @@ internal static class PhaseBSmoke
     // A query that reads the open documents' count the given number of times and sums it.
     private static string SumQuery(int calls) => string.Create(CultureInfo.InvariantCulture, $"Enumerable.Range(0, {calls}).Sum(i => Read.OpenDocuments().Count)");
 
-    // How many calls make SumQuery run for about the given time: from a 1,000-call and a 5,000-call query (their
-    // difference leaves the query's own overhead out), at least 5,000, at most 5,000,000.
+    // How many calls make SumQuery run for about the given time: from a 20-call and a 100-call query (their difference
+    // leaves the query's own overhead out; each call is a round trip to SolidWorks, tens of milliseconds), at least
+    // 100, at most 1,000,000.
     private static async Task<int> CallsForAsync(SmokeShim shim, TimeSpan target)
     {
         async Task<TimeSpan> Time(int calls)
         {
             var clock = Stopwatch.StartNew();
-            var (result, _) = await shim.CallAsync("sw_query", new { code = SumQuery(calls), timeoutSeconds = 120 }).ConfigureAwait(false);
+            var (result, _) = await shim.CallToEndAsync("sw_query", new { code = SumQuery(calls), timeoutSeconds = 120 }, TimeSpan.FromMinutes(3)).ConfigureAwait(false);
             if (!IsOk(result))
                 throw new InvalidOperationException($"The {calls}-call query failed: {Describe(result)}");
             return clock.Elapsed;
         }
-        var small = await Time(1000).ConfigureAwait(false);
-        var large = await Time(5000).ConfigureAwait(false);
-        var perCall = (large - small).TotalSeconds / 4000;
-        return perCall <= 0 ? 5000 : (int)Math.Clamp(target.TotalSeconds / perCall, 5000, 5_000_000);
+        var small = await Time(20).ConfigureAwait(false);
+        var large = await Time(100).ConfigureAwait(false);
+        var perCall = (large - small).TotalSeconds / 80;
+        return perCall <= 0 ? 1000 : (int)Math.Clamp(target.TotalSeconds / perCall, 100, 1_000_000);
     }
 
     // Waits until the condition holds or the time is up, looking every 200 ms; returns whether it held.
