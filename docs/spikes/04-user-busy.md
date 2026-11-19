@@ -1,7 +1,8 @@
 # Spike 4 — User-busy detection
 
-**Status: finished (2026-11-19); proposals P4-1 to P4-7 are for the coordinator.** Both questions
-are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible to a cheap
+**Status: partial (P4-7 re-run to do, user watching SolidWorks).** Run 2026-11-19; the coordinator
+adopted P4-1 (except its owned-window test, P4-8), P4-2, P4-3, P4-4 and P4-6 the same day; P4-5
+stays proposed until P4-7(a). Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible to a cheap
 out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a running
 tool, a PropertyManager command and a modal command; only the active-sketch route sees a sketch
 with no tool running; and only the Win32 window list sees **Measure**, which runs as a tool window
@@ -17,7 +18,7 @@ window lost its document name from its title.
 | Can a running command be detected (`ISldWorks.GetRunningCommandInfo`)? | **Partly.** It returned the command for the Line tool mid-line (**43**, `swCommands_Line`, PropertyManager title `"Line Properties"`, UI active), the Extrude PropertyManager (**8**, `swCommands_ExtrudedBossBase`, `"Boss-Extrude"`, UI active) and Tools > Options (**342**, `swCommands_Options`, no title, UI not active). It returned **-3** (`swCommands_NoCommand`) for idle, a selection, a sketch with no tool running, and **Measure** (both times). **0.48 ms median, 3.2 ms max**, the cheapest route. `ISldWorks.CommandInProgress` read **false in every state**: it is the API's own flag, not the user's. |
 | Can an open PropertyManager page be detected? | **Yes, three ways that always agreed.** The page title in `GetRunningCommandInfo` (above). `IModelDocExtension.GetActivePropertyManagerPage` returned an internal page name (`"uiLinePropDlg_c"` for Line, `"uiDveEndSpecDlg_c"` for Extrude), and `""` otherwise (3.6 ms median). `IModelViewManager.ActiveFeatureManagerTabIndex` equalled `GetPropertyManagerTabIndex()` exactly in those two states (5.6 ms median). The command info already carries the page title, so the other two add nothing. |
 | ... cheaply? | **Yes.** No call was refused or blocked in any state, including with the Options modal up and the frame disabled. The message filter logged no `RetryRejectedCall` and no `MessagePending`, with its retry window at zero. A full poll of all ten routes took **52.5 ms median, 87 ms max** (14–87 ms over 80 polls). The three COM routes the precheck needs (`GetRunningCommandInfo`, `ActiveDoc`, `GetActiveSketch2`) sum to **7.9 ms median, 18 ms max**. The Win32 window read (frame enabled, the process's visible top-level windows, foreground) took **0.8 ms median, 2.1 ms max**, with no COM call. |
-| Does a hidden open during a user command disturb it? | **No for the Line tool and the Extrude PropertyManager. Partly for Measure.** The product's open-use-close of `part-b` (all types hidden, `OpenDoc6` silent and read-only, visibility restored, read, `QuitDoc`, in one STA work item: **80–124 ms**, `OpenDoc6` itself 42–52 ms, `QuitDoc` 5–9 ms) left every route reading the same before and after, in all three states: command id and page, active sketch, active document, selection count, update stamp and feature count. The frame stayed enabled with the same title, and the foreground window (the user's terminal) did not change. The user carried on with the line and the Extrude normally. **During Measure, the Measure window's title changed from `"Measure - part.SLDPRT"` to `"Measure"`** across the hidden open; nothing else read changed. Afterwards the user got a "cannot move the feature to itself" message, which they think they probably caused themselves. Measure ended (`Exit_Measure`) 10 s into that step. **Caveat:** the user watched from the terminal, with SolidWorks on another monitor, and not looking at it directly ("i was not actively using sw or tabbed into it"). For Measure they gave an empty answer. So "the user saw nothing change" is weak evidence; the before/after reads are the strong evidence. |
+| Does a hidden open during a user command disturb it? | **No for the Line tool and the Extrude PropertyManager. Partly for Measure.** The product's open-use-close of `part-b` (all types hidden, `OpenDoc6` silent and read-only, visibility restored, read, `QuitDoc`, in one STA work item: **80–124 ms**, `OpenDoc6` itself 42–52 ms, `QuitDoc` 5–9 ms) left every route reading the same before and after, in all three states: command id and page, active sketch, active document, selection count, update stamp and feature count. The frame stayed enabled with the same title, and the foreground window (the user's terminal) did not change. The user carried on with the line and the Extrude normally. **During Measure, the Measure window's title changed from `"Measure - part.SLDPRT"` to `"Measure"`** across the hidden open; nothing else read changed. Afterwards the user got a "cannot move the feature to itself" message, which they think they probably caused themselves. Measure ended (`Exit_Measure`) about 13 s after the hidden open (10 s into that step); whether the user closed it is not recorded. **Caveat:** the user watched from the terminal, with SolidWorks on another monitor, and not looking at it directly ("i was not actively using sw or tabbed into it"). For Measure they gave an empty answer. So "the user saw nothing change" is weak evidence; the before/after reads are the strong evidence. |
 
 Further findings the decision needs:
 
@@ -50,26 +51,29 @@ Measure-like tool windows and modal dialogs too, through the window list. What i
 what starts after it, falls back to the input hold-off during act (spike 6) or, in that spike's
 fallback, the stamp-and-snapshot diff.
 
-`DESIGN.md` edits made (2026-11-19), with each design choice marked *proposed*:
-- **§8.4** (User-busy precheck): the combined rule, its cost, the routes not used and why, what
-  falls back to the hold-off or the stamp diff, hidden reads during a user command, and the
-  feature-count note for the stamp fallback.
-- **§7.3** (Watchdog): a modal the user opened is not a held call (P4-6).
+`DESIGN.md` edits made (2026-11-19):
+- **§8.4** (User-busy precheck): the combined rule, its cost, the routes not used and why, the act
+  order, what falls back to the hold-off or the stamp diff, hidden reads during a user command with
+  the full Measure observation, and the feature-count note for the stamp fallback.
+- **§7.1, §7.3, §7.4, §10.5**: a modal the user opened is not a held call (P4-6), and the 2 s
+  test cannot tell a long call from a held one.
 - **§10.5**: `user_busy` names a dialog or a tool window too, and says what it saw.
-- **§12.3** (Act, document profile): the precheck runs again once the hold-off is on (P4-4).
-- **§19**: spike 4's status, the proposed re-run (P4-7), and a Phase E2 acceptance line;
-  **§20** question 3.
+- **§12.3** (Act, document profile): hold-off → precheck → snapshot → code (P4-4), and the
+  stamp-diff branch. **§12.7**: the `user_busy` outcome.
+- **§19**: spike 4's status, the re-run (P4-7, before Phase D is specced), and a Phase E2
+  acceptance line; **§20** question 3.
 
-**Proposed (for the coordinator):**
-- **P4-1. The precheck's rule.** The user is busy if any of these holds, checked in this order:
-  1. *Win32, no COM call:* the SolidWorks frame is disabled (a modal dialog), or a visible
-     top-level window of the SolidWorks process, owned by the frame, has a non-empty title
+**Decided by the coordinator (2026-11-19):**
+- **P4-1. The precheck's rule: adopted, except the owned-window test (clause 1b), which stays
+  proposed until P4-8 narrows it.** Reason: each signal is the only one that sees one of the
+  states (a sketch with no tool, Measure, a modal), and together they cost about 10 ms with nothing
+  blocked. The user is busy if any of these holds, checked in this order:
+  1. *Win32, no COM call:* (a) the SolidWorks frame is disabled (a modal dialog); or (b), proposed,
+     a visible top-level window of the SolidWorks process, owned by the frame, has a non-empty title
      (Measure; Options). Tooltips and shadows have no title: the measure-disturb listing had a
      `tooltips_class32` owned by the frame and an unowned `SysShadow`, and an unowned
      `swBalloonTip` appeared in two states. The test is "owned and titled", not a list of
-     localised titles. Cost: under 2 ms. It may also catch a floating PropertyManager or task
-     pane (not tried). That errs on the safe side, and the reply names the window, so the user
-     knows what to close.
+     localised titles. Cost: under 2 ms.
   2. `GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`). The
      reply names the command (from `swCommands_e` in `SolidWorks.Interop.swcommands`, the same
      values in the 2024 and 2026 interop) and the PropertyManager title.
@@ -80,42 +84,58 @@ fallback, the stamp-and-snapshot diff.
   `IsEditingSelf`, `SketchManager.ActiveSketch` (same answer as `GetActiveSketch2`, at seven
   times the cost), the PropertyManager page routes (they agree with the command info), and the
   window title text (localised; "Sketch9 of …" is a hint, not a rule).
-- **P4-2. A selection alone is not busy.** A face stays selected after the user clicks it, or after
-  Measure; `user_busy` for that would block the agent for no reason. §8.4's "never clear the
-  selection while the user is picking" stays. Picking happens inside a command, a PropertyManager
-  or Measure, and the precheck catches all three.
-- **P4-3. Command events are not used for the precheck.** They arrive out of process, but Line and
-  Circle sent no close event, so a state machine built on them would stay busy for good. Polling
-  is cheap enough. The events stay available as a monitor hint later (§13.2).
-- **P4-4. In act, the hold-off goes on first, then the precheck runs again** in the same STA
-  work item. If the user is busy, the hold-off is released and the change ends `user_busy`
-  with nothing touched in SolidWorks (the backup already taken stays, as after any failed act).
-  This closes the gap between the preflight check and act. If spike 6 takes the stamp-diff
-  fallback, the precheck runs again at the start of act, and a command started after it is
-  reported as "changed during the job".
-- **P4-5. Hidden reads of closed files (§8.3) are not gated by the precheck.** During the Line
-  tool and the Extrude PropertyManager, a hidden open changed nothing that any route reads. During
-  Measure it detached the Measure window's title from its document. Until P4-7's re-run shows what
-  the user sees, this is recorded as a known effect, not a reason to refuse reads: a Measure window
-  can stay open for an hour, and reads are never gated (§10.3).
-- **P4-6. A user's modal dialog is `user_busy`, not `sw_modal_dialog`.** Tools > Options matches
-  everything §7.3's watchdog looks for: a modal owned by the frame, with the frame disabled. Yet the
-  worker's reads were answered at full speed. So `ModalDialog` raises the tray notification and
-  `sw_modal_dialog` only when a job's call is held, using §7.3's existing test: in one COM call
-  for at least 2 s. Otherwise the dialog is the user's, and only a call that needs the precheck
-  reports it (`user_busy`).
-- **P4-7. A short re-run (needs the user, looking at SolidWorks this time)**, before Phase E2 is
-  specced:
+- **P4-2. A selection alone is not busy: adopted.** Reason: a face stays selected after a click or
+  after Measure, so blocking on it would stop the agent for nothing; picking happens inside a
+  command, a PropertyManager or Measure, which the rule catches. §8.4's "never clear the selection
+  while the user is picking" stays.
+- **P4-3. Command events are not used for the precheck: adopted.** Reason: Line and Circle sent no
+  close event, so state built on the events would stay busy for good, and polling is cheap. The
+  events stay available as a monitor hint later (§13.2).
+- **P4-4. In act: hold-off → precheck → snapshot → code: adopted.** Reason: with the hold-off on
+  first, the user cannot start a command between the check and the code. The hold-off goes on,
+  the precheck runs again in the same STA work item, and only then the full snapshot and the code.
+  If the user is busy, the hold-off is released and the change ends `user_busy` with nothing
+  touched in SolidWorks (the backup already taken stays, as after any failed act). If spike 6
+  takes the stamp-diff fallback, the precheck runs again at the start of act, then the snapshot and
+  the code, and a command started after it is reported as "changed during the job".
+- **P4-6. A user's modal dialog is `user_busy`, not `sw_modal_dialog`: adopted.** Reason: the
+  user's Options dialog held none of the worker's reads, so reporting it as a dialog holding
+  SolidWorks would be a false alarm. Tools > Options matches everything §7.3's watchdog looks for (a
+  modal owned by the frame, the frame disabled), so `ModalDialog`, the tray notification and
+  `sw_modal_dialog` come only when a job's call is held, by §7.3's existing test: in one COM call
+  for at least 2 s. That test cannot tell a call that is merely long from a held one: a read that
+  runs 2 s or more while the user has Options open is reported as held by the user's dialog, and
+  its deadline is suspended until the dialog closes. Recovery (§7.4) still holds replay for any
+  dialog, the user's included.
+
+**Still proposed / open:**
+- **P4-5. Hidden reads of closed files (§8.3) are not gated by the precheck: proposed, until
+  P4-7(a).** During the Line tool and the Extrude PropertyManager, a hidden open changed nothing
+  that any route reads. During Measure, the Measure window's title lost its document name
+  (`"Measure - part.SLDPRT"` → `"Measure"`). About 13 s later Measure ended (`Exit_Measure`),
+  and in between the user got a "cannot move the feature to itself" message, which they think they
+  caused. They gave an empty answer to "did anything change", and were not looking at SolidWorks.
+  If P4-7(a) shows nothing the user would mind, reads stay ungated: a Measure window can stay open
+  for an hour, and reads are never gated (§10.3).
+- **P4-7. A short re-run (needs the user, looking at SolidWorks this time)**, before Phase D is
+  specced (Phase D needs spike 4, §19):
   - (a) Measure with a result showing, then a hidden open: is the result cleared, and does Measure
     still measure? Done twice, with the user's eyes on SolidWorks.
   - (b) An Extrude started from a closed sketch (both runs started it from inside the sketch, so
     whether `GetActiveSketch2` reads non-null during a plain Extrude is not known; the command id
     covers it either way).
   - (c) Which signal sees Mass Properties, a dimension's Modify box, an in-place rename in the
-    FeatureManager tree, a context menu, and a floating PropertyManager.
+    FeatureManager tree and a context menu; and what the window list shows for a floating
+    PropertyManager, a floating Task Pane, floating toolbars, a floating CommandManager and an
+    undocked FeatureManager (title, class, owner), so P4-8 can tell them from Measure.
   - (d) An assembly with a component edited in context (`IsEditingSelf` false?), and a drawing.
   - (e) Whether the polls make a rubber-band line vanish (below): the polls start after a
     countdown, with the mouse kept over the graphics view.
+- **P4-8. Narrow P4-1's owned-window test after P4-7(c): open.** As written, "owned by the frame
+  and titled" would also match a floating PropertyManager, Task Pane, toolbar, CommandManager or
+  undocked FeatureManager, and a user who works with such a layout would be blocked for good. That
+  is not acceptable. The test is narrowed (by class, style or a known set, from P4-7(c)'s listing)
+  so that those never count, and clause 1b stays proposed until then.
 
 ## Evidence
 

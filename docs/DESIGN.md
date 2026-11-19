@@ -300,7 +300,7 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
 | `Attached` | connected and answering | results |
 | `Lost` | the attached instance exited or crashed (process watch, `RPC_E_DISCONNECTED`) | `sw_lost` once for the job in flight, then `sw_not_running` |
 | `Unresponsive` | a job is past its deadline, or recovery is waiting for SolidWorks to answer, and no dialog is detected. Never raised while the current job is within its deadline: long rebuilds and opens hang the window legitimately | `sw_busy` with `what: "SolidWorks is not responding"` |
-| `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog | `sw_modal_dialog` with the dialog's title and text |
+| `ModalDialog` | the watchdog sees SolidWorks showing a modal dialog **while a job's call is held** (in one COM call for at least 2 s, §7.3), or during recovery (§7.4). A modal the user opened while no call is held is not this state (spike 4, P4-6): calls that need the precheck get `user_busy` (§8.4), reads go on | `sw_modal_dialog` with the dialog's title and text |
 
 - From `Lost` or `NoSolidWorks` the worker attaches automatically when a usable SolidWorks appears.
 - A message filter (`IMessageFilter`) retries `RPC_E_CALL_REJECTED` and `SERVERCALL_RETRYLATER`
@@ -349,12 +349,15 @@ user is told which dialog is waiting and the call continues when they answer it.
   to nobody but still takes effect. Replay holds until the dialog closes (§7.4 step 3).
 - When the dialog closes, a deadline that has already passed gets 30 s of grace before the kill.
 - The 5 s status refresh (§8.4) pauses while `ModalDialog` holds.
-- *Proposed (spike 4, P4-6):* **a modal the user opened is not a held call.** Tools > Options is a
-  modal owned by the frame, with the frame disabled, which is everything the watchdog looks for. Yet
-  the worker's reads were answered at full speed while it was up. So `ModalDialog` raises the tray
-  notification and `sw_modal_dialog` only while a job's call is held (the rule above: in one COM
-  call for at least 2 s). Otherwise the dialog is the user's own. A call that needs the precheck
-  then gets `user_busy` (§8.4), and reads go on.
+- **A modal the user opened is not a held call** (spike 4, P4-6, adopted 2026-11-19). Tools >
+  Options is a modal owned by the frame, with the frame disabled, which is everything the watchdog
+  looks for. Yet the worker's reads were answered at full speed while it was up. So `ModalDialog`
+  raises the tray notification and `sw_modal_dialog` only while a job's call is held (the rule
+  above: in one COM call for at least 2 s). Otherwise the dialog is the user's own. A call that
+  needs the precheck then gets `user_busy` (§8.4), and reads go on. **Limit:** the 2 s test cannot
+  tell a call that is merely long from a held one. A read that runs 2 s or more while the user has
+  Options open is reported as held by the user's dialog, and its deadline is suspended until that
+  dialog closes. Recovery is unchanged (§7.4).
 
 ### 7.4 Deadline kill and recovery
 
@@ -387,7 +390,9 @@ order:
    process (a modal box disables its direct owner, which may be a modeless pane, and may come from
    an add-in or another COM client), or a minimized frame with itself or a window it owns disabled.
    The state is `Unresponsive`, or `ModalDialog` while such a dialog is up, until the probe returns
-   and no such dialog is up. Probing continues (a killed worker's call can legitimately run for
+   and no such dialog is up. This holds for a dialog the user opened too (Tools > Options): the check
+   cannot tell whose dialog it is, and replay must not race it, so P4-6's narrowing (§7.3) does not
+   apply to recovery. Probing continues (a killed worker's call can legitimately run for
    minutes); the user is told after 2 minutes, and the outcome is `left_open` if, after 30 minutes,
    SolidWorks has not answered or such a dialog is still up. If the attach finally answers after
    that, the replay then (at that later attach, same rules) reports `done` and clears `left_open`.
@@ -547,14 +552,15 @@ the takeover makes it writable (P5-4, P5-5 above).
 
 - **User-busy precheck** (spike 4, `docs/spikes/04-user-busy.md`). Before anything that activates,
   selects or edits, the worker checks whether the user is busy. If so, the call returns `user_busy`
-  naming what it saw, and touches nothing. *Proposed rule (P4-1, for the coordinator)*: busy if any
-  of these holds, checked in this order:
-  1. *Win32, no COM call:* the SolidWorks frame is disabled (a modal dialog, such as Tools >
-     Options), or a visible top-level window of the SolidWorks process, owned by the frame, has a
-     non-empty title (a tool window such as **Measure**, which has no command id; tooltips and
-     shadows have no title). The test is "owned and titled", never a list of localised titles. It
-     may also catch a floating PropertyManager or task pane; that errs on the safe side, and the
-     reply names the window.
+  naming what it saw, and touches nothing. Rule (P4-1, adopted 2026-11-19, except clause 1b, which
+  stays proposed until P4-8 narrows it): busy if any of these holds, checked in this order:
+  1. *Win32, no COM call:* (a) the SolidWorks frame is disabled (a modal dialog, such as Tools >
+     Options); or (b), *proposed*, a visible top-level window of the SolidWorks process, owned by
+     the frame, has a non-empty title (a tool window such as **Measure**, which has no command id;
+     tooltips and shadows have no title), never judged by localised titles. As written, (b) would
+     also match a floating PropertyManager, Task Pane, toolbar or CommandManager, or an undocked
+     FeatureManager, and block a user who works with that layout for good. That is not acceptable:
+     (b) is narrowed from P4-7(c)'s window listing so those never count (P4-8, open).
   2. `ISldWorks.GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`):
      a running tool or PropertyManager command (Line: 43, `"Line Properties"`; Extrude: 8,
      `"Boss-Extrude"`) or a modal command (Options: 342). The reply names the command
@@ -568,20 +574,26 @@ the takeover makes it writable (P5-4, P5-5 above).
   `IsEditingSelf`; `SketchManager.ActiveSketch` (the same answer as `GetActiveSketch2`, at about seven
   times the cost); the PropertyManager page routes (they always agreed with the command's
   PropertyManager title); and SolidWorks' command events (they reach an out-of-process client, but
-  Line and Circle never send a close, so state built on them sticks; P4-3). *Proposed (P4-2):* a
-  selection alone is not busy. Picking happens inside a command, a PropertyManager or Measure, which
-  the rule catches.
+  Line and Circle never send a close, so state built on them sticks; P4-3, adopted). A selection
+  alone is not busy (P4-2, adopted): picking happens inside a command, a PropertyManager or
+  Measure, which the rule catches.
+  - **In act** (P4-4, adopted, §12.3): hold-off → precheck → snapshot → code. The hold-off goes on
+    first, so the user cannot start a command between the check and the code; a busy user ends the
+    change `user_busy` with the hold-off released and SolidWorks untouched. If spike 6 takes the
+    stamp-diff fallback, the precheck runs at the start of act, then the snapshot and the code, and
+    a command the user starts after the precheck is reported as "changed during the job".
   - **What the precheck cannot see** falls back to the input hold-off during act or, in its
-    fallback, to the stamp-and-snapshot diff below: a command the user starts after the check
-    (*proposed, P4-4:* in act the hold-off goes on first and the precheck runs again inside it, which
-    closes that gap, §12.3), a drag, an in-place rename or a dimension's Modify box, a context menu,
-    and the windows spike 4 did not try (P4-7).
-  - **Hidden reads of closed files (§8.3) are not gated by it** (*proposed, P4-5*). A hidden open
-    and `QuitDoc` during the Line tool and the Extrude PropertyManager changed nothing any route
-    reads (command, page, sketch, active document, selection, stamp, foreground). During Measure,
-    the Measure window's title lost its document name (`"Measure - part.SLDPRT"` → `"Measure"`);
-    what the user sees then is P4-7's re-run. Until then this is a known effect, not a reason to
-    hold reads: a Measure window can stay open for an hour.
+    fallback, to the stamp-and-snapshot diff below: a drag, an in-place rename or a dimension's
+    Modify box, a context menu, and the windows spike 4 did not try (P4-7).
+  - **Hidden reads of closed files (§8.3) are not gated by it** (*proposed, P4-5, until P4-7(a)*).
+    A hidden open and `QuitDoc` during the Line tool and the Extrude PropertyManager changed nothing
+    any route reads (command, page, sketch, active document, selection, stamp, foreground). During
+    Measure, the Measure window's title lost its document name (`"Measure - part.SLDPRT"` →
+    `"Measure"`). About 13 s after the hidden open Measure ended (`Exit_Measure`), and in between the
+    user got a "cannot move the feature to itself" message, which they think they caused
+    themselves. They gave an empty answer to "did anything change", and were watching the terminal,
+    not SolidWorks. What the user sees is P4-7(a)'s question. If it shows nothing the user would
+    mind, reads stay ungated: a Measure window can stay open for an hour.
 - **Never clear the selection while the user is picking** (GOTCHAS §51: it crashed SolidWorks).
 - **Activate only when an API requires it**, and restore the user's active document afterwards.
 - **Status never costs the user anything.** `sw_status`, `status.json` and SW File Manager's status
@@ -807,7 +819,7 @@ added only when a snippet pattern keeps recurring (§17).
 | `sw_lost` | SolidWorks exited during the call; for a change, the report says what was restored | check `sw_status`, re-plan |
 | `sw_busy` | the worker is occupied or SolidWorks is not responding; carries `what`, `since`, `changeId?` | wait, or do something else |
 | `sw_rejected` | SolidWorks kept refusing the call (retry-later) | retry shortly; the user may be mid-command |
-| `sw_modal_dialog` | SolidWorks is showing a dialog; carries title and text | tell the user; do not retry until it is answered |
+| `sw_modal_dialog` | a SolidWorks dialog is holding the call (§7.3); carries title and text. A dialog the user opened while no call is held gives `user_busy` instead, to calls that need the precheck only | tell the user; do not retry until it is answered |
 | `user_busy` | the user is in a sketch, a command, a PropertyManager page, a dialog or a tool window such as Measure; says which (§8.4) | wait for the user |
 | `write_busy` | another change holds the write slot; carries `busy` (§12.2) | wait with `sw_change`, then re-read and re-plan |
 | `preflight_failed` | a preflight check failed; lists the checks | fix the cause |
@@ -1034,7 +1046,7 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | **Preflight** (worker) | Targets exist, are writable, are file-profile (§12.1), are not someone else's. **No document in a target's reference closure is open and dirty in the user's session.** Output folder creatable; files already under it listed. Script params valid. Free disk space ≥ 2 × estimated backup size. | User not busy (§8.4), else `user_busy`. No target open read-only when the change saves. Lists every **dirty document in each target's loaded reference closure**; for `modifies-models`, one that is not itself a target refuses preflight ("saving X would also save Y, which has unsaved changes"). Baseline per target: dirty flag, feature list, rebuild errors and warnings (one `GetWhatsWrong` call), active configuration, update stamp; and for every open document referencing a target, directly or not: feature count and update stamp. Disk-space check. | Open targets: user not busy (dirty documents allowed). Closed targets: as the file profile, but opened hidden and read-only. Output folder creatable; files already under it listed. Disk-space check. |
 | **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. |
 | **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** (`SaveAs3`, `Copy \| Silent`) of the in-memory state of every one of them that is **dirty** (re-decided 2026-11-18, P2-4: the save flag is reliable for an unrecorded undo, which moves the stamp and sets the flag even after a save; only undoing a recorded step leaves it false, and SW-Agent records none; the remaining case is covered by the dimension-value hash of §8.4), which leaves the document's path, title, dirty flag and references as they were (spike 3: parts, assemblies, untitled documents; drawings in its re-run, 2026-11-18). An assembly's copy is the assembly file only, still referencing the original component paths, so each dirty component gets its own copy. | Files already under the output folder and the targets' disk files; no SaveAs copies. |
-| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | Full snapshot, user input held off (§8.4); *proposed (P4-4):* the precheck then runs again under the hold-off, and a busy user releases it and ends the change `user_busy` with SolidWorks untouched (the backup stays). Then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
+| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | In this order (P4-4, adopted 2026-11-19): user input held off (§8.4); the precheck again, in the same STA work item, where a busy user releases the hold-off and ends the change `user_busy` with SolidWorks untouched (the backup stays); the full snapshot; then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. If spike 6 takes the stamp-diff fallback (no hold-off): the precheck at the start of act, then the snapshot and the code; a command the user starts after the precheck is reported as "changed during the job". | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
 | **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; every open target still has its path (except a first save) and its dirty flag; a target's disk file changed → failure. |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
@@ -1125,7 +1137,8 @@ observed) for the contribution loop.
 
 Stages: `queued`, `preflight`, `confirming`, `backup`, `acting`, `verifying`, `done`, plus
 `needs_recovery` and `restore_pending`. Outcomes: `ok`, `preflight_failed`, `not_confirmed`,
-`cancelled`, `verify_failed`, `verify_incomplete`, `timeout`, `restored`, `partial` (an undo stopped
+`cancelled`, `user_busy` (the precheck found the user busy, at preflight or again under the hold-off
+at the start of act, §8.4; nothing in SolidWorks touched), `verify_failed`, `verify_incomplete`, `timeout`, `restored`, `partial` (an undo stopped
 or failed part-way, §12.8; or an open document holds a partial edit), `sw_lost`, `left_open`.
 
 The tool result is the record's summary: `changeId`, per-item results, `backupDir`,
@@ -1552,7 +1565,7 @@ automatic, with the user's consent (spikes 4 and 5's manual steps done by the us
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
 | 2 | `02-undo.md`, partial (user half to do; re-runs done 2026-11-18) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop) and a recording is not one undoable step (§12.8) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
-| 4 | `04-user-busy.md`, finished (re-run proposed, P4-7) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus under 2 ms of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Proposed rule P4-1 (§8.4) |
+| 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus under 2 ms of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
 | 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target; dragged-in references usually writable, one component loaded read-only in run 234439, D4), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
 | 6 | not run yet (it needs the user at the keyboard) | — |
 | 7 | `07-bridge-start-wsl.md`, finished (Native AOT run 2026-11-18) | **Preferred.** Both triggers start the bridge correctly from WSL, under JIT and Native AOT; the COM trigger is the shim's, `schtasks /run` the proven fallback; the shim needs no parent-liveness check (§6.3, §6.4) |
@@ -1565,7 +1578,7 @@ Follow-up re-runs, all automatic (no user steps):
 | 2 | Parts S and T with a rebuilt dimension change as the recorded step, so "save, rebuild or a configuration switch clears the undo stack" and "several documents at once" get real answers (finding 02, P2-3) | **done 2026-11-18**: save and rebuilds keep the step, a configuration switch empties the stack; recordings on several documents work, undo acts on the document it is called on |
 | 2 | Reflect over the 2026 interop (`SOLIDWORKS (3)\api\redist`) for undo-list members, since the running 2026's type information could not be read (finding 02) | **done 2026-11-18**: none |
 | 3 | A drawing dirtied by a real edit, SaveAs-copied; a component whose own window is open and dirty, then `ReloadOrReplace` (finding 03, P3-3) | **done 2026-11-18**, with a parent's unsaved edits through a reload |
-| 4 | **Proposed (P4-7; needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu, a floating PropertyManager; in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | before Phase E2 is specced |
+| 4 | **P4-7 (needs the user, looking at SolidWorks):** a hidden open while Measure shows a result (cleared? still measuring?); an Extrude started from a closed sketch; which signal sees Mass Properties, a Modify box, an in-place rename, a context menu; the window list for a floating PropertyManager, Task Pane, toolbars and CommandManager and an undocked FeatureManager (for P4-8); in-context editing in an assembly, and a drawing; whether the polls hide a rubber-band line | before Phase D is specced |
 | 5 | **Part D (P5-6; needs the user; the coordinator schedules it):** D1 `Visible = true` on a document the user opened inside the window (with and without a model view), and a second File > Open of it; D2 whether every document a hidden open drags in (in-context part, assembly, drawing) is inside target + `GetDocumentDependencies2`; D3 a real hidden `OpenDoc6` as the window, with the user opening a file during it (D1 and D3 settle P5-2's cut-off: which newcomers are shown); D4 `SetReadOnlyState(false)` on a read-only document the user took over, and whether a component's read-only load in part B repeats on fresh files; D5 the assembly's graphics after `QuitDoc` of a part it holds, and the renamed feature's name read before and after | before Phase D is specced |
 | 8 | The cause of the `\\wsl.localhost` failure: unique fixture names, the `C:\` fixtures removed first, the referenced-document search settings logged, each host name run first once (finding 08, P8-3) | **done 2026-11-18**: `\\wsl.localhost` references never resolve; `\\wsl$` works in every order |
 
@@ -1736,8 +1749,8 @@ is refused. The backup route restores a dirty document's pre-change state: a com
 reload in place under the user's open assembly, dirty or not, which stays open; a top-level
 document's by close → replace → reopen, refused while another dirty document would have to close;
 and the restore can itself be undone. A call while the user is in a sketch returns `user_busy` and
-changes nothing; *proposed (spike 4):* so does one while the Extrude PropertyManager, Measure or
-Tools > Options is open, and each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
+changes nothing; so does one while the Extrude PropertyManager or Tools > Options is open (and
+while Measure is, once P4-8 has narrowed the window test), and each `user_busy` names what it saw. Editing a part inside the user's open assembly passes, with the assembly under
 `dirtiedReferencing`; a snippet that also adds a mate in that assembly fails. If spike 6 chose the
 input hold-off, the user cannot click into SolidWorks during act and can again after a worker kill.
 An export from a dirty open part writes the STEP, backs up an existing file of the same name, and
@@ -1816,13 +1829,15 @@ file name from the user's machine in it.
    the undo route), spike 7 (its Native AOT half too: both triggers work); status table in
    §19. Still open:
    - spike 6 (it needs the user at the keyboard);
-   - **spike 4, finished 2026-11-19** (`04-user-busy.md`): the precheck can see everything §8.4
-     named, plus modal dialogs and Measure-like windows through Win32. Open for the coordinator:
-     **P4-1** (the combined rule: window list, command id ≠ -3, active sketch), **P4-2** (a
-     selection alone is not busy), **P4-3** (command events not used), **P4-4** (the precheck runs
-     again under the hold-off in act, §12.3), **P4-5** (hidden reads not gated; Measure's title
-     effect recorded), **P4-6** (a user's modal is `user_busy`, not `sw_modal_dialog`, §7.3),
-     **P4-7** (re-run with the user watching SolidWorks);
+   - **spike 4, partial** (`04-user-busy.md`, run 2026-11-19; P4-7 re-run to do, user watching
+     SolidWorks): the precheck can see everything §8.4 named, plus modal dialogs and Measure-like
+     windows through Win32. **Adopted** by the coordinator the same day: **P4-1** (the combined
+     rule), **P4-2** (a selection alone is not busy), **P4-3** (command events not used), **P4-4**
+     (act: hold-off → precheck → snapshot → code, §12.3), **P4-6** (a user's modal is
+     `user_busy`, not `sw_modal_dialog`, §7.1, §7.3). **Open:** **P4-5** (hidden reads not
+     gated; proposed until P4-7(a)), **P4-7** (the re-run, before Phase D is specced), **P4-8**
+     (narrow P4-1's owned-window test after P4-7(c), so a floating-pane layout never blocks the
+     user; until then that test is proposed);
    - **spike 5, finished 2026-11-19** (`05-hidden-docs.md`): the close rules cover a user who
      opens a hidden document or its references; the `DocumentVisible` race is real (§8.3). Decided
      by the coordinator 2026-11-19: **P5-1** (the live sweep limited to the open's scope, as
