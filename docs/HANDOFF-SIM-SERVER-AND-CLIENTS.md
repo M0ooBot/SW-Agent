@@ -81,6 +81,10 @@ After a review, the user decided that **FEA is custom, on CalculiX, for every pa
   owns, with Plane-Builder's part in it).
 - **The shared frame is the SolidWorks frame** (OQ-F3), so positions and geometry the bridge hands
   out need no conversion.
+- **Mates and a datum** (OQ-H5, H8, after a third review): Systems reads which component is
+  mounted on which part from the assembly's mates, through the bridge. Positions are measured from
+  a fixed datum per plane rather than the nose, so the bridge hands out positions relative to that
+  datum (how it is declared is open).
 
 ## 2. What that asks of SW-Agent
 
