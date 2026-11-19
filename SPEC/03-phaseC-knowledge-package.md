@@ -458,7 +458,9 @@ and messages as A§9.
   and `entryPath`. Summary "C# recipe for <id> (<status>)".
 - `recipe`, no sidecar: the whole entry as A§9 returns it, with `note: "no C# recipe; translation
   needed"`, `status`, `verified_on`, `majors` and `language`.
-- `full`: the whole entry, plus `recipe` (the sidecar's code) when there is one.
+- `full`: the whole entry, plus `recipePath` and `recipe` (the sidecar's code) when there is one; when the
+  recipe would push the result past the cap it is left out (the summary says `section: "recipe"` returns
+  it), and only then is the markdown cut.
 - Cutting past the cap as A§9 / D§10.1; `fullResultPath` is the file in the installed package.
 - Any other `section` is `invalid_argument`.
 
@@ -589,7 +591,8 @@ scripts: review it" and the tray status line (§17).
   open the review again"): rename the folder to `skills\<version>\`; write `current.json` with
   `previous` = the old `current`; switch the service; regenerate the plugin (§15); delete any pending
   version at or below the new `current`; delete installed packages other than `current` and
-  `previous`, and indexes other than those of `current`, `previous` and pending, skipping (and
+  `previous`, and index files other than those of `current`, `previous` and pending (any `<version>-<sha8>.db` whose
+  hash is not theirs included), skipping (and
   retrying at the next start) any that cannot be deleted.
 - **Switch:** `KnowledgeService` loads the new package and opens its index **before** taking its
   lock, then swaps one reference; lookups in flight finish on the old one, whose connection pool is
