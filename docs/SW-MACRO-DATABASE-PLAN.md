@@ -1,6 +1,8 @@
 # SW-Macro-Database restructure plan
 
-Status: **plan**, 2026-11-18. The work happens in the SW-Macro-Database repo
+Status: **plan**, 2026-11-18. **Superseded by `SPEC/03-phaseC-knowledge-package.md` §3–§9 where they
+differ** (2026-11-19): one branch and PR, one entry status plus a C# recipe status (no status per
+language), `gotchas.json`, `lookup.py` requires FTS5, `kit.version` 0.1.0. The work happens in the SW-Macro-Database repo
 ([MoZ200701/SW-Macro-Database](https://github.com/MoZ200701/SW-Macro-Database), public, v1.0.0
 released); it is planned here because SW-Agent is now its main consumer. `DESIGN.md` §15 lists
 what SW-Agent needs; this document says how the database gets there.
@@ -29,8 +31,9 @@ never built. SW-Agent changes three things:
 - **The package stays deterministic and reviewable:** byte-identical builds, every file hashed,
   script changes held for review by the installer (`DESIGN.md` §14.1).
 - **Links keep working.** `GOTCHAS §N` is cited throughout; the numbers never change.
-- **Every step is one PR** that leaves CI green, updates the docs and templates for the files it
-  changes, and keeps the package buildable. **No release is tagged between steps 2 and 7.**
+- **Steps 1–7 are one branch and one PR** (decided 2026-11-19, SPEC/03 §3); each step still leaves
+  `validate` green and updates the docs and templates for the files it changes. **No release is tagged
+  between steps 2 and 7.**
 
 ## 3. Target layout
 
@@ -49,6 +52,11 @@ INDEX.md                           stays hand-curated ("I want to…" rows); val
 ```
 
 ## 4. Entries: front matter schema 2
+
+> **Superseded** by SPEC/03 §4 (2026-11-19): no status per language. Entries keep one `status` with
+> `verified_on`, `majors` and `evidence`, plus `recipe_status`/`recipe_evidence` for the C# sidecar;
+> `language` only lists the code shown (`csharp-standalone` for today's C#). The text below is the
+> earlier design, kept for the record.
 
 The front matter becomes the structured truth. Keys stay **flat** (scalars and `[a, b]` lists), so
 the existing stdlib parser in `tools/build_manifest.py` reads them:
@@ -202,8 +210,8 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   every PR and becomes a required check. A recipe's `csharp_status` may never
   be `verified` without a passing `smoke` evidence record, which proves it compiled. A
   self-hosted runner with SolidWorks is not used for this public repo (fork PRs would run on it).
-- `package.json` carries `minKit` = `kit.version`. `kit.version` arrives in step 7, pinned to
-  SW-Agent's v0 `Kit` (published in SW-Agent Phase A).
+- `package.json` carries `minKit` = `kit.version`. `kit.version` arrives in step 7 as `0.1.0`, a version
+  string only; the v0 `Kit` reference assembly is published with step 8 (SW-Agent Phase D).
 
 ## 10. Skills and docs
 
@@ -226,9 +234,9 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   with its BM25 weights (weights are query arguments, so both travel together). `db_search` and
   `lookup.py` both run it, so they rank the same. `lookup.py` ships at
   `skills/sw-macro-database/lookup.py` in the package and builds its index **in memory** (98 rows),
-  so it never writes into an installed, hashed package folder. If a Python build lacks FTS5 (python.org
-  Windows builds: needs verification), `lookup.py` falls back to a pure-Python BM25 with the same
-  fields and weights.
+  so it never writes into an installed, hashed package folder. **FTS5 is required** (python.org Windows
+  Python 3.13 and Ubuntu's 3.12 have it, checked 2026-11-19); without it `lookup.py` says so and exits 2.
+  Gotcha metadata is read from the generated `gotchas.json` (SPEC/03 §5).
 - **`build_package.py`** produces `sw-macro-database-<version>.zip`; `package.json` schema 2
   adds `minKit`. `render_index()` and `release_notes()` (which read manifest keys and compare with
   the previous tag's schema-1 manifest) are updated in the same step, and `validate` runs
@@ -247,7 +255,7 @@ changes, and keeps emitting a manifest that v1 readers understand until step 7.
 |---|---|---|
 | 1 | connect/05: add a cross-reference note that SW-Agent's instance ranking is stated in SW-Agent's `DESIGN.md` §7.2 (the entry's two orderings are deliberate and stay). | — |
 | 2 | Tooling: a schema-2 reader beside the schema-1 one, the `GOTCHAS.md` and `API-LEDGER.md` generators (not yet switched on), `INDEX.md` link check. No content change. | — |
-| 3 | `migrate.py` converts all 98 entries to schema 2 and `validate` becomes schema-2 only in the same PR, with the evidence checks of §7. Per-language keys from today's `language` list, where today's `csharp` always becomes `standalone_csharp` (in `languages` too). **Status is copied only to a single-language entry.** The 19 multi-language entries, the 5 with `n/a`/`any`, and every `verified_on` that yields no major or only a partial one go on a review list, and a person sets them in this PR. | Phase C |
+| 3 | `migrate.py` converts all 98 entries to schema 2 **as SPEC/03 §4** and `validate` becomes schema-2 only in the same step, with the evidence checks of §7. Each entry keeps its one `status` and `verified_on`; `majors` are parsed from the main clause; partial and no-observation claims go on the review list with the most conservative value (SPEC/03 §4.3), and the user flags disagreements. | Phase C |
 | 4 | Split `GOTCHAS.md` into `gotchas/`; members tagged from the API names each mentions, languages and `always` set by review; generator switched on. | Phase C |
 | 5 | `API-LEDGER.md` → `api-ledger.json` (§6) with its review list; the generated markdown matches the original before it is replaced; generator switched on; `migrate.py` deleted. | Phase C |
 | 6 | `script.json` changes: explicit status rule, `evidence` as a list, `verified_on` dropped, `edits-open-document`, `openTargets` and its check. | Phase C |
@@ -262,14 +270,15 @@ loop.
 ## 13. Acceptance
 
 - v2.0.0 satisfies every row of `DESIGN.md` §15, and SW-Agent's CI pins it.
-- No language status in v2.0.0 claims more than its source text supports (the review lists are
+- No status in v2.0.0 claims more than its source text supports (the review lists are
   empty or resolved).
 - A fixed set of test questions finds the right entry in the top 5 through both `db_search` and
   `lookup.py`, with the same ranking.
 - The stand-alone path still works: the skill and `lookup.py` answer a question with no SW-Agent
   installed, and the Python recipes and `code/` are where they were.
 - `GOTCHAS §N` resolves for every N cited in the entries and in SW-Agent's `DESIGN.md`.
-- Building the same commit twice gives a byte-identical package.
+- Building the same commit twice on one machine gives a byte-identical package; the published zip's
+  files equal a local build's (SPEC/03 §3).
 
 ## 14. Open questions
 
