@@ -2063,7 +2063,9 @@ the study instance, nor the reverse; a dialog in the study instance ends its job
 
 ### Phase F — front end
 
-`SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray agent setup
+`SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray notifications as real Windows toast
+notifications that stay in the notification centre (decided 2026-11-19: today's tray balloons vanish after
+about 5 s and are kept nowhere, so a warning such as an elevation mismatch is easy to miss), tray agent setup
 for Claude Code (WSL and Windows) (Codex when it joins, §1), how agent setup installs the stack's other
 servers beside the `sw-agent` plugin (§20 item 7), plugin regeneration and update.
 
