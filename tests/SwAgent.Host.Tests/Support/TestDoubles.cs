@@ -3,6 +3,7 @@ using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
+using SwAgent.Win32.Windows;
 
 namespace SwAgent.Host.Tests.Support;
 

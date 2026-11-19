@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
-using SwAgent.Host.Connection;
+using SwAgent.Win32.Windows;
 using Xunit;
 
-namespace SwAgent.Host.Tests.Connection;
+namespace SwAgent.Win32.Tests.Windows;
 
 /// <summary>
 /// The Win32 dialog check replay holds for (SPEC/01 §5.4, §6) against real windows of this test

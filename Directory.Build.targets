@@ -18,7 +18,8 @@
   </ItemGroup>
 
   <!--
-    Dependency directions (SPEC/01 §3): Core ← Kit ← Host; Core ← Bridge; Core ← Shim. Kit never
+    Dependency directions (SPEC/01 §3, SPEC/02 §5.2): Core ← Kit ← Host; Core ← Bridge; Core ← Shim;
+    Win32 ← Host and Bridge (Win32 references nothing of ours). Kit never
     references Host; the bridge never references Kit or the interop; the shim has no interop and
     no WPF. Checked on every build so a stray reference fails at once.
   -->
@@ -27,8 +28,9 @@
     <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Kit'">SwAgent.Host;SwAgent.Bridge;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
     <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Host'">SwAgent.Bridge;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
     <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Bridge'">SwAgent.Kit;SwAgent.Host;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
-    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Shim'">SwAgent.Kit;SwAgent.Host;SwAgent.Bridge;SwAgent.Smoke</_SwAgentForbiddenRefs>
-    <_SwAgentNoInterop Condition="'$(MSBuildProjectName)' == 'SwAgent.Core' or '$(MSBuildProjectName)' == 'SwAgent.Bridge' or '$(MSBuildProjectName)' == 'SwAgent.Shim' or '$(MSBuildProjectName)' == 'SwAgent.Core.Tests' or '$(MSBuildProjectName)' == 'SwAgent.Shim.Tests'">true</_SwAgentNoInterop>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Win32'">SwAgent.Core;SwAgent.Kit;SwAgent.Host;SwAgent.Bridge;SwAgent.Shim;SwAgent.Smoke</_SwAgentForbiddenRefs>
+    <_SwAgentForbiddenRefs Condition="'$(MSBuildProjectName)' == 'SwAgent.Shim'">SwAgent.Kit;SwAgent.Host;SwAgent.Bridge;SwAgent.Smoke;SwAgent.Win32</_SwAgentForbiddenRefs>
+    <_SwAgentNoInterop Condition="'$(MSBuildProjectName)' == 'SwAgent.Core' or '$(MSBuildProjectName)' == 'SwAgent.Bridge' or '$(MSBuildProjectName)' == 'SwAgent.Shim' or '$(MSBuildProjectName)' == 'SwAgent.Core.Tests' or '$(MSBuildProjectName)' == 'SwAgent.Shim.Tests' or '$(MSBuildProjectName)' == 'SwAgent.Win32' or '$(MSBuildProjectName)' == 'SwAgent.Win32.Tests'">true</_SwAgentNoInterop>
   </PropertyGroup>
 
   <Target Name="SwAgentCheckDependencies" BeforeTargets="ResolveProjectReferences">

@@ -1,7 +1,7 @@
-using SwAgent.Host.Connection;
+using SwAgent.Win32.Windows;
 using Xunit;
 
-namespace SwAgent.Host.Tests.Connection;
+namespace SwAgent.Win32.Tests.Windows;
 
 /// <summary>
 /// When replay holds for a dialog (SPEC/01 §5.4, §6), judged on a snapshot of top-level windows: a

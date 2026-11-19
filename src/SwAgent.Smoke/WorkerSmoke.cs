@@ -7,9 +7,9 @@ using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
-using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Sta;
+using SwAgent.Win32.Windows;
 
 namespace SwAgent.Smoke;
 
@@ -152,7 +152,7 @@ internal static class WorkerSmoke
 
     private static async Task RunChecksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks)
     {
-        var journal = new JournalStore(DataRoot.ForCurrentUser(Instance).JournalPath);
+        var journal = new JournalStore(DataRoot.ForCurrentUser(Instance).JournalPath(SlotId.User));
         var baseline = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
         Say($"baseline: {baseline}");
 

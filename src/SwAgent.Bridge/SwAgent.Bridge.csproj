@@ -16,6 +16,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
+    <!-- The watchdog's dialog rule and process reads (SPEC/02 §5.2, §9.3), no COM. -->
+    <ProjectReference Include="..\SwAgent.Win32\SwAgent.Win32.csproj" />
   </ItemGroup>
 
   <ItemGroup>
