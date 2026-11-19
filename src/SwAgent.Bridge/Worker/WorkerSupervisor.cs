@@ -72,6 +72,8 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 /// <param name="Instances">The worker's last <c>instances</c> report; it outlives the worker that sent it.</param>
 /// <param name="PrivateBytes">The worker's private bytes from its last <c>status</c> (attached or not), a recycle input (SPEC/02 §8).</param>
 /// <param name="ScriptsLoaded">The packaged scripts the worker has loaded, from its last <c>status</c>.</param>
+/// <param name="SelectionPending">A change of the instance choice has not been answered by a worker yet (on its way, or, in <c>start_failed</c>, kept for the next start).</param>
+/// <param name="ReadyAt">When the current worker sent <c>ready</c>, or null while it has not.</param>
 internal sealed record SupervisorSnapshot(
     BridgeState State,
     DateTimeOffset Since,
@@ -89,7 +91,9 @@ internal sealed record SupervisorSnapshot(
     InstanceRef? PinWaitingFor = null,
     InstancesMessage? Instances = null,
     long PrivateBytes = 0,
-    int ScriptsLoaded = 0)
+    int ScriptsLoaded = 0,
+    bool SelectionPending = false,
+    DateTimeOffset? ReadyAt = null)
 {
     /// <summary>What the state means for the agent and the tray: the <c>what</c> of <c>sw_busy</c> (SPEC/02 §5.1).</summary>
     public string What => Answer.What;
@@ -99,6 +103,26 @@ internal sealed record SupervisorSnapshot(
 
     /// <summary>The SolidWorks the worker is attached to, or null.</summary>
     public InstanceRef? Attached => Connection is { State: Core.Ipc.ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
+}
+
+/// <summary>The outcome of a change of the slot's instance choice (<see cref="WorkerSupervisor.ChangeSelectionAsync"/>).</summary>
+/// <param name="Applied">The worker works by the new choice, or (with <paramref name="AtNextStart"/>) the choice is kept for the next worker.</param>
+/// <param name="Reason">Why it was not applied, or what <paramref name="AtNextStart"/> means for the user.</param>
+/// <param name="Attached">The SolidWorks the worker is attached to afterwards, when it said.</param>
+/// <param name="AtNextStart">No worker runs to apply it (<c>start_failed</c>): it is kept and goes to the next worker on its command line.</param>
+internal sealed record SelectionOutcome(bool Applied, string? Reason = null, InstanceRef? Attached = null, bool AtNextStart = false)
+{
+    /// <summary>The choice is kept for the next start (SPEC/02 §9.2): no worker runs to take it now.</summary>
+    public static SelectionOutcome NextStart { get; } = new(true, "the SolidWorks worker failed to start; the choice applies at the next start (tray Retry)", AtNextStart: true);
+
+    /// <summary>The worker's answer.</summary>
+    /// <param name="result">The worker's <c>selectionResult</c>.</param>
+    /// <returns>The outcome.</returns>
+    public static SelectionOutcome From(SelectionResultMessage result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return new(result.Applied, result.Reason, result.Attached);
+    }
 }
 
 /// <summary>
@@ -148,13 +172,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private long _selectionVersion;
     private long _launchedVersion;
     private long _sentVersion;
-    private readonly Queue<long> _sentVersions = new();
-    private readonly List<(long Version, TaskCompletionSource<SelectionResultMessage> Done)> _selectionWaiters = [];
+    private long _answeredVersion;
+    private readonly SortedSet<long> _unanswered = []; // the seqs sent to the current worker and not answered yet
+    private readonly List<(long Version, TaskCompletionSource<SelectionOutcome> Done)> _selectionWaiters = [];
     private bool _connected;
     private InstancesMessage? _instances;
     private long _privateBytes;
     private int _scriptsLoaded;
     private string? _recycleRequested;
+    private bool _recycleQueued; // a Recycle command is in the queue: at most one at a time
+    private volatile bool _stopRequested;
     private readonly List<TaskCompletionSource<string?>> _recycleWaiters = [];
     private WorkerProcess? _previous;
     private JobId? _markerJob;
@@ -227,7 +254,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var state = EffectiveStateLocked();
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
                 AnswerLocked(), state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport, _selection, PinWaitLocked(), _instances,
-                _privateBytes, _scriptsLoaded);
+                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt);
         }
     }
 
@@ -265,24 +292,30 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <param name="selection">The new choice.</param>
     /// <returns>
     /// The outcome: the worker's <c>selectionResult</c> for it (or for a newer choice that replaced it); or, when it
-    /// reached the worker on its command line instead, applied once that worker is ready.
+    /// reached the worker on its command line instead, applied once that worker is ready; or, in <c>start_failed</c>
+    /// (no worker until Retry), <see cref="SelectionOutcome.NextStart"/> at once.
     /// </returns>
-    public Task<SelectionResultMessage> ChangeSelectionAsync(SelectionMessage selection)
+    public Task<SelectionOutcome> ChangeSelectionAsync(SelectionMessage selection)
     {
         ArgumentNullException.ThrowIfNull(selection);
         selection.Validate();
-        var done = new TaskCompletionSource<SelectionResultMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<SelectionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         WorkerProcess? worker;
+        bool deferred;
         lock (_gate)
         {
             _selection = selection;
             var version = ++_selectionVersion;
-            _selectionWaiters.Add((version, done));
+            deferred = _state == BridgeState.StartFailed && _worker is null;
+            if (!deferred)
+                _selectionWaiters.Add((version, done));
             worker = _connected ? _worker : null;
         }
-        _log.Event("slot.selection", $"{Slot}: {Describe(selection)}");
+        _log.Event("slot.selection", $"{Slot}: {Describe(selection)}{(deferred ? " (start_failed: applies at the next start)" : "")}");
         RaiseChanged();
         RaiseAvailability();
+        if (deferred)
+            return Task.FromResult(SelectionOutcome.NextStart);
         if (worker is not null)
             _ = SendLatestSelectionAsync(worker);
         return done.Task;
@@ -302,6 +335,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             if (!ReferenceEquals(_selection, refused))
                 return;
             _selection = kept;
+            _answeredVersion = _selectionVersion; // the worker has the choice it kept: nothing is on its way
         }
         RaiseChanged();
         RaiseAvailability();
@@ -318,14 +352,20 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(why);
         var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        WorkerProcess? worker;
         lock (_gate)
         {
             var state = EffectiveStateLocked();
-            if (_recycleRequested is null && (state != BridgeState.Ready || _worker is null))
+            var underWay = _recycleRequested is not null || _recycleQueued;
+            if (!underWay && (state != BridgeState.Ready || _worker is null))
                 return Task.FromResult<string?>($"the worker is not running and ready ({state.ToWire()}): {state.What()}");
             _recycleWaiters.Add(done);
+            if (underWay)
+                return done.Task; // one recycle at a time: this caller is answered with the one under way
+            _recycleQueued = true;
+            worker = _worker;
         }
-        _commands.Writer.TryWrite(Command.RecycleFor(why));
+        _commands.Writer.TryWrite(Command.RecycleFor(why, worker));
         return done.Task;
     }
 
@@ -339,6 +379,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <returns>A task that completes when the worker is gone or the wait is over.</returns>
     public async Task StopAsync()
     {
+        _stopRequested = true; // no worker is launched from now on, whatever the loop is doing (a recycle, a restart wait)
         _commands.Writer.TryWrite(Command.Stop);
         if (_loop is { } loop)
         {
@@ -446,6 +487,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 SetState(recycling ? BridgeState.Recycling : recovering ? BridgeState.Recovering : BridgeState.Starting, keepProblem: recovering);
             }
             recycling = false;
+            if (_stopRequested)
+            {
+                // A Stop that came while the last worker was being stopped (a recycle, a Retry in left_open) is still
+                // queued: no new worker is started only to be stopped again.
+                EndWaiters("SW-Agent is shutting down");
+                break;
+            }
 
             Outcome outcome;
             try
@@ -512,6 +560,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 SetState(BridgeState.StartFailed, keepProblem: true);
                 FailRecycleWaiters("the new worker failed to start");
+                DeferSelectionWaiters();
                 _log.Event("worker.startFailed", $"{failures} failed starts in a row; waiting for Retry. Last: {Snapshot().Problem}");
                 if (await WaitForRetryAsync().ConfigureAwait(false) == Command.Stop)
                 {
@@ -538,14 +587,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             predecessor = _lastAttached;
             selection = _selection;
             version = _selectionVersion;
-            // Never two workers (SPEC/02 §8): a process of this slot whose handle is not signalled yet is still a worker.
-            if (_previous is { } previous && !previous.Exited.IsCompleted)
-                throw new InvalidOperationException($"The slot's previous worker (pid {previous.Pid}) has not exited; a second worker is never started beside it.");
+            EnsureNoWorkerBeside(_previous);
         }
         WorkerProcess worker;
         try
         {
-            worker = WorkerProcess.Start(_options.Launch with { Selection = selection }, _job, recovering, recovering ? predecessor : null);
+            worker = WorkerProcess.Start(_options.Launch with { Selection = selection with { Seq = version } }, _job, recovering, recovering ? predecessor : null);
         }
         catch (WorkerStartException ex)
         {
@@ -557,9 +604,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _previous = worker;
             _launchedVersion = version;
             _sentVersion = version;
-            _sentVersions.Clear();
+            _unanswered.Clear();
             _connected = false;
             _recycleRequested = null;
+            _recycleQueued = false; // a Recycle still queued was asked of an earlier worker: dropped when read
             _worker = worker;
             _ready = false;
             _readyAt = null;
@@ -587,7 +635,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 _worker = null;
                 _connected = false;
-                _sentVersions.Clear();
+                _unanswered.Clear();
                 _waitingDialog = null;
                 _ready = false;
                 _jobInFlight = null;
@@ -760,15 +808,25 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 return new Outcome(OutcomeKind.Replaced);
 
             case CommandKind.Recycle:
+                bool stale;
                 bool busy;
                 lock (_gate)
                 {
-                    if (_recycleRequested is null)
+                    _recycleQueued = false;
+                    // Asked of a worker that has gone (recycled, crashed): this one is not recycled for it. Its callers
+                    // are answered at this worker's ready, which is the fresh worker they asked for.
+                    stale = !ReferenceEquals(command.Worker, worker);
+                    if (!stale && _recycleRequested is null)
                     {
                         _recycleRequested = command.Why;
                         SetStateLocked(BridgeState.Recycling);
                     }
                     busy = _jobInFlight is not null;
+                }
+                if (stale)
+                {
+                    _log.Event("worker.recycleStale", $"pid={worker.Pid}: a recycle asked of the previous worker ({command.Why}) is dropped");
+                    return null;
                 }
                 RaiseChanged();
                 RaiseAvailability();
@@ -997,44 +1055,55 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     // At ready: the choice the worker was launched with holds; a recycle that asked for this worker is done.
     private void AnswerAtReady()
     {
-        List<TaskCompletionSource<SelectionResultMessage>> applied;
+        List<TaskCompletionSource<SelectionOutcome>> applied;
         List<TaskCompletionSource<string?>> recycled;
         lock (_gate)
         {
             applied = TakeSelectionWaitersLocked(_launchedVersion);
+            _answeredVersion = Math.Max(_answeredVersion, _launchedVersion);
             recycled = [.. _recycleWaiters];
             _recycleWaiters.Clear();
         }
-        var result = new SelectionResultMessage(true);
+        var result = new SelectionOutcome(true);
         foreach (var waiter in applied)
             waiter.TrySetResult(result);
         foreach (var waiter in recycled)
             waiter.TrySetResult(null);
     }
 
+    // SPEC/02 §4.1: an answer is paired with its selection by seq, never by order, so one extra or missing answer
+    // never shifts the others. An answer for a seq not waiting (never sent to this worker, answered already, or
+    // older than one answered) is logged and ignored.
     private void OnSelectionResult(SelectionResultMessage selected)
     {
-        List<TaskCompletionSource<SelectionResultMessage>> answered;
+        List<TaskCompletionSource<SelectionOutcome>>? answered = null; // null: a stray
         lock (_gate)
         {
-            if (!_sentVersions.TryDequeue(out var version))
+            if (_unanswered.Contains(selected.Seq))
             {
-                _log.Event("worker.selectionResultStray", "a selectionResult for no selection sent; ignored");
-                return;
+                // Older seqs still unanswered lost their answer: this newer one answers their waiters too.
+                _unanswered.RemoveWhere(seq => seq <= selected.Seq);
+                _answeredVersion = Math.Max(_answeredVersion, selected.Seq);
+                // A waiter for an older choice gets the newer one's answer. A choice not applied while a newer one is on
+                // its way (the worker says it was replaced) is answered by the newer.
+                answered = !selected.Applied && _unanswered.Count > 0 ? [] : TakeSelectionWaitersLocked(selected.Seq);
             }
-            // Each selection gets one answer in order; a waiter for an older choice gets the newer one's. A choice
-            // not applied while a newer one is on its way (the worker says it was replaced) is answered by the newer.
-            answered = !selected.Applied && _sentVersions.Count > 0 ? [] : TakeSelectionWaitersLocked(version);
         }
-        _log.Event("worker.selectionResult", selected.Applied
+        if (answered is null)
+        {
+            _log.Event("worker.selectionResultStray", string.Create(CultureInfo.InvariantCulture, $"seq {selected.Seq}: no selection with that number waits for an answer; ignored"));
+            return;
+        }
+        _log.Event("worker.selectionResult", string.Create(CultureInfo.InvariantCulture, $"seq {selected.Seq} ") + (selected.Applied
             ? $"applied; attached to {(selected.Attached is { } on ? $"PID {on.Pid}" : "no SolidWorks")}"
-            : $"refused: {selected.Reason}");
+            : $"refused: {selected.Reason}"));
+        var outcome = SelectionOutcome.From(selected);
         foreach (var waiter in answered)
-            waiter.TrySetResult(selected);
+            waiter.TrySetResult(outcome);
     }
 
     // Holds _gate.
-    private List<TaskCompletionSource<SelectionResultMessage>> TakeSelectionWaitersLocked(long upTo)
+    private List<TaskCompletionSource<SelectionOutcome>> TakeSelectionWaitersLocked(long upTo)
     {
         var taken = _selectionWaiters.Where(w => w.Version <= upTo).Select(w => w.Done).ToList();
         _selectionWaiters.RemoveAll(w => w.Version <= upTo);
@@ -1052,9 +1121,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             {
                 if (!ReferenceEquals(_worker, worker) || !_connected || _selectionVersion <= _sentVersion)
                     return;
-                selection = _selection;
                 _sentVersion = _selectionVersion;
-                _sentVersions.Enqueue(_sentVersion);
+                selection = _selection with { Seq = _sentVersion };
+                _unanswered.Add(_sentVersion);
             }
             if (!await worker.SendAsync(selection).ConfigureAwait(false))
                 _log.Event("worker.selectionNotSent", "the pipe is closed; the next worker gets the choice on its command line");
@@ -1081,14 +1150,41 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private void EndWaiters(string why)
     {
         FailRecycleWaiters(why);
-        List<TaskCompletionSource<SelectionResultMessage>> waiters;
+        foreach (var waiter in TakeAllSelectionWaiters())
+            waiter.TrySetResult(new SelectionOutcome(false, why));
+    }
+
+    // Entering start_failed (SPEC/02 §9.2): no worker answers until Retry, so the choices waiting are kept for the next
+    // start and their callers answered now; a pin change never waits on a worker that is not there.
+    private void DeferSelectionWaiters()
+    {
+        var waiters = TakeAllSelectionWaiters();
+        if (waiters.Count > 0)
+            _log.Event("slot.selectionDeferred", $"{Slot}: start_failed; the instance choice applies at the next start");
+        foreach (var waiter in waiters)
+            waiter.TrySetResult(SelectionOutcome.NextStart);
+    }
+
+    private List<TaskCompletionSource<SelectionOutcome>> TakeAllSelectionWaiters()
+    {
         lock (_gate)
         {
-            waiters = [.. _selectionWaiters.Select(w => w.Done)];
+            var waiters = _selectionWaiters.Select(w => w.Done).ToList();
             _selectionWaiters.Clear();
+            return waiters;
         }
-        foreach (var waiter in waiters)
-            waiter.TrySetResult(new SelectionResultMessage(false, why));
+    }
+
+    /// <summary>
+    /// Never two workers (SPEC/02 §8): a process of this slot whose handle is not signalled yet is still a worker, and
+    /// no new one is started beside it.
+    /// </summary>
+    /// <param name="previous">The slot's last worker, or null.</param>
+    /// <exception cref="InvalidOperationException">It has not exited.</exception>
+    internal static void EnsureNoWorkerBeside(WorkerProcess? previous)
+    {
+        if (previous is not null && !previous.Exited.IsCompleted)
+            throw new InvalidOperationException($"The slot's previous worker (pid {previous.Pid}) has not exited; a second worker is never started beside it.");
     }
 
     private void DeleteMarkerFor(JobId jobId)
@@ -1326,9 +1422,13 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         Recycle,
     }
 
-    private sealed record Command(CommandKind Kind, JobId? JobId = null, string? Why = null)
+    /// <param name="Kind">What to do.</param>
+    /// <param name="JobId">The job a Kill is for.</param>
+    /// <param name="Why">Why a Recycle was asked.</param>
+    /// <param name="Worker">The worker a Recycle was asked of: a later worker drops it.</param>
+    private sealed record Command(CommandKind Kind, JobId? JobId = null, string? Why = null, WorkerProcess? Worker = null)
     {
-        public static Command RecycleFor(string why) => new(CommandKind.Recycle, Why: why);
+        public static Command RecycleFor(string why, WorkerProcess? worker) => new(CommandKind.Recycle, Why: why, Worker: worker);
 
         public static Command Wake { get; } = new(CommandKind.Wake);
 

@@ -36,10 +36,13 @@ namespace SwAgent.FakeWorker;
 /// <item><c>--fake-private-bytes &lt;n&gt;</c>: a <c>status</c> every 200 ms carrying these private bytes (the recycle input);
 /// with <c>--fake-private-bytes-first-only</c>, only the first start (no line in the starts file before its own) reports them.</item>
 /// <item><c>--fake-slow-exit &lt;ms&gt;</c>: a shutdown or a closed pipe ends it only after this long.</item>
+/// <item><c>--fake-stray-selection-results</c>: before each <c>selectionResult</c>, an answer nobody asked for: applied, with a
+/// <c>seq</c> no selection had (0, the start's own), as an extra answer from a confused worker would be.</item>
+/// <item><c>--fake-skip-selection-result &lt;n&gt;</c>: the n-th <c>selection</c> message (from 1) is applied but never answered.</item>
 /// </list>
 /// A <c>selection</c> (on the command line or as a message) is applied as the real worker applies it between jobs:
 /// a pin attaches to the pinned instance (none while it is unusable); no pin ranks the first instance it sees that
-/// the exclusions and the allow list admit; each message gets a <c>selectionResult</c>. The starts file line also
+/// the exclusions and the allow list admit; each message gets a <c>selectionResult</c> with its <c>seq</c>. The starts file line also
 /// records <c>slot=&lt;id&gt;</c>, and <c>selection=&lt;json&gt;</c> when the bridge passed <c>--selection</c>.
 /// Like the real worker it sends Phase B's messages (SPEC/02 §4.1), which the bridge must take without
 /// breaking: an <c>instances</c> report after ready, and while a job runs a <c>heartbeat</c> every 100 ms
@@ -67,6 +70,9 @@ internal static class Program
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
     private static bool _ignoreShutdown;
+    private static bool _straySelectionResults;
+    private static int _skipSelectionResult;
+    private static int _selectionsSeen;
 
     private static int Main(string[] args)
     {
@@ -116,6 +122,8 @@ internal static class Program
                 case "--fake-slow-exit": slowExit = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-private-bytes-first-only": firstOnly = true; break;
                 case "--fake-instances-every": instancesEvery = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-stray-selection-results": _straySelectionResults = true; break;
+                case "--fake-skip-selection-result": _skipSelectionResult = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
                 default: break;
             }
@@ -192,8 +200,6 @@ internal static class Program
                     }
                 });
             }
-            // The bridge sends no selection yet (B3); a worker's answer to one must still be read without harm.
-            Send(new SelectionResultMessage(true, Attached: attached is { } on ? new InstanceRef(on, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero)) : null));
             if (afterReady is not null)
             {
                 _ = Task.Run(() =>
@@ -294,9 +300,13 @@ internal static class Program
         var next = selection.Pinned is { } pin
             ? (_seen.Contains(pin.Pid) && pin.Pid != _unusable ? pin.Pid : null)
             : _attached is { } current && Admits(current, selection) ? current : Rank(selection);
+        var answer = ++_selectionsSeen != _skipSelectionResult;
+        if (answer && _straySelectionResults)
+            Send(new SelectionResultMessage(true, Attached: Ref(_attached)) { Seq = 0 });
         if (next != _attached && _refuseSwitch && _attached is not null)
         {
-            Send(new SelectionResultMessage(false, "fake: the attached SolidWorks still has journal entries", Ref(_attached)));
+            if (answer)
+                Send(new SelectionResultMessage(false, "fake: the attached SolidWorks still has journal entries", Ref(_attached)) { Seq = selection.Seq });
             return;
         }
         _selection = selection;
@@ -309,7 +319,8 @@ internal static class Program
                 Send(new StateMessage(ConnectionState.Attached, pid, Started, "34.0.0"));
         }
         SendInstances();
-        Send(new SelectionResultMessage(true, Attached: Ref(_attached)));
+        if (answer)
+            Send(new SelectionResultMessage(true, Attached: Ref(_attached)) { Seq = selection.Seq });
     }
 
     private static bool Admits(int pid, SelectionMessage? selection = null)

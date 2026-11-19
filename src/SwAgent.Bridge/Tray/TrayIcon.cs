@@ -108,20 +108,36 @@ internal sealed class TrayIcon : IDisposable
             old.Dispose();
         }
         var refused = _host.UserSlot.Config.PinRefused;
-        items.Add(new ToolStripMenuItem("Automatic", null, (_, _) => Pin(null)) { Checked = snapshot.Pinned is null, Enabled = refused is null });
+        var pending = PendingNote(snapshot);
+        items.Add(new ToolStripMenuItem("Automatic" + (snapshot.Pinned is null ? pending : ""), null, (_, _) => Pin(null)) { Checked = snapshot.Pinned is null, Enabled = refused is null });
         var list = snapshot.Instances?.List ?? [];
         if (list.Count == 0)
             items.Add(new ToolStripMenuItem("No SolidWorks running") { Enabled = false });
         foreach (var instance in list)
         {
             var pin = instance.Start is { } start ? new InstanceRef(instance.Pid, start) : null;
-            var item = new ToolStripMenuItem(InstanceText(instance) + (instance.Usable ? "" : $" ({instance.Reason})"), null, (_, _) => Pin(pin))
+            var chosen = pin is not null && snapshot.Pinned == pin;
+            var item = new ToolStripMenuItem(InstanceText(instance) + (instance.Usable ? "" : $" ({instance.Reason})") + (chosen ? pending : ""), null, (_, _) => Pin(pin))
             {
-                Checked = pin is not null && snapshot.Pinned == pin,
+                Checked = chosen,
                 Enabled = instance.Usable && pin is not null && refused is null,
             };
             items.Add(item);
         }
+    }
+
+    /// <summary>
+    /// What the checked choice of the SolidWorks instance menu adds while the worker has not taken it yet: " (applies at
+    /// the next start)" in <c>start_failed</c> (no worker until Retry), " (switching…)" while the worker applies it, else nothing.
+    /// </summary>
+    /// <param name="snapshot">The user slot now.</param>
+    /// <returns>The note, with its leading space, or empty.</returns>
+    internal static string PendingNote(SupervisorSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (!snapshot.SelectionPending)
+            return "";
+        return snapshot.State == BridgeState.StartFailed ? " (applies at the next start)" : " (switching…)";
     }
 
     /// <summary>"SolidWorks 2026 · PID 12345 · &lt;window title&gt; · started 09:12" (SPEC/02 §9.2).</summary>
