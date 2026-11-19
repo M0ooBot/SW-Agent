@@ -1,6 +1,6 @@
 # Handoff for the next session (2026-11-19)
 
-Written at the end of the session that ran Phase 0 and Phase A. Read this first, then `CLAUDE.md`,
+Written at the end of the session that ran Phase 0 and Phase A. Read this first, then `AGENTS.md`,
 `docs/DESIGN.md` (§19 Phases, §20 open questions) and `SPEC/01-phaseA-thin-slice.md` (the spec
 style to follow). Check `git log` for anything newer than this note.
 
@@ -31,7 +31,7 @@ style to follow). Check `git log` for anything newer than this note.
   **at most 2 at once**, every subagent on model **opus**.
 - **Every batch is reviewed by a fresh subagent** before merging. For throwaway spike code a quick
   safety-only review is enough (the user asked for lighter reviews there).
-- **Commit and push to `main` any time** (standing OK). No agent co-author lines (CLAUDE.md).
+- **Commit and push to `main` any time** (standing OK). No agent co-author lines (AGENTS.md).
 - **Automatic SolidWorks runs are consented** (spikes, Smoke, acceptance that runs alone). Anything
   that needs the user's hands, or installs into their Claude Code configs, is asked first.
 - **When the user has to do UI steps:** give one action at a time, say exactly what to click, in
