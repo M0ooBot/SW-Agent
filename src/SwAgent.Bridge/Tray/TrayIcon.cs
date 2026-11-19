@@ -14,8 +14,10 @@ namespace SwAgent.Bridge.Tray;
 /// Restart worker (while a worker runs, §8), Open data folder, Quit. A balloon, once per occurrence, says when the
 /// worker failed to start, when SolidWorks was left with documents open, when SolidWorks has not answered for 2
 /// minutes, when a dialog holds a call or a kill waits for one, when a pin was cleared or a switch refused, when a
-/// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated. Minimal on purpose: the
-/// look comes later.
+/// SolidWorks is unreachable at another elevation, and when the bridge itself runs elevated. Windows shows a balloon for
+/// a few seconds and keeps none in the notification centre, so each is logged too (`tray.balloon`), and the log says
+/// whether the notification area has the icon and where (`tray.shown`, or `tray.notShown`; Windows 11 puts a new icon
+/// under the taskbar's ^ until the user turns it on in Settings). Minimal on purpose: the look comes later.
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -24,6 +26,7 @@ internal sealed class TrayIcon : IDisposable
 
     private readonly BridgeHost _host;
     private readonly Action _quit;
+    private readonly IBridgeLog _log;
     private readonly NotifyIcon _icon;
     private readonly ToolStripMenuItem _status;
     private readonly ToolStripMenuItem _stopNow;
@@ -41,10 +44,12 @@ internal sealed class TrayIcon : IDisposable
     /// <param name="host">The bridge.</param>
     /// <param name="instance">The test instance name, shown in the tooltip; null for the product.</param>
     /// <param name="quit">Ends the application (the caller stops the bridge).</param>
-    public TrayIcon(BridgeHost host, string? instance, Action quit)
+    /// <param name="log">The bridge log (`tray.*`).</param>
+    public TrayIcon(BridgeHost host, string? instance, Action quit, IBridgeLog log)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _quit = quit ?? throw new ArgumentNullException(nameof(quit));
+        _log = log ?? throw new ArgumentNullException(nameof(log));
         _status = new ToolStripMenuItem("Starting…") { Enabled = false };
         _stopNow = new ToolStripMenuItem("Stop now", null, (_, _) => StopNow()) { Visible = false };
         _retry = new ToolStripMenuItem("Retry", null, (_, _) => _host.Retry()) { Visible = false };
@@ -69,6 +74,7 @@ internal sealed class TrayIcon : IDisposable
             ContextMenuStrip = menu,
             Visible = true,
         };
+        LogShown();
         // The supervisor raises Changed on its own threads; the icon is refreshed on this one. The
         // 2-minute notice for a silent SolidWorks is a one-shot timer started when that state begins.
         _dispatcher = Dispatcher.CurrentDispatcher;
@@ -83,9 +89,42 @@ internal sealed class TrayIcon : IDisposable
         _host.QuitRequested += OnQuitRequested;
         Refresh();
         if (_host.QuitReportAtStart is { } quitReport)
-            _icon.ShowBalloonTip(15_000, "SW-Agent", QuitBalloon(quitReport), ToolTipIcon.Warning);
+            Balloon(QuitBalloon(quitReport), ToolTipIcon.Warning);
         else if (_host.BridgeElevated)
-            _icon.ShowBalloonTip(15_000, "SW-Agent", "SW-Agent is running as administrator; it cannot see a SolidWorks started normally", ToolTipIcon.Warning);
+            Balloon("SW-Agent is running as administrator; it cannot see a SolidWorks started normally", ToolTipIcon.Warning);
+    }
+
+    /// <summary>The icon, for tests.</summary>
+    internal NotifyIcon NotifyIcon => _icon;
+
+    // What Windows did with the icon (WinForms ignores what Shell_NotifyIcon returns): tray.shown with where it is, or
+    // tray.notShown when the notification area has no such icon (Explorer refused the add: busy, or not started yet).
+    private void LogShown()
+    {
+        var text = _icon.Text;
+        switch (TrayPresence.Find(_icon))
+        {
+            case TrayPlace.Absent:
+                _log.Event("tray.notShown", $"\"{text}\": the notification area has no such icon (Explorer refused the add)");
+                break;
+            case TrayPlace.Unknown:
+                _log.Event("tray.shown", $"\"{text}\" added; whether the notification area has it could not be read");
+                break;
+            default:
+                var promoted = TrayPresence.Identity(_icon) is { } who && Environment.ProcessPath is { } exe ? TrayPresence.Promoted(exe, who.Id) : null;
+                _log.Event("tray.shown", $"\"{text}\" " + (promoted == true
+                    ? "on the taskbar"
+                    : "in the notification area, under the taskbar's ^ (hidden icons) unless turned on in Settings > Personalization > Taskbar > Other system tray icons"));
+                break;
+        }
+    }
+
+    // Windows shows a balloon for a few seconds (its own setting, whatever timeout is asked) and keeps none in the
+    // notification centre once it is gone: the log keeps each one.
+    private void Balloon(string text, ToolTipIcon kind)
+    {
+        _log.Event("tray.balloon", text);
+        _icon.ShowBalloonTip(10_000, "SW-Agent", text, kind);
     }
 
     /// <inheritdoc/>
@@ -103,7 +142,7 @@ internal sealed class TrayIcon : IDisposable
 
     private void OnQuitRequested(string _) => OnChanged();
 
-    private void OnNotice(string line) => _dispatcher.BeginInvoke(() => _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(line, 250), ToolTipIcon.Info));
+    private void OnNotice(string line) => _dispatcher.BeginInvoke(() => Balloon(Fit(line, 250), ToolTipIcon.Info));
 
     // SPEC/02 §9.2: Automatic (checked when nothing is pinned), then one item per SolidWorks of the last
     // instances report, the pinned one checked, an unusable one disabled with its reason.
@@ -173,13 +212,13 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             if (await _host.StopNowAsync().ConfigureAwait(true) is { } why)
-                _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
+                Balloon(Fit("The call was not stopped: " + why, 250), ToolTipIcon.Warning);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("The call was not stopped: " + ex.Message, 250), ToolTipIcon.Error);
+            Balloon(Fit("The call was not stopped: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
@@ -190,13 +229,13 @@ internal sealed class TrayIcon : IDisposable
         try
         {
             if (await _host.RestartWorkerAsync().ConfigureAwait(true) is { } why)
-                _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("The worker was not restarted: " + why, 250), ToolTipIcon.Warning);
+                Balloon(Fit("The worker was not restarted: " + why, 250), ToolTipIcon.Warning);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("The worker was not restarted: " + ex.Message, 250), ToolTipIcon.Error);
+            Balloon(Fit("The worker was not restarted: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
@@ -226,7 +265,7 @@ internal sealed class TrayIcon : IDisposable
         {
             if (instance.Reason != Win32.Processes.ElevationClassifier.ElevationMismatch || !_unreachableAnnounced.Add(instance.Pid))
                 continue;
-            _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(string.Create(CultureInfo.InvariantCulture,
+            Balloon(Fit(string.Create(CultureInfo.InvariantCulture,
                 $"SolidWorks PID {instance.Pid} and SW-Agent run at different elevation (one as administrator); restart SolidWorks normally"), 250), ToolTipIcon.Warning);
         }
     }
@@ -252,7 +291,7 @@ internal sealed class TrayIcon : IDisposable
         {
             // What replay left alone on purpose (documents that look stray, entries too old): said once.
             _reportAnnounced = report;
-            _icon.ShowBalloonTip(10_000, "SW-Agent", Fit("After a stopped call SolidWorks was set back; " + report + ".", 250), ToolTipIcon.Info);
+            Balloon(Fit("After a stopped call SolidWorks was set back; " + report + ".", 250), ToolTipIcon.Info);
             return;
         }
         var waitingLong = snapshot.State == BridgeState.WaitingForSolidWorks && DateTimeOffset.UtcNow - snapshot.Since >= WaitingNotice;
@@ -266,7 +305,7 @@ internal sealed class TrayIcon : IDisposable
             : waitingLong && snapshot.Dialog is null
                 ? "SolidWorks has not answered for 2 minutes; a SolidWorks dialog may be waiting: answer No."
                 : Capitalised(snapshot.What) + ".";
-        _icon.ShowBalloonTip(10_000, "SW-Agent", Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
+        Balloon(Fit(text, 250), snapshot.State == BridgeState.StartFailed ? ToolTipIcon.Error : ToolTipIcon.Warning);
     }
 
     /// <summary>
@@ -325,7 +364,7 @@ internal sealed class TrayIcon : IDisposable
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or System.IO.IOException or UnauthorizedAccessException)
         {
-            _icon.ShowBalloonTip(5_000, "SW-Agent", Fit("Could not open the data folder: " + ex.Message, 250), ToolTipIcon.Error);
+            Balloon(Fit("Could not open the data folder: " + ex.Message, 250), ToolTipIcon.Error);
         }
     }
 
