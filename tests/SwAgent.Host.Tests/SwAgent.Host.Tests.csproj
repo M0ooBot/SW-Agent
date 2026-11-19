@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Phase B Smoke's query sizing: plain arithmetic, linked in so it is tested without SolidWorks. -->
+    <Compile Include="..\..\src\SwAgent.Smoke\QuerySizing.cs" Link="Smoke\QuerySizing.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\SwAgent.Host\SwAgent.Host.csproj" />
     <ProjectReference Include="..\..\src\SwAgent.Kit\SwAgent.Kit.csproj" />
     <ProjectReference Include="..\..\src\SwAgent.Core\SwAgent.Core.csproj" />

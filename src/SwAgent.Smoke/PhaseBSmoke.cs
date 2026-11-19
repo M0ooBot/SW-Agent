@@ -986,17 +986,7 @@ internal static class PhaseBSmoke
         await Time(1).ConfigureAwait(false); // warm-up
         var small = await Time(20).ConfigureAwait(false);
         var large = await Time(100).ConfigureAwait(false);
-        return CallsFor(target, jobTimeout, small, large);
-    }
-
-    // CallsForAsync's arithmetic, from the 20-call and 100-call queries' times.
-    internal static int CallsFor(TimeSpan target, TimeSpan jobTimeout, TimeSpan small, TimeSpan large)
-    {
-        const double MinPerCall = 0.002;
-        var perCall = Math.Max((large - small).TotalSeconds / 80, MinPerCall);
-        var worstPerCall = Math.Max(large.TotalSeconds / 100, MinPerCall);
-        var cap = jobTimeout.TotalSeconds / 2 / worstPerCall;
-        return (int)Math.Max(100, Math.Min(target.TotalSeconds / perCall, cap));
+        return QuerySizing.CallsFor(target, jobTimeout, small, large);
     }
 
     // Waits until the condition holds or the time is up, looking every 200 ms; returns whether it held.
