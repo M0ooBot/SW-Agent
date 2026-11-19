@@ -82,6 +82,9 @@ public sealed class QueryMemoryTests
     }
 
     /// <summary>The managed heap after forced, compacting full collections (unloading takes a few).</summary>
+    // The live managed bytes after forced full collections: the last full blocking collection's heap less its
+    // fragmentation. Not GC.GetTotalMemory, which late in a whole test run came back negative (-7.1 MB at both
+    // points), so a flat heap failed the 10% comparison.
     private static long MeasureHeap()
     {
         for (var i = 0; i < 5; i++)
@@ -89,7 +92,11 @@ public sealed class QueryMemoryTests
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
         }
-        return GC.GetTotalMemory(forceFullCollection: true);
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        var info = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+        var live = info.HeapSizeBytes - info.FragmentedBytes;
+        Assert.True(live > 0, string.Create(CultureInfo.InvariantCulture, $"The heap measure is {live:N0} bytes (heap {info.HeapSizeBytes:N0}, fragmented {info.FragmentedBytes:N0})."));
+        return live;
     }
 
     private static int LiveQueryContexts() => AssemblyLoadContext.All.OfType<QueryLoadContext>().Count();
