@@ -120,9 +120,9 @@ internal sealed class StartPolicy(ShimTimings timings, Func<bool> quitByUser, Fu
     public StartHold? Hold(DateTimeOffset now)
     {
         if (quitByUser())
-            return new StartHold(BridgeUnavailable.QuitFromTray(), BridgeStartMarkers.QuitByUserFileName);
+            return new StartHold(BridgeUnavailable.QuitFromTray(), DataRoot.QuitByUserFileName);
         if (startFailed() is { } failure && failure.HoldsAt(now))
-            return new StartHold(BridgeUnavailable.StartFailed(failure.Reason), BridgeStartMarkers.StartFailedFileName + ": " + failure.Reason);
+            return new StartHold(BridgeUnavailable.StartFailed(failure.Reason), DataRoot.StartFailedFileName + ": " + failure.Reason);
         return null;
     }
 

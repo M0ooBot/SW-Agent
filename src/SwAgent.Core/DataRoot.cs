@@ -58,11 +58,17 @@ public sealed class DataRoot
     /// <summary><c>inflight\</c>: the bridge's in-flight markers, one per slot with a job running (SPEC/02 §4.1).</summary>
     public string InflightDir => Path.Combine(Root, "inflight");
 
+    /// <summary>The file name of <see cref="QuitByUserPath"/>.</summary>
+    public const string QuitByUserFileName = "quit-by-user.json";
+
+    /// <summary>The file name of <see cref="StartFailedPath"/>.</summary>
+    public const string StartFailedFileName = "start-failed.json";
+
     /// <summary><c>quit-by-user.json</c>: written when the user quits from the tray; shims then never start the bridge (SPEC/02 §11.3).</summary>
-    public string QuitByUserPath => Path.Combine(Root, "quit-by-user.json");
+    public string QuitByUserPath => Path.Combine(Root, QuitByUserFileName);
 
     /// <summary><c>start-failed.json</c>: why the last bridge start failed (SPEC/02 §11.6).</summary>
-    public string StartFailedPath => Path.Combine(Root, "start-failed.json");
+    public string StartFailedPath => Path.Combine(Root, StartFailedFileName);
 
     /// <summary><c>results\</c>: full results of truncated calls, pruned after 7 days.</summary>
     public string ResultsDir => Path.Combine(Root, "results");

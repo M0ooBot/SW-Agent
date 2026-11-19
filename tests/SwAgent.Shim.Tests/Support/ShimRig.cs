@@ -149,8 +149,8 @@ internal sealed class ShimRig : IAsyncDisposable
         Probe = new FakeProbe();
         Trigger = new FakeTrigger(Probe);
         Timings = timings ?? Fast;
-        var quit = BridgeStartMarkers.QuitByUserPath(DataRoot);
-        var failed = BridgeStartMarkers.StartFailedPath(DataRoot);
+        var quit = DataRoot.QuitByUserPath;
+        var failed = DataRoot.StartFailedPath;
         var policy = new StartPolicy(Timings, () => File.Exists(quit), () => BridgeStartMarkers.ReadStartFailed(failed));
         (Client, _agentIn) = ChannelStream.CreatePair();
         (_agentOut, ClientOut) = ChannelStream.CreatePair();
@@ -235,7 +235,7 @@ internal sealed class ShimRig : IAsyncDisposable
         return bridge;
     }
 
-    public void WriteQuitByUser() => BridgeStartMarkers.WriteQuitByUser(BridgeStartMarkers.QuitByUserPath(DataRoot), DateTimeOffset.UtcNow);
+    public void WriteQuitByUser() => BridgeStartMarkers.WriteQuitByUser(DataRoot.QuitByUserPath, DateTimeOffset.UtcNow);
 
     public static JsonElement FailureBody(JsonElement answer)
     {

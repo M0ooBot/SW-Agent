@@ -17,17 +17,9 @@ public sealed class BridgeStartMarkersTests : IDisposable
     }
 
     [Fact]
-    public void The_markers_live_in_the_data_root()
-    {
-        var dataRoot = new DataRoot(_root);
-        Assert.Equal(Path.Combine(_root, "quit-by-user.json"), BridgeStartMarkers.QuitByUserPath(dataRoot));
-        Assert.Equal(Path.Combine(_root, "start-failed.json"), BridgeStartMarkers.StartFailedPath(dataRoot));
-    }
-
-    [Fact]
     public void Quit_by_user_is_written_with_its_time()
     {
-        var path = BridgeStartMarkers.QuitByUserPath(new DataRoot(_root));
+        var path = new DataRoot(_root).QuitByUserPath;
         var at = new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero);
         BridgeStartMarkers.WriteQuitByUser(path, at);
         Assert.Equal("""{"at":"2026-11-19T10:00:00.0000000+00:00"}""", File.ReadAllText(path));
@@ -39,7 +31,7 @@ public sealed class BridgeStartMarkersTests : IDisposable
     [Fact]
     public void A_start_failure_round_trips_and_holds_for_10_minutes()
     {
-        var path = BridgeStartMarkers.StartFailedPath(new DataRoot(_root));
+        var path = new DataRoot(_root).StartFailedPath;
         Assert.Null(BridgeStartMarkers.ReadStartFailed(path));
         var at = new DateTimeOffset(2026, 11, 19, 10, 0, 0, TimeSpan.Zero);
         BridgeStartMarkers.WriteStartFailed(path, at, "SW-Agent cannot open its agent pipe: \"taken\"");
@@ -53,7 +45,7 @@ public sealed class BridgeStartMarkersTests : IDisposable
     [Fact]
     public void An_unreadable_start_failure_still_holds_from_its_write_time()
     {
-        var path = BridgeStartMarkers.StartFailedPath(new DataRoot(_root));
+        var path = new DataRoot(_root).StartFailedPath;
         Directory.CreateDirectory(_root);
         File.WriteAllText(path, "{not json");
         var failure = BridgeStartMarkers.ReadStartFailed(path);

@@ -132,7 +132,7 @@ internal static class Program
     /// </summary>
     private static void StartFailed(BridgeOptions options, DataRoot dataRoot, FileBridgeLog log, string why)
     {
-        var path = BridgeStartMarkers.StartFailedPath(dataRoot);
+        var path = dataRoot.StartFailedPath;
         try
         {
             BridgeStartMarkers.WriteStartFailed(path, DateTimeOffset.UtcNow, why);

@@ -104,7 +104,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     {
         _log.Event("bridge.start", $"version={Versions.Bridge} dataRoot={_dataRoot.Root}");
         // A start, by hand, at logon or by a shim's trigger, ends what kept shims from starting the bridge (SPEC/02 §11.3, §11.6).
-        foreach (var marker in new[] { BridgeStartMarkers.QuitByUserPath(_dataRoot), BridgeStartMarkers.StartFailedPath(_dataRoot) })
+        foreach (var marker in new[] { _dataRoot.QuitByUserPath, _dataRoot.StartFailedPath })
         {
             if (File.Exists(marker) && BridgeStartMarkers.TryDelete(marker) is { } problem)
                 _log.Event("bridge.markerNotDeleted", $"{marker}: {problem}");
@@ -139,7 +139,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// </summary>
     public void QuitByUser()
     {
-        var path = BridgeStartMarkers.QuitByUserPath(_dataRoot);
+        var path = _dataRoot.QuitByUserPath;
         try
         {
             BridgeStartMarkers.WriteQuitByUser(path, _time.GetUtcNow());

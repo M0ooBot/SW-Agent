@@ -41,8 +41,8 @@ internal static class Program
         var pipeName = Endpoints.AgentPipeName(sid, command.Instance);
         var hello = new AgentHello(ClientRole.Agent, HelloLine.ProtocolVersion, ShimVersion.Text, Guid.NewGuid().ToString(), caller.Kind, caller.Distro, caller.Automount);
         var timings = ShimTimings.Default;
-        var quitByUser = BridgeStartMarkers.QuitByUserPath(dataRoot);
-        var startFailed = BridgeStartMarkers.StartFailedPath(dataRoot);
+        var quitByUser = dataRoot.QuitByUserPath;
+        var startFailed = dataRoot.StartFailedPath;
         var policy = new StartPolicy(timings, () => File.Exists(quitByUser), () => BridgeStartMarkers.ReadStartFailed(startFailed));
         var catalog = ShimCatalog.Load(dataRoot.ToolsJsonPath, ShimVersion.Text, Console.Error);
         using var session = new ShimSession(

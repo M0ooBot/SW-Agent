@@ -87,7 +87,7 @@ public sealed class ShimAndTaskTests
         // The Debug command calls the tray's Quit handler: it answers, writes quit-by-user.json, and quits.
         Assert.Equal("""{"ok":true}""", await TestCommandAsync(task, "quit-by-user"));
         await WaitUntilAsync(() => !task.BridgeRuns, TimeSpan.FromSeconds(60), "the bridge to quit");
-        Assert.True(File.Exists(BridgeStartMarkers.QuitByUserPath(task.DataRoot)));
+        Assert.True(File.Exists(task.DataRoot.QuitByUserPath));
 
         var clock = Stopwatch.StartNew();
         var (result, isError) = await shim.CallAsync("sw_status", timeout: TimeSpan.FromSeconds(10));
@@ -153,7 +153,7 @@ public sealed class ShimAndTaskTests
         var log = ReadLogs(task, "bridge-*.log");
         Assert.Contains("bridge.quit the quit event was set", log, StringComparison.Ordinal);
         Assert.Contains("bridge.exit code=0", log, StringComparison.Ordinal);
-        Assert.False(File.Exists(BridgeStartMarkers.QuitByUserPath(task.DataRoot)), "a quit through the event writes no quit-by-user.json");
+        Assert.False(File.Exists(task.DataRoot.QuitByUserPath), "a quit through the event writes no quit-by-user.json");
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public sealed class ShimAndTaskTests
             using var bridge = RealBridge.Launch(instance);
             await bridge.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(60), ct);
             Assert.Equal(1, bridge.ExitCode);
-            var failure = BridgeStartMarkers.ReadStartFailed(BridgeStartMarkers.StartFailedPath(dataRoot));
+            var failure = BridgeStartMarkers.ReadStartFailed(dataRoot.StartFailedPath);
             Assert.NotNull(failure);
             Assert.StartsWith("SW-Agent could not create its quit event", failure.Reason, StringComparison.Ordinal);
             Assert.True(failure.HoldsAt(DateTimeOffset.UtcNow), "a fresh failure holds shims back");

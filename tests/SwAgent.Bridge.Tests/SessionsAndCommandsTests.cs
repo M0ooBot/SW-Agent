@@ -75,11 +75,11 @@ public sealed class SessionsAndCommandsTests
     {
         await using var bridge = await BridgeUnderTest.StartAsync(null, null, null, testCommands: false, beforeStart: root =>
         {
-            BridgeStartMarkers.WriteQuitByUser(BridgeStartMarkers.QuitByUserPath(root), DateTimeOffset.UtcNow);
-            BridgeStartMarkers.WriteStartFailed(BridgeStartMarkers.StartFailedPath(root), DateTimeOffset.UtcNow, "earlier");
+            BridgeStartMarkers.WriteQuitByUser(root.QuitByUserPath, DateTimeOffset.UtcNow);
+            BridgeStartMarkers.WriteStartFailed(root.StartFailedPath, DateTimeOffset.UtcNow, "earlier");
         });
-        Assert.False(File.Exists(BridgeStartMarkers.QuitByUserPath(bridge.DataRoot)));
-        Assert.False(File.Exists(BridgeStartMarkers.StartFailedPath(bridge.DataRoot)));
+        Assert.False(File.Exists(bridge.DataRoot.QuitByUserPath));
+        Assert.False(File.Exists(bridge.DataRoot.StartFailedPath));
         using var toolsJson = JsonDocument.Parse(File.ReadAllBytes(bridge.DataRoot.ToolsJsonPath));
         ToolsJsonTests.AssertValid(toolsJson.RootElement, bridge.Host.Versions.Bridge); // test_sleep is served, never written
     }
@@ -103,7 +103,7 @@ public sealed class SessionsAndCommandsTests
         var answer = await CommandAsync(bridge, "quit-by-user");
         Assert.True(answer.GetProperty("ok").GetBoolean());
         await FakeWorkers.Until(() => !bridge.QuitRequests.IsEmpty, TimeSpan.FromSeconds(10), "the quit");
-        Assert.True(File.Exists(BridgeStartMarkers.QuitByUserPath(bridge.DataRoot)));
+        Assert.True(File.Exists(bridge.DataRoot.QuitByUserPath));
         Assert.Contains("tray Quit", Assert.Single(bridge.QuitRequests), StringComparison.Ordinal);
     }
 
@@ -118,7 +118,7 @@ public sealed class SessionsAndCommandsTests
         Assert.False(answer.GetProperty("ok").GetBoolean());
         Assert.Contains(error, answer.GetProperty("error").GetString(), StringComparison.Ordinal);
         Assert.Empty(bridge.QuitRequests);
-        Assert.False(File.Exists(BridgeStartMarkers.QuitByUserPath(bridge.DataRoot)));
+        Assert.False(File.Exists(bridge.DataRoot.QuitByUserPath));
     }
 
     [Fact]

@@ -8,43 +8,16 @@ namespace SwAgent.Core;
 /// The two files in the data root that tell shims not to start the bridge (SPEC/02 §11.3, §11.6):
 /// <c>quit-by-user.json</c> (<c>{at}</c>), written by tray Quit, and <c>start-failed.json</c>
 /// (<c>{at, reason}</c>), written by a bridge that could not start. Every bridge start deletes both.
-/// Written through <see cref="AtomicFile"/>, so a reader never sees half a file; read without throwing.
+/// Written through <see cref="AtomicFile"/>, so a reader never sees half a file; read without throwing. Their
+/// paths are <see cref="DataRoot.QuitByUserPath"/> and <see cref="DataRoot.StartFailedPath"/>.
 /// </summary>
-/// <remarks>
-/// The paths belong in <see cref="DataRoot"/> (SPEC/02 §18: batch B1 adds every Phase B path there);
-/// until B1 merges, <see cref="QuitByUserPath"/> and <see cref="StartFailedPath"/> stand in for them.
-/// </remarks>
 public static class BridgeStartMarkers
 {
-    /// <summary>The file name of the tray-quit marker.</summary>
-    public const string QuitByUserFileName = "quit-by-user.json";
-
-    /// <summary>The file name of the failed-start marker.</summary>
-    public const string StartFailedFileName = "start-failed.json";
-
     /// <summary>How long a failed start keeps shims from starting the bridge again (SPEC/02 §11.6).</summary>
     public static readonly TimeSpan StartFailedHold = TimeSpan.FromMinutes(10);
 
-    /// <summary><c>&lt;data root&gt;\quit-by-user.json</c>.</summary>
-    /// <param name="dataRoot">The data root.</param>
-    /// <returns>The file path.</returns>
-    public static string QuitByUserPath(DataRoot dataRoot)
-    {
-        ArgumentNullException.ThrowIfNull(dataRoot);
-        return Path.Combine(dataRoot.Root, QuitByUserFileName);
-    }
-
-    /// <summary><c>&lt;data root&gt;\start-failed.json</c>.</summary>
-    /// <param name="dataRoot">The data root.</param>
-    /// <returns>The file path.</returns>
-    public static string StartFailedPath(DataRoot dataRoot)
-    {
-        ArgumentNullException.ThrowIfNull(dataRoot);
-        return Path.Combine(dataRoot.Root, StartFailedFileName);
-    }
-
     /// <summary>Writes <c>quit-by-user.json</c>.</summary>
-    /// <param name="path">The file (<see cref="QuitByUserPath"/>).</param>
+    /// <param name="path">The file (<see cref="DataRoot.QuitByUserPath"/>).</param>
     /// <param name="at">When the user quit.</param>
     /// <exception cref="IOException">The file could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">The file could not be written.</exception>
@@ -56,7 +29,7 @@ public static class BridgeStartMarkers
     });
 
     /// <summary>Writes <c>start-failed.json</c>.</summary>
-    /// <param name="path">The file (<see cref="StartFailedPath"/>).</param>
+    /// <param name="path">The file (<see cref="DataRoot.StartFailedPath"/>).</param>
     /// <param name="at">When the start failed.</param>
     /// <param name="reason">Why, one line for the agent.</param>
     /// <exception cref="IOException">The file could not be written.</exception>
@@ -107,7 +80,7 @@ public static class BridgeStartMarkers
         {
             // falls through to the file's own time
         }
-        return new StartFailure(written, "the reason could not be read from " + StartFailedFileName);
+        return new StartFailure(written, "the reason could not be read from " + Path.GetFileName(path));
     }
 
     /// <summary>Deletes a marker file if it is there; never throws.</summary>

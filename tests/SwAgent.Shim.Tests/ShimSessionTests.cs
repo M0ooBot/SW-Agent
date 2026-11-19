@@ -283,7 +283,7 @@ public sealed class ShimSessionTests
     public async Task A_recent_start_failure_holds_the_trigger_and_gives_its_reason()
     {
         await using var rig = new ShimRig();
-        BridgeStartMarkers.WriteStartFailed(BridgeStartMarkers.StartFailedPath(rig.DataRoot), DateTimeOffset.UtcNow, "SW-Agent cannot open its agent pipe");
+        BridgeStartMarkers.WriteStartFailed(rig.DataRoot.StartFailedPath, DateTimeOffset.UtcNow, "SW-Agent cannot open its agent pipe");
         rig.Start();
         await rig.InitializeAsync(Ct);
         await rig.SendAsync("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sw_status"}}""", Ct);
@@ -305,7 +305,7 @@ public sealed class ShimSessionTests
         Assert.Equal(0, rig.Trigger.Runs);
 
         // The next bridge start (by hand, or at logon) deletes the file; then the shim triggers again.
-        File.Delete(BridgeStartMarkers.QuitByUserPath(rig.DataRoot));
+        File.Delete(rig.DataRoot.QuitByUserPath);
         await rig.AcceptAsync(Ct);
         Assert.Equal(1, rig.Trigger.Runs);
     }
