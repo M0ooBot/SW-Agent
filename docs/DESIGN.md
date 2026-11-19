@@ -692,11 +692,13 @@ the takeover makes it writable (P5-4, P5-5 above).
   the sketch; the save flag on **every** committed hand edit tried, the property included, and not on
   rotating the view or selecting. An open Edit Feature with a typed, uncommitted value moved the stamp
   +1 and left the flag clean. A hand dimension change committed **without** a rebuild was not
-  observed (follow-up, §19). *Proposed (P2-6, `docs/spikes/02-undo.md`), the rule per signal:*
-  - on a document that was clean before act, the **save flag** catches every hand edit tried; its one
+  observed (follow-up, §19). *Adopted 2026-11-19 (P2-6, `docs/spikes/02-undo.md`), the rule per
+  signal, because the user half shows the planned snapshot covers every hand edit tried:*
+  - on a document that was clean before act, the **save flag** catches every committed hand edit
+    tried; its one
     blind spot, a property set through `Add3`, is the API's, not the user's;
   - on a document already dirty (every target once act has edited it) the flag says nothing: the
-    **stamp** sees suppress, unsuppress, a rebuilt dimension change, a new feature and a rebuild; the
+    **stamp** sees suppress, unsuppress, a rebuilt dimension change, a new sketch and a rebuild; the
     **feature count** a new sketch or feature; the snapshot's **feature names** and **property hash**
     a rename and a property; the **dimension-value hash** (P2-4) a dimension change whatever the
     stamp does. The user half adds nothing to the planned snapshot and takes nothing out;
@@ -1201,19 +1203,18 @@ The dialog is a WPF window from the tray app:
   before and does not now is a failure.
 - **Document profile:** compare with the baseline. Failures: a feature in error or warning that was
   not before (a True return from the edit is not success); the active configuration changed and
-  was not restored (unless the call passed `activeConfiguration: "leave"`); **another document
-  became dirty** that is neither a target nor a document referencing one, directly or not. Open
+  was not restored (unless the call passed `activeConfiguration: "leave"`). **Another document
+  that became dirty**, neither a target nor a document referencing one, directly or not, is **never
+  a failure: it is listed under `changedDuringJob`** (P2-7, below). Open
   documents that reference a target are expected to turn dirty (editing a part marks the
   assemblies using it modified: SW-Macro-Database
   `entries/assemblies/12-rebuild-scope-and-the-save-flag.md`) and are listed under
   `dirtiedReferencing`, not failed, as long as their feature count and update stamp match the
   baseline; a feature added to or removed from one of them (a mate added in the user's assembly) is
-  a failure. *Proposed (P2-7, spike 2 user half):* every committed hand edit sets the save flag just
-  as the job would, so when the input hold-off did not cover the whole of act (ended by the user,
-  P6-3, or never put on), another document that became dirty is listed under `changedDuringJob`
-  ("became dirty while the user could edit"), not failed; while the hold-off covered the whole of act
-  the failure stands. Trade-off: a script that dirtied an unrelated document in that window is
-  listed, not failed.
+  a failure. *Adopted 2026-11-19 (P2-7, spike 2 user half):* every committed hand edit sets the save
+  flag just as the job would, and the user can make hand edits during act even under the input
+  hold-off, through SolidWorks' tool windows (§8.4), so the flag cannot tell the user's edit from the
+  job's. Trade-off: a script that dirties an unrelated document is listed, not failed.
 - A failure is reported in full. Nothing is rolled back automatically.
 
 ### 12.7 Report and change record
@@ -1652,7 +1653,7 @@ automatic, with the user's consent (spikes 4, 5 and 6's manual steps, and spike 
 | # | Finding | Outcome |
 |---|---|---|
 | 1 | `01-kill-mid-call.md`, finished | **Preferred.** A killed client's call runs to completion; its documents close at once (outcome "closes within about a minute"); the heartbeat signal is proven, so §7.3's refinement is the rule |
-| 2 | `02-undo.md`, partial (re-runs done 2026-11-18; user half done 2026-11-19, two user follow-ups below) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop; SolidWorks shows it on screen only, a recording as one entry that `EditUndo2(1)` does not revert as one) and a recording is not one undoable step (§12.8). By hand, every committed edit tried sets the save flag; rename and custom property leave the stamp; the planned snapshot covers them (§8.4, P2-6 and P2-7 proposed) |
+| 2 | `02-undo.md`, partial (re-runs done 2026-11-18; user half done 2026-11-19, two user follow-ups below) | **Fallback:** backup route only; the undo list cannot be read (2024 nor 2026 interop; SolidWorks shows it on screen only, a recording as one entry that `EditUndo2(1)` does not revert as one) and a recording is not one undoable step (§12.8). By hand, every committed edit tried sets the save flag; rename and custom property leave the stamp; the planned snapshot covers them (§8.4, P2-6 adopted); another document turning dirty is listed, never failed (§12.6, P2-7 adopted) |
 | 3 | `03-saveas-copy-replace.md`, finished (re-run done 2026-11-18: dirty drawing, dirty component window, parents) | **Preferred,** and `ReloadOrReplace` replaces a component's file without closing the user's assembly (§12.3, §12.8); a mate to a replaced component may keep its old solution (§12.8) |
 | 4 | `04-user-busy.md`, partial (P4-7 re-run to do, user watching SolidWorks) | **Preferred, with one more signal.** A running tool, PropertyManager or modal command shows in `GetRunningCommandInfo` (id ≠ -3); a sketch with no tool only in `GetActiveSketch2`; Measure only as a titled window owned by the frame; a modal also as a disabled frame. About 8 ms of COM plus about 2 ms at most of Win32, nothing blocked. A hidden open disturbed neither a sketch tool nor the Extrude PropertyManager; during Measure it dropped the document name from the Measure window's title. Rule P4-1 adopted (§8.4), its owned-window test proposed until narrowed (P4-8) |
 | 5 | `05-hidden-docs.md`, finished (part D re-run to be scheduled, P5-6) | **Preferred for a user who opens a hidden document or its references:** they get that same document, visible (read-only for the target; dragged-in references usually writable, one component loaded read-only in run 234439, D4), and the visible-target check stops every close of it (§8.3). **Fallback for the race:** a document the user opens while `DocumentVisible` is off loads invisible and stays invisible; the window stays as short as the open, and the race is documented (§8.3). Guard P5-1/P5-2 (scope-limited live sweep, show the others) adopted, ships after part D |
@@ -1956,10 +1957,10 @@ file name from the user's machine in it.
    - **spike 2's user half, done 2026-11-19** (`02-undo.md`): by hand, every committed edit tried
      sets the save flag (a property through File > Properties too, unlike `Add3`); the stamp misses a
      rename and a property, which the planned snapshot's names and property hash see; an uncommitted
-     PropertyManager edit shows only as a stamp move (+1), the open command being the precheck's. **Proposed:** **P2-6**
-     (§8.4, change detection per signal; no change to the snapshot's content) and **P2-7** (§12.6,
-     another document turning dirty is `changedDuringJob`, not a failure, when the hold-off did not
-     cover all of act). **Open:** the user re-run of §19 (a hand dimension change committed without
+     PropertyManager edit shows only as a stamp move (+1), the open command being the precheck's. **Adopted** by the coordinator the same day: **P2-6**
+     (§8.4, change detection per signal; no change to the snapshot's content) and **P2-7** as amended
+     (§12.6, another document turning dirty is always `changedDuringJob`, never a failure: hand edits
+     through SolidWorks' tool windows stay possible under the hold-off). **Open:** the user re-run of §19 (a hand dimension change committed without
      a rebuild; a hand Ctrl+Z after a save);
    - ~~the follow-up re-runs of spikes 2, 3 and 8 listed under §19 Phase 0~~ (done 2026-11-18).
      Decided by the coordinator the same day: **P2-4** (SaveAs copies of every open document)

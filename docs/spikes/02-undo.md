@@ -152,14 +152,14 @@ keep a step undoable, and undo acts on the document it is called on). `DESIGN.md
 the undo route. The on-screen undo list adds a reason for P2-1: it shows a recording as one entry
 under its name, while `EditUndo2(1)` does not revert it as one (what a click on that entry reverts
 was not tried). What changes is how §8.4 states change detection for the user's hand edits, and one
-reading of §12.6. `DESIGN.md` edits made, all **proposed** for the coordinator:
+reading of §12.6. `DESIGN.md` edits made (P2-6 and P2-7 adopted, below):
 - **§8.4** "Known limitation of the stamp": the hand-edit results, and P2-6.
 - **§12.6** (Document profile, "another document became dirty"): P2-7.
 - **§19** Phase 0 status row 2 and a spike 2 follow-up row (needs the user); **§20** question 3.
 
-**Proposed (2026-11-19), for the coordinator:**
-- **P2-6. Change detection for the user's hand edits, per signal (§8.4).**
-  1. On a document that was **clean** before act, the **save flag** catches every hand edit tried:
+**Decided by the coordinator (2026-11-19), on the user half:**
+- **P2-6. Change detection for the user's hand edits, per signal (§8.4): adopted.**
+  1. On a document that was **clean** before act, the **save flag** catches every committed hand edit tried:
      each committed edit set it, a property through File > Properties included. Only rotating the
      view and selecting, which change nothing, left it alone. The flag's property blind spot is
      `Add3`'s, so it concerns scripts and add-ins, not the user's hands.
@@ -180,19 +180,20 @@ reading of §12.6. `DESIGN.md` edits made, all **proposed** for the coordinator:
      the tree changed. The diff reports it as a change; it is one (the document no longer matches
      its file's state as loaded), and the report need not guess that it was "only a rebuild".
 
-  Reason: the user half shows the planned snapshot covers every hand edit tried, so §8.4 can state the
+  Reason: the user half shows the planned snapshot covers every committed hand edit tried, so §8.4 can state the
   rule per signal instead of "hand edits are spike 2's user half". Open within it: a dimension change
   committed without a rebuild (follow-up 1); the dimension-value hash (P2-4) covers it whatever the
   stamp does.
-- **P2-7. A hand edit dirties another document exactly as the job would (§12.6).** §12.6 fails a
-  document-profile change when "another document became dirty" that is neither a target nor
-  references one. Every committed hand edit sets that flag too, and the user can edit while act runs
-  once they end the hold-off (Esc Esc, Stop: P6-3), when it could not be put on, or through
-  SolidWorks' tool windows that stay live under it (§8.4). Proposed: when the hold-off did not cover
-  the whole of act, such a document is listed under `changedDuringJob` ("became dirty while the
-  user could edit"), not failed; while it covered the whole of act, the failure stands. Trade-off: a
-  script that dirtied an unrelated document in that window is listed, not failed. Reason: failing the
-  agent's change for the user's own edit misreports who did it, and the flag cannot tell them apart.
+- **P2-7. A hand edit dirties another document exactly as the job would (§12.6): adopted as
+  amended.** §12.6 failed a document-profile change when "another document became dirty" that is
+  neither a target nor references one. Every committed hand edit sets that flag too, and the user can
+  edit while act runs: through SolidWorks' tool windows, which stay live **even under the hold-off**
+  (§8.4), and freely once they end it (Esc Esc, Stop: P6-3) or when it could not be put on. So such a
+  document is **always** listed under `changedDuringJob`, **never a failure**. (The first proposal
+  kept the failure while the hold-off covered the whole of act; dropped, since the tool windows make
+  hand edits possible then too.) Trade-off: a script that dirties an unrelated document is listed,
+  not failed. Reason: the flag cannot tell the user's edit from the job's, and failing the agent's
+  change for the user's own edit misreports who did it.
 
 ## Still to answer (follow-ups for the user)
 
@@ -205,7 +206,9 @@ reading of §12.6. `DESIGN.md` edits made, all **proposed** for the coordinator:
    rebuild button), no Ctrl+B; the model should show the rebuild marker. Read stamp, count and flag,
    and the dimension's value through the API. The step's text should say to click OK or the check
    and leave no PropertyManager open, and the spike should log `GetRunningCommandInfo` with each read,
-   so an open command is logged instead of inferred.
+   so an open command is logged instead of inferred. A second user run for this step
+   (`20261119-011520-spike02`, part U only, the first run's edits skipped) was in progress when this
+   finding was written; its results are not in here yet.
 2. ~~(user) What SolidWorks' undo list shows for a recorded step~~: no longer needed, since act
    records no undo step (P2-1); answered anyway on 2026-11-19 (one entry under the recording's name).
 3. ~~Re-run S and T with a dimension change as the step (P2-3)~~: done 2026-11-18 (answers above).
