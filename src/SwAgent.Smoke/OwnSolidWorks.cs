@@ -42,6 +42,9 @@ internal sealed class OwnSolidWorks : IDisposable
     /// <summary>The process id.</summary>
     public int Pid => _process.Id;
 
+    /// <summary>Whether the process has exited.</summary>
+    public bool HasExited => _process.HasExited;
+
     /// <summary>The process start time.</summary>
     public DateTimeOffset Started { get; }
 
@@ -99,7 +102,7 @@ internal sealed class OwnSolidWorks : IDisposable
             say($"SolidWorks {revision} answered after {clock.Elapsed.TotalSeconds:0} s; waiting for its start-up to complete");
             try
             {
-                await WaitForStartupAsync(sta, app, process, clock).ConfigureAwait(false);
+                await WaitForStartupAsync(sta, app, process, clock, say).ConfigureAwait(false);
             }
             catch
             {
@@ -140,7 +143,7 @@ internal sealed class OwnSolidWorks : IDisposable
         throw new TimeoutException($"SolidWorks (PID {process.Id}) did not answer within {StartTimeout.TotalMinutes:0} min ({problem}). It is left running for you to look at and close.");
     }
 
-    private static async Task WaitForStartupAsync(StaRunner sta, ISldWorks app, Process process, Stopwatch clock)
+    private static async Task WaitForStartupAsync(StaRunner sta, ISldWorks app, Process process, Stopwatch clock, Action<string> say)
     {
         string problem = "StartupProcessCompleted is false";
         while (clock.Elapsed < StartTimeout)
@@ -161,6 +164,16 @@ internal sealed class OwnSolidWorks : IDisposable
             if (completed)
                 return;
             problem = why;
+            // A second SolidWorks 2026 on the machine says, once, that it cannot create its journal file (the first
+            // instance holds it) and waits for OK before its start-up completes. Only in an instance Smoke started, only
+            // that box, read and answered by Win32 (SmokeDialogs).
+            if (SmokeDialogs.FindSecondSessionJournalBox(process.Id) is var box and not 0)
+            {
+                say($"SolidWorks PID {process.Id} shows its second-session box (\"{SmokeDialogs.SecondSessionJournalBox} … Another session of SOLIDWORKS may already be running\"); Smoke answers OK, as it started this instance");
+                if (!await SmokeDialogs.PressButtonAsync(box, "OK", TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+                    throw new InvalidOperationException($"SolidWorks (PID {process.Id}) kept its second-session journal box up after OK. It is left running for you to look at and close.");
+                continue;
+            }
             await Task.Delay(500).ConfigureAwait(false);
         }
         throw new TimeoutException($"SolidWorks (PID {process.Id}) did not complete its start-up within {StartTimeout.TotalMinutes:0} min ({problem}). It is left running for you to look at and close.");

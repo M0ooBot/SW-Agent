@@ -93,7 +93,7 @@ internal static class WorkerSmoke
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(run);
-        Console.WriteLine($"""
+        if (Prepare(options, $"""
             SwAgent.Smoke {options.Command}
               Starts SolidWorks 2026 through WMI, so it does not take the keyboard focus: its splash, main
               window and welcome screen do appear on screen, behind the window you are working in.
@@ -101,48 +101,13 @@ internal static class WorkerSmoke
               (SwAgent.Host) against that SolidWorks only, then closes it. About 1-2 minutes.
               It never attaches to, closes or changes any other SolidWorks.
               Please do not open SolidWorks files while it runs.
-            """);
-        if (!options.Yes && !Confirm("Go on? [y/N] "))
-            return 130;
-
-        var others = OwnSolidWorks.Running();
-        if (others.Count > 0)
-        {
-            Console.WriteLine("SolidWorks is already running: " + string.Join(", ", others.Select(o => $"PID {o.Pid} \"{o.Title}\"")));
-            Console.WriteLine("Smoke will not touch it, but the worker is pinned to Smoke's own instance with --sw-pid.");
-            if (!options.RunBesideExisting && !Confirm("Run beside it? [y/N] "))
-                return 3;
-        }
-
-        var workerExe = options.WorkerPath ?? Path.Combine(AppContext.BaseDirectory, "SwAgent.Host.exe");
-        if (!File.Exists(workerExe))
-        {
-            Console.Error.WriteLine($"The worker is not at {workerExe}; pass --worker <path to SwAgent.Host.exe>.");
+            """) is { } refused)
+            return refused;
+        if (WorkerExe(options) is not { } workerExe)
             return 2;
-        }
 
         var checks = new Checks();
-        using var sta = new StaRunner("SwAgent.Smoke STA", new ComMessageFilter());
-        using var sw = await OwnSolidWorks.StartAsync(sta, Say).ConfigureAwait(false);
-        var folder = Path.Combine(Path.GetTempPath(), "SwAgentSmoke", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
-        try
-        {
-            var fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, folder)).ConfigureAwait(false);
-            Say($"fixtures in {folder}");
-            await run(sw, fixtures, workerExe, checks).ConfigureAwait(false);
-        }
-#pragma warning disable CA1031 // A smoke run reports what broke instead of crashing.
-        catch (Exception ex)
-#pragma warning restore CA1031
-        {
-            checks.Fail("run", $"{ex.GetType().Name}: {ex.Message}");
-        }
-        finally
-        {
-            await sw.StopAsync(path => path.Length == 0 || path.StartsWith(folder, StringComparison.OrdinalIgnoreCase), Say).ConfigureAwait(false);
-        }
-
-        checks.Note("SolidWorks and the foreground (SPEC/01 §2: started without activation)", sw.Foreground.Describe());
+        await RunSuiteAsync(run, workerExe, checks).ConfigureAwait(false);
         checks.Print();
         Console.WriteLine();
         Console.WriteLine("Not checked by this run yet (later Smoke steps, or by hand on Smoke's own SolidWorks):");
@@ -152,7 +117,105 @@ internal static class WorkerSmoke
         return checks.AllPassed ? 0 : 1;
     }
 
-    private static async Task RunChecksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks)
+    /// <summary>
+    /// What every command that starts SolidWorks asks first: the user's consent (unless <c>--yes</c>), and, when a
+    /// SolidWorks Smoke did not start is running, whether to run beside it (never touched; unless
+    /// <c>--run-beside-existing-solidworks</c>).
+    /// </summary>
+    /// <param name="options">The command line.</param>
+    /// <param name="intro">What the run does, shown first.</param>
+    /// <returns>Null to go on; else the exit code.</returns>
+    internal static int? Prepare(SmokeOptions options, string intro)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Console.WriteLine(intro);
+        if (!options.Yes && !Confirm("Go on? [y/N] "))
+            return 130;
+        var others = OwnSolidWorks.Running();
+        if (others.Count > 0)
+        {
+            Console.WriteLine("SolidWorks is already running: " + string.Join(", ", others.Select(o => $"PID {o.Pid} \"{o.Title}\"")));
+            Console.WriteLine("Smoke will not touch it: every worker Smoke runs is limited to Smoke's own instances (--sw-pid or the Debug allow list).");
+            if (!options.RunBesideExisting && !Confirm("Run beside it? [y/N] "))
+                return 3;
+        }
+        return null;
+    }
+
+    /// <summary>The worker executable Smoke drives directly, or null (said why) when it is missing.</summary>
+    /// <param name="options">The command line.</param>
+    /// <returns>Its path.</returns>
+    internal static string? WorkerExe(SmokeOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var workerExe = options.WorkerPath ?? Path.Combine(AppContext.BaseDirectory, "SwAgent.Host.exe");
+        if (File.Exists(workerExe))
+            return workerExe;
+        Console.Error.WriteLine($"The worker is not at {workerExe}; pass --worker <path to SwAgent.Host.exe>.");
+        return null;
+    }
+
+    /// <summary>
+    /// One suite of checks against a SolidWorks 2026 Smoke starts for it: fresh fixtures, the checks, and
+    /// SolidWorks closed whatever happens. A failure to start is a failed check, not a crash.
+    /// </summary>
+    /// <param name="run">The checks.</param>
+    /// <param name="workerExe">The worker Smoke drives directly.</param>
+    /// <param name="checks">Where the rows go.</param>
+    /// <returns>A task that ends when SolidWorks is closed.</returns>
+    internal static async Task RunSuiteAsync(Func<OwnSolidWorks, SmokeFixtureSet, string, Checks, Task> run, string workerExe, Checks checks)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(checks);
+        using var sta = new StaRunner("SwAgent.Smoke STA", new ComMessageFilter());
+        OwnSolidWorks sw;
+        try
+        {
+            sw = await OwnSolidWorks.StartAsync(sta, Say).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A smoke run reports what broke instead of crashing.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            checks.Fail("SolidWorks 2026 started for this suite", $"{ex.GetType().Name}: {ex.Message}");
+            return;
+        }
+        using (sw)
+        {
+            var folder = NewFixtureFolder();
+            try
+            {
+                var fixtures = await sw.RunAsync(app => SmokeFixtures.Create(app, folder)).ConfigureAwait(false);
+                Say($"fixtures in {folder}");
+                await run(sw, fixtures, workerExe, checks).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // A smoke run reports what broke instead of crashing.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                checks.Fail("run", $"{ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                await sw.StopAsync(path => path.Length == 0 || path.StartsWith(folder, StringComparison.OrdinalIgnoreCase), Say).ConfigureAwait(false);
+            }
+            checks.Note("SolidWorks and the foreground (SPEC/01 §2: started without activation)", sw.Foreground.Describe());
+        }
+    }
+
+    /// <summary>A new, not yet created folder for a run's fixtures under %TEMP%\SwAgentSmoke.</summary>
+    /// <returns>Its path.</returns>
+    internal static string NewFixtureFolder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "SwAgentSmoke");
+        var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var folder = Path.Combine(root, stamp);
+        for (var n = 2; Directory.Exists(folder); n++)
+            folder = Path.Combine(root, $"{stamp}-{n}");
+        return folder;
+    }
+
+    internal static async Task RunChecksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks)
     {
         var journal = new JournalStore(DataRoot.ForCurrentUser(Instance).JournalPath(SlotId.User));
         var baseline = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
@@ -524,7 +587,7 @@ internal static class WorkerSmoke
     internal static string WslForm(string windowsPath) =>
         "/mnt/" + char.ToLowerInvariant(windowsPath[0]) + windowsPath[2..].Replace('\\', '/');
 
-    private static bool Confirm(string question)
+    internal static bool Confirm(string question)
     {
         if (Console.IsInputRedirected)
             return false;
@@ -536,17 +599,53 @@ internal static class WorkerSmoke
     internal static void Say(string line) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {line}");
 }
 
-/// <summary>The pass/fail table.</summary>
+/// <summary>
+/// The pass/fail table. Rows go into the current section (a suite or a case, with the acceptance item it checks);
+/// a section that could not run yet is listed as waiting, with why, and counts as neither passed nor failed.
+/// </summary>
 internal sealed class Checks
 {
-    private readonly List<(string Name, bool Passed, string Detail)> _rows = [];
-    private readonly List<(string Name, string Detail)> _notes = [];
+    private readonly List<(string Section, string Name, bool Passed, string Detail)> _rows = [];
+    private readonly List<(string Section, string Name, string Detail)> _notes = [];
+    private readonly List<string> _sections = [];
+    private readonly Dictionary<string, string> _waiting = new(StringComparer.Ordinal);
+    private string _section = "";
 
+    /// <summary>Whether there was at least one check and every one passed (waiting sections aside).</summary>
     public bool AllPassed => _rows.Count > 0 && _rows.TrueForAll(r => r.Passed);
+
+    /// <summary>Whether a section was left waiting.</summary>
+    public bool AnyWaiting => _waiting.Count > 0;
+
+    /// <summary>Starts a section: the rows after it belong to it.</summary>
+    /// <param name="name">The section, such as "B§17.5 journal".</param>
+    public void Section(string name)
+    {
+        _section = name;
+        if (!_sections.Contains(name))
+            _sections.Add(name);
+        Console.WriteLine();
+        Console.WriteLine("== " + name);
+    }
+
+    /// <summary>Ends the current section: the rows and notes after it belong to the run as a whole.</summary>
+    public void EndSection() => _section = "";
+
+    /// <summary>A section that does not run in this build, and why.</summary>
+    /// <param name="name">The section.</param>
+    /// <param name="why">Why it waits.</param>
+    public void Waiting(string name, string why)
+    {
+        if (!_sections.Contains(name))
+            _sections.Add(name);
+        _waiting[name] = why;
+        Console.WriteLine();
+        Console.WriteLine($"== {name}: WAITING ({why})");
+    }
 
     public void Check(string name, bool passed, string detail)
     {
-        _rows.Add((name, passed, detail));
+        _rows.Add((_section, name, passed, detail));
         Console.WriteLine($"{(passed ? "PASS" : "FAIL")}  {name}  {detail}");
     }
 
@@ -555,17 +654,34 @@ internal sealed class Checks
     /// <summary>Something the run observed that is neither a pass nor a failure: a known limit, a measurement.</summary>
     public void Note(string name, string detail)
     {
-        _notes.Add((name, detail));
+        _notes.Add((_section, name, detail));
         Console.WriteLine($"NOTE  {name}  {detail}");
     }
 
     public void Print()
     {
         Console.WriteLine();
-        foreach (var (name, passed, _) in _rows)
-            Console.WriteLine($"{(passed ? "PASS" : "FAIL")}  {name}");
-        foreach (var (name, detail) in _notes)
-            Console.WriteLine($"NOTE  {name}  {detail}");
-        Console.WriteLine($"{_rows.Count(r => r.Passed)} of {_rows.Count} passed");
+        foreach (var section in (string[])["", .. _sections])
+        {
+            if (section.Length > 0)
+                Console.WriteLine("== " + section + (_waiting.TryGetValue(section, out var why) ? $": WAITING ({why})" : ""));
+            foreach (var (_, name, passed, _) in _rows.Where(r => r.Section == section))
+                Console.WriteLine($"{(passed ? "PASS" : "FAIL")}  {name}");
+            foreach (var (_, name, detail) in _notes.Where(n => n.Section == section))
+                Console.WriteLine($"NOTE  {name}  {detail}");
+        }
+        if (_sections.Count > 1)
+        {
+            Console.WriteLine();
+            Console.WriteLine("| Section | Result | Checks passed |");
+            Console.WriteLine("|---|---|---|");
+            foreach (var section in _sections)
+            {
+                var rows = _rows.Where(r => r.Section == section).ToList();
+                var result = _waiting.ContainsKey(section) ? "waiting" : rows.Count == 0 ? "no checks" : rows.TrueForAll(r => r.Passed) ? "PASS" : "FAIL";
+                Console.WriteLine($"| {section} | {result} | {rows.Count(r => r.Passed)} of {rows.Count} |");
+            }
+        }
+        Console.WriteLine($"{_rows.Count(r => r.Passed)} of {_rows.Count} passed" + (_waiting.Count > 0 ? $"; {_waiting.Count} section(s) waiting" : ""));
     }
 }

@@ -93,13 +93,13 @@ internal static class SmokeFixtures
     public static bool HasPartFeatureTypes(IReadOnlyCollection<string?> types) =>
         types.Count(t => t == "Extrusion") == 2 && types.Count(t => t == "Cut") == 1 && !types.Contains("ICE");
 
-    private static string Template(string name)
+    internal static string Template(string name)
     {
         var path = Path.Combine(Templates, name);
         return File.Exists(path) ? path : throw new FileNotFoundException("A SolidWorks 2026 template the fixtures name explicitly is missing.", path);
     }
 
-    private static ModelDoc2 NewDocument(ISldWorks app, string template, swDocumentTypes_e type)
+    internal static ModelDoc2 NewDocument(ISldWorks app, string template, swDocumentTypes_e type)
     {
         var doc = app.NewDocument(template, 0, 0, 0) as ModelDoc2 ?? throw new InvalidOperationException($"NewDocument made nothing from {template}.");
         if (doc.GetType() != (int)type)
@@ -119,7 +119,7 @@ internal static class SmokeFixtures
     }
 
     /// <summary>The first reference plane in tree order (Front, in any template language).</summary>
-    private static Feature FirstPlane(ModelDoc2 doc)
+    internal static Feature FirstPlane(ModelDoc2 doc)
     {
         var feature = doc.FirstFeature() as Feature;
         while (feature is not null)
@@ -133,7 +133,7 @@ internal static class SmokeFixtures
         throw new InvalidOperationException("The part has no reference plane.");
     }
 
-    private static void Sketch(ModelDoc2 doc, Feature plane, Action<SketchManager> draw)
+    internal static void Sketch(ModelDoc2 doc, Feature plane, Action<SketchManager> draw)
     {
         var sketches = doc.SketchManager;
         try
@@ -170,7 +170,7 @@ internal static class SmokeFixtures
         }
     }
 
-    private static void SaveAs(ModelDoc2 doc, string path)
+    internal static void SaveAs(ModelDoc2 doc, string path)
     {
         if (File.Exists(path))
             throw new IOException($"{path} exists; SaveAs3 would overwrite it silently (GOTCHAS §34).");
@@ -189,7 +189,7 @@ internal static class SmokeFixtures
         }
     }
 
-    private static void Release(object? comObject)
+    internal static void Release(object? comObject)
     {
         if (comObject is not null && Marshal.IsComObject(comObject))
             Marshal.ReleaseComObject(comObject);

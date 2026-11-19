@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Pipes;
 using System.Management;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol.Client;
@@ -9,18 +11,23 @@ using ModelContextProtocol.Protocol;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
+using SwAgent.Core.Processes;
 
 namespace SwAgent.Smoke;
 
 /// <summary>
 /// The real bridge (<c>SwAgent.Bridge.exe</c>, Debug, built next to Smoke, its worker in <c>worker\</c>)
-/// for Smoke's own SolidWorks, and one MCP session to it as the shim makes: <c>--instance</c> (its own
-/// mutex, pipe and data root), <c>--sw-pid</c> (its worker attaches to Smoke's SolidWorks only) and
-/// <c>--test-headless</c> (no tray icon; closing its standard input is Quit, so it never outlives Smoke).
+/// for Smoke's own SolidWorks: <c>--instance</c> (its own mutex, pipe and data root) and
+/// <c>--test-headless</c> (no tray icon; closing its standard input is Quit, so it never outlives Smoke), with
+/// what limits its workers to Smoke's own SolidWorks (<c>--sw-pid</c>, or the Debug allow list, SPEC/02 §2). Phase
+/// A's check talks to it over one MCP session on its pipe, as the shim makes (<see cref="StartAsync"/>); Phase B's
+/// cases through the real shim (<see cref="OpenShimAsync"/>) and the Debug pipe commands (<see cref="CommandAsync"/>).
+/// It runs in a kill-on-close job of Smoke's, so a Smoke that dies takes it (and its workers) along.
 /// </summary>
-internal sealed class SmokeBridge : IAsyncDisposable
+internal sealed partial class SmokeBridge : IAsyncDisposable
 {
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
+    private static readonly Lazy<KillOnCloseJob> Job = new(() => new KillOnCloseJob());
     private readonly Process _process;
     private NamedPipeClientStream? _pipe;
     private McpClient? _mcp;
@@ -37,17 +44,16 @@ internal sealed class SmokeBridge : IAsyncDisposable
     /// <summary>The bridge's data root (logs, journal).</summary>
     public DataRoot DataRoot => DataRoot.ForCurrentUser(Instance);
 
+    /// <summary>The bridge's process id.</summary>
+    public int Pid => _process.Id;
+
     /// <summary>Starts the bridge and opens a session.</summary>
     /// <param name="swPid">Smoke's own SolidWorks.</param>
     /// <param name="instance">The instance name.</param>
     /// <returns>The bridge with its session.</returns>
     public static async Task<SmokeBridge> StartAsync(int swPid, string instance)
     {
-        var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
-        var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
-        foreach (var arg in new[] { "--instance", instance, "--sw-pid", swPid.ToString(CultureInfo.InvariantCulture), "--test-headless" })
-            info.ArgumentList.Add(arg);
-        var bridge = new SmokeBridge(instance, Process.Start(info) ?? throw new InvalidOperationException($"Could not start {exe}."));
+        var bridge = Launch(instance, ["--sw-pid", swPid.ToString(CultureInfo.InvariantCulture)]);
         try
         {
             await bridge.ConnectAsync().ConfigureAwait(false);
@@ -59,6 +65,117 @@ internal sealed class SmokeBridge : IAsyncDisposable
             throw;
         }
     }
+
+    /// <summary>
+    /// Starts the bridge with <c>--instance &lt;instance&gt; --test-headless</c> and the case's own switches, and waits until
+    /// its agent pipe is there (looked for with <c>WaitNamedPipe</c>, never opened, so no session is counted).
+    /// </summary>
+    /// <param name="instance">The instance name.</param>
+    /// <param name="arguments">The case's switches: what limits its workers (<c>--sw-pid</c>, <c>--test-allow</c>, <c>--test-allow-none</c>) and the test switches it needs.</param>
+    /// <returns>The bridge, without a session.</returns>
+    public static async Task<SmokeBridge> LaunchAsync(string instance, IReadOnlyList<string> arguments)
+    {
+        var bridge = Launch(instance, arguments);
+        try
+        {
+            var name = Endpoints.AgentPipeName(CurrentUser.Sid(), instance);
+            var clock = Stopwatch.StartNew();
+            while (!PipePresent(name))
+            {
+                if (bridge._process.HasExited)
+                    throw new InvalidOperationException($"The bridge exited with code {bridge._process.ExitCode} before opening its pipe (see {bridge.DataRoot.LogsDir}).");
+                if (clock.Elapsed > StartTimeout)
+                    throw new TimeoutException($"The bridge did not open its pipe within {StartTimeout.TotalSeconds:0} s.");
+                await Task.Delay(100).ConfigureAwait(false);
+            }
+            return bridge;
+        }
+        catch
+        {
+            await bridge.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Opens an agent session to this bridge through the real shim.</summary>
+    /// <returns>The session; dispose it.</returns>
+    public Task<SmokeShim> OpenShimAsync() => SmokeShim.StartAsync(Instance);
+
+    /// <summary>
+    /// Sends one Debug pipe command (SPEC/02 §16, <c>--test-commands</c>): a hello with role <c>test</c>, the command
+    /// line, and the bridge's one answer line, which comes when the command's action has finished.
+    /// </summary>
+    /// <param name="line">The command, such as <c>restart-worker</c> or <c>allow &lt;pid&gt;@&lt;start&gt;</c>.</param>
+    /// <returns>Null when it worked; else the bridge's error.</returns>
+    public async Task<string?> CommandAsync(string line)
+    {
+        await using var pipe = new NamedPipeClientStream(".", Endpoints.AgentPipeName(CurrentUser.Sid(), Instance), PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+        await pipe.ConnectAsync(10_000, limit.Token).ConfigureAwait(false);
+        await HelloLine.WriteAsync(pipe, new AgentHello(ClientRole.Test, HelloLine.ProtocolVersion, "smoke", Guid.NewGuid().ToString()), limit.Token).ConfigureAwait(false);
+        var reply = await HelloLine.ReadReplyAsync(pipe, limit.Token).ConfigureAwait(false);
+        if (!reply.Ok)
+            return "the bridge refused the test connection: " + reply.Reason;
+        await pipe.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"), limit.Token).ConfigureAwait(false);
+        await pipe.FlushAsync(limit.Token).ConfigureAwait(false);
+        using var reader = new StreamReader(pipe, Encoding.UTF8);
+        var answer = await reader.ReadLineAsync(limit.Token).ConfigureAwait(false) ?? "";
+        var json = JsonNode.Parse(answer.Length == 0 ? "{}" : answer)?.AsObject();
+        return json?["ok"]?.GetValue<bool>() == true ? null : json?["error"]?.GetValue<string>() ?? $"no answer ('{answer}')";
+    }
+
+    /// <summary>The bridge's worker processes now, with the slot each serves (from its <c>--slot</c>).</summary>
+    /// <returns>Process id and slot.</returns>
+    public IReadOnlyList<(int Pid, string Slot)> WorkerSlots()
+    {
+        using var search = new ManagementObjectSearcher(
+            $"SELECT ProcessId, CommandLine FROM Win32_Process WHERE ParentProcessId = {_process.Id} AND Name = 'SwAgent.Host.exe'");
+        using var found = search.Get();
+        return [.. found.Cast<ManagementObject>().Select(p =>
+        {
+            using (p)
+            {
+                var line = p["CommandLine"] as string ?? "";
+                var at = line.IndexOf("--slot ", StringComparison.Ordinal);
+                var slot = at < 0 ? "?" : line[(at + 7)..].Split(' ', 2)[0].Trim('"');
+                return ((int)(uint)p["ProcessId"], slot);
+            }
+        })];
+    }
+
+    private static SmokeBridge Launch(string instance, IReadOnlyList<string> arguments)
+    {
+        var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
+        var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
+        foreach (var arg in (string[])["--instance", instance, "--test-headless", .. arguments])
+            info.ArgumentList.Add(arg);
+        var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {exe}.");
+        try
+        {
+            Job.Value.Assign(process);
+        }
+        catch
+        {
+            process.Kill(entireProcessTree: true);
+            process.Dispose();
+            throw;
+        }
+        return new SmokeBridge(instance, process);
+    }
+
+    // SPEC/02 §10.3's check: WaitNamedPipe answers ERROR_FILE_NOT_FOUND for an absent pipe, success or ERROR_SEM_TIMEOUT for one there.
+    private static bool PipePresent(string name)
+    {
+        if (WaitNamedPipe(@"\\.\pipe\" + name, 1))
+            return true;
+        return Marshal.GetLastPInvokeError() == ErrorSemTimeout;
+    }
+
+    private const int ErrorSemTimeout = 121;
+
+    [LibraryImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool WaitNamedPipe(string name, uint timeoutMs);
 
     /// <summary>Calls a tool; returns its JSON result and whether it was marked as an error.</summary>
     public async Task<(JsonObject Result, bool IsError)> CallAsync(string tool, object? arguments = null)

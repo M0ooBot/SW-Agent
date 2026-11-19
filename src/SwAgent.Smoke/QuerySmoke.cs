@@ -36,7 +36,7 @@ internal static class QuerySmoke
     /// <summary>Runs the command.</summary>
     public static Task<int> RunAsync(SmokeOptions options) => WorkerSmoke.RunAsync(options, RunChecksAsync, NotYetChecked);
 
-    private static async Task RunChecksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks)
+    internal static async Task RunChecksAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks)
     {
         var journal = new JournalStore(DataRoot.ForCurrentUser(WorkerSmoke.Instance).JournalPath(SlotId.User));
         var baseline = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
