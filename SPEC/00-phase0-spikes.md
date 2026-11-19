@@ -219,6 +219,22 @@ blocks (`DESIGN.md` §20 Q5).
 
 Decision: which mechanism §8.4 uses, or the stamp-diff fallback.
 
+**Finding (2026-11-19):** `docs/spikes/06-input-holdoff.md`; the hold-off is kept. The release key above was never
+pressed, because the user's keyboard has no Pause/Break key, and it is **dropped** (decided 2026-11-19, P6-2). The way
+out is:
+- Esc pressed twice within about 0.5 s while the held-off SolidWorks has the focus. A keyboard hook sees it, also for
+  the window mechanism;
+- a Stop button on the hold-off's tray notification;
+- the automatic end.
+
+**Follow-up (P6-7, needs the user; before Phase E2 is specced):**
+- the way out;
+- the window with a keyboard hook, and keys under the window alone;
+- a layout where z-order can be judged;
+- the wheel;
+- a stalled hold-off thread;
+- when a killed client's `CommandInProgress` clears.
+
 ### 7 — Bridge start and shim life from WSL
 
 Questions: whether a shim launched through WSL interop starts the bridge through a scheduled task,
