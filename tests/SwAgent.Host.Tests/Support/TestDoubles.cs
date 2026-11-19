@@ -34,9 +34,13 @@ internal sealed class FakeFinder : ISolidWorksFinder
     /// <summary>The next answers; when none is queued the answer is "none".</summary>
     public void Next(AttachedInstance? instance) => _answers.Enqueue(instance);
 
-    public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
+    /// <summary>The attached instance each look was given (null when not attached).</summary>
+    public ConcurrentQueue<AttachedInstance?> Current { get; } = new();
+
+    public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null)
     {
         Asked.Enqueue(pinnedPid);
+        Current.Enqueue(current);
         Block?.Wait(TimeSpan.FromSeconds(30));
         return _answers.TryDequeue(out var next) && next is not null ? (next, "fake") : (null, "no SolidWorks (fake)");
     }
@@ -82,7 +86,13 @@ internal sealed class FakeReplayer(bool hasEntries, params ReplayOutcome[] passe
     /// <summary>What each pass reports.</summary>
     public IReadOnlyList<string>? Report { get; set; }
 
-    public bool HasEntries(AttachedInstance instance) => hasEntries;
+    /// <summary>Whether there are entries now; a test may add some after the start.</summary>
+    public bool Entries { get; set; } = hasEntries;
+
+    /// <summary>A pass that ends <see cref="ReplayOutcome.Done"/> clears the entries (as the real replay does).</summary>
+    public bool EntriesGoWhenDone { get; init; }
+
+    public bool HasEntries(AttachedInstance instance) => Entries;
 
     public ReplayPass Replay(AttachedInstance instance)
     {
@@ -90,6 +100,8 @@ internal sealed class FakeReplayer(bool hasEntries, params ReplayOutcome[] passe
         OnReplay?.Invoke();
         if (_passes.TryDequeue(out var next))
             _last = next;
+        if (_last == ReplayOutcome.Done && EntriesGoWhenDone)
+            Entries = false;
         return new ReplayPass(_last, "fake pass: " + _last, Report);
     }
 }

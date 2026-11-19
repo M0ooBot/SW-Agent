@@ -440,7 +440,7 @@ public sealed class WorkerRecoveryTests : IDisposable
         /// <summary>The process id each bind was pinned to.</summary>
         public ConcurrentQueue<int?> Pins { get; } = new();
 
-        public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
+        public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null)
         {
             order.Enqueue("bind");
             Pins.Enqueue(pinnedPid);

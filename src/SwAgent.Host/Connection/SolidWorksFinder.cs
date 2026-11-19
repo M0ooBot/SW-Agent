@@ -17,8 +17,77 @@ internal interface ISolidWorksFinder
 {
     /// <summary>Probes the running instances and binds the one to attach to.</summary>
     /// <param name="pinnedPid">The only process id allowed (<c>--sw-pid</c>), or null to rank.</param>
-    /// <returns>The instance, owned by the caller; or null with the reason when none is usable.</returns>
-    (AttachedInstance? Instance, string Reason) Find(int? pinnedPid);
+    /// <param name="current">
+    /// The instance the worker is attached to, when it ranks again while attached (a cleared pin, SPEC/02
+    /// §9.2): it is a candidate as it is, never bound a second time, and handed back as the same object
+    /// when it is chosen; null when not attached.
+    /// </param>
+    /// <returns>The instance, owned by the caller (or <paramref name="current"/> itself); or null with the reason when none is usable.</returns>
+    (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null);
+}
+
+/// <summary>
+/// What the finder reads and binds: the Running Object Table's SolidWorks monikers, process start
+/// times, and the probe of a bound SolidWorks. The real one is <see cref="RotSolidWorksSource"/>; tests
+/// give their own. STA thread only.
+/// </summary>
+internal interface ISolidWorksSource
+{
+    /// <summary>The SolidWorks monikers in the Running Object Table, by name only: nothing is bound.</summary>
+    /// <returns>The entries, one per process id.</returns>
+    IReadOnlyList<RunningObjectTable.Entry> Entries();
+
+    /// <summary>A process's start time, or null when it is gone or unreadable.</summary>
+    /// <param name="pid">The process id.</param>
+    /// <returns>The start time, or null.</returns>
+    DateTimeOffset? StartTimeOf(int pid);
+
+    /// <summary>Binds one moniker and asks the object what ranking needs.</summary>
+    /// <param name="entry">The moniker.</param>
+    /// <returns>The candidate, and the bound object when it may be attached to (the caller owns it from then on); otherwise null, already released.</returns>
+    (InstanceCandidate Candidate, object? App) Probe(RunningObjectTable.Entry entry);
+
+    /// <summary>Asks the attached instance's own object what ranking needs; nothing is bound and nothing released.</summary>
+    /// <param name="instance">The attached instance.</param>
+    /// <returns>The candidate.</returns>
+    InstanceCandidate ProbeAttached(AttachedInstance instance);
+
+    /// <summary>Releases a bound object the finder does not hand back.</summary>
+    /// <param name="app">The object.</param>
+    void Release(object app);
+}
+
+/// <summary>The real <see cref="ISolidWorksSource"/>: the Running Object Table and Windows' process reads.</summary>
+internal sealed class RotSolidWorksSource : ISolidWorksSource
+{
+    /// <summary>The one instance.</summary>
+    public static RotSolidWorksSource Instance { get; } = new();
+
+    /// <inheritdoc/>
+    public IReadOnlyList<RunningObjectTable.Entry> Entries() => RunningObjectTable.SolidWorksEntries();
+
+    /// <inheritdoc/>
+    public DateTimeOffset? StartTimeOf(int pid) => SolidWorksFinder.StartTimeOf(pid);
+
+    /// <inheritdoc/>
+    public (InstanceCandidate Candidate, object? App) Probe(RunningObjectTable.Entry entry) => SolidWorksFinder.Probe(entry);
+
+    /// <inheritdoc/>
+    public InstanceCandidate ProbeAttached(AttachedInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        try
+        {
+            return SolidWorksFinder.ProbeApp(instance.Pid, (ISldWorks)instance.App, SolidWorksFinder.StartTimeOf).Candidate;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException or InvalidCastException)
+        {
+            return new InstanceCandidate(instance.Pid, null, false, null, $"{ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc/>
+    public void Release(object app) => ComObjects.ReleaseFinal(app);
 }
 
 /// <summary>
@@ -35,17 +104,19 @@ internal interface ISolidWorksFinder
 /// <param name="selection">The slot's instance choice; null for none.</param>
 /// <param name="facts">Where probes are recorded; null records nowhere.</param>
 /// <param name="isRunning">Whether a process with that id and start time runs (null: cannot tell); null asks Windows.</param>
-internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection = null, ProbeFacts? facts = null, Func<int, DateTimeOffset, bool?>? isRunning = null) : ISolidWorksFinder
+/// <param name="source">The Running Object Table and the probes; null reads the real ones.</param>
+internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection = null, ProbeFacts? facts = null, Func<int, DateTimeOffset, bool?>? isRunning = null, ISolidWorksSource? source = null) : ISolidWorksFinder
 {
     private readonly SelectionState _selection = selection ?? new SelectionState();
     private readonly Func<int, DateTimeOffset, bool?> _isRunning = isRunning ?? Core.Processes.ProcessIdentity.IsRunning;
+    private readonly ISolidWorksSource _source = source ?? RotSolidWorksSource.Instance;
     private string? _lastNote;
 
     /// <inheritdoc/>
-    public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid)
+    public (AttachedInstance? Instance, string Reason) Find(int? pinnedPid, AttachedInstance? current = null)
     {
-        var entries = RunningObjectTable.SolidWorksEntries();
-        var plan = InstanceRanking.ToBind([.. entries.Select(e => (e.Pid, StartTimeOf(e.Pid)))], _selection.Current, pinnedPid, _isRunning);
+        var entries = _source.Entries();
+        var plan = InstanceRanking.ToBind([.. entries.Select(e => (e.Pid, _source.StartTimeOf(e.Pid)))], _selection.Current, pinnedPid, _isRunning);
         if (plan.Note != _lastNote && plan.Note is not null)
             log.Event("attach.selection", plan.Note);
         _lastNote = plan.Note;
@@ -54,21 +125,33 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
         var wanted = entries.Where(e => plan.Pids.Contains(e.Pid)).ToList();
 
         var candidates = new List<InstanceCandidate>(wanted.Count);
-        var apps = new Dictionary<int, ISldWorks>();
+        var apps = new Dictionary<int, object>();
         try
         {
             foreach (var entry in wanted)
             {
-                var (candidate, app) = Probe(entry);
+                // The attached instance is asked through the object the worker holds: binding its moniker
+                // again would hand back the same wrapper, which releasing would take from the connection.
+                var attached = current is not null && entry.Pid == current.Pid;
+                var (candidate, app) = attached ? (_source.ProbeAttached(current!), null) : _source.Probe(entry);
                 candidates.Add(candidate);
                 facts?.Record(candidate);
                 if (app is not null)
                     apps[entry.Pid] = app;
-                log.Event("attach.candidate", $"moniker '{entry.DisplayName}' pid={candidate.Pid} revision={candidate.Revision ?? "-"} activeDocument={candidate.HasActiveDocument} stillStarting={candidate.StillStarting} started={candidate.Started:O} problem={candidate.Problem ?? "-"}");
+                log.Event("attach.candidate", $"moniker '{entry.DisplayName}'{(attached ? " (attached)" : "")} pid={candidate.Pid} revision={candidate.Revision ?? "-"} activeDocument={candidate.HasActiveDocument} stillStarting={candidate.StillStarting} started={candidate.Started:O} problem={candidate.Problem ?? "-"}");
             }
 
             var choice = InstanceRanking.Choose(candidates, plan.PinnedPid, plan.PinnedBy);
-            if (choice.Chosen is not { } chosen || !apps.Remove(chosen.Pid, out var chosenApp))
+            if (choice.Chosen is not { } chosen)
+                return (null, choice.Reason);
+            if (current is not null && chosen.Pid == current.Pid)
+            {
+                if (chosen.Started != current.Started)
+                    return (null, $"PID {chosen.Pid} is no longer the process attached to (started {current.Started:O})");
+                log.Event("attach.chosen", $"pid={chosen.Pid} revision={chosen.Revision}, the instance already attached ({choice.Reason})");
+                return (current, choice.Reason);
+            }
+            if (!apps.Remove(chosen.Pid, out var chosenApp))
                 return (null, choice.Reason);
             log.Event("attach.chosen", $"pid={chosen.Pid} revision={chosen.Revision} ({choice.Reason})");
             return (new AttachedInstance(chosen.Pid, chosen.Started!.Value, chosen.Revision!, chosenApp), choice.Reason);
@@ -76,11 +159,14 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
         finally
         {
             foreach (var app in apps.Values)
-                ComObjects.ReleaseFinal(app);
+                _source.Release(app);
         }
     }
 
-    private static (InstanceCandidate Candidate, ISldWorks? App) Probe(RunningObjectTable.Entry entry)
+    /// <summary>Binds one moniker and probes it (<see cref="ProbeApp"/>); what is not handed back is released.</summary>
+    /// <param name="entry">The moniker.</param>
+    /// <returns>The candidate, and the bound object when it may be attached to.</returns>
+    internal static (InstanceCandidate Candidate, object? App) Probe(RunningObjectTable.Entry entry)
     {
         object? bound = null;
         try
