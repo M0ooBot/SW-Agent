@@ -718,6 +718,106 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         Assert.Equal(1, Starts);
     }
 
+    // Advances the clock in steps the worker's heartbeats (100 ms apart, real time) keep up with: a held call stays held.
+    private static async Task AdvanceAsync(FakeTimeProvider clock, TimeSpan by)
+    {
+        for (var advanced = TimeSpan.Zero; advanced < by; advanced += TimeSpan.FromMilliseconds(100))
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task A_stop_with_a_job_in_flight_cancels_it_and_sends_shutdown_only_once_it_has_ended()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error); // its own result: cancelled, not a worker end
+        var lines = _log.Lines.ToList();
+        var cancelled = lines.FindIndex(l => l.StartsWith("worker.stopCancelsJob ", StringComparison.Ordinal));
+        var ended = lines.FindIndex(l => l.StartsWith("worker.stopJobEnded ", StringComparison.Ordinal));
+        var shutdown = lines.FindIndex(l => l.StartsWith("worker.shutdown ", StringComparison.Ordinal));
+        Assert.True(cancelled >= 0 && ended > cancelled && shutdown > ended, string.Join("\n", lines));
+        Assert.False(supervisor.KilledAtStop);
+    }
+
+    [Fact]
+    public async Task On_its_clock_a_stop_kills_a_job_that_outlives_its_cancel_by_thirty_seconds_not_counting_a_dialog_shown_meanwhile()
+    {
+        var clock = AheadClock();
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242", "--fake-ignore-cancel") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(30),
+        }, clock);
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":120}""", new JobDeadlines(600_000, 600_000));
+        await FakeWorkers.Until(() => supervisor.Snapshot().RunningJob == job.Id, Wait, "the job to run");
+
+        var stop = supervisor.StopAsync();
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the cancel");
+        await AdvanceAsync(clock, TimeSpan.FromSeconds(20)); // 20 of its 30 s
+        supervisor.OnWatchdog(new WatchdogReport(Box(clock), false, clock.GetUtcNow(), 4242)); // a box in the cancelled call
+        await FakeWorkers.Until(() => supervisor.KillWaitsForDialog, Wait, "the stop waiting for the dialog");
+        await AdvanceAsync(clock, TimeSpan.FromSeconds(15)); // held: not counted
+        Assert.False(_log.Has("worker.kill"));
+        Assert.False(_log.Has("worker.shutdown"));
+        Assert.False(stop.IsCompleted);
+
+        supervisor.OnWatchdog(new WatchdogReport(null, false, clock.GetUtcNow(), 4242)); // answered; the call goes on
+        var advanced = TimeSpan.Zero;
+        while (!_log.Has("worker.kill") && advanced < TimeSpan.FromSeconds(40))
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(250));
+            advanced += TimeSpan.FromMilliseconds(250);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Assert.True(_log.Has("worker.kill"));
+        Assert.InRange(advanced, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(35)); // the 30 s again after the hold
+        await stop.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(supervisor.KilledAtStop);
+        Assert.False(_log.Has("worker.shutdown")); // never sent while the job was in flight
+    }
+
+    [Fact]
+    public async Task A_stop_the_loop_has_taken_is_awaited_with_no_limit_and_one_it_has_not_taken_only_up_to_its_limit()
+    {
+        // Taken: the worker takes far longer to exit than the limit, and the stop still ends only once it has.
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-slow-exit", "2500") with
+        {
+            ShutdownWait = TimeSpan.FromSeconds(20),
+            StopPickupWait = TimeSpan.FromMilliseconds(300),
+        });
+        await Ready();
+        var pid = supervisor.Snapshot().WorkerPid!.Value;
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(ProcessGone(pid), "the stop ended before the worker exited");
+        Assert.True(_log.Has("worker.exited"));
+        Assert.False(_log.Has("worker.stopTimedOut"));
+        Assert.False(supervisor.KilledAtStop);
+    }
+
+    [Fact]
+    public async Task A_stop_the_loop_has_not_taken_gives_up_after_its_limit()
+    {
+        // The loop waits for a worker to connect (it reads no command meanwhile), for longer than the limit.
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-no-connect") with
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(20),
+            StopPickupWait = TimeSpan.FromMilliseconds(500),
+        });
+        await FakeWorkers.Until(() => _log.Has("worker.started"), Wait, "the worker to start");
+        var clock = Stopwatch.StartNew();
+        await supervisor.StopAsync().WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.True(_log.Has("worker.stopTimedOut"));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"took {clock.Elapsed}");
+    }
+
     [Fact]
     public async Task Every_caller_of_stop_gets_the_same_stop_and_a_Stop_now_after_it_is_answered_at_once()
     {

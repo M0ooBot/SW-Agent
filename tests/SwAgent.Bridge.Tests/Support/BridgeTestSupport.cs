@@ -100,6 +100,7 @@ internal static class FakeWorkers
             ConnectTimeout = TimeSpan.FromSeconds(15),
             ReadyTimeout = TimeSpan.FromSeconds(10),
             ShutdownWait = TimeSpan.FromSeconds(5),
+            StopJobWait = TimeSpan.FromSeconds(5),
             RestartBackoff = [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(150)],
             StableUptime = TimeSpan.FromSeconds(60),
         };

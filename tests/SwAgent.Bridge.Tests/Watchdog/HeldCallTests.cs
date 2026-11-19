@@ -198,16 +198,18 @@ public sealed class HeldCallTests
     }
 
     [Fact]
-    public async Task Quit_with_a_held_call_sends_no_shutdown_until_the_dialog_closes_then_the_worker_exits_by_itself_unkilled()
+    public async Task Quit_with_a_held_call_sends_no_shutdown_until_the_dialog_closes_and_the_job_ends_then_the_worker_exits_unkilled()
     {
         // The real worker exits by itself a while after shutdown (WorkerHost.ShutdownJobWait), with its call or without it:
-        // so does this fake, 1 s after shutdown, its job stuck as a call held by a box is (it ignores cancel).
+        // so does this fake, 1 s after shutdown, its job stuck as a call held by a box is (it ignores cancel). The call
+        // returns 12 s after it began, once the box has been answered.
         var (windows, text) = Desktop();
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InlineWindow = TimeSpan.FromMilliseconds(300),
             KillEnabled = true,
             WorkerArgs = ["--fake-attached", "4242", "--fake-ignore-cancel", "--fake-shutdown-job-wait", "1000"],
+            Supervisor = o => o with { StopJobWait = TimeSpan.FromSeconds(30) }, // the product's: the job ends well within it
             Windows = windows,
             DialogText = text,
         });
@@ -216,7 +218,7 @@ public sealed class HeldCallTests
             var notices = new ConcurrentQueue<string>();
             bridge.Host.Notice += notices.Enqueue;
             await using var client = await bridge.ConnectAsync();
-            _ = await client.CallAsync("test_sleep", new { seconds = 120 });
+            _ = await client.CallAsync("test_sleep", new { seconds = 12 });
             windows.Dialog(Pid, "SOLIDWORKS");
             await Until(() => bridge.Host.Supervisor.Snapshot().Answer.Row == "10", "the held call");
             var supervisor = bridge.Host.Supervisor;
@@ -235,6 +237,7 @@ public sealed class HeldCallTests
             Assert.False(TrayIcon.StopNowEnabled(snapshot, quitting: false));
             await Until(() => File.Exists(bridge.DataRoot.StatusJsonPath) && File.ReadAllText(bridge.DataRoot.StatusJsonPath) is { } json
                 && json.Contains("\"modal_dialog\"", StringComparison.Ordinal) && json.Contains("Rebuild errors occurred.", StringComparison.Ordinal), "status.json naming the dialog");
+            Assert.True(bridge.Log.Has("worker.stopCancelsJob"));
             Assert.True(bridge.Log.Has("worker.shutdownWaitsForDialog"));
 
             // No shutdown has gone out: the worker, which would be gone 1 s after one, still runs and the box still has its call.
@@ -243,13 +246,73 @@ public sealed class HeldCallTests
             Assert.False(ProcessGone(pid));
             Assert.False(quitting.IsCompleted);
 
-            windows.Close(Pid); // the user answers: shutdown now, and the worker exits by itself within the shutdown wait
+            windows.Close(Pid); // the user answers: the call returns, then shutdown, and the worker exits by itself
             await quitting.WaitAsync(Wait, TestContext.Current.CancellationToken);
-            Assert.True(bridge.Log.Has("worker.shutdown"));
+            AssertShutdownOnlyAfterTheJobEnded(bridge.Log);
             Assert.True(bridge.Log.Has("worker.exited"));
             Assert.False(bridge.Log.Has("worker.kill"));
             Assert.False(supervisor.KilledAtStop); // no quit report: nothing was killed
         }
+    }
+
+    [Fact]
+    public async Task Quit_with_a_job_in_flight_cancels_first_and_a_dialog_shown_after_that_keeps_the_worker_until_it_closes()
+    {
+        // The finding the old stop missed: no dialog is up when the user quits (an open under way, say), so shutdown went
+        // out at once, and the real worker (this fake: 1 s after shutdown) left a "missing references" box shown next
+        // answering nobody. Now the stop sends cancel, and the job, stuck in its call (it ignores cancel), returns 12 s
+        // after it began, once the box has been answered.
+        var (windows, text) = Desktop();
+        var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InlineWindow = TimeSpan.FromMilliseconds(300),
+            KillEnabled = true,
+            WorkerArgs = ["--fake-attached", "4242", "--fake-ignore-cancel", "--fake-shutdown-job-wait", "1000"],
+            Supervisor = o => o with { StopJobWait = TimeSpan.FromSeconds(30) }, // the product's: the job ends well within it
+            Windows = windows,
+            DialogText = text,
+        });
+        await using (bridge)
+        {
+            var notices = new ConcurrentQueue<string>();
+            bridge.Host.Notice += notices.Enqueue;
+            await using var client = await bridge.ConnectAsync();
+            _ = await client.CallAsync("test_sleep", new { seconds = 12 });
+            var supervisor = bridge.Host.Supervisor;
+            await Until(() => supervisor.Snapshot().RunningJob is not null, "the job to run");
+            var pid = supervisor.Snapshot().WorkerPid!.Value;
+
+            var quitting = bridge.Host.StopAsync();
+            await Until(() => bridge.Log.Has("worker.stopCancelsJob"), "the stop to cancel the job"); // where shutdown went out before
+            Assert.False(bridge.Log.Has("worker.shutdown"));
+            windows.Dialog(Pid, "SOLIDWORKS"); // shown in the call after the stop began
+            await Until(() => supervisor.KillWaitsForDialog, "the stop waiting for the dialog");
+            await Until(() => notices.Contains("SW-Agent will stop its call when you answer “SOLIDWORKS” in SolidWorks"), "the notice");
+            Assert.Equal((BridgeState.Stopping, SlotConnection.ModalDialog), (supervisor.Snapshot().State, supervisor.Snapshot().Answer.Connection));
+
+            // The worker, which would be gone 1 s after a shutdown, still runs while the box is up.
+            await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+            Assert.False(bridge.Log.Has("worker.shutdown"));
+            Assert.False(ProcessGone(pid));
+            Assert.False(quitting.IsCompleted);
+
+            windows.Close(Pid); // answered: the job ends, then shutdown, and the worker exits by itself, unkilled
+            await quitting.WaitAsync(Wait, TestContext.Current.CancellationToken);
+            AssertShutdownOnlyAfterTheJobEnded(bridge.Log);
+            Assert.True(bridge.Log.Has("worker.exited"));
+            Assert.False(bridge.Log.Has("worker.kill"));
+            Assert.False(supervisor.KilledAtStop);
+        }
+    }
+
+    // The stop's order (SPEC/02 §6): cancel, the job's end, and only then shutdown.
+    private static void AssertShutdownOnlyAfterTheJobEnded(MemoryLog log)
+    {
+        var lines = log.Lines.ToList();
+        var cancelled = lines.FindIndex(l => l.StartsWith("worker.stopCancelsJob ", StringComparison.Ordinal));
+        var ended = lines.FindIndex(l => l.StartsWith("worker.stopJobEnded ", StringComparison.Ordinal));
+        var shutdown = lines.FindIndex(l => l.StartsWith("worker.shutdown ", StringComparison.Ordinal));
+        Assert.True(cancelled >= 0 && ended > cancelled && shutdown > ended, string.Join("\n", lines));
     }
 
     [Fact]

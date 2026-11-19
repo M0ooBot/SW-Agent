@@ -43,6 +43,20 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// <summary>How long a worker asked to shut down has to exit.</summary>
     public TimeSpan ShutdownWait { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long a stop with a job in flight waits for the job's result after its <c>cancel</c> (SPEC/02 §6), not counting
+    /// time a dialog holds the call (after a hold ends, this long again), before it kills the worker.
+    /// </summary>
+    public TimeSpan StopJobWait { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a stop waits for the supervisor's loop to take the Stop command (it may be finishing a step first: a
+    /// connect, a kill's grace, the stop of a worker), not counting time a dialog holds a call; null: the longest such
+    /// step (<see cref="ConnectTimeout"/>, <see cref="StopJobWait"/> and <see cref="ShutdownWait"/>, with 5 s to spare).
+    /// Once the loop has taken it, the stop is awaited with no limit.
+    /// </summary>
+    public TimeSpan? StopPickupWait { get; init; }
+
     /// <summary>The waits before each restart; their count is the restart cap.</summary>
     public IReadOnlyList<TimeSpan> RestartBackoff { get; init; } = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
 
@@ -170,6 +184,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private Task? _stopTask; // guarded by _stopGate: every caller of StopAsync awaits the one stop
     private volatile bool _loopEnded; // commands written from now on are answered by their writer
     private long _holdWaitEnded; // Stopwatch timestamp: when a stop or a kill last stopped waiting for a dialog (0: never)
+    private readonly TaskCompletionSource _stopTaken = new(TaskCreationOptions.RunContinuationsAsynchronously); // the loop works on the Stop
 
     // Guarded by _gate.
     private BridgeState _state = BridgeState.Starting;
@@ -564,30 +579,37 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
     }
 
+    // Until the loop takes the Stop command, a limit: the longest step it may be finishing first (a connect, a deadline
+    // kill's grace, the stop of a worker), extended while a kill waits for a dialog or has just stopped waiting for one.
+    // Once the loop has taken it, the stop (its cancel and job wait, a dialog that holds the call, shutdown, the exit
+    // wait, the kill) is awaited with no limit, so DisposeAsync, and the bridge's end after it, never run beside it.
     private async Task StopCoreAsync()
     {
         if (_loop is { } loop)
         {
-            // What a stop may still take once no dialog holds the call: the shutdown wait and the kill, or a deadline
-            // kill's grace queued ahead of it.
-            var budget = Max(_options.ShutdownWait, _options.HoldGrace) + TimeSpan.FromSeconds(5);
+            var budget = _options.StopPickupWait ?? _options.ConnectTimeout + _options.StopJobWait + _options.ShutdownWait + TimeSpan.FromSeconds(5);
+            var pickedUp = Task.WhenAny(loop, _stopTaken.Task);
+            var taken = true;
             while (true)
             {
                 try
                 {
-                    await loop.WaitAsync(budget).ConfigureAwait(false);
+                    await pickedUp.WaitAsync(budget).ConfigureAwait(false);
                     break;
                 }
                 catch (TimeoutException)
                 {
-                    // Quit with a held call waits for the dialog, with no limit (SPEC/02 §6): the tray says which to answer.
+                    // A kill queued ahead of the Stop waits for its dialog with no limit (SPEC/02 §6), then its grace.
                     var ended = Interlocked.Read(ref _holdWaitEnded);
                     if (KillWaitsForDialog || (ended != 0 && Stopwatch.GetElapsedTime(ended) < budget))
                         continue;
-                    _log.Event("worker.stopTimedOut", "the supervisor did not end in time; the job object ends the worker with the bridge");
+                    _log.Event("worker.stopTimedOut", "the supervisor did not take the stop in time; the job object ends the worker with the bridge");
+                    taken = false;
                     break;
                 }
             }
+            if (taken)
+                await loop.ConfigureAwait(false);
         }
         await _stop.CancelAsync().ConfigureAwait(false);
     }
@@ -597,6 +619,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     {
         await StopAsync().ConfigureAwait(false);
         EndWaiters(ShuttingDown);
+        if (_loop is { IsCompleted: false })
+            return; // it never took the Stop (worker.stopTimedOut): what it still uses is left to it, and to the GC
         _stop.Dispose();
         _selectionSend.Dispose();
     }
@@ -999,8 +1023,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         switch (command.Kind)
         {
             case CommandKind.Stop:
+                _stopTaken.TrySetResult(); // the stop awaits this loop with no limit from now on
                 SetState(BridgeState.Stopping);
-                // A held call's dialog is waited for before shutdown, with no limit (SPEC/02 §6, §11.3).
+                // A job in flight is cancelled and its result waited for (a held call's dialog with no limit) before
+                // shutdown (SPEC/02 §6, §11.3).
                 if (await StopWorkerAsync(worker, "the bridge is quitting", quitting: true).ConfigureAwait(false))
                     _killedAtStop = true;
                 return new Outcome(OutcomeKind.Stopped);
@@ -1102,15 +1128,16 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         return new Outcome(OutcomeKind.Recycled, Killed: killed);
     }
 
-    // Graceful first. While a dialog holds the running job's call, shutdown is not sent at all (SPEC/02 §6, §11.3): the
-    // worker would end by itself once its own wait for the job ran out, leaving the box answering nobody; the user is told
-    // at once which dialog to answer, and the stop waits for it with no limit. Then shutdown (and, unless the bridge is
-    // quitting, which still reads the cancelled job's result, the pipe closed) and the exit awaited. A worker that does
-    // not exit is killed, after a dialog that holds its call and the shutdown wait again (with the kill switched off, the
+    // Graceful first. Shutdown goes out only once no job is in flight (SPEC/02 §6, §11.3): the real worker, asked to shut
+    // down, exits by itself once its own wait for the job runs out (WorkerHost.ShutdownJobWait), call or no call, and a
+    // dialog SolidWorks shows in the call would be left answering nobody. So a job in flight is sent cancel and its result
+    // waited for (EndJobBeforeShutdownAsync). Then shutdown (and, unless the bridge is quitting, the pipe closed) and the
+    // exit awaited. A worker that does not exit is killed after the shutdown wait (with the kill switched off, the
     // supervisor waits for it, or, quitting, leaves it to the job object). True when killed.
     private async Task<bool> StopWorkerAsync(WorkerProcess worker, string why, bool quitting = false)
     {
-        await WaitWhileHeldAsync(worker, why, static () => true, "worker.shutdownWaitsForDialog").ConfigureAwait(false);
+        if (await EndJobBeforeShutdownAsync(worker, why).ConfigureAwait(false))
+            return true;
         if (worker.Exited.IsCompleted)
         {
             _log.Event("worker.exited", $"code={ExitText(await worker.Exited.ConfigureAwait(false))}, before it was asked to shut down");
@@ -1146,6 +1173,42 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             // The bridge is quitting: the job object ends the worker.
         }
         return false;
+    }
+
+    // SPEC/02 §6: a stop of a worker with a job in flight sends cancel, not shutdown, and waits for the job's result. A
+    // dialog that holds the call meanwhile, there when the stop began or shown later (a "missing references" box of the
+    // open being cancelled, say), is waited out with no limit, the user told which, and its time does not count: the job
+    // is killed only once it has not ended StopJobWait after the cancel or after the last hold ended (the kill, too, waits
+    // for a dialog that holds the call). True when it killed; false when no job was in flight, the job ended, or the
+    // worker exited. With the kill switched off, a job that outlives the wait is left in flight for the shutdown.
+    private async Task<bool> EndJobBeforeShutdownAsync(WorkerProcess worker, string why)
+    {
+        JobId? inFlight;
+        lock (_gate)
+            inFlight = _jobInFlight;
+        if (inFlight is not { } job || worker.Exited.IsCompleted)
+            return false;
+        _log.Event("worker.stopCancelsJob", $"pid={worker.Pid}: {why}; job {job} is in flight: cancel, and shutdown once it has ended");
+        if (!await worker.SendAsync(new CancelMessage(job)).ConfigureAwait(false))
+        {
+            _log.Event("job.cancelNotSent", $"{job}: the pipe is closed; its result cannot come either");
+            return false;
+        }
+        bool Due() => JobInFlight(job);
+        while (await HeldAgainWithinAsync(worker, Due, _options.StopJobWait).ConfigureAwait(false))
+            await WaitWhileHeldAsync(worker, why, Due, "worker.shutdownWaitsForDialog").ConfigureAwait(false);
+        if (worker.Exited.IsCompleted || !Due())
+        {
+            _log.Event("worker.stopJobEnded", $"pid={worker.Pid}: job {job} {(worker.Exited.IsCompleted ? "ended with the worker" : "has ended")}");
+            return false;
+        }
+        var late = string.Create(CultureInfo.InvariantCulture, $"{why}; job {job} did not end within {_options.StopJobWait.TotalSeconds:0.#} s of cancel");
+        if (!_options.KillEnabled)
+        {
+            _log.Event("worker.stopJobOutlivedCancel", $"pid={worker.Pid}: {late} and the kill is switched off: shutdown goes out with it in flight");
+            return false;
+        }
+        return await KillWhenNoHoldAsync(worker, late, Due, _options.StopJobWait).ConfigureAwait(false);
     }
 
     // SPEC/02 §6 step 2: a kill that falls due while a dialog holds the job's call waits for the dialog to close first
