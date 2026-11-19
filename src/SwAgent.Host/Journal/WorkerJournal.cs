@@ -27,7 +27,8 @@ internal interface IWorkerJournal
 /// The slot's journal file (<c>journal\&lt;slot&gt;.json</c>) as one attached SolidWorks (process id and start time) writes it, over
 /// <see cref="JournalStore"/>: this instance's entries are added and removed; other instances'
 /// entries are kept as they are while their instance runs, and dropped once it does not
-/// (DESIGN.md §7.5). Used on the STA thread only.
+/// (DESIGN.md §7.5), except their user preference entries, which outlive their instance and are taken
+/// over by the one opened, to be replayed there (SPEC/02 §7.2). Used on the STA thread only.
 /// </summary>
 /// <remarks>
 /// Opening one keeps the entries an earlier worker left for this instance and logs them; the
@@ -101,6 +102,7 @@ internal sealed class WorkerJournal : IWorkerJournal
         }
 
         var document = existing ?? JournalDocument.Empty;
+        var adopted = new List<JournalEntry>();
         document = document.WithoutInstances(section =>
         {
             if (section.IsFor(swPid, swStart))
@@ -108,7 +110,14 @@ internal sealed class WorkerJournal : IWorkerJournal
             switch (isRunning(section.SwPid, section.SwStart))
             {
                 case false:
-                    log.Event("journal.dropped", $"{section.Entries.Count} entries for SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs");
+                    // User preferences belong to the Windows user, not to that SolidWorks (SPEC/02 §7.2): its
+                    // preference entries outlive it and are replayed on this instance; the rest went with it.
+                    var preferences = section.Entries.OfType<PreferenceEntry>().ToList();
+                    adopted.AddRange(preferences);
+                    if (section.Entries.Count > preferences.Count)
+                        log.Event("journal.dropped", $"{section.Entries.Count - preferences.Count} entries for SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs");
+                    if (preferences.Count > 0)
+                        log.Event("journal.preferencesAdopted", $"{preferences.Count} user preference entries of SolidWorks PID {section.SwPid} started {section.SwStart:O}, which no longer runs, are kept and replayed on SolidWorks PID {swPid}");
                     return true;
                 case null:
                     if (unknownReported.Add((section.SwPid, section.SwStart)))
@@ -118,6 +127,8 @@ internal sealed class WorkerJournal : IWorkerJournal
                     return false;
             }
         });
+        if (adopted.Count > 0)
+            document = WithAdopted(document, swPid, swStart, adopted);
         foreach (var other in document.Instances.Where(i => !i.IsFor(swPid, swStart) && !unknownReported.Contains((i.SwPid, i.SwStart))))
             log.Event("journal.otherInstance", $"{other.Entries.Count} entries for SolidWorks PID {other.SwPid} started {other.SwStart:O}, still running, are kept for it");
 
@@ -195,6 +206,28 @@ internal sealed class WorkerJournal : IWorkerJournal
             return;
         _store.Save(next);
         _document = next;
+    }
+
+    // The adopted entries are merged into the instance's own by time, the own keeping their order: replay
+    // sets a preference back to its oldest entry's value, which is the user's.
+    private static JournalDocument WithAdopted(JournalDocument document, int swPid, DateTimeOffset swStart, List<JournalEntry> adopted)
+    {
+        var own = document.EntriesFor(swPid, swStart);
+        var older = adopted.OrderBy(e => e.At).ToList();
+        var merged = new List<JournalEntry>(own.Count + older.Count);
+        var next = 0;
+        foreach (var entry in own)
+        {
+            while (next < older.Count && older[next].At <= entry.At)
+                merged.Add(older[next++]);
+            merged.Add(entry);
+        }
+        merged.AddRange(older.Skip(next));
+
+        var result = document.WithoutEntries(swPid, swStart, [.. own.Select(e => e.Id)]);
+        foreach (var entry in merged)
+            result = result.WithEntry(swPid, swStart, entry);
+        return result;
     }
 
     private static string SetAside(JournalStore store, string why, TimeProvider time)

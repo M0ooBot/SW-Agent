@@ -83,6 +83,43 @@ public sealed class WorkerJournalTests : IDisposable
     }
 
     [Fact]
+    public void Preference_entries_of_an_instance_that_no_longer_runs_are_taken_over_in_time_order()
+    {
+        // SPEC/02 §7.2: they outlive their instance and are replayed on the next one the slot attaches.
+        var gone = new PreferenceEntry("gone-pref", Start.AddMinutes(1), PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true));
+        var before = new PreferenceEntry("mine-before", Start, PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true));
+        var after = new DocumentVisibleEntry("mine-after", Start.AddMinutes(2), 1, true);
+        Store.Save(JournalDocument.Empty
+            .WithEntry(12, Start, new DocumentVisibleEntry("gone-visible", Start, 2, true))
+            .WithEntry(12, Start, gone)
+            .WithEntry(10, Start, before)
+            .WithEntry(10, Start, after));
+
+        var journal = Open(10);
+
+        Assert.Equal(["mine-before", "gone-pref", "mine-after"], journal.Entries.Select(e => e.Id));
+        Assert.True(_log.Has("journal.preferencesAdopted"));
+        Assert.True(_log.Has("journal.dropped")); // its DocumentVisible went with it
+
+        journal.Remove(["mine-before", "gone-pref"]);
+        var saved = Store.Load()!;
+        Assert.Equal([(10, Start)], saved.Instances.Select(i => (i.SwPid, i.SwStart)));
+        Assert.Equal(["mine-after"], saved.EntriesFor(10, Start).Select(e => e.Id));
+    }
+
+    [Fact]
+    public void Preference_entries_of_an_instance_whose_state_is_unknown_stay_with_it()
+    {
+        _unknown.Add(12);
+        Store.Save(JournalDocument.Empty.WithEntry(12, Start, new PreferenceEntry("p", Start, PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true))));
+
+        var journal = Open(10);
+
+        Assert.Empty(journal.Entries);
+        Assert.False(_log.Has("journal.preferencesAdopted"));
+    }
+
+    [Fact]
     public void An_unreadable_journal_is_set_aside_not_destroyed()
     {
         Directory.CreateDirectory(_dir);

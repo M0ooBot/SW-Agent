@@ -123,6 +123,26 @@ public sealed class JournalReplayerSettingsTests : IDisposable
         Assert.Single(Store.Load()!.EntriesFor(42, Start));
     }
 
+    [Fact]
+    public void A_preference_entry_of_a_solidworks_that_has_gone_is_replayed_on_the_next_one_attached()
+    {
+        // SPEC/02 §7.2 (B1 review #9): preferences are the Windows user's, so a change a dead worker and its
+        // dead SolidWorks left in the registry is set back on whichever SolidWorks the slot attaches next.
+        var gone = new DateTimeOffset(2026, 11, 18, 6, 0, 0, TimeSpan.Zero);
+        Store.Save(JournalDocument.Empty
+            .WithEntry(41, gone, new PreferenceEntry("p", gone, PreferenceType.Toggle, 9, PreferenceEntry.ToJson(true)))
+            .WithEntry(41, gone, new CommandInProgressEntry("c", gone, false)));
+        _settings.Preferences[(PreferenceType.Toggle, 9)] = PreferenceEntry.ToJson(false); // the change outlived its SolidWorks
+        var provider = new InstanceStateProvider(new DataRoot(_root), _log, TimeProvider.System, (pid, _) => pid == 42);
+        var replayer = new JournalReplayer<FakeDoc>(provider, _ => _host, _log, TimeProvider.System, settingsFor: _ => _settings);
+
+        Assert.True(replayer.HasEntries(Instance));
+        Assert.Equal(ReplayOutcome.Done, replayer.Replay(Instance).Outcome);
+        Assert.Equal(["preference 9 true"], _events); // the gone SolidWorks's CommandInProgress went with it
+        Assert.Empty(Store.Load()!.Instances);
+        Assert.True(_log.Has("journal.preferencesAdopted"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
