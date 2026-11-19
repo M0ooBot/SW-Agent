@@ -72,7 +72,8 @@ A§2 and B§2 hold. Added:
   `localhost` that a Debug-only switch points the bridge at. A Release bridge has no way to name
   another feed.
 - **A test bridge's package** comes from the fake feed or from `--install-knowledge-zip <path>`
-  (Debug only, §13.5), never from GitHub.
+  (Debug only, §13.5), never from GitHub. A test-instance dev install takes `-KnowledgeZip <path>`
+  (§16); without it the test instance gets no package and the install says so.
 - **No test writes the real data root or the real plugin marketplaces.** Tests use test instances (A§2:
   `SwAgentData-<name>`, marketplace `sw-agent-local-<name>`) or temporary folders. The review
   dialog is opened only by a Debug bridge of a test instance.
@@ -200,7 +201,9 @@ conservative value the text supports**:
 - a `verified_on` that verifies only part of the claim on a version ("…also on SolidWorks 2024 SP5",
   "for the …", a version after a semicolon): `majors` holds only the versions the main clause covers;
 - an entry whose `verified_on` records no run ("standard across versions", "documented API surface as
-  of SW 2026"; two today): proposed `unverified` with `majors: []` (§4.1's rule);
+  of SW 2026"; two today): proposed `unverified` with `majors: []` (§4.1's rule). The user's flag
+  chooses between `unverified` and `partly-verified` only: `verified` needs an observation (§4.1), and
+  none is recorded;
 - a ledger row that says only "Verified" (28 today): proposed `verified`, `majors: []`, `note` "no
   version recorded" (the source says verified and no more); the ledger's rule is that `verified` needs
   `majors`, `evidence` or that note; `api_status` shows the note;
@@ -220,7 +223,9 @@ deleted, with `migrate.py`, in the branch's last commit; git history keeps them.
   "recipe": null, "superseded_by": null }
 ```
 
-`status` is `superseded` when `superseded_by` is set, else the front matter's. `recipe` is `null` or
+`status` is `superseded` when `superseded_by` is set, else the front matter's. The manifest's `majors`
+(entry and recipe) are **effective**: computed by `build_manifest` from the front matter's `majors` and
+the passing evidence records; the front matter keeps only its own list. `recipe` is `null` or
 `{"path": "entries/…/NN-slug.csx", "status": "…", "majors": [34], "evidence": ["…"]}`. Keys always
 present, so readers need no defaults. `by_status` counts entry-level statuses.
 
@@ -314,7 +319,8 @@ manifest.
 `majors` are derived from its passing evidence. **Path rule** (R12-14), enforced by `validate` and
 `build_package` so no release can be built that the bridge refuses: each segment matches
 `^[A-Za-z0-9_-][A-Za-z0-9._-]*$`, does not end in `.`, and is not a Windows device name; a path has at
-most 200 characters and 8 segments. (Every path in the repo matches today.) With ASCII-only paths,
+most 150 characters and 12 segments. (Every path in the repo matches today: at most 100 characters
+and 8 segments.) With ASCII-only paths,
 "sorted" is the same in Python and C# ordinal order. `version` is SemVer 2.0 without a leading `v`. The asset is `sw-macro-database-<version>.zip`
 (P§11's rename, workflow included).
 
@@ -343,8 +349,10 @@ SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY bm25(gotchas, 0, 8.0,
 - The `, id` and `, number` tie-breaks make equal scores order the same in every reader.
 - **What goes into each column** (the contract both readers follow): entries: `id`, `title`,
   `answers` from the manifest; `keywords` and `api` joined with one space; `body` the entry
-  markdown with CRLF normalised to LF and everything up to and including the closing `---` line of
-  the front matter removed, the rest as is (what `Markdown.WithoutFrontMatter` does). Gotchas:
+  markdown with CRLF and lone CR normalised to LF and everything up to and including the closing `---`
+  line of the front matter removed (a closing `---` at the end of the file counts), the rest as is.
+  `Markdown.WithoutFrontMatter` is changed to cut a closing `---` at the end of the file too, and
+  `lookup.py` implements the same rule. Gotchas:
   `number` as an integer and `title` from `gotchas.json`, `body` the gotcha file treated the same way. Rows inserted in manifest order and in gotcha-number order.
 - The weights are A§9's, unchanged. Changing them is a database release.
 
@@ -369,7 +377,8 @@ double quotes (doubling a quote inside), add `*`, join with ` OR `. No tokens: n
 
 - `match`: at least 25 vectors covering punctuation, `_` and `.`, quotes, repeated tokens in two
   cases, digits, accents and combining marks, `ß`/`SS`, `İ`, `ǅ`, `ﬁ`, `AND`/`OR`/`NOT`/`NEAR`, an empty
-  query. No character assigned after Unicode 15 (where Python's `unicodedata` and .NET may differ).
+  query. No character assigned after Unicode 15.0 (Python 3.12 ships 15.0, 3.13 15.1, 3.14 16.0; .NET
+  differs again).
 - `questions`: SW-Agent's `tests/knowledge-questions.json` set (33 today), moved here so the
   database owns its search quality; each expected entry must be in the top 5. The hard set
   (`knowledge-questions-hard.json`, a metric, not gating) stays in SW-Agent.
@@ -402,7 +411,8 @@ As P§10. The `sw-macro-database` template gains `{{ALWAYS}}` (the always-list, 
 
 ## 9. Database track acceptance
 
-P§13 in full, plus: `lookup.py --self-test` passes; `validate` passes on Ubuntu Python 3.12; a
+P§13, with "every row of D§15" read as rows 1–6 (the rows Phase C needs; rows 7–10 belong to Phases
+D–E2), plus: `lookup.py --self-test` passes; `validate` passes on Ubuntu Python 3.12; a
 v1 reader (SW-Agent's Phase A bridge) is **not** required to read v2.0.0 (the major bump says so);
 the release notes name the format change; two builds of the merged commit on one machine are
 byte-identical, and the published zip's files equal a local build's (§3 step 5); the review lists were
@@ -455,14 +465,16 @@ has the query's member part (case-insensitive). **When the query names an interf
 rows carry that interface (on the member or as the row's `interface`), only those are returned; if none
 do, all member-part matches are returned with `note: "no row names <Interface>; rows for <Member> on
 other or unnamed interfaces"` (R12-12: most rows name no interface, members are inherited across
-interfaces). Columns `section`, `form`, `status`, `note`, `purpose`, `on`, `majors`, `provenance`.
+interfaces). Columns `section`, `interface`, `members`, `form`, `status`, `note`, `purpose`, `on`,
+`majors`, `provenance`.
 `not_found` as A§9.
 
 ### 12.4 `gotchas_for(members[] | topic, language = "csharp")`
 
 - `members`: gotchas whose `members` tags match one of them, by §12.3's rule.
 - `topic`: `gotchas.search` of `search.sql`, best 5. `topic: "always"` (any case, trimmed): every
-  `always: true` gotcha in number order.
+  `always: true` gotcha in number order, **ignoring `language`** (the always-list is one list, the same
+  as the skill's, D§14.2).
 - `language`: `csharp` (default), `pywin32`, `late-bound` or `any`. A gotcha is kept when its
   `languages` holds the given one or `all`; `any` keeps every gotcha. Applies to all three forms.
 - Columns `number`, `title`, `always`, `languages`, `text`.
@@ -490,11 +502,14 @@ Columns `id`, `title`, `params`, `effects`, `irreversible`, `status`, `majors` (
 | `cache\knowledge-update.json` | `etag`, `lastCheck`, `lastOutcome`, `retryAfter`, `refused` (`{version, reason, bridgeVersion}`) |
 | `index\<version>.db` | as A§9, plus a one-row table holding the indexed package's `package.json` SHA-256; a mismatch rebuilds it |
 
-**The knowledge lock** (R12-2): a named mutex `Local\SwAgent.Knowledge.<SID>[-<instance>]` (in
-`Endpoints`). Every writer of `skills*`, `index\`, `cache\knowledge-update.json` and `plugin\` holds it
+**The knowledge lock** (R12-2, R13-3): the file `<data root>\knowledge.lock`, opened with
+`FileShare.None` and held open for the operation (not a named `Mutex`, which must be released on the
+thread that took it, while the operations are async; Windows closes the handle when a process dies, so
+there is no abandoned state). **Every holder runs the start-up repair (§13.4) before its own operation**,
+which also cleans up after a holder that died. Every writer of `skills*`, `index\`, `cache\knowledge-update.json` and `plugin\` holds it
 for its whole operation: the bridge's knowledge queue, the start-up repair, and the CLI modes
 `--install-pinned-knowledge`, `--install-knowledge-zip` and `--generate-plugin`. A CLI mode that cannot
-take it within 5 minutes exits 1 with "SW-Agent is installing knowledge; try again". The CLI modes run
+take it within 5 minutes (retrying every 500 ms) exits 1 with "SW-Agent is installing knowledge; try again". The CLI modes run
 before the bridge's single-instance mutex is taken, like `--write-tools-json` (`Program.cs`), so they
 work beside a running bridge. Lookups never take the lock.
 
@@ -541,7 +556,8 @@ extracted:
    written. Refused: an entry name breaking §8.2's path rule, two names equal ignoring case, a
    symbolic link (Unix `S_IFLNK` in the external attributes; a mode of 0 or a regular file is fine),
    more than 20,000 entries, more than 256 MiB written in total. Directory entries are ignored.
-4. `package.json` is schema 2; `version` equals the tag's; `minKit` is a SemVer version **not newer
+4. `package.json` is schema 2; `version` equals the tag's (for `--install-knowledge-zip`, which has no
+   tag, the zip's own `package.json` version is used); `minKit` is a SemVer version **not newer
    than the running `Kit`** (the bridge carries `SwAgentKitVersion` as assembly metadata; the worker's
    `Kit` is the same build), else refused with "needs SW-Agent with Kit <minKit> or later".
 5. The extracted files are exactly `files` plus `package.json` (nothing unlisted, nothing missing);
@@ -550,7 +566,8 @@ extracted:
 6. `KnowledgePackage.Load` succeeds, and the index builds (into `index\<version>.db`, A§9's
    temporary-file rule).
 
-Then: if the set of scripts (ids and hashes) equals `current`'s, install at once (§13.4) with a balloon
+Then: checks run only once a `current` exists (until then the pinned install of §13.5 runs instead). If
+the set of scripts (ids and hashes) equals `current`'s, install at once (§13.4) with a balloon
 "Knowledge updated to 2.1.0". If any script was added, changed or removed, it becomes pending: write
 `skills.pending\<version>.release.json` first, then rename the folder to `skills.pending\<version>\`
 (an older pending one and its release file are deleted), then a balloon "Knowledge update 2.1.0 changes
@@ -583,7 +600,8 @@ scripts: review it" and the tray status line (§17).
   trust `current.json` and delete a `skills\<version>\` it does not name. **`current` unusable** (no
   `current.json`, unreadable JSON, a missing folder, a `Load` failure, or a `minKit` above the running
   `Kit`, as after an older bridge build was installed): fall back to `previous` if it is usable, else
-  to the pinned install (§13.5); logged, one balloon.
+  to the pinned install (§13.5); `current.json` is rewritten with the unusable version in `skipped`;
+  logged, one balloon.
 
 ### 13.5 The pinned package
 
@@ -596,7 +614,8 @@ as A§9's pin was (the csproj's check changes to that format). The pinned packag
 - `SwAgent.Bridge.exe --install-pinned-knowledge [--instance <name>]`: exit 0 on success or nothing to do,
   1 with the reason on stderr. The dev install calls it (§16); a Phase G installer installs the same zip
   from its payload.
-- **At start** (product bridge only), when `current` is missing, unusable or older than the pin, the
+- **At start** (the product bridge, or a test bridge with `--test-knowledge-feed`, whose pin then comes
+  from the feed), when `current` is missing, unusable or older than the pin, the
   bridge does the same in the background, and again on the check schedule (`retryAfter`) until it
   succeeds; meanwhile lookups answer `not_found` "the knowledge package is being installed" (or, after
   a failure, its reason and "check the network, or run tools\dev-install.ps1").
@@ -664,8 +683,8 @@ regenerate it. The dev install calls the same code (§16).
 - **From the package:** `skills/sw-macro-database/**` and `skills/sw-macro-contribute/**` are copied into
   `sw-agent/skills/` of both sides.
 - **SW-Agent's skill:** `plugin/common/sw-agent/skills/sw-agent/SKILL.md` becomes a template with
-  `{{ALWAYS}}` (the always gotchas of the current package, rendered as §8.8) and `{{PACKAGE}}` (its
-  version), filled in one pass. Its body is D§14.4's list, **limited to tools that exist at the end of
+  `{{ALWAYS}}` (the always gotchas of the current package, rendered as §8.8 with the links rebased to
+  `../sw-macro-database/gotchas/…`) and `{{PACKAGE}}` (its version), filled in one pass. Its body is D§14.4's list, **limited to tools that exist at the end of
   Phase C**; each later phase adds its lines.
 - **Version:** `plugin.json` `version` = `<major.minor.patch>+<bridge commit, 7 hex>.k<package version>`,
   for example `0.1.0+8de34d4.k2.0.0` (one `+`, valid SemVer; R12-21); `PluginTests` runs `claude plugin
@@ -682,8 +701,10 @@ regenerate it. The dev install calls the same code (§16).
   install, and in tray agent setup in Phase F. A local-marketplace plugin loads in place (A§10), so a
   regeneration reaches the next session with no command.
 - `PluginTests` (A§10) move to the generator's output: matchers, exec form, server key, no `onFailure`,
-  the skill folders present, the always-list rendered, no `{{` left in SW-Agent's own templated files;
-  `tools/test-wsl-launcher.sh` checks the generated `deny-check.sh`.
+  the skill folders present, the always-list rendered, no `{{` left in SW-Agent's own templated files.
+  Their golden outputs are committed under `tests/SwAgent.Bridge.Tests/Plugin/golden/`;
+  `tools/test-wsl-launcher.sh` takes the golden `deny-check.sh` as an argument and runs it in WSL with a
+  stand-in shim.
 
 ## 16. Dev install
 
@@ -693,10 +714,16 @@ regenerate it. The dev install calls the same code (§16).
   `app\SwAgent.Bridge.exe --generate-plugin` → registration → task enabled → start if it was running.
   Each with `--instance` for test instances; a failure stops the install with its message (the task is
   still re-enabled by the `finally`). The knowledge lock (§13.1) guards the rest.
+- **Test instances** (§2): `--install-pinned-knowledge` is not run. `-KnowledgeZip <path>` runs Debug
+  `--install-knowledge-zip <path> --instance <name>`; without it the instance gets no package and the
+  install says so.
 - `-Python` and `-ForceKnowledge` are removed; `tools/build-knowledge-package.ps1` and its test are
-  deleted; the old `cache\SW-Macro-Database\` clone is deleted when it carries the ownership marker.
+  deleted; the old `cache\SW-Macro-Database\` clone is deleted when it is a git repository whose
+  `origin` is the SW-Macro-Database URL (the only way it came there; it carries no ownership marker),
+  with `Remove-Item -Recurse -Force` (`.git\objects` files are read-only).
 - The PowerShell plugin generation is deleted; registration stays as A§10 and B§15 have it.
-- `tools/test-dev-install.ps1` drops its plugin-generation checks (now `PluginTests`) and keeps the rest.
+- `tools/test-dev-install.ps1` keeps its helper checks (`Expand-WslTemplate` stays for the launcher) and
+  adds the clone-deletion rule and the `-KnowledgeZip` path.
 
 ## 17. Status and tray
 
@@ -711,9 +738,15 @@ regenerate it. The dev install calls the same code (§16).
   waiting for review, refused, current unusable, plugin side not regenerated. **A balloon click acts on
   the balloon shown last:** the tray remembers that balloon's action and clears it when another balloon
   shows (`BalloonTipClicked` does not say which balloon was clicked). Phase F turns these into toasts.
+- **One service** (R13-5): the knowledge actions and the status-line text live in `KnowledgeUpdater` in
+  the bridge host, not in the tray. The tray renders `KnowledgeUpdater.StatusLine` and calls its
+  actions; the pipe commands call the same actions, so they work in a headless bridge (`--test-headless`
+  has no tray). `versions.package` in `sw_status` is read live, not fixed at host construction
+  (`BridgeVersions` today).
 - **Debug pipe commands** (B§16), each answering when its action has ended: `knowledge-check` (answers
   with the outcome), `knowledge-review` (opens the dialog), `knowledge-install-pending <version>
-  <sha256>`, `knowledge-later`, `knowledge-rollback`, `generate-plugin`. They call the tray's handlers.
+  <sha256>`, `knowledge-later`, `knowledge-rollback`, `generate-plugin`, `knowledge-status` (answers
+  with the status line). They call `KnowledgeUpdater`'s actions.
 
 ## 18. Tests
 
@@ -756,9 +789,10 @@ A Debug bridge of a test instance with `--test-headless`, `--test-commands`, `--
   nothing; run while the bridge holds the knowledge lock, it waits.
 - `knowledge-check` with a newer release whose scripts are unchanged: installed, `db_search` answers
   from it, the plugin is regenerated with the new version and always-list, `previous` set.
-- A newer release that changes a script: pending; the tray status line and `sw_status` say so;
-  `knowledge-review` opens the dialog **without activating it** (`ShowActivated = false` under a Debug
-  switch, so the test never takes the user's focus); the test reads it **through UI Automation patterns
+- A newer release that changes a script: pending; `knowledge-status`, `sw_status` and `status.json` say
+  so;
+  `knowledge-review` opens the dialog **without activating it** (`ShowActivated = false` under the
+  Debug switch `--test-dialog-no-activate`, so the test never takes the user's focus); the test reads it **through UI Automation patterns
   only** (rows, tabs, the diff; Invoke and SelectionItem, no synthesized input) and invokes **Later**:
   nothing installed; again, then **Install**: installed. A pending package replaced while the dialog is
   open: the dialog reloads.
@@ -769,7 +803,7 @@ A Debug bridge of a test instance with `--test-headless`, `--test-commands`, `--
 - `304` with the stored ETag; the feed returning `500`: silent, logged, `retryAfter` set, retried.
 - **Lookups during a long job:** a `test_sleep` of 60 s while `db_search`, `db_entry`, `gotchas_for` and
   `api_status` are called 20 times each from a second session: every call answers within 1 s (R12-29).
-- Screenshots of the dialog (§14) saved for the review.
+- Screenshots of the dialog (§14) and of the tray menu with its status line saved for the review.
 
 ### 18.3 Smoke (SolidWorks 2026)
 
@@ -782,7 +816,10 @@ Phase A's and B's cases still pass, including A's lookups (now on schema 2).
   Phase B, HANDOFF), which now installs v2.0.0 from GitHub.
 - `claude -p` in a scratch config with a test instance: a new session's `/sw-agent` skill text contains
   the always-list; after a fake-feed update (unchanged scripts), a **new** session shows the new package
-  version in its skill with no dev install rerun. Evidence kept.
+  version in its skill with no dev install rerun. The feed is served by `tests/SwAgent.FakeFeed` (a Debug
+  console app over `TestPackageBuilder`, printing its URL); the test instance is installed with
+  `-KnowledgeZip` and `-TaskArguments` holding its usual test arguments plus `--test-commands
+  --test-knowledge-feed <url>`. Evidence kept.
 
 ## 19. Error codes
 
@@ -793,8 +830,8 @@ None added. `not_found` keeps its knowledge texts (A§9) with the new reasons of
 From D§19 Phase C, with how each is checked (D§19's "after rerunning the dev install script" is
 dropped: the bridge regenerates the plugin itself, §15):
 
-1. A release installs with its digest checked (§18.2; the real v2.0.0 by `--install-pinned-knowledge` on
-   the development machine, once).
+1. A release installs with its digest checked (§18.2 through the feed; the real v2.0.0's digest by
+   `RealPackageFixture`'s direct download, §18.1; installed for real by the user's dev install, §18.4).
 2. A tampered zip, an unlisted file and a too-new `minKit` are each refused, with nothing installed; a
    cut-off download is retried, not refused (§18.2).
 3. A changed script waits for review; Later keeps it pending; Install installs exactly the version shown
@@ -819,20 +856,19 @@ after fixes. **They merge into an integration branch `phaseC`, not `main`** (R12
 
 | Batch | Content | Needs | Parallel with |
 |---|---|---|---|
-| **C0** | Database track §3–§9 → PR → review → user's flags → merge → tag v2.0.0 | — | C1 |
-| **C1** | Reader and tools: schema-2 `KnowledgePackage` (§11), the tools (§12) through `ToolDispatcher` → `KnowledgeService` → `KnowledgeTools` (the service's **signatures** only), `ApiIdentifiers`, the index from `search.sql` with the package hash, `FtsQuery` (§8.4); `TestPackageBuilder` (happy path); the reader tests of §18.1. Tests run against a package built from C0's branch (`SWAGENT_KNOWLEDGE_ZIP`) until v2.0.0 exists | — | C0 |
-| **C2** | Updater (§13): the knowledge lock, release client, verifier, `current.json`, repair, pending, install, the switch inside `KnowledgeService`, rollback, the pin format and `--install-pinned-knowledge`/`--install-knowledge-zip`, the fake feed and its switches, `TestPackageBuilder`'s faults, tray items and balloons (no dialog), Debug pipe commands, `sw_status`/`status.json` additions; state and verifier tests; `knowledge.pin` moved to `v2.0.0` | C1 merged into `phaseC`; v2.0.0 tagged; `phaseB-tray` merged into `main` (it edits `TrayIcon.cs` and `Program.cs`) and `phaseC` updated from `main` | C3a |
-| **C3a** | `PluginGenerator` (§15) as a library with `PluginGenerator.Generate(DataRoot, KnowledgePackage?)` and its tests, the skill template, the publish of `app\plugin\` and the WSL template, `generate.json`, the dev install changes of §16 (calling the CLI modes C2 adds) | C1 | C2 |
-| **C3b** | The review dialog (§14) and the PerMonitorV2 manifest, `--generate-plugin` and the regeneration triggers wired into C2's queue, the end-to-end tests of §18.2 and screenshots | C2, C3a | — |
-| **C4** | Smoke (§18.3), `--acceptance`, the real pinned install; merge `phaseC` → `main`; then §18.4 with the user | C3b | — |
+| **C0** | Database track §3–§9 → PR → review → user's flags → merge → tag v2.0.0 (the questions move into `search-tests.json`) | — | C1 |
+| **C1** | Reader and tools: schema-2 `KnowledgePackage` (§11), the tools (§12) through `ToolDispatcher` → `KnowledgeService` → `KnowledgeTools` (the service's **signatures** only), `ApiIdentifiers`, the index from `search.sql` with the package hash, `FtsQuery` (§8.4), `Markdown.WithoutFrontMatter` (§8.3); `TestPackageBuilder` (happy path); the reader tests of §18.1 on `TestPackageBuilder` packages, plus **one run against a build of C0's step-7 commit** (`SWAGENT_KNOWLEDGE_ZIP`) before C1 merges; `tests/knowledge-questions.json` deleted (the package's `search-tests.json` replaces it; the hard set stays) | C0 at step 7 (for the merge only) | C0 |
+| **C2** | Updater (§13): `KnowledgeUpdater` (§17) with the knowledge lock, release client, verifier, `current.json`, repair, pending, install, the switch inside `KnowledgeService`, rollback, the pin format and `--install-pinned-knowledge`/`--install-knowledge-zip`, the fake feed with `TestPackageBuilder`'s faults, `--test-knowledge-feed`/`-pin`, `--test-kit-version`, `RealPackageFixture` on the pinned asset, tray items and balloons (no dialog), the pipe commands except `knowledge-review` and `generate-plugin`, live `versions.package`, `sw_status`/`status.json` additions; state and verifier tests; `knowledge.pin` moved to `v2.0.0` | C1 merged into `phaseC`; v2.0.0 tagged; `phaseB-tray` merged into `main` (it edits `TrayIcon.cs`, `Program.cs`, `BridgeNative.cs`) and `phaseC` updated from `main` | C3a |
+| **C3a** | `PluginGenerator` (§15) **as a library**, `PluginGenerator.Generate(DataRoot, KnowledgePackage?)`, reading `generate.json`; the skill template; the publish items for `app\plugin\` and the WSL template; `PluginTests` moved to its output with the golden files | C1 | C2 |
+| **C3b** | The review dialog (§14), `--test-dialog-no-activate` and the PerMonitorV2 manifest; `--generate-plugin`, the regeneration triggers in `KnowledgeUpdater`, the `knowledge-review` and `generate-plugin` pipe commands; **all of the dev install (§16)** with `test-dev-install.ps1` and `test-wsl-launcher.sh`; `tests/SwAgent.FakeFeed`; the end-to-end tests of §18.2 and screenshots | C2, C3a | — |
+| **C4** | Smoke (§18.3), `--acceptance`; merge `phaseC` → `main`; then §18.4 with the user | C3b | — |
 
-**File ownership for C2 ∥ C3a:** C3a alone edits `plugin/`, `tools/dev-install.ps1`, `tools/lib/`,
-`tools/test-*`, the bridge csproj's publish items for `app\plugin\`, and new files under
-`src/SwAgent.Bridge/Plugin/`; C2 alone edits `src/SwAgent.Bridge/Knowledge/`, `Program.cs`,
-`BridgeOptions.cs`, `BridgeHost.cs`, `Endpoints.cs`, `DataRoot.cs`, the tray, the status code,
-`knowledge.pin` and the csproj's pin and Kit-version metadata. The dev install's calls to
-`--install-pinned-knowledge` and `--generate-plugin` follow the command lines of §13.5 and §15, which C2
-and C3b implement.
+**File ownership for C2 ∥ C3a:** C3a alone edits `plugin/`, new files under `src/SwAgent.Bridge/Plugin/`,
+`tests/SwAgent.Shim.Tests/PluginTests.cs` (moved) and `tests/SwAgent.Bridge.Tests/Plugin/`; C2 alone edits
+`src/SwAgent.Bridge/Knowledge/`, `Program.cs`, `BridgeOptions.cs`, `BridgeHost.cs`,
+`DataRoot.cs`, the tray, the status code and `knowledge.pin`. Both edit `SwAgent.Bridge.csproj`, in
+different blocks (C2 the pin and Kit-version metadata, C3a the publish items). Nobody edits `tools/`
+before C3b, so `phaseC`'s dev install keeps working as Phase B's until C3b replaces it in one batch.
 
 ## 22. Open (for the user)
 

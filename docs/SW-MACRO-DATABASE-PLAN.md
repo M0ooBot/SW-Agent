@@ -45,7 +45,7 @@ api-ledger.json                    the ledger as data (§6)
 evidence/<id>.json                 one new verification each (§7)
 scripts/<id>/script.json, .csx     packaged scripts (§8)
 code/<language>/…                  longer code entries link to; layout unchanged
-kit.version                        the pinned Kit reference-assembly version (§9)
+kit.version                        the Kit version minKit is checked against (0.1.0; the reference assembly arrives with step 8)
 skills/…, tools/…                  §10, §11
 GOTCHAS.md, API-LEDGER.md          generated for humans, never edited by hand
 INDEX.md                           stays hand-curated ("I want to…" rows); validate checks every entry is linked
@@ -162,7 +162,7 @@ that rows point to by marker text in the Status cell ("dev runs 2026-09-15"). 28
 `RevisionNumber` reports and as CONTRIBUTING rule 8 and connect/05 already use. Years are for
 display only. `DESIGN.md` §12.4 compares the running revision major with these lists.
 
-- **Legacy verification stays inline:** the free-text `<lang>_verified_on` plus `<lang>_majors`
+- **Legacy verification stays inline:** the free-text `verified_on` plus `majors`
   parsed from it. Majors come only from the **main clause**: "2026 (34.0.0 and 34.1.1) and 2024 SP5
   (32.5.0)" gives 34 and 32, a bare year gives its major. Text that verifies only part of the
   claim on a version ("…also on SolidWorks 2024 SP5", "for the …", a version after a semicolon) and
@@ -180,7 +180,7 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   `swRevision` may be null when only the major is known. `method`: `smoke` (`SwAgent.Smoke`),
   `contribution`, `probe`, `manual`. `result`: `pass` or `fail`; `scope`: `full` or `partial`.
 - A subject's majors = its parsed legacy majors plus the majors of its passing evidence.
-- `validate` checks records from step 3 on: the schema, that every `<lang>_evidence` id exists,
+- `validate` checks records from step 3 on: the schema, that every `evidence` (or `recipe_evidence`) id exists,
   that `verified` has a passing `full` record (or legacy majors), and that `observed` holds no
   absolute Windows or WSL path, user name or file name.
 
@@ -207,7 +207,7 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
   and compiles it against `Kit` and the SolidWorks 2024 interop. It passes with zero recipes.
 - Until CI can get the interop DLLs (`DESIGN.md` §20 Q2) the job is `workflow_dispatch` only and
   compiling happens on a developer machine through `tools/compile_recipes`; after that it runs on
-  every PR and becomes a required check. A recipe's `csharp_status` may never
+  every PR and becomes a required check. A recipe's `recipe_status` may never
   be `verified` without a passing `smoke` evidence record, which proves it compiled. A
   self-hosted runner with SolidWorks is not used for this public repo (fork PRs would run on it).
 - `package.json` carries `minKit` = `kit.version`. `kit.version` arrives in step 7 as `0.1.0`, a version
@@ -227,7 +227,7 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
 
 ## 11. Tools and package
 
-- **`build_manifest.py`** emits manifest schema 2: entries with per-language status and majors.
+- **`build_manifest.py`** emits manifest schema 2: entries with their status, effective majors and recipe (SPEC/03 §4.4), and `gotchas.json`.
   Gotchas and the ledger stay in their own files (`gotchas/`, `api-ledger.json`), so
   `manifest.json` does not grow.
 - **Search:** the package ships `search.sql`: the FTS5 table definition **and** the ranking query
@@ -248,8 +248,8 @@ display only. `DESIGN.md` §12.4 compares the running revision major with these 
 
 ## 12. Migration steps
 
-Each step is one PR, keeps CI green, updates `_TEMPLATE.md`, CONTRIBUTING and AGENTS for what it
-changes, and keeps emitting a manifest that v1 readers understand until step 7.
+Steps 1–7 are one branch and one PR (SPEC/03 §3); each step keeps `validate` green and updates
+`_TEMPLATE.md`, CONTRIBUTING and AGENTS for what it changes. Steps 8–10 are a PR each.
 
 | # | Step | Needed by SW-Agent |
 |---|---|---|
@@ -259,7 +259,7 @@ changes, and keeps emitting a manifest that v1 readers understand until step 7.
 | 4 | Split `GOTCHAS.md` into `gotchas/`; members tagged from the API names each mentions, languages and `always` set by review; generator switched on. | Phase C |
 | 5 | `API-LEDGER.md` → `api-ledger.json` (§6) with its review list; the generated markdown matches the original before it is replaced; generator switched on; `migrate.py` deleted. | Phase C |
 | 6 | `script.json` changes: explicit status rule, `evidence` as a list, `verified_on` dropped, `edits-open-document`, `openTargets` and its check. | Phase C |
-| 7 | Manifest schema 2, `search.sql`, `lookup.py`, `kit.version` (v0 `Kit`) and `minKit`, package schema 2 and the asset rename (workflow, `render_index`, `release_notes` included); skills rewritten. Release **v2.0.0**. | Phase C |
+| 7 | Manifest schema 2, `search.sql`, `lookup.py`, `kit.version` (0.1.0) and `minKit`, `gotchas.json`, package schema 2 and the asset rename (workflow, `render_index`, `release_notes` included); skills rewritten. Release **v2.0.0**. | Phase C |
 | 8 | The wrapper template, `tools/compile_recipes` and the `compile` job (`workflow_dispatch` until §20 Q2 is settled; passes with zero recipes). | Phase D |
 | 9 | Port `split-configurations` and `upgrade-file-version` to `Kit.Docs`; set `openTargets` where safe. | Phase E2 |
 | 10 | Sidecar C# recipes, each with a passing `smoke` record on SolidWorks 2026 (and 2024 before SW-Agent's Phase G), for the entries behind the first `Kit` functions (`Docs`, `Batch`, `Features`, `Select`, `Prefs`). | Phases D–E1 |
@@ -269,7 +269,7 @@ loop.
 
 ## 13. Acceptance
 
-- v2.0.0 satisfies every row of `DESIGN.md` §15, and SW-Agent's CI pins it.
+- v2.0.0 satisfies rows 1–6 of `DESIGN.md` §15 (rows 7–10 belong to Phases D–E2), and SW-Agent pins it.
 - No status in v2.0.0 claims more than its source text supports (the review lists are
   empty or resolved).
 - A fixed set of test questions finds the right entry in the top 5 through both `db_search` and
