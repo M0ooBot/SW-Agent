@@ -83,7 +83,47 @@ public sealed class WorkerRecoveryTests : IDisposable
 
         _hold.Set();
         await run;
-        Assert.Equal("Waiting,Done", Stages); // nothing in the journal: nothing to replay, nothing to hold for
+        Assert.Equal("Waiting,Done", Stages); // nothing in the journal and no dialog: nothing to hold for
+        Assert.Equal(ConnectionState.Attached, _connection.State);
+    }
+
+    [Fact]
+    public async Task A_recovering_start_with_nothing_to_replay_still_holds_while_a_dialog_is_up()
+    {
+        // DESIGN.md §7.4 step 3, SPEC/01 §5.4: a recovering worker waits until SolidWorks answers with no such dialog
+        // up, whose dialog it is cannot be told (SPEC/02 §16 "loop with a dialog up": a box of another client's).
+        _dialogs.Show("SOLIDWORKS");
+        var replayer = new FakeReplayer(hasEntries: false);
+
+        var run = RunAsync(recovering: true, replayer);
+        await Until(() => Stages == "Waiting,Waiting=SOLIDWORKS", "the dialog hold");
+        await Task.Delay(200, Ct);
+        Assert.False(run.IsCompleted);
+
+        _dialogs.Show(null);
+        await run;
+        Assert.Equal("Waiting,Waiting=SOLIDWORKS,Done", Stages);
+        Assert.Equal(0, replayer.Replays);
+        Assert.True(_log.Has("recovery.dialogHold"));
+        Assert.True(_log.Has("recovery.dialogClosed"));
+    }
+
+    [Fact]
+    public async Task A_dialog_up_for_the_whole_wait_limit_with_nothing_to_replay_ends_left_open()
+    {
+        _dialogs.Show("Options");
+        await RunAsync(recovering: true, new FakeReplayer(hasEntries: false), Fast with { WaitLimit = TimeSpan.FromMilliseconds(300) });
+
+        Assert.Equal("Waiting,Waiting=Options,LeftOpen", Stages);
+    }
+
+    [Fact]
+    public async Task A_plain_start_with_nothing_to_replay_does_not_hold_for_a_dialog()
+    {
+        _dialogs.Show("Options"); // the user's, while no call of SW-Agent's was killed: reads go on (P4-6)
+        await RunAsync(recovering: false, new FakeReplayer(hasEntries: false));
+
+        Assert.Equal("", Stages);
         Assert.Equal(ConnectionState.Attached, _connection.State);
     }
 

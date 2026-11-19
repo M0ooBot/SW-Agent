@@ -371,34 +371,43 @@ internal static class PhaseBSmoke
                 checks.Check("the test job's SendMsgToUser2 box is up", dialog is not null, dialog is null ? new Win32DialogDetector().Describe(sw.Pid) : $"'{dialog.Name}' ({dialog.ClassName})");
                 if (dialog is null)
                     return;
+                try
+                {
+                    // Past the deadline, and past the 3 s a due kill waits for heartbeats (SPEC/02 §5.3).
+                    var pastDeadline = TimeSpan.FromSeconds(deadline + 5) - clock.Elapsed;
+                    if (pastDeadline > TimeSpan.Zero)
+                        await Task.Delay(pastDeadline).ConfigureAwait(false);
+                    checks.Check($"{clock.Elapsed.TotalSeconds:0} s in, past its {deadline} s deadline, the job is not killed",
+                        !job.IsCompleted && UserWorker(bridge) == worker, job.IsCompleted ? "answered: " + Describe(job.Result.Result) : $"worker PID {worker} still runs");
 
-                // Past the deadline, and past the 3 s a due kill waits for heartbeats (SPEC/02 §5.3).
-                await Task.Delay(TimeSpan.FromSeconds(deadline + 5) - clock.Elapsed).ConfigureAwait(false);
-                checks.Check($"{clock.Elapsed.TotalSeconds:0} s in, past its {deadline} s deadline, the job is not killed",
-                    !job.IsCompleted && UserWorker(bridge) == worker, job.IsCompleted ? "answered: " + Describe(job.Result.Result) : $"worker PID {worker} still runs");
+                    var status = await WaitStatusAsync(other, s => Connection(s) == "modal_dialog" && s["dialog"]?["text"] is JsonValue, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    var title = status["dialog"]?["title"]?.GetValue<string>();
+                    var shown = status["dialog"]?["text"]?.GetValue<string>();
+                    checks.Check("sw_status: connection modal_dialog with the box's title and text (UI Automation)",
+                        Connection(status) == "modal_dialog" && title == dialog.Title && shown is not null && shown.Contains(text, StringComparison.Ordinal),
+                        $"{Connection(status)}; title '{title}', text '{shown}'");
 
-                var status = await WaitStatusAsync(other, s => Connection(s) == "modal_dialog" && s["dialog"]?["text"] is JsonValue, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                var title = status["dialog"]?["title"]?.GetValue<string>();
-                var shown = status["dialog"]?["text"]?.GetValue<string>();
-                checks.Check("sw_status: connection modal_dialog with the box's title and text (UI Automation)",
-                    Connection(status) == "modal_dialog" && title == dialog.Title && shown is not null && shown.Contains(text, StringComparison.Ordinal),
-                    $"{Connection(status)}; title '{title}', text '{shown}'");
+                    var asked = Stopwatch.StartNew();
+                    var (busy, _) = await other.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
+                    checks.Check("a second session's query gets sw_modal_dialog at once", Code(busy) == "sw_modal_dialog" && asked.Elapsed < TimeSpan.FromSeconds(3),
+                        $"after {asked.Elapsed.TotalSeconds:0.0} s: {Describe(busy)}");
 
-                var asked = Stopwatch.StartNew();
-                var (busy, _) = await other.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
-                checks.Check("a second session's query gets sw_modal_dialog at once", Code(busy) == "sw_modal_dialog" && asked.Elapsed < TimeSpan.FromSeconds(3),
-                    $"after {asked.Elapsed.TotalSeconds:0.0} s: {Describe(busy)}");
-
-                var pressedAt = clock.Elapsed;
-                var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                checks.Check("Smoke answered its own box (a posted OK)", closed, "");
-                var (done, _) = await job.ConfigureAwait(false);
-                if (done["pending"]?.GetValue<bool>() == true && done["id"]?.GetValue<string>() is { } id)
-                    (done, _) = await shim.CallAsync("sw_change", new { id, waitSeconds = 45 }).ConfigureAwait(false);
-                var finished = clock.Elapsed - pressedAt;
-                checks.Check("the job finishes ok, within the 30 s grace after the box was answered", IsOk(done) && finished < TimeSpan.FromSeconds(30),
-                    $"{finished.TotalSeconds:0.0} s after OK: {Describe(done)}");
-                checks.Check("its worker was never killed", UserWorker(bridge) == worker, $"worker PID {worker}");
+                    var pressedAt = clock.Elapsed;
+                    var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    checks.Check("Smoke answered its own box (a posted OK)", closed, "");
+                    var (done, _) = await job.ConfigureAwait(false);
+                    if (done["pending"]?.GetValue<bool>() == true && done["id"]?.GetValue<string>() is { } id)
+                        (done, _) = await shim.CallAsync("sw_change", new { id, waitSeconds = 45 }).ConfigureAwait(false);
+                    var finished = clock.Elapsed - pressedAt;
+                    checks.Check("the job finishes ok, within the 30 s grace after the box was answered", IsOk(done) && finished < TimeSpan.FromSeconds(30),
+                        $"{finished.TotalSeconds:0.0} s after OK: {Describe(done)}");
+                    checks.Check("its worker was never killed", UserWorker(bridge) == worker, $"worker PID {worker}");
+                }
+                finally
+                {
+                    // Smoke raised this box (through its test job): a check that failed early leaves it for no one else.
+                    await AnswerIfStillUpAsync(sw, dialog).ConfigureAwait(false);
+                }
             }
         }
     }
@@ -430,26 +439,34 @@ internal static class PhaseBSmoke
                 var dialog = await FindDialogAsync(sw, box).ConfigureAwait(false);
                 checks.Check("Smoke's own box is up, owned by the frame", dialog is not null, dialog is null ? new Win32DialogDetector().Describe(sw.Pid) : $"'{dialog.Name}' ({dialog.ClassName})");
                 if (dialog is null)
-                    return;
+                    return; // the box stays up for whoever looks; SolidWorks is closed at the end of the run
+                try
+                {
+                    var clock = Stopwatch.StartNew();
+                    var (spun, _) = await shim.CallAsync("sw_query", new { code = "while (true) { }", timeoutSeconds = 5 }).ConfigureAwait(false);
+                    checks.Check("while(true){} is killed at its 5 s deadline although a dialog is up (timeout)", Code(spun) == "timeout" && clock.Elapsed < TimeSpan.FromSeconds(20),
+                        $"after {clock.Elapsed.TotalSeconds:0.0} s: {Describe(spun)}");
 
-                var clock = Stopwatch.StartNew();
-                var (spun, _) = await shim.CallAsync("sw_query", new { code = "while (true) { }", timeoutSeconds = 5 }).ConfigureAwait(false);
-                checks.Check("while(true){} is killed at its 5 s deadline although a dialog is up (timeout)", Code(spun) == "timeout" && clock.Elapsed < TimeSpan.FromSeconds(20),
-                    $"after {clock.Elapsed.TotalSeconds:0.0} s: {Describe(spun)}");
+                    var status = await WaitStatusAsync(other, s => Connection(s) == "modal_dialog", TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    checks.Check("recovery holds for the box: connection modal_dialog", Connection(status) == "modal_dialog", Summary(status));
+                    var (held, _) = await other.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
+                    checks.Check("a call while recovery holds gets sw_modal_dialog (SPEC/02 §5.1 row 4)", Code(held) == "sw_modal_dialog", Describe(held));
 
-                var status = await WaitStatusAsync(other, s => Connection(s) == "modal_dialog", TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-                checks.Check("recovery holds for the box: connection modal_dialog", Connection(status) == "modal_dialog", Summary(status));
-                var (held, _) = await other.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
-                checks.Check("a call while recovery holds gets sw_modal_dialog (SPEC/02 §5.1 row 4)", Code(held) == "sw_modal_dialog", Describe(held));
-
-                var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                var answer = await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-                checks.Check("Smoke answered its own box (a posted OK)", closed, $"SendMsgToUser2 returned {answer}");
-                status = await WaitStatusAsync(shim, s => State(s) == "ready" && Connection(s) == "attached", TimeSpan.FromMinutes(2)).ConfigureAwait(false);
-                checks.Check("then replay ends done and the new worker is ready", State(status) == "ready" && Connection(status) == "attached" && LogCount(bridge, "worker-*.log", "recovery.done") > 0,
-                    $"{Summary(status)}; recovery.done logged {LogCount(bridge, "worker-*.log", "recovery.done")} time(s)");
-                var (read, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
-                checks.Check("the next query runs", IsOk(read), Describe(read));
+                    var closed = await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                    var answer = await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                    checks.Check("Smoke answered its own box (a posted OK)", closed, $"SendMsgToUser2 returned {answer}");
+                    status = await WaitStatusAsync(shim, s => State(s) == "ready" && Connection(s) == "attached", TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+                    checks.Check("then replay ends done and the new worker is ready", State(status) == "ready" && Connection(status) == "attached" && LogCount(bridge, "worker-*.log", "recovery.done") > 0,
+                        $"{Summary(status)}; recovery.done logged {LogCount(bridge, "worker-*.log", "recovery.done")} time(s)");
+                    var (read, _) = await shim.CallAsync("sw_query", new { code = CountQuery }).ConfigureAwait(false);
+                    checks.Check("the next query runs", IsOk(read), Describe(read));
+                }
+                finally
+                {
+                    // A check that failed early must not leave Smoke's own box up: its STA thread waits on it.
+                    await AnswerIfStillUpAsync(sw, dialog).ConfigureAwait(false);
+                    await box.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                }
             }
         }
     }
@@ -899,6 +916,14 @@ internal static class PhaseBSmoke
             return true;
         checks.Fail("no dialog is up in Smoke's SolidWorks before the case", $"'{up.Name}' is up; Smoke answers only a box it raised itself");
         return false;
+    }
+
+    // Presses OK on a box Smoke raised, only while that very window is still the dialog of that SolidWorks (never a
+    // handle that may since name another window).
+    private static async Task AnswerIfStillUpAsync(OwnSolidWorks sw, SolidWorksDialog dialog)
+    {
+        if (new Win32DialogDetector().FindModal(sw.Pid) is { } still && still.Hwnd == dialog.Hwnd)
+            await SmokeDialogs.PressOkAsync(dialog.Hwnd, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
     }
 
     // The box a call raised in Smoke's SolidWorks, waited for up to 30 s (or until the call ended).
