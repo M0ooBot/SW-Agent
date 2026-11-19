@@ -5,7 +5,7 @@ namespace SwAgent.Spikes.Spike06.Worker;
 /// <summary>
 /// The worker's commands (one JSON object per line from the parent, see <see cref="ChildProtocol"/>):
 /// <list type="bullet">
-/// <item><c>holdOff {mechanism: window|window-unowned|hook|hook-process, seconds}</c>: puts the hold-off in place and
+/// <item><c>holdOff {mechanism: window|window-unowned|hook|hook-process|product, seconds}</c>: puts the hold-off in place and
 /// answers at once with what was made; <c>holdOff.ended</c> follows when it ends, whatever ends it.</item>
 /// <item><c>release</c>: ends the hold-off now and answers with how it ended.</item>
 /// <item><c>commandInProgress {on}</c>: attaches to the spike's SolidWorks (once) and sets
@@ -41,6 +41,7 @@ internal sealed class Commands(JsonLog log, int swPid, IntPtr frame, bool dpiAwa
                     "window-unowned" => new BlockingWindow(log, swPid, frame, seconds, ownedByFrame: false),
                     "hook" => new InputHook(log, swPid, frame, seconds, processScope: false),
                     "hook-process" => new InputHook(log, swPid, frame, seconds, processScope: true),
+                    "product" => new ProductHoldOff(log, swPid, frame, seconds),
                     _ => throw new ArgumentException($"Unknown mechanism {mechanism}."),
                 };
                 var foregroundBefore = Win32Windows.Foreground();

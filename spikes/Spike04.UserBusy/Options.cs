@@ -21,6 +21,13 @@ internal sealed record Options
 
     public int PollIntervalMs { get; init; } = 500;
 
+    /// <summary>For a timed state: the seconds between Enter and the first poll, for the user to get into the state.</summary>
+    public int LeadSeconds { get; init; } = 8;
+
+    /// <summary>For the hidden-open test: when above 0, the open waits this many seconds after Enter, so the user can bring
+    /// SolidWorks to the front and watch it (P4-7 a); 0 opens at once, as in the first run.</summary>
+    public int WatchSeconds { get; init; }
+
     /// <summary>Whether to listen to SolidWorks' CommandOpenPreNotify / CommandCloseNotify events as one more route.</summary>
     public bool Events { get; init; } = true;
 
@@ -30,10 +37,22 @@ internal sealed record Options
     public const string Usage = """
         Spike04.UserBusy [options]
 
-          --states a,b,...                  States you put SolidWorks in, polled in this order (default all):
-                                              idle, selection, sketch, sketchTool, extrude, measure, options
+          --preset p47                      The re-run P4-7: the states extrudeClosed, massProps, modify, rename,
+                                              contextMenu, floatPm, floatTaskPane, floatToolbar, floatCommandManager,
+                                              undockFm, lineWatch; then the hidden open during sketchTool, extrude,
+                                              measure and measure again, with --watch-seconds 5. Options after it
+                                              override it.
+          --states a,b,...                  States you put SolidWorks in, polled in this order (default the first
+                                              run's: idle, selection, sketch, sketchTool, extrude, measure, options).
+                                              Also: extrudeClosed, massProps, modify*, rename*, contextMenu*, floatPm,
+                                              floatTaskPane, floatToolbar, floatCommandManager, undockFm, lineWatch*
+                                              (* timed: you press Enter first, then get into the state in SolidWorks;
+                                              the polls run between two beeps)
           --disturb a,b,...                 States in which the spike opens part-b hidden while you are in them
                                               (default sketchTool,extrude,measure; "none" for none)
+          --watch-seconds S                 The hidden open waits S s after Enter while you bring SolidWorks to the
+                                              front and watch it (default 0: at once).
+          --lead-seconds S                  Timed states: seconds from Enter to the first poll (default 8).
           --polls N                         Polls per state (default 10).
           --poll-interval-ms MS             Time between polls (default 500).
           --no-events                       Do not listen to SolidWorks' command events.
@@ -53,7 +72,12 @@ internal sealed record Options
             {
                 "--run-beside-existing-solidworks" => o with { Policy = ForeignInstancePolicy.RunBesideConfirmedByUser },
                 "--version" => o with { Version = SwInstalls.Parse(Next()) },
-                "--states" => o with { States = ParseStates(Next(), Spike04.States.All.Select(s => s.Name)) },
+                "--preset" => Next() == "p47"
+                    ? o with { States = Spike04.States.PresetP47States, Disturb = Spike04.States.PresetP47Disturb, WatchSeconds = 5 }
+                    : throw new ArgumentException("--preset takes p47."),
+                "--states" => o with { States = ParseStates(Next(), Spike04.States.Known.Select(s => s.Name)) },
+                "--watch-seconds" => o with { WatchSeconds = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },
+                "--lead-seconds" => o with { LeadSeconds = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },
                 "--disturb" => o with { Disturb = ParseDisturb(Next()) },
                 "--polls" => o with { Polls = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },
                 "--poll-interval-ms" => o with { PollIntervalMs = int.Parse(Next(), NumberStyles.None, CultureInfo.InvariantCulture) },
@@ -65,6 +89,8 @@ internal sealed record Options
         if (o.Polls is < 1 or > 100) throw new ArgumentException("--polls must be between 1 and 100.");
         if (o.PollIntervalMs is < 0 or > 10_000) throw new ArgumentException("--poll-interval-ms must be between 0 and 10000.");
         if (o.CallTimeoutMinutes < 1) throw new ArgumentException("--call-timeout-minutes must be at least 1.");
+        if (o.WatchSeconds > 30) throw new ArgumentException("--watch-seconds must be between 0 and 30.");
+        if (o.LeadSeconds is < 3 or > 30) throw new ArgumentException("--lead-seconds must be between 3 and 30.");
         return o;
     }
 

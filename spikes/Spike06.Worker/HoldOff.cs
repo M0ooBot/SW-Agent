@@ -68,6 +68,10 @@ internal abstract class HoldOff : IDisposable
 
     protected JsonLog Log { get; }
 
+    /// <summary>Whether this hold-off registers the Ctrl+Alt+Break / Ctrl+Alt+Pause release hot keys (the spike's first
+    /// mechanisms). The product's mechanism (P6-2) has none: its way out is click SolidWorks, then Esc twice.</summary>
+    protected virtual bool UsesReleaseHotKeys => true;
+
     protected int SwPid { get; }
 
     protected IntPtr Frame { get; }
@@ -141,7 +145,10 @@ internal abstract class HoldOff : IDisposable
             _clock.Start();
             // The guards first, then the mechanism last: nothing is logged once a hook may be waiting on this thread.
             // Ctrl+Break arrives as VK_CANCEL; some keyboards send Pause. Either with Ctrl+Alt ends the hold-off.
-            foreach (var (id, vk, name) in new[] { (HotKeyCancel, VK_CANCEL, "Ctrl+Alt+Break (VK_CANCEL)"), (HotKeyPause, VK_PAUSE, "Ctrl+Alt+Pause (VK_PAUSE)") })
+            var releaseKeys = UsesReleaseHotKeys
+                ? new[] { (HotKeyCancel, VK_CANCEL, "Ctrl+Alt+Break (VK_CANCEL)"), (HotKeyPause, VK_PAUSE, "Ctrl+Alt+Pause (VK_PAUSE)") }
+                : [];
+            foreach (var (id, vk, name) in releaseKeys)
             {
                 if (RegisterHotKey(IntPtr.Zero, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, (uint)vk)) hotKeys.Add(id);
                 else _hotKeysRefused.Add($"{name}: Win32 error {Marshal.GetLastWin32Error()}");

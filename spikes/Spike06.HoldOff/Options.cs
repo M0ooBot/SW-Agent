@@ -13,7 +13,8 @@ internal sealed record Options
     public SwVersion Version { get; init; } = SwVersion.Sw2026;
 
     /// <summary>Parts to run: A (each mechanism on while you try SolidWorks, another app and a box), B (the worker
-    /// killed with each mechanism on), C (CommandInProgress alone, then a worker killed with it set).</summary>
+    /// killed with each mechanism on), C (CommandInProgress alone, then a worker killed with it set), D (the re-run P6-7:
+    /// the product's mechanism and its way out, Esc Esc; not in the default set).</summary>
     public IReadOnlySet<char> Parts { get; init; } = new HashSet<char> { 'A', 'B', 'C' };
 
     public IReadOnlyList<string> Mechanisms { get; init; } = ["window", "hook"];
@@ -32,11 +33,15 @@ internal sealed record Options
     public const string Usage = """
         Spike06.HoldOff [options]
 
-          --parts A,B,C                     Parts to run (default all):
+          --parts A,B,C,D                   Parts to run (default A,B,C):
                                               A  each mechanism on for --seconds while you try SolidWorks, another app,
                                                  and the spike's message box; Ctrl+Alt+Break ends it early
                                               B  each mechanism on, then the worker holding it is killed
                                               C  CommandInProgress = true alone; then a worker sets it and is killed
+                                              D  the re-run (P6-7): the product's hold-off (window + keyboard-only hook,
+                                                 60 s) and its way out: click SolidWorks, then Esc twice quickly; an
+                                                 undocked FeatureManager during it; clicks in another app under the hook
+                                                 (--mechanisms does not apply to D)
           --mechanisms a,b                  window, window-unowned, hook, hook-process (default window,hook):
                                               window          transparent window over the frame, owned by it
                                               window-unowned  the same, not owned (kept above the frame every 100 ms)
@@ -83,7 +88,7 @@ internal sealed record Options
         var parts = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(p => p.Length == 1 ? char.ToUpperInvariant(p[0]) : '?')
             .ToHashSet();
-        if (parts.Count == 0 || parts.Any(p => p is not ('A' or 'B' or 'C'))) throw new ArgumentException($"--parts takes A, B and/or C, not '{text}'.");
+        if (parts.Count == 0 || parts.Any(p => p is not ('A' or 'B' or 'C' or 'D'))) throw new ArgumentException($"--parts takes A, B, C and/or D, not '{text}'.");
         return parts;
     }
 

@@ -17,6 +17,9 @@ namespace SwAgent.Spikes.Spike06;
 /// takes input again.</item>
 /// <item>C: CommandInProgress = true and nothing else while the user clicks, types, sketches and saves; then a worker
 /// sets it and is killed, and the spike reads whether it stayed set.</item>
+/// <item>D (the re-run P6-7): the product's mechanism (P6-1: the window for the mouse plus a keyboard-only hook) and its
+/// way out (P6-2: click SolidWorks, then Esc twice quickly), step by step with the hold-off's state shown live; an edit
+/// through an undocked FeatureManager during it (P6-7 g); and clicks in another app under the hook alone (P6-7 h).</item>
 /// </list>
 /// The hold-off lives only in the worker, which is in the spike's kill-on-close job: whatever happens to the spike, the
 /// worker dies with it and Windows removes its hooks and window. Every hold-off is also bounded by the worker itself
@@ -77,6 +80,14 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
             {
                 _summary["C_alone"] = await CommandInProgressAlone();
                 _summary["C_workerKilled"] = await CommandInProgressWorkerKilled();
+            }
+            if (o.Parts.Contains('D'))
+            {
+                var d = new JsonObject();
+                _summary["D"] = d;
+                d["wayOut"] = await WayOut();
+                d["undockedTree"] = await UndockedTree();
+                d["hookOtherApp"] = await HookOtherApp();
             }
             _summary["outcome"] = "completed";
             return 0;
@@ -386,6 +397,224 @@ internal sealed class Runner(Options o, JsonLog log, Sta sta, string runId, stri
         using var com = new ComScope();
         var doc = com.Add(app.GetOpenDocumentByName(Fx.Part)) as ModelDoc2;
         return new State(app.CommandInProgress, doc is null ? null : ModelReads.Stamp(doc));
+    }
+
+    // ---- D: the product's mechanism and its way out (P6-7) ---------------------------------------------------------
+
+    /// <summary>Part D's hold-offs ask for the worker's own cap, 60 s: long enough for every step.</summary>
+    private const int PartDSeconds = 60;
+
+    /// <summary>P6-7 (a): from another app's focus, click SolidWorks, a letter, then single, held and slow Esc (each must
+    /// leave the hold-off on), then Esc Esc quickly (must end it).</summary>
+    private async Task<JsonObject> WayOut()
+    {
+        var worker = await StartWorker("D-product");
+        try
+        {
+            await UserPrompt.Step(log, "D1-before",
+                $"""
+                Next: the way out of a hold-off, as SW-Agent will do it. First place this terminal where you can still see it
+                while SolidWorks is in front (beside SolidWorks, not behind it). This terminal counts as "your other app".
+                When you press Enter here, the hold-off goes on for up to {PartDSeconds} s. This terminal then shows live what
+                it sees, and you hear a beep when the hold-off ends. Do these steps slowly, about 2 s apart:
+                  1. Click once on the model in SolidWorks (PID {Sw.Pid}). Expected: SolidWorks comes to the front, but the
+                     click itself does nothing.
+                  2. Type the letter a. Expected: nothing happens in SolidWorks.
+                  3. Press Esc once. Expected: the hold-off stays on.
+                  4. Press Esc and keep it held down for about 2 s, then let go. Expected: it stays on.
+                  5. Press Esc, count "one, two" slowly, press Esc again. Expected: it stays on.
+                  6. Press Esc twice quickly, like a double-click. Expected: the hold-off ends (beep).
+                If after step 1 this terminal says SolidWorks did NOT come to the front, click the SolidWorks button in the
+                taskbar instead, then go on with step 2. If it is still on after {PartDSeconds} s, it ends by itself. Do not
+                save anything.
+                """, askWhatYouSaw: false, ct);
+            var held = await HoldAndShowLive(worker, "product", PartDSeconds);
+            if (held is null) return new JsonObject { ["refused"] = true };
+            var node = new JsonObject
+            {
+                ["started"] = held.Value.Started.DeepClone(),
+                ["ended"] = held.Value.Ended.DeepClone(),
+                ["click"] = await UserPrompt.Answer(log, "D1-click",
+                    "Step 1, the click on the model: did SolidWorks come to the front? Did the click do anything in SolidWorks?", ct),
+                ["letter"] = await UserPrompt.Answer(log, "D1-letter", "Step 2, the letter a: did it do anything in SolidWorks?", ct),
+                ["singleEsc"] = await UserPrompt.Answer(log, "D1-single-esc", "Step 3, one Esc: did the hold-off stay on?", ct),
+                ["heldEsc"] = await UserPrompt.Answer(log, "D1-held-esc", "Step 4, Esc held down: did the hold-off stay on?", ct),
+                ["slowEsc"] = await UserPrompt.Answer(log, "D1-slow-esc", "Step 5, Esc, a 2 s pause, Esc: did the hold-off stay on?", ct),
+                ["doubleEsc"] = await UserPrompt.Answer(log, "D1-double-esc",
+                    "Step 6, Esc twice quickly: did the hold-off end (beep, and SolidWorks took clicks again)? Anything odd (a stuck key, a window moving)?", ct),
+            };
+            log.Event("D.wayOut", node.DeepClone());
+            return node;
+        }
+        finally
+        {
+            await StopWorker(worker);
+        }
+    }
+
+    /// <summary>P6-7 (g): an undocked FeatureManager stays live under the product's hold-off (expected: it does), and an
+    /// edit made through it shows in the part's stamp and tree.</summary>
+    private async Task<JsonObject> UndockedTree()
+    {
+        string undocked = await UserPrompt.Step(log, "D2-undock",
+            """
+            Next: the FeatureManager tree as a separate floating window, during a hold-off. In SolidWorks: at the top of the
+            left pane are small tabs; the first one (a tree icon) is the FeatureManager. Drag that tab out over the model and
+            let go, so the tree floats as its own small window. If SolidWorks will not let it come loose, just say so below.
+            """, askWhatYouSaw: true, ct);
+        var before = await Call(ReadTree);
+        var worker = await StartWorker("D-undocked-tree");
+        try
+        {
+            await UserPrompt.Step(log, "D2-before",
+                $"""
+                When you press Enter, the hold-off goes on again (up to {PartDSeconds} s, shown here live). Then:
+                  1. In the floating tree: right-click the last feature at the bottom of the tree and click Suppress (the
+                     icon with a down arrow). Expected: this probably works, since the hold-off covers only the main window.
+                  2. Click once on the model in SolidWorks, then press Esc twice quickly to end the hold-off (beep).
+                """, askWhatYouSaw: false, ct);
+            var windows = Win32Windows.TopLevelOf(Sw.Pid, visibleOnly: true);
+            var held = await HoldAndShowLive(worker, "product", PartDSeconds);
+            if (held is null) return new JsonObject { ["undocked"] = undocked, ["refused"] = true };
+            var after = await Call(ReadTree);
+            var node = new JsonObject
+            {
+                ["undocked"] = undocked,
+                ["windowsAtStart"] = JsonLog.ToNode(windows),
+                ["started"] = held.Value.Started.DeepClone(),
+                ["ended"] = held.Value.Ended.DeepClone(),
+                ["before"] = JsonLog.ToNode(before),
+                ["after"] = JsonLog.ToNode(after),
+                ["treeDiff"] = before.Tree is { } b && after.Tree is { } a ? JsonLog.ToNode(TreeDiff.Of(b, a)) : null,
+                ["user"] = await UserPrompt.Answer(log, "D2-edit",
+                    "Could you suppress the feature through the floating tree during the hold-off? Did anything else in that window work or not work?", ct),
+            };
+            log.Event("D.undockedTree", node.DeepClone());
+            await UserPrompt.Step(log, "D2-leave",
+                """
+                Put things back: right-click the suppressed feature in the tree and click Unsuppress. Then drag the floating
+                tree back onto the left pane (or double-click its title bar) so the layout is as before; SolidWorks remembers
+                its layout for your own sessions too.
+                """, askWhatYouSaw: true, ct);
+            return node;
+        }
+        finally
+        {
+            await StopWorker(worker);
+        }
+    }
+
+    /// <summary>P6-7 (h): clicks in another app while the hook-alone mechanism (mouse and keys) is on.</summary>
+    private async Task<JsonObject> HookOtherApp()
+    {
+        const int seconds = 20;
+        var worker = await StartWorker("D-hook-other-app");
+        try
+        {
+            await UserPrompt.Step(log, "D3-before",
+                $"""
+                Last: the other kind of hold-off (a low-level hook on the mouse and keys). When you press Enter it goes on
+                for {seconds} s, shown here live. Meanwhile, in your other app (Notepad or a browser, not this terminal and not
+                SolidWorks): click several times, in its text and on its menus, and type a few letters. Also click the model
+                in SolidWorks once (expected: nothing happens). Then just wait for the beep.
+                """, askWhatYouSaw: false, ct);
+            var held = await HoldAndShowLive(worker, "hook", seconds);
+            if (held is null) return new JsonObject { ["refused"] = true };
+            var node = new JsonObject
+            {
+                ["started"] = held.Value.Started.DeepClone(),
+                ["ended"] = held.Value.Ended.DeepClone(),
+                ["otherApp"] = await UserPrompt.Answer(log, "D3-other-app",
+                    "Did clicking and typing in your other app work as usual during that hold-off? Did the click on SolidWorks do anything?", ct),
+            };
+            log.Event("D.hookOtherApp", node.DeepClone());
+            return node;
+        }
+        finally
+        {
+            await StopWorker(worker);
+        }
+    }
+
+    /// <summary>
+    /// Puts a hold-off on and shows its state live: a line every 5 s while it is on, and what the worker saw each
+    /// second (each Esc and how it was taken, the click that brought SolidWorks forward, a blocked key), from its
+    /// once-a-second tick. A beep and a line when it ends, with why. Null if the worker refused the mechanism.
+    /// </summary>
+    private async Task<(JsonObject Started, JsonObject Ended)?> HoldAndShowLive(ChildProcess worker, string mechanism, int seconds)
+    {
+        int seen = worker.Events().Count;
+        var started = await StartHoldOff(worker, mechanism, seconds);
+        if (started is null) return null;
+        var ended = worker.WaitFor(e => ChildProcess.Ev(e) == "holdOff.ended", TimeSpan.FromSeconds(seconds + 60), ct: ct);
+        var clock = Stopwatch.StartNew();
+        int lastSaid = int.MaxValue;
+        await Console.Error.WriteLineAsync($"  Hold-off ON ({seconds} s at most).");
+        while (!ended.IsCompleted && clock.Elapsed.TotalSeconds < seconds + 5)
+        {
+            var events = worker.Events();
+            for (; seen < events.Count; seen++)
+            {
+                if (ChildProcess.Ev(events[seen]) != "holdOff.tick" || events[seen]["samples"] is not JsonArray samples) continue;
+                foreach (var s in samples.OfType<JsonObject>())
+                {
+                    if (Live(s) is { } line) await Console.Error.WriteLineAsync($"  [{s["t"]?.GetValue<double>():0.0} s] {line}");
+                }
+            }
+            int left = Math.Max(0, seconds - (int)clock.Elapsed.TotalSeconds);
+            if (left % 5 == 0 && left != lastSaid)
+            {
+                lastSaid = left;
+                await Console.Error.WriteLineAsync($"  Hold-off still ON: {left} s left.");
+            }
+            await Task.WhenAny(ended, Task.Delay(250, ct));
+        }
+        if (!ended.IsCompleted) worker.Send("release");
+        var end = await ended;
+        string reason = end["reason"]?.GetValue<string>() ?? "?";
+        Console.Beep(880, 250);
+        Console.Beep(660, 250);
+        string why = reason switch
+        {
+            "esc-esc" => "your two quick Esc presses ended it",
+            "maxDuration" => "its time ran out",
+            _ => reason,
+        };
+        await Console.Error.WriteLineAsync($"  Hold-off OFF now: {why}.");
+        await RequireRemoved(worker, end, started);
+        return (started, end);
+    }
+
+    /// <summary>One live line for a sample the worker took, or null for samples the user need not see.</summary>
+    private static string? Live(JsonObject s)
+    {
+        if (s["esc"]?.GetValue<string>() is { } esc)
+        {
+            string gap = s["gapMs"] is JsonValue g && g.TryGetValue(out long ms) ? $" ({ms} ms after the Esc before)" : "";
+            return esc switch
+            {
+                "single" => $"Esc seen{gap}: counted as one press; hold-off still ON.",
+                "held-repeat" => "Esc held down: the repeats do not count; hold-off still ON.",
+                "double" => $"Esc seen{gap}: second quick press, ending the hold-off.",
+                _ => $"Esc: {esc}",
+            };
+        }
+        if (s["foregroundTry"] is not null)
+            return s["frameIsForeground"]?.GetValue<bool>() == true
+                ? "Your click on SolidWorks brought it to the front (the click itself was swallowed)."
+                : "Your click on SolidWorks was swallowed, but SolidWorks did NOT come to the front.";
+        if (s["blocked"]?.GetValue<string>() == "key") return "A key aimed at SolidWorks was blocked.";
+        if (s["swallowed"]?.GetValue<string>() == "click" || s["blocked"]?.GetValue<string>() == "mouse") return "A click on SolidWorks was swallowed.";
+        return null;
+    }
+
+    private sealed record TreeState(DocStamp? Stamp, IReadOnlyList<FeatureRow>? Tree);
+
+    private TreeState ReadTree(ISldWorks app)
+    {
+        using var com = new ComScope();
+        var doc = com.Add(app.GetOpenDocumentByName(Fx.Part)) as ModelDoc2;
+        return doc is null ? new TreeState(null, null) : new TreeState(ModelReads.Stamp(doc), ModelReads.Tree(doc));
     }
 
     // ---- the worker ----------------------------------------------------------------------------------------------
