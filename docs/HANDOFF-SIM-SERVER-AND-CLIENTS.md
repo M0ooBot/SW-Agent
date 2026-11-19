@@ -38,7 +38,8 @@ Background, in other repos:
 After a review, the user decided that **FEA is custom, on CalculiX, for every part**
 (SW-Agent-Sim D22). What that changes here:
 
-- **The hidden study instance (§2.2) is for CFD only** (Flow Simulation): setup, solve, results.
+- **The hidden study instance (§2.2) is for CFD** (Flow Simulation): setup, solve, results.
+  *Amended by §1e: it also rebuilds variant copies.*
   The spike items about SolidWorks Simulation fall away; those about Flow Simulation stay.
 - **A new need: exporting solid parts for FEA.** A solid part designed in SolidWorks is exported
   through the bridge and meshed outside it. Loads set on its faces, and hot spots found on them,
@@ -68,6 +69,18 @@ After a review, the user decided that **FEA is custom, on CalculiX, for every pa
 - **Protections belong in the servers, not the agent** (the change gate already does this).
 - **Agent instructions live in `AGENTS.md`;** `CLAUDE.md` becomes the single line `@AGENTS.md`.
 - **Staleness uses fingerprints** (content hashes) of every input, not revision numbers.
+
+## 1e. Decided after a second review (Engineering-Harness OQ-E2, E4, F2, F3)
+
+- **The study instance also rebuilds variant copies** of solid parts (changed dimensions,
+  rebuilt, exported for FEA), not only CFD. The user's own session is never used to rebuild or
+  solve; a Re-check only exports a copy from it. A rebuild is a different job type from a CFD
+  solve in the study worker.
+- **Systems becomes a bridge client** (add it to §2.1's list): it reads the user's SolidWorks
+  assembly for component positions in 3D (OQ-E2, F2: the whole plane is an assembly the user
+  owns, with Plane-Builder's part in it).
+- **The shared frame is the SolidWorks frame** (OQ-F3), so positions and geometry the bridge hands
+  out need no conversion.
 
 ## 2. What that asks of SW-Agent
 
