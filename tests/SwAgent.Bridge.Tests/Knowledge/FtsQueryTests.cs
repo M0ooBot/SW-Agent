@@ -34,8 +34,26 @@ public sealed class FtsQueryTests
     }
 
     [Fact]
-    public void Repeated_tokens_are_dropped_ignoring_case() =>
+    public void Repeated_tokens_are_dropped_ignoring_ASCII_case() =>
         Assert.Equal("\"Title\"* OR \"get\"* OR \"the\"*", FtsQuery.Build("Title get the title TITLE the"));
+
+    /// <summary>
+    /// SPEC/03 §8.4: only A–Z fold to a–z when tokens are compared; every other character compares as
+    /// it is, so Python and C# drop exactly the same tokens (no culture or Unicode case tables).
+    /// </summary>
+    [Theory]
+    [InlineData("stra\u00dfe STRASSE strasse", "\"stra\u00dfe\"* OR \"STRASSE\"*")]
+    [InlineData("\u0130stanbul istanbul ISTANBUL", "\"\u0130stanbul\"* OR \"istanbul\"*")]
+    [InlineData("\u01c4 \u01c5 \u01c6", "\"\u01c4\"* OR \"\u01c5\"* OR \"\u01c6\"*")]
+    [InlineData("\u00c9clair \u00e9clair \u00c9CLAIR", "\"\u00c9clair\"* OR \"\u00e9clair\"*")]
+    [InlineData("\ufb01le FILE file", "\"\ufb01le\"* OR \"FILE\"*")]
+    [InlineData("K \u212a k", "\"K\"* OR \"\u212a\"*")]
+    public void Only_ASCII_letters_fold_when_dropping_repeats(string text, string expected) =>
+        Assert.Equal(expected, FtsQuery.Build(text));
+
+    [Fact]
+    public void Ascii_lower_casing_leaves_everything_else_alone() =>
+        Assert.Equal("az\u00c0\u0130[@`{", FtsQuery.AsciiLower("AZ\u00c0\u0130[@`{"));
 
     [Fact]
     public void A_quote_inside_a_token_is_doubled() =>

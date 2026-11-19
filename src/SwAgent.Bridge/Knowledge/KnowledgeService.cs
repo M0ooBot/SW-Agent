@@ -8,8 +8,8 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Knowledge;
 
 /// <summary>
-/// The bridge's knowledge tools over the installed package (SPEC/01 §9): the package is
-/// <c>&lt;data root&gt;\skills\&lt;version&gt;\</c> and its index <c>&lt;data root&gt;\index\&lt;version&gt;.db</c>,
+/// The bridge's knowledge tools over the installed package (SPEC/01 §9, SPEC/03 §11–§12): the package is
+/// <c>&lt;data root&gt;\skills\&lt;version&gt;\</c> and its index <c>&lt;data root&gt;\index\&lt;version&gt;-&lt;sha8&gt;.db</c>,
 /// built if missing. Loaded on first use (the bridge calls <see cref="TryLoad"/> at start, off the UI
 /// thread, so the first call does not pay for an index build); while the package is missing or
 /// unreadable every tool answers <c>not_found</c> saying so, and the next call tries again, so a
@@ -22,7 +22,7 @@ internal sealed class KnowledgeService : IDisposable
     private readonly string _packageDir;
     private readonly string _skillsDir;
     private readonly string _cloneDir;
-    private readonly string _indexPath;
+    private readonly DataRoot _dataRoot;
     private readonly string? _instance;
     private readonly IPathSystem? _drives;
     private KnowledgeTools? _tools;
@@ -42,7 +42,7 @@ internal sealed class KnowledgeService : IDisposable
         _skillsDir = dataRoot.SkillsDir;
         _cloneDir = Path.Combine(dataRoot.CacheDir, "SW-Macro-Database");
         _instance = dataRoot.Instance;
-        _indexPath = dataRoot.IndexPath(packageVersion);
+        _dataRoot = dataRoot;
     }
 
     /// <summary>The package version this service reads.</summary>
@@ -77,7 +77,7 @@ internal sealed class KnowledgeService : IDisposable
     public ToolResult DbSearch(string? query, int k = KnowledgeTools.DefaultK) => Run(t => t.DbSearch(query, k));
 
     /// <inheritdoc cref="KnowledgeTools.DbEntry"/>
-    public ToolResult DbEntry(string? id, CallerInfo caller) => Run(t => t.DbEntry(id, caller));
+    public ToolResult DbEntry(string? id, string? section, CallerInfo caller) => Run(t => t.DbEntry(id, section, caller));
 
     /// <inheritdoc cref="KnowledgeTools.ScriptsList"/>
     public ToolResult ScriptsList() => Run(t => t.ScriptsList());
@@ -86,7 +86,7 @@ internal sealed class KnowledgeService : IDisposable
     public ToolResult ApiStatus(string? member) => Run(t => t.ApiStatus(member));
 
     /// <inheritdoc cref="KnowledgeTools.GotchasFor"/>
-    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic) => Run(t => t.GotchasFor(members, topic));
+    public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic, string? language) => Run(t => t.GotchasFor(members, topic, language));
 
     /// <summary>Closes the index's pooled connections.</summary>
     public void Dispose()
@@ -141,7 +141,7 @@ internal sealed class KnowledgeService : IDisposable
                 problem = $"The knowledge package at {_packageDir} is version {package.Version} (its package.json), not {PackageVersion} as this bridge expects (knowledge.pin). {InstallHint(replace: true)}";
                 return null;
             }
-            _index = KnowledgeIndex.OpenOrBuild(_indexPath, package);
+            _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_dataRoot, package), package);
             return _tools = new KnowledgeTools(package, _index, _drives);
         }
         catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)

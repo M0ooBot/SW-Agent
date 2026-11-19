@@ -3,8 +3,8 @@
     Unit tests of the bridge's own logic (knowledge tools and index, tool results, the job queue,
     the worker lifecycle, the agent pipe and MCP sessions, the tool-list dump); no SolidWorks, no interop,
     so CI builds and runs them (SwAgent.CI.slnf). Worker processes are SwAgent.Bridge.FakeWorker.
-    The real-package tests read the package built from knowledge.pin and skip, saying how to build
-    it, when it is not there.
+    Knowledge tests run on packages TestPackageBuilder makes; the real-package tests read the v2 zip
+    named by SWAGENT_KNOWLEDGE_ZIP and skip, saying so, when it is not set.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -30,11 +30,8 @@
     <Compile Include="..\..\src\SwAgent.Shim\McpProtocolVersions.cs" Link="Shim\McpProtocolVersions.cs" />
     <!-- The tolerant status.json reader the bridge and end-to-end tests share. -->
     <Compile Include="..\Shared\StatusJsonFile.cs" Link="Shared\StatusJsonFile.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- The hand-made fixture package, copied byte for byte (its API-LEDGER.md keeps CRLF). -->
-    <None Update="Knowledge\Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Schema-2 knowledge packages made in C# (SPEC/03 §13.6, §18.1). -->
+    <Compile Include="..\Shared\TestPackageBuilder*.cs" Link="Shared\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!--
@@ -55,7 +52,7 @@
   </Target>
 
   <ItemGroup>
-    <!-- The repository root, for knowledge.pin, tests/knowledge-questions.json and artifacts/knowledge/. -->
+    <!-- The repository root, for knowledge.pin and tests/knowledge-questions-hard.json. -->
     <AssemblyMetadata Include="RepoRoot" Value="$(RepoRoot)" />
   </ItemGroup>
 </Project>

@@ -189,7 +189,7 @@
     {
       "name": "db_search",
       "title": "Search SW-Macro-Database",
-      "description": "Search SW-Macro-Database, the SolidWorks API knowledge base, before writing SolidWorks code. Ranks entries by full-text match on title, the questions each answers, keywords, API names and body. Columns id, title, status, verified_on, answers; best first. Read a hit with db_entry(id).",
+      "description": "Search SW-Macro-Database, the SolidWorks API knowledge base, before writing SolidWorks code. Ranks entries by full-text match on title, the questions each answers, keywords, API names and body. Columns id, title, status (the entry's claim), majors (SolidWorks revision majors it was seen working on: 32 = 2024, 34 = 2026), language (the code languages the entry shows), recipe (the status of its C# recipe for sw_query, or null when it has none), answers; best first. Read a hit with db_entry(id).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -217,7 +217,7 @@
     {
       "name": "db_entry",
       "title": "Read a database entry",
-      "description": "One SW-Macro-Database entry: its id, title, status, verified_on, path and whole markdown. Entries have no C# recipe; translate them for sw_query. A long entry is cut at a heading, with truncated: true and fullResultPath naming the entry's file.",
+      "description": "One SW-Macro-Database entry. section \"recipe\" (the default): the entry's C# recipe, ready to adapt for sw_query (id, title, recipe_status, recipe_majors, effects, params, code, path, entryPath); an entry without one comes whole (id, title, status, verified_on, majors, language, path, markdown) with note \"no C# recipe; translation needed\": translate it for sw_query. section \"full\": the whole entry, plus recipePath and recipe (its C# code) when it has one; a recipe too long to fit beside the entry is left out (section \"recipe\" returns it). A long text is cut at a boundary, with truncated: true and fullResultPath naming its file.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -225,6 +225,15 @@
             "type": "string",
             "description": "An entry id from db_search.",
             "maxLength": 200
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "recipe",
+              "full"
+            ],
+            "default": "recipe",
+            "description": "recipe: the C# recipe, or the whole entry when it has none; full: the entry and its recipe."
           }
         },
         "required": [
@@ -238,7 +247,7 @@
     {
       "name": "api_status",
       "title": "API ledger lookup",
-      "description": "What SW-Macro-Database's API ledger records about a SolidWorks API member: whether it has been seen working, and what it is for. Columns section, member (the call form), status, purpose, and on where present. Matches the member name whole, ignoring case; not_found when the ledger has no row.",
+      "description": "What SW-Macro-Database's API ledger records about a SolidWorks API member: whether it has been seen working, and what it is for. Columns section, interface, members, form (the call form), status, note, purpose, on, majors, provenance. Matches the member name whole, ignoring case. Interface.Member keeps the rows that name that interface (on the member, or for an unqualified member in the section or the on column); when none does, every row for the member comes back with a note saying so (most rows name no interface, and members are inherited). not_found when the ledger has no row.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -259,7 +268,7 @@
     {
       "name": "gotchas_for",
       "title": "Known API gotchas",
-      "description": "Known SolidWorks API pitfalls from SW-Macro-Database's GOTCHAS list. Give exactly one of members (the gotchas naming any of those API members) or topic (the best 5 gotchas for that text). Columns number, title, text.",
+      "description": "Known SolidWorks API pitfalls from SW-Macro-Database's gotchas. Give exactly one of members (the gotchas tagged with any of those API members, matched as api_status matches) or topic (the best 5 gotchas for that text; topic \"always\" returns the short always-list, whatever the language). language keeps the gotchas that apply to that binding: csharp (the default, as sw_query runs), pywin32, late-bound, or any. Columns number, title, always, languages, text.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -274,8 +283,19 @@
           },
           "topic": {
             "type": "string",
-            "description": "Free text, such as \"closing documents\".",
+            "description": "Free text, such as \"closing documents\"; or \"always\" for the always-list.",
             "maxLength": 2000
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "csharp",
+              "pywin32",
+              "late-bound",
+              "any"
+            ],
+            "default": "csharp",
+            "description": "The binding the gotchas must apply to; any drops the filter."
           }
         }
       },
@@ -286,7 +306,7 @@
     {
       "name": "scripts_list",
       "title": "Packaged scripts",
-      "description": "The scripts packaged with SW-Macro-Database. Columns id, title, params, effects, irreversible, status. This lists them only; running scripts arrives in a later version.",
+      "description": "The scripts packaged with SW-Macro-Database. Columns id, title, params, effects, irreversible, status, majors (SolidWorks revision majors it was seen working on), openTargets. This lists them only; running scripts arrives in a later version.",
       "inputSchema": {
         "type": "object",
         "properties": {}

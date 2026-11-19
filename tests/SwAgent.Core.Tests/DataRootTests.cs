@@ -16,7 +16,7 @@ public sealed class DataRootTests
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\journal.json", root.LegacyJournalPath);
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\bin\SwAgent.Shim.exe", root.ShimPath);
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\plugin\wsl", root.PluginWslDir);
-        Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\index\0.0.0+1a2b3c4.db", root.IndexPath("0.0.0+1a2b3c4"));
+        Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\index\2.0.0-2ae9203e.db", root.IndexPath("2.0.0", "2AE9203E9a8231f6178abbec92a13512d7dfa96a440d3667b623d70ec61e7fb0"));
         Assert.Equal(@"C:\Users\me\AppData\Local\SwAgentData\logs\timing-2026-11-18.jsonl", root.TimingLogPath(new DateOnly(2026, 11, 18)));
 
         var job = JobId.Create(DateTimeOffset.FromUnixTimeMilliseconds(1469918176385), new byte[10]);
@@ -27,8 +27,19 @@ public sealed class DataRootTests
     [InlineData("..")]
     [InlineData(@"a\b")]
     [InlineData("a:b")]
-    public void Package_versions_cannot_escape_their_folder(string version) =>
+    public void Package_versions_cannot_escape_their_folder(string version)
+    {
         Assert.Throws<ArgumentException>(() => new DataRoot(@"C:\d").SkillsVersionDir(version));
+        Assert.Throws<ArgumentException>(() => new DataRoot(@"C:\d").IndexPath(version, "2ae9203e"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("2ae9203")]
+    [InlineData("2ae9203g9a82")]
+    [InlineData("..\\x\\9a82")]
+    public void An_index_needs_8_hex_digits_of_the_package_hash(string sha) =>
+        Assert.Throws<ArgumentException>(() => new DataRoot(@"C:\d").IndexPath("2.0.0", sha));
 
     [Fact]
     public void Data_root_must_be_absolute() =>

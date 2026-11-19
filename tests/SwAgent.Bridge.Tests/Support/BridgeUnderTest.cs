@@ -68,7 +68,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     private BridgeUnderTest(BridgeSetup setup)
     {
         DataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
-        TempFolder.Copy(TestPaths.FixturePackage, DataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
+        TestPackages.Install(DataRoot);
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");
         if (setup.KitXml is not null)
             File.WriteAllText(kitXmlPath, setup.KitXml);

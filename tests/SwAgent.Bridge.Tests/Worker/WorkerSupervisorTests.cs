@@ -1068,6 +1068,27 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Restart_worker_asked_while_the_new_worker_starts_joins_the_recycle_under_way()
+    {
+        // The state reads recycling until the new worker is ready, also after the old one has gone and the new one is
+        // launched: a click seen as "recycling" then is answered by that recycle, never refused as not ready.
+        var supervisor = Start("--fake-attached", "4242", "--fake-ready-delay", "1500");
+        await Ready();
+        var oldPid = supervisor.Snapshot().WorkerPid;
+
+        var first = supervisor.RecycleAsync("first click");
+        await FakeWorkers.Until(() => supervisor.Snapshot().WorkerPid is { } pid && pid != oldPid, Wait, "the new worker launched");
+        Assert.Equal(BridgeState.Recycling, supervisor.Snapshot().State);
+        var second = supervisor.RecycleAsync("second click");
+
+        Assert.Null(await first.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Null(await second.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        await Task.Delay(1500, TestContext.Current.CancellationToken); // a stray Recycle would stop the new worker by now
+        Assert.Equal(2, Starts);
+        Assert.Equal(BridgeState.Ready, supervisor.Snapshot().State);
+    }
+
+    [Fact]
     public async Task A_recycle_is_refused_while_the_worker_is_not_ready()
     {
         var supervisor = Start("--fake-no-ready");
