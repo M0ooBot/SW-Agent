@@ -154,13 +154,14 @@ superseded_by: null
   the truth** (by `migrate.py` from `verified_on`'s main clause, then by contributors). `validate`
   checks that every listed major is named in `verified_on` as a revision `NN.x` or as a year (major =
   year − 1992: 2024 → 32). `evidence`: ids of evidence records made after schema 2 (P§7); the entry's
-  effective majors are `majors` plus those of its passing evidence.
+  effective majors are `majors` plus those of its passing `full` evidence (a `partial` pass
+  never widens majors; C0 review R2).
 - **Verified needs an observation:** `status: verified` needs non-empty `majors` or a passing `full`
   evidence record (R12-8).
 - `recipe_status`: the C# recipe's status (`verified`, `partly-verified`, `unverified`) or `null`.
   **Invariant (`validate`):** `recipe_status` is non-null **if and only if** the sidecar
   `NN-slug.csx` exists. `recipe_status: verified` needs a passing `full` evidence record with
-  `method: smoke` in `recipe_evidence` (P§9). The recipe's majors are those of its passing evidence.
+  `method: smoke` in `recipe_evidence` (P§9). The recipe's majors are those of its passing `full` evidence.
 - `superseded_by`: an entry id or `null`. Every key always present; no others.
 - **`validate` for the new keys:** `schema: 2`; every key present, no others; `language` values as
   above (empty allowed, `api` too as today); `majors` integers 20–99 named in `verified_on`; every
@@ -225,7 +226,7 @@ deleted, with `migrate.py`, in the branch's last commit; git history keeps them.
 
 `status` is `superseded` when `superseded_by` is set, else the front matter's. The manifest's `majors`
 (entry and recipe) are **effective**: computed by `build_manifest` from the front matter's `majors` and
-the passing evidence records; the front matter keeps only its own list. `recipe` is `null` or
+the passing `full` evidence records; the front matter keeps only its own list. `recipe` is `null` or
 `{"path": "entries/…/NN-slug.csx", "status": "…", "majors": [34], "evidence": ["…"]}`. Keys always
 present, so readers need no defaults. `by_status` counts entry-level statuses.
 
@@ -316,7 +317,7 @@ manifest.
 ```
 
 `files` lists every file in the zip except `package.json`, sorted by path, paths with `/`. A script's
-`majors` are derived from its passing evidence. **Path rule** (R12-14), enforced by `validate` and
+`majors` are derived from its passing `full` evidence. **Path rule** (R12-14), enforced by `validate` and
 `build_package` so no release can be built that the bridge refuses: each segment matches
 `^[A-Za-z0-9_-][A-Za-z0-9._-]*$`, does not end in `.`, and is not a Windows device name; a path has at
 most 150 characters and 12 segments. (Every path in the repo matches today: at most 100 characters
@@ -396,7 +397,8 @@ prints ranked ids, statuses and titles. It never writes a file. **FTS5 is requir
 have it, checked). Without FTS5 it exits 2 with "this Python's SQLite has no FTS5; use python.org
 Python 3.9 or later". `--self-test` runs `search-tests.json`. `--json` prints `{"format": 1, "query": "…", "results": [{"id": "…",
 "status": "…", "title": "…", "rank": 1}]}` (gotchas: `"number"` for `"id"`). Exit codes: 0 answered
-(results or none), 1 self-test failure, 2 no FTS5, 3 the package cannot be read.
+(results or none), 1 self-test failure, 2 no FTS5, 3 the package cannot be read, 4 bad arguments.
+`--root <folder>` names the skill folder to read (default: the script's own folder).
 
 ### 8.7 `kit.version` and `minKit`
 
