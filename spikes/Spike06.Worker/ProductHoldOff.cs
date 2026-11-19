@@ -33,7 +33,7 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
     private uint _lastEscPress;
     private bool _hasLastEsc;
     private int _foregroundTries, _foregroundOk, _keysBlocked, _keysPassedTarget, _keysOther;
-    private int _escSingles, _escRepeats, _escDouble;
+    private int _escSingles, _escRepeats, _escDouble, _escElsewhere;
 
     protected override bool UsesReleaseHotKeys => false;
 
@@ -70,6 +70,7 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
             bool target = down && GetAncestor(GetForegroundWindow(), GA_ROOT) == Frame;
             if (!target)
             {
+                if (down && vk == VK_ESCAPE) EscapeElsewhere();
                 Interlocked.Increment(ref _keysOther);
                 return CallNextHookEx(_keyHook, nCode, wParam, lParam);
             }
@@ -112,6 +113,18 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
         return new IntPtr(1);
     }
 
+    /// <summary>An Esc press while something other than the frame is in front (one of SolidWorks' own dialogs, another
+    /// app): passed on, never counted toward Esc Esc. Sampled with the window in front and whether it is SolidWorks'
+    /// (part E: Esc on a SolidWorks dialog during a hold-off).</summary>
+    private void EscapeElsewhere()
+    {
+        int n = Interlocked.Increment(ref _escElsewhere);
+        if (n > 5) return;
+        IntPtr foreground = GetForegroundWindow();
+        _ = GetWindowThreadProcessId(foreground, out uint pid);
+        Sample(new { t = Elapsed, esc = "elsewhere", counted = false, foreground = foreground.ToInt64(), foregroundIsSolidWorks = pid == (uint)SwPid });
+    }
+
     private static bool Pressed(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
     private static bool IsModifier(int vk) => vk is VK_SHIFT or VK_CONTROL or VK_MENU or VK_LSHIFT or VK_RSHIFT
@@ -137,5 +150,6 @@ internal sealed class ProductHoldOff(JsonLog log, int swPid, IntPtr frame, int s
         escSingles = Volatile.Read(ref _escSingles),
         escHeldRepeats = Volatile.Read(ref _escRepeats),
         escDouble = Volatile.Read(ref _escDouble),
+        escElsewhere = Volatile.Read(ref _escElsewhere),
     };
 }

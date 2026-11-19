@@ -24,15 +24,19 @@ internal sealed record Options
 
     public EditsBy Edits { get; init; } = EditsBy.Both;
 
-    /// <summary>Only these of part U's user edits (by name), or all when null: a re-run of single edits.</summary>
+    /// <summary>Only these of part U's user edits (by name), or all when null: a re-run of single edits. "undoAfterSave"
+    /// runs only when named here (you save a copy of the test part).</summary>
     public IReadOnlySet<string>? UserEdits { get; init; }
 
     /// <summary>The names --user-edits takes, in the order part U asks for them.</summary>
     public static readonly IReadOnlyList<string> UserEditNames =
     [
         "nothing", "rotateView", "select", "rename", "customProperty", "suppress", "unsuppress",
-        "dimensionWithoutRebuild", "dimensionWithRebuild", "addSketch", "rebuild",
+        "dimensionWithoutRebuild", "dimensionWithRebuild", "addSketch", "rebuild", UndoAfterSave,
     ];
+
+    /// <summary>The user edit that runs only when named: rename, Ctrl+S, Ctrl+Z on a copy of the test part (P2-4).</summary>
+    public const string UndoAfterSave = "undoAfterSave";
 
     /// <summary>Only the offline undo-list search (both interops by reflection); no SolidWorks is started.</summary>
     public bool InteropOnly { get; init; }
@@ -58,7 +62,9 @@ internal sealed record Options
           --user-edits a,b,...              Only these of part U's edits by you (a re-run of single edits); alone it
                                             means --parts U --edits user. Names: nothing, rotateView, select,
                                             rename, customProperty, suppress, unsuppress, dimensionWithoutRebuild,
-                                            dimensionWithRebuild, addSketch, rebuild.
+                                            dimensionWithRebuild, addSketch, rebuild, and undoAfterSave (only when
+                                            named: you rename a feature, press Ctrl+S, then Ctrl+Z, on a copy of
+                                            the test part).
           --interop-only                    Only search the 2024 and 2026 interops for undo-list members, by
                                             reflection; starts no SolidWorks (seconds).
           --call-timeout-minutes M          Give up on a SolidWorks call that takes longer (default 5).
