@@ -80,7 +80,7 @@ internal sealed class SmokeBridge : IAsyncDisposable
         do
         {
             (status, _) = await CallAsync("sw_status").ConfigureAwait(false);
-            if (status["state"]?.GetValue<string>() == "ready" && status["connection"]?.GetValue<string>() == "Attached")
+            if (status["state"]?.GetValue<string>() == "ready" && status["connection"]?.GetValue<string>() == "attached")
                 return status;
             await Task.Delay(200).ConfigureAwait(false);
         }
