@@ -32,6 +32,8 @@
   <ItemGroup>
     <!-- The tool definitions, the same file the shim embeds (SPEC/01 §11): the one source of truth. -->
     <EmbeddedResource Include="..\Shared\mcp-tools.json" LogicalName="SwAgent.Bridge.mcp-tools.json" Link="Mcp\mcp-tools.json" />
+    <!-- The server instructions, the same file the shim embeds (SPEC/02 §10.2). -->
+    <EmbeddedResource Include="..\Shared\mcp-instructions.md" LogicalName="SwAgent.Bridge.mcp-instructions.md" Link="Mcp\mcp-instructions.md" />
   </ItemGroup>
 
   <!--

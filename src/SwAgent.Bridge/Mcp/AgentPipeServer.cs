@@ -12,12 +12,21 @@ namespace SwAgent.Bridge.Mcp;
 /// connection opens with the hello, read byte by byte up to its newline; the client is then checked to
 /// run as the current user (by impersonating it) and dropped otherwise; the bridge answers
 /// <c>{ok:true}</c> or <c>{ok:false, reason}</c>, then hands the raw stream to the connection's MCP
-/// session. Connections are served concurrently.
+/// session. Connections are served concurrently. Protocol 2 (SPEC/02 §10.5): each agent connection is
+/// registered in the <see cref="SessionRegistry"/>, which resumes a known session id; a connection with
+/// the <c>test</c> role (Debug bridges with <c>--test-commands</c> only) runs one Debug pipe command.
 /// </summary>
 /// <param name="pipeName">The pipe name (<see cref="Endpoints.AgentPipeName"/>).</param>
 /// <param name="serve">Serves one accepted connection's MCP session until it ends.</param>
 /// <param name="log">The bridge log.</param>
-internal sealed class AgentPipeServer(string pipeName, Func<AgentSession, Stream, CancellationToken, Task> serve, IBridgeLog log)
+/// <param name="sessions">The session registry.</param>
+/// <param name="testCommands">The Debug pipe commands, or null when the <c>test</c> role is refused.</param>
+internal sealed class AgentPipeServer(
+    string pipeName,
+    Func<AgentSession, Stream, CancellationToken, Task> serve,
+    IBridgeLog log,
+    SessionRegistry sessions,
+    TestCommands? testCommands = null)
 {
     /// <summary>How long a connection has to send its hello.</summary>
     public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
@@ -109,14 +118,13 @@ internal sealed class AgentPipeServer(string pipeName, Func<AgentSession, Stream
             return;
         }
 
-        if (Refusal(hello) is { } reason)
+        if (Refusal(hello, testCommands is not null) is { } reason)
         {
             log.Event("session.refused", $"{hello.Role} protocol={hello.Protocol} client={hello.Client}: {reason}");
             await TryRefuseAsync(pipe, reason).ConfigureAwait(false);
             return;
         }
 
-        var session = new AgentSession(hello.SessionId, hello.ToCallerInfo(), hello.Client);
         try
         {
             await HelloLine.WriteAsync(pipe, new HelloReply(true), cancellationToken).ConfigureAwait(false);
@@ -127,25 +135,60 @@ internal sealed class AgentPipeServer(string pipeName, Func<AgentSession, Stream
             return;
         }
 
-        log.Event("session.open", $"{session.SessionId} caller={session.Caller.Kind} distro={session.Caller.Distro ?? "-"} client={session.Client}");
+        if (hello.Role == ClientRole.Test)
+        {
+            await ServeTestCommandAsync(pipe, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var session = new AgentSession(hello.SessionId, hello.ToCallerInfo(), hello.Client);
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var lease = sessions.Open(hello, () =>
+        {
+            try
+            {
+                connection.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // that connection has ended already
+            }
+        });
+        log.Event("session.open", $"{session.SessionId} caller={session.Caller.Kind} distro={session.Caller.Distro ?? "-"} client={session.Client} protocol={hello.Protocol} resumed={hello.Resumed == true}");
         try
         {
-            await serve(session, pipe, cancellationToken).ConfigureAwait(false);
+            await serve(session, pipe, connection.Token).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // One session failing must not stop the others or the server.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            if (!cancellationToken.IsCancellationRequested)
+            if (!connection.IsCancellationRequested)
                 log.Event("session.failed", $"{session.SessionId}: {ex.GetType().Name}: {ex.Message}");
         }
         log.Event("session.closed", session.SessionId);
     }
 
-    /// <summary>Why a hello is refused, or null to accept it (DESIGN.md §6.2: the current and the previous protocol).</summary>
+    private async Task ServeTestCommandAsync(Stream pipe, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await testCommands!.ServeAsync(pipe, log, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            log.Event("test.lost", ex.GetType().Name);
+        }
+    }
+
+    /// <summary>
+    /// Why a hello is refused, or null to accept it (DESIGN.md §6.2: the current and the previous protocol).
+    /// Agents are served; the <c>test</c> role only by a Debug bridge with <c>--test-commands</c>.
+    /// </summary>
     /// <param name="hello">The hello.</param>
+    /// <param name="testCommands">Whether this bridge takes Debug pipe commands.</param>
     /// <returns>The reason, or null.</returns>
-    internal static string? Refusal(AgentHello hello)
+    internal static string? Refusal(AgentHello hello, bool testCommands = false)
     {
         ArgumentNullException.ThrowIfNull(hello);
         if (hello.Protocol != HelloLine.ProtocolVersion && hello.Protocol != HelloLine.ProtocolVersion - 1)
@@ -154,8 +197,10 @@ internal sealed class AgentPipeServer(string pipeName, Func<AgentSession, Stream
                 ? $"this session's shim is older than the bridge (protocol {hello.Protocol}; the bridge speaks {HelloLine.ProtocolVersion}); restart the agent session"
                 : $"this session's shim is newer than the bridge (protocol {hello.Protocol}; the bridge speaks {HelloLine.ProtocolVersion}); update SW-Agent";
         }
+        if (hello.Role == ClientRole.Test)
+            return testCommands ? null : "the 'test' role is served only by a Debug bridge started with --test-commands";
         if (hello.Role != ClientRole.Agent)
-            return $"the '{hello.Role.ToString().ToLowerInvariant()}' role is not served by this bridge yet (Phase A serves agents)";
+            return $"the '{hello.Role.ToString().ToLowerInvariant()}' role is not served by this bridge yet (Phase B serves agents)";
         return null;
     }
 

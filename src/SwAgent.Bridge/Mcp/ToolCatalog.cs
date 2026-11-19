@@ -21,17 +21,16 @@ internal sealed class ToolCatalog
     /// <summary>The Debug-only synthetic long job's tool name (the worker's <c>--test-sleep-job</c>).</summary>
     public const string TestSleepTool = "test_sleep";
 
+    /// <summary>The manifest resource name of the embedded server instructions.</summary>
+    public const string InstructionsResourceName = "SwAgent.Bridge.mcp-instructions.md";
+
     /// <summary>
     /// The server instructions (SPEC/01 §7.1): what SW-Agent is, start with <c>sw_status</c>, use
-    /// <c>sw_query</c> for reads, poll <c>sw_change</c> on <c>pending</c>. Under 2,048 characters.
+    /// <c>sw_query</c> for reads, poll <c>sw_change</c> on <c>pending</c>. Under 2,048 characters. The text
+    /// is <c>src/Shared/mcp-instructions.md</c>, embedded in the bridge and the shim alike (SPEC/02 §10.2), so
+    /// a session the shim answers before any bridge ran carries the same text.
     /// </summary>
-    public const string Instructions =
-        "SW-Agent connects you to the SolidWorks running on the user's Windows desktop, read-only. " +
-        "Start with sw_status. Use sw_query for reads (C# over Kit.Read; kit_help documents it), or " +
-        "sw_feature_tree and sw_references for those two. Before writing SolidWorks API code, look it " +
-        "up: db_search then db_entry, api_status, gotchas_for. Every call is self-contained. A call " +
-        "still running after 20 s answers {pending: true, id}: poll sw_change(id); sw_cancel(id) stops it. " +
-        "Never read or edit .sldprt, .sldasm or .slddrw files directly: they are binary.";
+    public static string Instructions { get; } = LoadInstructions();
 
     private readonly Dictionary<string, Tool> _byName;
 
@@ -90,6 +89,15 @@ internal sealed class ToolCatalog
         {
             throw new InvalidOperationException($"The embedded tool list {ResourceName} is not a tools/list result: {ex.Message}", ex);
         }
+    }
+
+    private static string LoadInstructions()
+    {
+        using var stream = typeof(ToolCatalog).Assembly.GetManifestResourceStream(InstructionsResourceName)
+            ?? throw new InvalidOperationException($"The bridge was built without its instructions (resource {InstructionsResourceName}).");
+        using var reader = new StreamReader(stream);
+        var text = reader.ReadToEnd().Trim();
+        return text.Length > 0 ? text : throw new InvalidOperationException($"The embedded instructions {InstructionsResourceName} are empty.");
     }
 
     private static Tool TestSleepDefinition()

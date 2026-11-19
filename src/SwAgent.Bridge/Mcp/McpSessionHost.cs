@@ -31,7 +31,9 @@ internal sealed class McpSessionHost(ToolCatalog catalog, ToolDispatcher dispatc
         {
             ServerInfo = new Implementation { Name = ServerName, Version = version },
             ServerInstructions = ToolCatalog.Instructions,
-            Capabilities = new ServerCapabilities { Tools = new ToolsCapability() },
+            // listChanged: the shim sends notifications/tools/list_changed after each reconnect and promises it in its own
+            // initialize answer (SPEC/02 §10.2); the bridge offers the same tools capability.
+            Capabilities = new ServerCapabilities { Tools = new ToolsCapability { ListChanged = true } },
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(catalog.List),

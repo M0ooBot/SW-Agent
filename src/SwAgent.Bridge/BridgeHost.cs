@@ -16,8 +16,9 @@ namespace SwAgent.Bridge;
 /// The bridge without its tray (DESIGN.md §4, SPEC/01 §5): the agent pipe and its MCP sessions, the job
 /// queue, the worker supervisor, the knowledge tools, <c>kit_help</c>, the result cap and the timing
 /// log, wired together. UI-free: the tray shows <see cref="Supervisor"/>'s state and calls
-/// <see cref="Retry"/> and <see cref="StopAsync"/>; tests build it with a fake worker and their own
-/// pipe name.
+/// <see cref="Retry"/>, <see cref="QuitByUser"/> and <see cref="StopAsync"/>; tests build it with a fake worker
+/// and their own pipe name. A quit, from whatever asks for it (tray Quit, the quit event, a Debug pipe
+/// command), is raised as <see cref="QuitRequested"/> for the application to end.
 /// </summary>
 internal sealed class BridgeHost : IAsyncDisposable
 {
@@ -35,6 +36,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     private Task? _pipeTask;
     private Task? _knowledgeLoad;
     private int _stopped;
+    private int _quitRequested;
 
     /// <summary>Builds the bridge.</summary>
     /// <param name="config">What to build it from.</param>
@@ -63,9 +65,20 @@ internal sealed class BridgeHost : IAsyncDisposable
             config.Drives,
             _log,
             config.Dispatcher));
-        var sessions = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
-        _pipeServer = new AgentPipeServer(config.PipeName, sessions.ServeAsync, _log);
+        var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
+        Sessions = new SessionRegistry(_log, config.Time);
+        TestCommands = config.TestCommands ? NewTestCommands() : null;
+        _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions, TestCommands);
     }
+
+    /// <summary>Raised once, on any thread, when something asks the bridge to quit; the argument says what.</summary>
+    public event Action<string>? QuitRequested;
+
+    /// <summary>The agent sessions, connected and in their grace.</summary>
+    public SessionRegistry Sessions { get; }
+
+    /// <summary>The Debug pipe commands, or null when they are off (SPEC/02 §16).</summary>
+    public TestCommands? TestCommands { get; }
 
     /// <summary>The worker supervisor (state for the tray).</summary>
     public WorkerSupervisor Supervisor { get; }
@@ -84,6 +97,13 @@ internal sealed class BridgeHost : IAsyncDisposable
     public Task Start()
     {
         _log.Event("bridge.start", $"version={Versions.Bridge} dataRoot={_dataRoot.Root}");
+        // A start, by hand, at logon or by a shim's trigger, ends what kept shims from starting the bridge (SPEC/02 §11.3, §11.6).
+        foreach (var marker in new[] { BridgeStartMarkers.QuitByUserPath(_dataRoot), BridgeStartMarkers.StartFailedPath(_dataRoot) })
+        {
+            if (File.Exists(marker) && BridgeStartMarkers.TryDelete(marker) is { } problem)
+                _log.Event("bridge.markerNotDeleted", $"{marker}: {problem}");
+        }
+        WriteToolsJson();
         QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
         PruneResults();
         _knowledgeLoad = Task.Run(() =>
@@ -105,6 +125,36 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>Tray Retry.</summary>
     public void Retry() => Supervisor.Retry();
+
+    /// <summary>
+    /// Tray Quit (SPEC/02 §11.3): the user's choice, kept. Writes <c>quit-by-user.json</c>, so shims do not start
+    /// the bridge again until the user does, then asks the application to quit. The Debug <c>quit-by-user</c>
+    /// command calls this too.
+    /// </summary>
+    public void QuitByUser()
+    {
+        var path = BridgeStartMarkers.QuitByUserPath(_dataRoot);
+        try
+        {
+            BridgeStartMarkers.WriteQuitByUser(path, _time.GetUtcNow());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Quit anyway: the user asked. Shims will start the bridge again, which is the lesser harm.
+            _log.Event("bridge.quitMarkerFailed", $"{path}: {ex.Message}");
+        }
+        RequestQuit("tray Quit (quit-by-user.json written)");
+    }
+
+    /// <summary>Asks the application to quit (raises <see cref="QuitRequested"/> once).</summary>
+    /// <param name="why">What asked.</param>
+    public void RequestQuit(string why)
+    {
+        if (Interlocked.Exchange(ref _quitRequested, 1) != 0)
+            return;
+        _log.Event("bridge.quitRequested", why);
+        QuitRequested?.Invoke(why);
+    }
 
     /// <summary>Stops sessions, then the worker (asked to shut down, 30 s).</summary>
     /// <returns>A task that ends when stopped.</returns>
@@ -148,8 +198,31 @@ internal sealed class BridgeHost : IAsyncDisposable
         _scheduler.Dispose();
         await Supervisor.DisposeAsync().ConfigureAwait(false);
         _knowledge.Dispose();
+        Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
         _stop.Dispose();
+    }
+
+    private TestCommands NewTestCommands()
+    {
+        var commands = new TestCommands();
+        commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
+            ? TestCommandOutcome.Ok(after: QuitByUser)
+            : TestCommandOutcome.Fail("quit-by-user takes no arguments")));
+        return commands;
+    }
+
+    private void WriteToolsJson()
+    {
+        try
+        {
+            ToolsJson.Write(_dataRoot.ToolsJsonPath, Versions.Bridge, _time.GetUtcNow());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Shims fall back to the list built into them.
+            _log.Event("toolsJson.failed", ex.Message);
+        }
     }
 
     private void PruneResults()
@@ -191,6 +264,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 /// <param name="Scheduler">The queue timings.</param>
 /// <param name="Dispatcher">The inline window.</param>
 /// <param name="UseJobObject">Whether workers go into a kill-on-close job object (always, in the product).</param>
+/// <param name="TestCommands">Whether the Debug pipe commands are served (<c>--test-commands</c>).</param>
 internal sealed record BridgeConfig(
     DataRoot DataRoot,
     string PipeName,
@@ -203,7 +277,8 @@ internal sealed record BridgeConfig(
     TimeProvider Time,
     SchedulerOptions Scheduler,
     DispatcherOptions Dispatcher,
-    bool UseJobObject = true)
+    bool UseJobObject = true,
+    bool TestCommands = false)
 {
     /// <summary>The worker's file name.</summary>
     public const string WorkerFileName = "SwAgent.Host.exe";
@@ -241,6 +316,7 @@ internal sealed record BridgeConfig(
             drives,
             TimeProvider.System,
             SchedulerOptions.Default,
-            DispatcherOptions.Default);
+            DispatcherOptions.Default,
+            TestCommands: options.TestCommands);
     }
 }

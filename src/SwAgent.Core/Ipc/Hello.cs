@@ -14,6 +14,7 @@ namespace SwAgent.Core.Ipc;
 /// <param name="Caller">The caller platform (agents).</param>
 /// <param name="Distro">The WSL distro (WSL callers).</param>
 /// <param name="Automount">The WSL automount root (WSL callers).</param>
+/// <param name="Resumed">True when the shim connects again after its pipe dropped (protocol 2, SPEC/02 §10.5); absent on a first connect.</param>
 public sealed record AgentHello(
     ClientRole Role,
     int Protocol,
@@ -21,7 +22,8 @@ public sealed record AgentHello(
     string SessionId,
     CallerPlatform? Caller = null,
     string? Distro = null,
-    string? Automount = null)
+    string? Automount = null,
+    bool? Resumed = null)
 {
     /// <summary>The caller described by this hello.</summary>
     /// <returns>The validated caller.</returns>
@@ -93,4 +95,11 @@ public enum ClientRole
     /// <summary>An application such as SW File Manager.</summary>
     [JsonStringEnumMemberName("app")]
     App,
+
+    /// <summary>
+    /// A test driving a Debug bridge started with <c>--test-commands</c> (SPEC/02 §16): one command line,
+    /// one answer line. Every other bridge refuses it.
+    /// </summary>
+    [JsonStringEnumMemberName("test")]
+    Test,
 }
