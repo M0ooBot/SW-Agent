@@ -8,7 +8,7 @@ namespace SwAgent.Core;
 /// The two files in the data root that tell shims not to start the bridge (SPEC/02 §11.3, §11.6):
 /// <c>quit-by-user.json</c> (<c>{at}</c>), written by tray Quit, and <c>start-failed.json</c>
 /// (<c>{at, reason}</c>), written by a bridge that could not start. Every bridge start deletes both.
-/// Written as a temp file and a move, so a reader never sees half a file; read without throwing.
+/// Written through <see cref="AtomicFile"/>, so a reader never sees half a file; read without throwing.
 /// </summary>
 /// <remarks>
 /// The paths belong in <see cref="DataRoot"/> (SPEC/02 §18: batch B1 adds every Phase B path there);
@@ -132,19 +132,7 @@ public static class BridgeStartMarkers
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = ResultJson.Options.Encoder }))
             write(writer);
-        if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } directory)
-            Directory.CreateDirectory(directory);
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, buffer.WrittenSpan.ToArray());
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-                File.Delete(temp);
-        }
+        AtomicFile.Write(path, buffer.WrittenSpan);
     }
 }
 

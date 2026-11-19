@@ -1,16 +1,16 @@
 using System.Buffers;
 using System.Globalization;
-using System.IO;
 using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
+using SwAgent.Core;
 
 namespace SwAgent.Bridge.Mcp;
 
 /// <summary>
 /// <c>&lt;data root&gt;\tools.json</c> (SPEC/02 §11.4, DESIGN.md §5, §6.3): what the shim answers <c>initialize</c>
 /// and a bridge-less <c>tools/list</c> with. <c>{"schema": 1, "bridge": "&lt;version&gt;", "writtenAt": "…",
-/// "serverInfo": {…}, "instructions": "…", "tools": &lt;the tools/list result&gt;}</c>: the shared catalog as the
+/// "serverInfo": {…}, "instructions": "…", "tools": &lt;the whole tools/list result object&gt;}</c>: the shared catalog as the
 /// bridge serves it (never the Debug-only test tools), and no capabilities (the shim's are a constant).
 /// The bridge writes it at every start; <c>--write-tools-json &lt;file&gt;</c> writes it and exits, so the dev
 /// install leaves one before the bridge ever ran. Written as a temp file and a move.
@@ -52,24 +52,8 @@ internal static class ToolsJson
     /// <param name="path">The file.</param>
     /// <param name="bridgeVersion">The bridge's version.</param>
     /// <param name="writtenAt">When.</param>
-    /// <exception cref="IOException">It could not be written.</exception>
+    /// <exception cref="System.IO.IOException">It could not be written.</exception>
     /// <exception cref="UnauthorizedAccessException">It could not be written.</exception>
-    public static void Write(string path, string bridgeVersion, DateTimeOffset writtenAt)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var full = Path.GetFullPath(path);
-        if (Path.GetDirectoryName(full) is { Length: > 0 } directory)
-            Directory.CreateDirectory(directory);
-        var temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, Build(bridgeVersion, writtenAt));
-            File.Move(temp, full, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-                File.Delete(temp);
-        }
-    }
+    public static void Write(string path, string bridgeVersion, DateTimeOffset writtenAt) =>
+        AtomicFile.Write(path, Build(bridgeVersion, writtenAt));
 }
