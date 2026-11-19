@@ -159,6 +159,37 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_ready_that_says_attached_is_taken_with_the_state_that_names_the_instance()
+    {
+        // B6's acceptance run: sw_status between the worker's ready and its state said "ready", "attached", but no PID
+        // ("SolidWorks is attached."); a job sent then had no in-flight marker either.
+        var supervisor = Start("--fake-attached", "4242", "--fake-state-delay", "1500");
+        await FakeWorkers.Until(() => _log.Has("worker.readyAwaitsState"), Wait, "the ready");
+        await Task.Delay(300, TestContext.Current.CancellationToken); // inside the 1.5 s before the state
+        Assert.NotEqual(BridgeState.Ready, supervisor.Snapshot().State);
+
+        await Ready();
+        var snapshot = supervisor.Snapshot();
+        Assert.Equal((ConnectionState.Attached, 4242), (snapshot.ConnectionState!.Value, snapshot.Attached!.Pid));
+        Assert.Equal(SlotConnection.Attached, snapshot.Answer.Connection);
+    }
+
+    [Fact]
+    public async Task A_switch_to_another_instance_drops_the_documents_of_the_one_before()
+    {
+        // B6's acceptance run: after a pin switched the worker to a SolidWorks with no document, sw_status still said
+        // "1 document open, active: part.SLDPRT" (the instance before's) until the worker's next status.
+        var supervisor = Start("--fake-attached", "4242", "--fake-instances", "4242,4343");
+        await Ready();
+        await FakeWorkers.Until(() => supervisor.Snapshot().Status is not null, Wait, "the first instance's status");
+
+        await supervisor.ChangeSelectionAsync(new SelectionMessage([], new InstanceRef(4343, Started))).WaitAsync(Wait, TestContext.Current.CancellationToken);
+        var snapshot = supervisor.Snapshot();
+        Assert.Equal(4343, snapshot.Attached?.Pid);
+        Assert.Null(snapshot.Status); // this fake sends no status after the switch: nothing of 4242's is shown as 4343's
+    }
+
+    [Fact]
     public async Task In_start_failed_a_change_of_choice_is_answered_at_once_and_kept_for_the_next_start()
     {
         var supervisor = Start("--test-crash-at-start");
@@ -436,6 +467,22 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         supervisor.Retry();
         await FakeWorkers.Until(() => Starts == 2, Wait, "the replacement worker");
         await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.LeftOpen, Wait, "left_open again (the fake replays the same)");
+    }
+
+    [Fact]
+    public async Task Left_open_because_a_dialog_stayed_up_with_nothing_to_replay_names_the_dialog_not_documents_or_settings()
+    {
+        // B5: the worker's report said a dialog stayed up while every refused call said "documents open or settings changed".
+        var supervisor = Start("--fake-recovery", "left_open_dialog=Options", "--fake-attached", "777");
+        await FakeWorkers.Until(() => supervisor.Snapshot().State == BridgeState.LeftOpen && supervisor.Snapshot().KitVersion is not null, Wait, "left_open");
+        var snapshot = supervisor.Snapshot();
+        Assert.Equal("a SolidWorks dialog (“Options”) stayed up after a stopped call, with nothing left to undo: answer the dialog in SolidWorks, then use Retry in the SW-Agent tray menu", snapshot.What);
+        Assert.StartsWith("a SolidWorks dialog stayed up after a stopped call", snapshot.RecoveryReport, StringComparison.Ordinal);
+        var busy = Submit("sw_feature_tree", JobKind.Tool, """{"file":"a"}""");
+        Assert.True(busy.IsDone);
+        var text = busy.Result!.ToJsonString();
+        Assert.Contains("Options", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("documents open", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -745,6 +792,65 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
         var shutdown = lines.FindIndex(l => l.StartsWith("worker.shutdown ", StringComparison.Ordinal));
         Assert.True(cancelled >= 0 && ended > cancelled && shutdown > ended, string.Join("\n", lines));
         Assert.False(supervisor.KilledAtStop);
+    }
+
+    [Fact]
+    public async Task A_stop_that_comes_while_a_job_is_being_sent_cancels_it_after_its_run_and_kills_nothing()
+    {
+        // B4 second verification #1: the job was marked in flight, then the stop's cancel went out ahead of the run; the
+        // worker ignored a cancel for a job it did not know, ran the job, and the stop killed it after StopJobWait.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242") with
+        {
+            StopJobWait = TimeSpan.FromSeconds(5), // the job sleeps 60 s: without the fix, the stop kills it after 5 s
+            BeforeRunSent = _ =>
+            {
+                held.TrySetResult();
+                return gate.Task;
+            },
+        });
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""");
+        await held.Task.WaitAsync(Wait, TestContext.Current.CancellationToken); // in flight, its run not written yet
+        Assert.Equal(job.Id, supervisor.Snapshot().RunningJob);
+
+        var stop = supervisor.StopAsync();
+        await FakeWorkers.Until(() => _log.Has("worker.stopCancelsJob"), Wait, "the stop to take the job");
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(stop.IsCompleted);
+        gate.SetResult(); // the run goes out; the cancel follows it
+
+        await stop.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Equal(ErrorCode.Cancelled, (await Done(job)).Result!.Error);
+        Assert.False(supervisor.KilledAtStop);
+        Assert.False(_log.Has("worker.kill"));
+    }
+
+    [Fact]
+    public async Task A_cancel_asked_while_a_job_is_being_sent_goes_out_after_its_run()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var supervisor = Start(FakeWorkers.Options(KillGate.Spike1Settled, "--fake-starts", StartsFile, "--fake-attached", "4242") with
+        {
+            BeforeRunSent = _ =>
+            {
+                held.TrySetResult();
+                return gate.Task;
+            },
+        });
+        await Ready();
+        var job = Submit("test_sleep", JobKind.Tool, """{"seconds":60}""");
+        await held.Task.WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        var cancel = supervisor.CancelAsync(job.Id);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.False(cancel.IsCompleted); // it waits for the run
+        gate.SetResult();
+        await cancel.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        var done = await Done(job).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken); // well before its 60 s
+        Assert.Equal(ErrorCode.Cancelled, done.Result!.Error);
     }
 
     [Fact]

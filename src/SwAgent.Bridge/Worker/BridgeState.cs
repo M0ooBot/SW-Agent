@@ -1,3 +1,5 @@
+using SwAgent.Core.Ipc;
+
 namespace SwAgent.Bridge.Worker;
 
 /// <summary>
@@ -77,6 +79,21 @@ internal static class BridgeStates
         BridgeState.Stopping => "SW-Agent is shutting down",
         BridgeState.Recycling => "the SolidWorks worker is restarting",
         _ => throw new ArgumentOutOfRangeException(nameof(state), state, null),
+    };
+
+    /// <summary>
+    /// The <c>what</c> of <c>left_open</c> (SPEC/01 §5.4) for why recovery ended so: <see cref="What"/>'s for
+    /// <see cref="LeftOpenCause.Unfinished"/>; for a dialog that stayed up with nothing to replay (SPEC/02 §6), that dialog,
+    /// since nothing was left to undo.
+    /// </summary>
+    /// <param name="cause">Why, as the worker said.</param>
+    /// <param name="dialog">The dialog that stayed up, when the worker named it.</param>
+    /// <returns>The text.</returns>
+    public static string LeftOpenWhat(LeftOpenCause cause, string? dialog) => cause switch
+    {
+        LeftOpenCause.DialogStayedUp =>
+            $"a SolidWorks dialog{(dialog is null ? "" : $" (“{dialog}”)")} stayed up after a stopped call, with nothing left to undo: answer the dialog in SolidWorks, then use Retry in the SW-Agent tray menu",
+        _ => BridgeState.LeftOpen.What(),
     };
 
     /// <summary>Whether a call waits (up to 5 s) for the worker in this state rather than being answered at once.</summary>

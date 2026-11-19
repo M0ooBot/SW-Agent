@@ -69,6 +69,12 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
     /// </summary>
     public TimeSpan HoldGrace { get; init; } = Job.HoldGrace;
 
+    /// <summary>
+    /// Tests only: awaited after a job is marked in flight and before its run is written, to hold the moment a stop or a
+    /// cancel can come between the two. Null in the product.
+    /// </summary>
+    public Func<JobId, Task>? BeforeRunSent { get; init; }
+
     /// <summary>A start that is not recovering and has sent nothing this long after it started is reported <c>starting</c>, "SolidWorks is not answering" (SPEC/01 §5.4).</summary>
     public TimeSpan NotAnsweringAfter { get; init; } = TimeSpan.FromSeconds(20);
 
@@ -203,6 +209,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private JobId? _jobInFlight;
     private bool _leftOpen;
     private (int Pid, DateTimeOffset Start)? _leftOpenInstance;
+    private (JobId Job, TaskCompletionSource Sent)? _runSent; // the last run sent or being sent; Sent completes once it is written or failed
+    private RecoveryMessage? _leftOpenBy;
+    private ReadyMessage? _readyAwaitingState; // a ready that said attached (or lost), taken with the state that follows it // the worker's left_open message: why (row 3's text follows from it)
     private DateTimeOffset _startedAt;
     private RecoveryStage? _recoveryStage;
     private string? _waitingDialog;
@@ -631,6 +640,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(run);
         WorkerProcess worker;
         InstanceRef? attached;
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_gate)
         {
             if (AnswerLocked().Call != CallAnswer.Run || _worker is null || _jobInFlight is not null)
@@ -642,21 +652,48 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             attached = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? new InstanceRef(pid, start) : null;
             if (attached is not null && _inflight is not null)
                 _markerJob = run.JobId;
+            _runSent = (run.JobId, sent);
         }
         // Written before the run goes out, while the slot is attached (SPEC/02 §4.1): a bridge that dies during the
         // job leaves it, and the next bridge's first worker for the slot starts recovering for that SolidWorks.
-        if (attached is not null)
-            _inflight?.Write(run.JobId, attached, _time.GetUtcNow());
-        Raise(WatchTargetChanged, "watchTarget"); // the watchdog looks every 500 ms while a job runs
-        if (await worker.SendAsync(run).ConfigureAwait(false))
-            return true;
-        lock (_gate)
+        bool written;
+        try
         {
-            if (_jobInFlight == run.JobId)
-                _jobInFlight = null;
+            if (attached is not null)
+                _inflight?.Write(run.JobId, attached, _time.GetUtcNow());
+            Raise(WatchTargetChanged, "watchTarget"); // the watchdog looks every 500 ms while a job runs
+            if (_options.BeforeRunSent is { } beforeSent)
+                await beforeSent(run.JobId).ConfigureAwait(false);
+            written = await worker.SendAsync(run).ConfigureAwait(false);
+            if (!written)
+            {
+                lock (_gate)
+                {
+                    if (_jobInFlight == run.JobId)
+                        _jobInFlight = null;
+                }
+            }
         }
+        finally
+        {
+            sent.TrySetResult(); // a cancel for this job may go out now: after its run, or (not written) never needed
+        }
+        if (written)
+            return true;
         DeleteMarkerFor(run.JobId);
         return false;
+    }
+
+    // A cancel for a job goes out only once the job's run has (B4 verification): the worker ignores a cancel for a job it
+    // does not know, so a cancel written in the moment between the job being marked in flight and its run being written
+    // would be lost and the job run on to its end. Returns when the run is written or has failed, or the worker exited.
+    private async Task WhenRunSentAsync(JobId job, WorkerProcess worker)
+    {
+        Task sent;
+        lock (_gate)
+            sent = _runSent is { } pending && pending.Job == job ? pending.Sent.Task : Task.CompletedTask;
+        if (!sent.IsCompleted)
+            await Task.WhenAny(sent, worker.Exited).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -665,7 +702,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         WorkerProcess? worker;
         lock (_gate)
             worker = _jobInFlight == jobId ? _worker : null;
-        if (worker is not null && !await worker.SendAsync(new CancelMessage(jobId)).ConfigureAwait(false))
+        if (worker is null)
+            return;
+        await WhenRunSentAsync(jobId, worker).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_jobInFlight != jobId)
+                return; // its run could not be written: nothing to cancel
+        }
+        if (!await worker.SendAsync(new CancelMessage(jobId)).ConfigureAwait(false))
             _log.Event("job.cancelNotSent", $"{jobId}: the pipe is closed");
     }
 
@@ -864,6 +909,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _readyConnectionState = null;
             _connection = null;
             _status = null;
+            _readyAwaitingState = null;
         }
         _log.Event("worker.started", $"pid={worker.Pid} recovering={recovering}{(recovering && predecessor is { } p ? $" for SolidWorks PID {p.Pid}" : "")} exe={_options.Launch.ExePath}");
         try
@@ -1042,6 +1088,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 lock (_gate)
                 {
                     _leftOpen = false;
+                    _leftOpenBy = null;
                     _leftOpenInstance = null;
                 }
                 return new Outcome(OutcomeKind.Replaced);
@@ -1189,6 +1236,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         if (inFlight is not { } job || worker.Exited.IsCompleted)
             return false;
         _log.Event("worker.stopCancelsJob", $"pid={worker.Pid}: {why}; job {job} is in flight: cancel, and shutdown once it has ended");
+        await WhenRunSentAsync(job, worker).ConfigureAwait(false);
+        if (!JobInFlight(job))
+        {
+            _log.Event("worker.stopJobEnded", $"pid={worker.Pid}: job {job} {(worker.Exited.IsCompleted ? "ended with the worker" : "was never sent")}");
+            return false;
+        }
         if (!await worker.SendAsync(new CancelMessage(job)).ConfigureAwait(false))
         {
             _log.Event("job.cancelNotSent", $"{job}: the pipe is closed; its result cannot come either");
@@ -1407,53 +1460,76 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         return new Outcome(OutcomeKind.FailedStart);
     }
 
+    private void OnReady(ReadyMessage ready)
+    {
+        // A fresh worker has no job: any in-flight marker's job has been recovered (SPEC/02 §4.1). Deleted before
+        // ready shows, so the marker of a job sent the moment the worker is ready is never the one deleted.
+        _inflight?.Delete();
+        TaskCompletionSource readyReceived;
+        lock (_gate)
+        {
+            _ready = true;
+            _readyAt ??= _time.GetUtcNow();
+            _problem = null;
+            _kitVersion = ready.KitVersion;
+            _readyConnectionState = ready.State;
+            _notice = null;
+            _waitingDialog = null;
+            _unresponsiveAfterKill = false;
+            SetStateLocked(BridgeState.Ready);
+            readyReceived = _readyReceived;
+        }
+        _log.Event("worker.ready", $"kit={ready.KitVersion} state={ready.State}");
+        readyReceived.TrySetResult();
+        AnswerAtReady();
+        RaiseChanged();
+        RaiseAvailability();
+        Raise(WatchTargetChanged, "watchTarget");
+    }
+
     private void OnMessage(IpcMessage message)
     {
         switch (message)
         {
-            case ReadyMessage ready:
-                // A fresh worker has no job: any in-flight marker's job has been recovered (SPEC/02 §4.1). Deleted before
-                // ready shows, so the marker of a job sent the moment the worker is ready is never the one deleted.
-                _inflight?.Delete();
-                TaskCompletionSource readyReceived;
+            case ReadyMessage ready when ready.State != ConnectionState.NoSolidWorks:
+                // The state that names the instance follows at once (the worker posts both together): ready is taken with
+                // it, so nothing sees a ready, attached slot that does not say which SolidWorks (B6: sw_status said
+                // "SolidWorks is attached." with no PID, and a job sent at that moment had no in-flight marker).
                 lock (_gate)
-                {
-                    _ready = true;
-                    _readyAt ??= _time.GetUtcNow();
-                    _problem = null;
-                    _kitVersion = ready.KitVersion;
-                    _readyConnectionState = ready.State;
-                    _notice = null;
-                    _waitingDialog = null;
-                    _unresponsiveAfterKill = false;
-                    SetStateLocked(BridgeState.Ready);
-                    readyReceived = _readyReceived;
-                }
-                _log.Event("worker.ready", $"kit={ready.KitVersion} state={ready.State}");
-                readyReceived.TrySetResult();
-                AnswerAtReady();
-                RaiseChanged();
-                RaiseAvailability();
-                Raise(WatchTargetChanged, "watchTarget");
+                    _readyAwaitingState = ready;
+                _log.Event("worker.readyAwaitsState", $"kit={ready.KitVersion} state={ready.State}: taken with the state that follows");
+                break;
+
+            case ReadyMessage ready:
+                OnReady(ready);
                 break;
 
             case StateMessage state:
                 bool cleared;
+                ReadyMessage? deferredReady;
                 lock (_gate)
                 {
+                    var previous = _connection;
                     _connection = state;
                     _lastKnownConnection = state.State;
                     if (state is { State: ConnectionState.Attached, SwPid: { } attachedPid, SwStart: { } attachedStart })
                         _lastAttached = (attachedPid, attachedStart);
-                    if (state.State != ConnectionState.Attached)
+                    // Documents are the attached SolidWorks's: none while not attached, and none of the last one's once
+                    // another is attached (a pin's switch; B6 found sw_status naming the old instance's document until the
+                    // next status).
+                    if (state.State != ConnectionState.Attached || previous?.SwPid != state.SwPid || previous?.SwStart != state.SwStart)
                         _status = null;
                     cleared = UpdateLeftOpenLocked(state);
+                    deferredReady = _readyAwaitingState;
+                    _readyAwaitingState = null;
                 }
                 _log.Event("worker.state", $"{state.State} pid={state.SwPid?.ToString(CultureInfo.InvariantCulture) ?? "-"} revision={state.Revision ?? "-"}");
                 RaiseChanged();
                 RaiseAvailability(); // the connection is a row of the table, and the pin's wait ends with an attach
                 Raise(StateReceived, state, "state");
                 Raise(WatchTargetChanged, "watchTarget");
+                if (deferredReady is not null)
+                    OnReady(deferredReady);
                 break;
 
             case StatusMessage status:
@@ -1717,7 +1793,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             PinWaitLocked(),
             hold.Held ? hold.Dialog : null,
             _deadlineKill is { } killing && _jobInFlight == killing,
-            _unresponsiveAfterKill));
+            _unresponsiveAfterKill,
+            _leftOpenBy?.Cause ?? LeftOpenCause.Unfinished,
+            _leftOpenBy?.Dialog));
     }
 
     // Holds _gate. The pinned instance while the worker waits for it to become usable (SPEC/02 §9.2: it does not
@@ -1756,6 +1834,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     // left_open lasts until another SolidWorks attaches or Retry: not a slow start.
                     _startClock?.Pause(now);
                     _leftOpen = true;
+                    _leftOpenBy = recovery;
                     _leftOpenInstance = _connection is { State: ConnectionState.Attached, SwPid: { } pid, SwStart: { } start } ? (pid, start) : null;
                     SetStateLocked(BridgeState.LeftOpen, recovery.Since);
                     break;
@@ -1767,6 +1846,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     if (_leftOpen)
                         _log.Event("worker.leftOpenCleared", "a replay finished: nothing is left open");
                     _leftOpen = false;
+                    _leftOpenBy = null;
                     _leftOpenInstance = null;
                     if (_ready)
                         SetStateLocked(BridgeState.Ready, recovery.Since);
@@ -1800,6 +1880,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         if (_leftOpenInstance == (pid, start))
             return false;
         _leftOpen = false;
+        _leftOpenBy = null;
         _leftOpenInstance = null;
         if (_ready)
             SetStateLocked(BridgeState.Ready);

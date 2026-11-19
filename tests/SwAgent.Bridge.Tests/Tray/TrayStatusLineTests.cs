@@ -40,6 +40,22 @@ public sealed class TrayStatusLineTests
     }
 
     [Fact]
+    public void Left_open_because_a_dialog_stayed_up_says_so_in_the_status_line_and_the_report_balloon()
+    {
+        // B5: a recovering start with nothing to replay held for a dialog past the 30 minutes; nothing was left changed.
+        var answer = SlotAnswer.For(new SlotSituation(BridgeState.LeftOpen, ConnectionState.Attached, ConnectionState.Attached,
+            LeftOpenCause: LeftOpenCause.DialogStayedUp, LeftOpenDialog: "SOLIDWORKS"));
+        var snapshot = Snapshot() with { State = BridgeState.LeftOpen, Answer = answer };
+        Assert.Equal("A SolidWorks dialog (“SOLIDWORKS”) stayed up after a stopped call, with nothing left to undo: answer the dialog in SolidWorks, then use Retry in the SW-Agent tray menu",
+            TrayIcon.StatusLine(snapshot));
+        Assert.DoesNotContain("documents open", TrayIcon.StatusLine(snapshot), StringComparison.Ordinal);
+
+        const string Report = "a SolidWorks dialog stayed up after a stopped call: the SolidWorks dialog 'SOLIDWORKS' was still up after 30 minutes; there was nothing to replay; close the dialog, then use Retry";
+        Assert.Equal("Recovery after a stopped call reported: " + Report + ".", TrayIcon.ReportBalloon(BridgeState.LeftOpen, Report));
+        Assert.Equal("After a stopped call SolidWorks was set back; left alone: C:\\a.SLDPRT.", TrayIcon.ReportBalloon(BridgeState.Ready, "left alone: C:\\a.SLDPRT"));
+    }
+
+    [Fact]
     public void A_hung_main_window_is_added_and_changes_nothing_else()
     {
         Assert.Equal("Attached to SolidWorks 34.0.0 (PID 4242) · SolidWorks is not responding", TrayIcon.StatusLine(Snapshot() with { NotResponding = true }));
