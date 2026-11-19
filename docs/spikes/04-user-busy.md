@@ -1,12 +1,13 @@
 # Spike 4 — User-busy detection
 
-**Status: finished for Phase D (the re-run P4-7 done 2026-11-19, the user watching SolidWorks).**
-Not run, and carried forward: P4-7(d), in-context editing in an assembly and a drawing (before
-Phase E2 is specced), and a floating layout for P4-8 (none was recorded; before the team release).
-First run 2026-11-19; the coordinator adopted P4-1 (except its owned-window test, P4-8), P4-2, P4-3,
-P4-4 and P4-6 the same day. The re-run answers P4-7(a), (b), (c) and (e), and P4-5 and P4-8 are
-proposed again from it, revised ("Re-run P4-7" below). Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is visible to a cheap
-out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a running
+**Status: finished for Phase D (the re-run P4-7 done 2026-11-19, the user watching SolidWorks);
+P4-7(d) open.** P4-7(d), in-context editing in an assembly and a drawing, is being run with
+`--preset p47d` (before Phase E2 is specced). A floating layout for P4-8 was not recorded; it is
+checked before the team release. First run 2026-11-19; the coordinator adopted P4-1 (except its
+owned-window test), P4-2, P4-3, P4-4 and P4-6 the same day. The re-run answers P4-7(a), (b), (c) and
+(e) ("Re-run P4-7" below), and from it the coordinator **adopted P4-5 (revised) and P4-8** the same
+night. Both questions are answered on SolidWorks 2026. Every state the user put SolidWorks in is
+visible to a cheap out-of-process check, but no single route sees them all: `GetRunningCommandInfo` sees a running
 tool, a PropertyManager command and a modal command; only the active-sketch route sees a sketch
 with no tool running; and only the Win32 window list sees **Measure** among the polled routes: it runs as
 a tool window, and although it has a command id (92, `swCommands_Measure`, whose open event
@@ -98,7 +99,7 @@ the work item), the user watching it.
   stayed SolidWorks. Open-read-close took 50–69 ms (`OpenDoc6` 34–48 ms, `QuitDoc` 2.4–13.4 ms).
 
 So a hidden open does not disturb a sketch tool or a PropertyManager command, and **does disturb
-Measure**: the user's next pick in it no longer measures. P4-5 below is revised on that.
+Measure**: the user's next pick in it no longer measures. P4-5 below was revised on that, and adopted.
 
 ### (b) An Extrude started from a closed sketch
 
@@ -143,7 +144,7 @@ summed to 7.3 ms median, 17.8 ms max (first run: 7.9 and 18).
 From the table: **only the window list sees Mass Properties and the Modify box** (both `#32770`
 dialogs owned by the frame), **only the GUI thread sees a rename** (an `Edit` focus with a caret)
 **and a context menu** (the capture; its window is unowned, so P4-1's "owned and titled" test would
-miss it). The P4-8 proposal below follows from this.
+miss it). P4-8 below (adopted) follows from this.
 
 ### (d) An assembly with a component edited in context, and a drawing
 
@@ -177,14 +178,14 @@ fallback, the stamp-and-snapshot diff.
 - **§19**: spike 4's status, the re-run (P4-7, before Phase D is specced), and a Phase E2
   acceptance line; **§20** question 3.
 
-`DESIGN.md` edits made after the re-run (2026-11-19): **§8.4** (clause 1 as P4-8 proposes it, what
-the precheck cannot see, hidden opens during Measure as P4-5 now proposes), **§8.3** (P5-7's trigger
-under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Phases D and E2) and
+`DESIGN.md` edits made after the re-run (2026-11-19): **§8.4** (clause 1 as P4-8 adopted it, what
+the precheck cannot see, hidden opens during a dialog or Measure as P4-5 adopted it), **§8.3**
+(P5-7's case under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Phases D and E2) and
 **§20** question 3.
 
 **Decided by the coordinator (2026-11-19):**
-- **P4-1. The precheck's rule: adopted, except the owned-window test (clause 1b), which stays
-  proposed until P4-8 narrows it.** Reason: each signal is the only one that sees one of the
+- **P4-1. The precheck's rule: adopted, except the owned-window test (clause 1b), which stayed
+  proposed until P4-8 narrowed it (adopted after the re-run, below).** Reason: each signal is the only one that sees one of the
   states (a sketch with no tool, Measure, a modal), and together they cost about 10 ms with nothing
   blocked. The user is busy if any of these holds, checked in this order:
   1. *Win32, no COM call:* (a) the SolidWorks frame is disabled (a modal dialog); or (b), proposed,
@@ -192,7 +193,7 @@ under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Pha
      (Measure; Options). Tooltips and shadows have no title: the measure-disturb listing had a
      `tooltips_class32` owned by the frame and an unowned `SysShadow`, and an unowned
      `swBalloonTip` appeared in two states. The test is "owned and titled", not a list of
-     localised titles. (After the re-run, P4-8 below proposes a narrowed test and a clause 1c.)
+     localised titles. (After the re-run, P4-8 below replaced it with a narrowed test and a clause 1c.)
      Cost: about 2 ms at most (0.8 ms median, 2.06 ms max).
   2. `GetRunningCommandInfo` returns a command id other than -3 (`swCommands_NoCommand`). The
      reply names the command (from `swCommands_e` in `SolidWorks.Interop.swcommands`, the same
@@ -228,12 +229,12 @@ under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Pha
   its deadline is suspended until the dialog closes. Recovery (§7.4) still holds replay for any
   dialog, the user's included.
 
-**Still proposed / open (revised after the re-run, 2026-11-19):**
-- **P4-5. Hidden opens of closed files (§8.3) during a user's dialog or Measure: proposed, revised
-  after P4-7(a).** The first proposal, "not gated at all", does not stand: during Measure the hidden
-  open left the result on screen, but Measure no longer measured the next face, both times (no
+**Decided by the coordinator after the re-run (2026-11-19, the same night):**
+- **P4-5. Hidden opens of closed files (§8.3) during a user's dialog or Measure: adopted, as
+  revised after P4-7(a).** Reason given: Measure broke two out of two. The first proposal, "not
+  gated at all", does not stand: during Measure the hidden open left the result on screen, but Measure no longer measured the next face, both times (no
   control). During a sketch tool and the Extrude PropertyManager it changed nothing, in both runs,
-  the second time with the user watching. Proposed:
+  the second time with the user watching. The rule:
   - a read that needs a hidden open checks the Win32 clause of the precheck, 1a and 1b as P4-8
     narrows it (the frame disabled, or a dialog or the Measure window owned by the frame), in the
     same STA work item just before `OpenDoc6`. If it holds, the read opens nothing and ends
@@ -249,12 +250,11 @@ under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Pha
   same kind of window, open on the active document, and a refusal is cheap. It also covers P5-7's
   case before the open, instead of guessing from load error 0 after it: the user's File > Open box,
   owned by the frame, is caught by 1a if it disables the frame and by 1b's dialog branch if not (a
-  Windows common dialog is class `#32770`; its class was not logged in spike 5). A narrower
-  choice: stop only for Measure. An optional control (it decides nothing): a Measure in which the
+  Windows common dialog is class `#32770`; its class was not logged in spike 5). Not taken:
+  stopping only for Measure. An optional control (it decides nothing): a Measure in which the
   user clicks a second face with no hidden open.
-- **P4-7. The re-run: done 2026-11-19** ("Re-run P4-7" above), except (d), which was not in the
-  spike, and the floating layouts, which no step recorded.
-- **P4-8. The owned-window test, narrowed: proposed.** Clause 1 of P4-1 becomes:
+- **P4-8. The owned-window test, narrowed: adopted**, with the floating-layout check before the
+  team release. Clause 1 of P4-1 becomes:
   1. *Win32, no COM call:* (a) the frame is disabled (adopted, unchanged); or (b) a visible top-level
      window of the SolidWorks process, **owned by the frame**, with a non-empty title, that is either
      **a dialog**, class `#32770` (Options, Mass Properties, a dimension's Modify box, and any other
@@ -280,6 +280,12 @@ under P4-5), **§19** (spike 4's status and re-run row; acceptance lines for Pha
   PropertyManager, toolbar and CommandManager on a machine where someone floats them; if one passes
   the Measure test, tell Measure by its command events instead (open 92, close `Exit_Measure` 2961:
   paired in all six Measures of both runs).
+
+**Still open:**
+- **P4-7(d)**: in-context editing in an assembly, and a drawing. Not in the re-run; being run with
+  `--preset p47d`, results to come. The rest of P4-7 is done ("Re-run P4-7" above).
+- **The floating-layout check for P4-8**, before the team release: no floating layout was recorded
+  in either run.
 
 ## Evidence
 
