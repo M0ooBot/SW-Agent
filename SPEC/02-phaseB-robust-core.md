@@ -287,14 +287,27 @@ the agent should tell the user); `sw_change` on the held job: `pending`, `stage:
 - Stop now whose job finishes by itself while the kill waits for the dialog does not kill: the job keeps its own
   result. A deadline kill decided a moment before the call was found held waits for the dialog, then gives the job
   the 30 s grace of §5.3 (a job that finishes meanwhile is not killed).
-- Quit (and every other stop of a worker) with a held call **sends no `shutdown`** until the dialog closes: the real
-  worker exits by itself about 30 s after `shutdown` (its 20 s wait for the job, then a 10 s detach), call or no call,
-  which would leave the box answering nobody. The user is told at once (tray notice and status line, `connection:
-  modal_dialog` and `dialog` in `sw_status`/`status.json` through row 1); once it closes, `shutdown`, the 30 s wait
-  for the worker's own exit, and only then a kill (after any new hold, the 30 s again). The bridge stops before the tray
-  closes (`Program.cs`), so the tray can say which dialog to answer; every caller of the bridge's and the supervisor's
-  stop awaits the one stop, so the application's end never runs beside it. While quitting, tray Stop now is disabled,
-  Quit reads "Quitting…", and a Stop now asked of the supervisor is answered "SW-Agent is shutting down".
+- Quit (and every other stop of a worker: `StopWorkerAsync`) with a job in flight **sends `cancel`, not `shutdown`**
+  (`worker.stopCancelsJob`), and sends `shutdown` only once no job is in flight: the real worker exits by itself about
+  30 s after `shutdown` (its 20 s wait for the job, then a 10 s detach), call or no call, which would leave a box shown in
+  that call answering nobody. The stop waits for the job's result (`SupervisorOptions.StopJobWait`, 30 s); a dialog
+  that holds the call, up at the start or shown after the cancel, is waited for with no limit and the user told at once
+  (tray notice and status line, `connection: modal_dialog` and `dialog` in `sw_status`/`status.json` through row 1),
+  and after it closes the 30 s start again. A job still in flight then is killed (`KillWhenNoHoldAsync`, which waits
+  for a dialog that holds the call), and no `shutdown` is sent; a job that ends is followed by `shutdown`, the 30 s wait
+  for the worker's own exit, and only then a kill. A cancel that cannot be sent (the pipe closed) skips the job wait:
+  the result cannot come either. With the kill switched off (tests), a job that outlives the wait is left in flight for
+  the shutdown. The bridge stops before the tray closes (`Program.cs`), so the tray can say which dialog to answer;
+  every caller of the bridge's and the supervisor's stop awaits the one stop, so the application's end never runs
+  beside it. While quitting, tray Stop now is disabled, Quit reads "Quitting…", and a Stop now asked of the supervisor
+  is answered "SW-Agent is shutting down".
+- The supervisor's loop says when it has taken the Stop command; from then the stop is awaited with no limit, so
+  `DisposeAsync` (and the bridge's disposal of the job object after it) never runs beside the loop. The time limit
+  (`StopPickupWait`: by default the connect timeout, the job wait and the shutdown wait, plus 5 s, extended while a
+  kill waits for a dialog or has just stopped waiting for one) applies only to a loop that has not picked the Stop up
+  yet (it may be finishing a step first: a connect, a deadline kill's grace, a recycle's stop). A loop that never does
+  is logged `worker.stopTimedOut`, left running, and what it uses is not disposed; the job object ends the worker
+  with the bridge.
 - MCP progress keep-alives come from a 15 s timer per followed call rather than from heartbeats (a queued job has
   none).
 - `selectionResult` pairing (`Worker/SelectionPairing.cs`): an applied answer closes its seq and older ones; a
@@ -322,8 +335,16 @@ Phase A has steps 3 and 4 and the restart cap (A§5.4). Phase B adds, per slot:
   outlasts the 30 minutes, the `left_open` report says a dialog stayed up, not "documents open".
 - **The bridge itself restarting after a kill or crash during a job** (D§7.4's first list) is handled by
   the in-flight marker (§4.1): the new bridge's first worker for that slot starts as a recovering one.
-- **Quit with a held call** waits for the dialog too (the same step 2), with no limit: the tray says
-  which dialog to answer. The dev install's quit wait (§15) times out with a message naming that case.
+- **Quit with a job in flight** (and every other stop of a worker: Retry in `left_open`, a recycle, a
+  start that timed out) **sends `cancel` first, not `shutdown`**, and waits for the job's result:
+  the real worker, once asked to shut down, exits by itself after its own 20 s wait for the job, call or
+  no call, which would leave a dialog SolidWorks shows in that call answering nobody (P1-2). A dialog that
+  holds the call meanwhile, up when the user quits or shown later (a "missing references" box of the open
+  being cancelled), is waited for with no limit (the same step 2: the tray says which dialog to answer),
+  and its time does not count: a job that has not ended 30 s after the cancel, or after the last hold
+  ended, is killed (the kill, too, waits for a dialog that holds the call). `shutdown` goes out only
+  once no job is in flight; then the 30 s wait for the worker's own exit, and a kill if it does not. The
+  dev install's quit wait (§15) times out with a message naming the dialog case.
 - Steps 1, 5 and 6 (marking and restoring a change) arrive with changes in Phase E1; Phase B leaves no
   stub for them.
 
@@ -635,8 +656,9 @@ else was sent (driven by the heartbeat), with `progress` a counter and `message`
 ### 11.3 Quitting
 
 - **Quit event:** the bridge waits on a named event `Local\SwAgent.Bridge.Quit.<SID>[-<instance>]`
-  (`Endpoints`); when it is set, the bridge quits as tray **Quit** does (worker `shutdown`, a held call's
-  dialog waited for, §6, the quit report if a kill was needed, A§6). The dev install (§15) and tests use
+  (`Endpoints`); when it is set, the bridge quits as tray **Quit** does (a job in flight sent
+  `cancel` and its result waited for, a held call's dialog with no limit, then worker `shutdown`, §6; the
+  quit report if a kill was needed, A§6). The dev install (§15) and tests use
   it instead of asking the user (A§10's open item). A `Local\` object of the user's session.
 - **`--test-headless`** (Debug) quits on that event, and on its standard input ending **only when it
   was started with one**: `GetStdHandle(STD_INPUT_HANDLE)` is neither 0 nor `INVALID_HANDLE_VALUE`. A
