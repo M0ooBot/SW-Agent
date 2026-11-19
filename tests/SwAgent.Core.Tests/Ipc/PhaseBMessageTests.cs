@@ -31,11 +31,11 @@ public sealed class PhaseBMessageTests
                 When)
         },
         { "selection", SelectionMessage.None },
-        { "selection", new SelectionMessage([Second], First, [First, Second]) },
+        { "selection", new SelectionMessage([Second], First, [First, Second]) { Seq = 7 } },
         { "status", new StatusMessage(2, When, PrivateBytes: 1_600_000_000, ScriptsLoaded: 3) },
         { "selectionResult", new SelectionResultMessage(true) },
-        { "selectionResult", new SelectionResultMessage(true, Attached: First) },
-        { "selectionResult", new SelectionResultMessage(false, "SolidWorks PID 4242 still has journal entries", First) },
+        { "selectionResult", new SelectionResultMessage(true, Attached: First) { Seq = 7 } },
+        { "selectionResult", new SelectionResultMessage(false, "SolidWorks PID 4242 still has journal entries", First) { Seq = 8 } },
     };
 
     [Theory]
@@ -56,7 +56,7 @@ public sealed class PhaseBMessageTests
         var item = json["list"]![0]!.AsObject();
         Assert.Equal(["pid", "inRot", "usable", "reason"], item.Select(p => p.Key));
         Assert.Null(JsonNode.Parse(IpcSerializer.Serialize(new HeartbeatMessage(Job)))!["inComCallSince"]);
-        Assert.Equal(["type", "applied"], JsonNode.Parse(IpcSerializer.Serialize(new SelectionResultMessage(true)))!.AsObject().Select(p => p.Key));
+        Assert.Equal(["type", "seq", "applied"], JsonNode.Parse(IpcSerializer.Serialize(new SelectionResultMessage(true)))!.AsObject().Select(p => p.Key));
     }
 
     [Theory]
@@ -69,15 +69,19 @@ public sealed class PhaseBMessageTests
     [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":true,"reason":"x"}],"asOf":"2026-11-19T09:30:15Z"}""")]
     [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":true},{"pid":1,"inRot":true,"usable":true}],"asOf":"2026-11-19T09:30:15Z"}""")]
     [InlineData("""{"type":"instances","list":[{"pid":1,"inRot":true,"usable":true,"certain":true}],"asOf":"2026-11-19T09:30:15Z"}""")]
-    [InlineData("""{"type":"selection"}""")]
-    [InlineData("""{"type":"selection","excluded":[{"pid":-1,"start":"2026-11-19T09:30:15Z"}]}""")]
-    [InlineData("""{"type":"selection","excluded":[{"pid":5,"start":"2026-11-19T09:30:15Z"}],"pinned":{"pid":5,"start":"2026-11-19T09:30:15Z"}}""")]
+    [InlineData("""{"type":"selection","seq":1}""")]
+    [InlineData("""{"type":"selection","excluded":[]}""")]
+    [InlineData("""{"type":"selection","seq":-1,"excluded":[]}""")]
+    [InlineData("""{"type":"selection","seq":1,"excluded":[{"pid":-1,"start":"2026-11-19T09:30:15Z"}]}""")]
+    [InlineData("""{"type":"selection","seq":1,"excluded":[{"pid":5,"start":"2026-11-19T09:30:15Z"}],"pinned":{"pid":5,"start":"2026-11-19T09:30:15Z"}}""")]
     [InlineData("""{"type":"status","openDocuments":0,"asOf":"2026-11-19T09:30:15Z","privateBytes":-1}""")]
-    [InlineData("""{"type":"selectionResult"}""")]
-    [InlineData("""{"type":"selectionResult","applied":false}""")]
-    [InlineData("""{"type":"selectionResult","applied":true,"reason":"x"}""")]
-    [InlineData("""{"type":"selectionResult","applied":false,"reason":" "}""")]
-    [InlineData("""{"type":"selectionResult","applied":true,"attached":{"pid":0,"start":"2026-11-19T09:30:15Z"}}""")]
+    [InlineData("""{"type":"selectionResult","seq":1}""")]
+    [InlineData("""{"type":"selectionResult","applied":true}""")]
+    [InlineData("""{"type":"selectionResult","seq":-1,"applied":true}""")]
+    [InlineData("""{"type":"selectionResult","seq":1,"applied":false}""")]
+    [InlineData("""{"type":"selectionResult","seq":1,"applied":true,"reason":"x"}""")]
+    [InlineData("""{"type":"selectionResult","seq":1,"applied":false,"reason":" "}""")]
+    [InlineData("""{"type":"selectionResult","seq":1,"applied":true,"attached":{"pid":0,"start":"2026-11-19T09:30:15Z"}}""")]
     [InlineData("""{"type":"run","jobId":"j_01ARYZ6S410000000000000000","kind":"test","payload":{},"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1}}""")]
     [InlineData("""{"type":"run","jobId":"j_01ARYZ6S410000000000000000","kind":"test","payload":{"what":"busyCall"},"caller":{"kind":"windows"},"deadlines":{"computeMs":1,"openMs":1},"tool":"x"}""")]
     public void Invalid_messages_are_refused(string json) =>
@@ -95,19 +99,21 @@ public sealed class PhaseBMessageTests
     [Fact]
     public void The_selection_goes_on_the_command_line_as_the_same_object_without_its_type()
     {
-        var selection = new SelectionMessage([Second], First, [First]);
+        var selection = new SelectionMessage([Second], First, [First]) { Seq = 3 };
         var text = selection.ToCommandLine();
 
         Assert.Null(JsonNode.Parse(text)!["type"]);
         var back = SelectionMessage.FromCommandLine(text);
+        Assert.Equal(3, back.Seq);
         Assert.Equal(First, back.Pinned);
         Assert.Equal([Second], back.Excluded);
         Assert.Equal([First], back.AllowedOnly);
-        Assert.Equal("""{"excluded":[]}""", SelectionMessage.None.ToCommandLine());
-        Assert.Empty(SelectionMessage.FromCommandLine("""{"excluded":[],"allowedOnly":[]}""").AllowedOnly!);
+        Assert.Equal("""{"seq":0,"excluded":[]}""", SelectionMessage.None.ToCommandLine());
+        Assert.Empty(SelectionMessage.FromCommandLine("""{"seq":0,"excluded":[],"allowedOnly":[]}""").AllowedOnly!);
         Assert.Throws<IpcProtocolException>(() => SelectionMessage.FromCommandLine("{}"));
+        Assert.Throws<IpcProtocolException>(() => SelectionMessage.FromCommandLine("""{"excluded":[]}""")); // seq is required
         Assert.Throws<IpcProtocolException>(() => SelectionMessage.FromCommandLine("null"));
-        Assert.Throws<IpcProtocolException>(() => SelectionMessage.FromCommandLine("""{"excluded":[{"pid":5,"start":"2026-11-19T09:30:15Z"}],"pinned":{"pid":5,"start":"2026-11-19T09:30:15Z"}}"""));
+        Assert.Throws<IpcProtocolException>(() => SelectionMessage.FromCommandLine("""{"seq":0,"excluded":[{"pid":5,"start":"2026-11-19T09:30:15Z"}],"pinned":{"pid":5,"start":"2026-11-19T09:30:15Z"}}"""));
     }
 
     [Fact]

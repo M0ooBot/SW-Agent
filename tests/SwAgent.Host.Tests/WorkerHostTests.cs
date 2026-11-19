@@ -577,6 +577,35 @@ public sealed class WorkerHostTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Each_selection_is_answered_under_its_own_seq_whatever_the_order()
+    {
+        var first = FakeFinder.Instance(4242);
+        var second = FakeFinder.Instance(4343);
+        _finder.Next(first);
+        await StartAsync();
+        Assert.IsType<ReadyMessage>(await ReceiveAsync());
+        Assert.Equal(first.Pid, (await NextStateAsync()).SwPid);
+
+        var run = Tool("hold");
+        await SendAsync(run);
+        Assert.True(_holding.Wait(Generous, Ct));
+        _finder.Next(second);
+        await SendAsync(new SelectionMessage([Ref(first)]) { Seq = 7 });
+        await SendAsync(new SelectionMessage([Ref(first)]) { Seq = 8 });
+        await SendAsync(new SelectionMessage([], AllowedOnly: []) { Seq = 9 }); // refused at once (test features off), before 7 and 8
+        var (_, refused) = await SelectionResultAsync();
+        Assert.Equal((9L, false), (refused.Seq, refused.Applied));
+
+        _release.Set();
+        var (_, replaced) = await SelectionResultAsync();
+        Assert.Equal((7L, false), (replaced.Seq, replaced.Applied));
+        Assert.Contains("newer selection replaced it", replaced.Reason, StringComparison.Ordinal);
+        var (_, applied) = await SelectionResultAsync();
+        Assert.Equal(new SelectionResultMessage(true, Attached: Ref(second)) { Seq = 8 }, applied);
+        await ShutdownAsync();
+    }
+
+    [Fact]
     public async Task A_job_sent_as_a_selection_starts_applying_waits_only_for_its_decision_and_is_refused_when_it_becomes_a_replay()
     {
         var first = FakeFinder.Instance(4242);

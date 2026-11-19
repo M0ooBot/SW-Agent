@@ -141,7 +141,7 @@ internal sealed class WorkerHost
     private Task _laterRecovery = Task.CompletedTask;
     private CancellationToken _stopping;
     private JobHeartbeat? _heartbeat;
-    private int _selectionsPending;
+    private readonly List<long> _selectionsPending = []; // the seqs of the selections not yet answered, in order
     private bool _selectionApplying;
     private Task _selectionApply = Task.CompletedTask;
     private TaskCompletionSource _selectionDecided = Decided();
@@ -708,7 +708,7 @@ internal sealed class WorkerHost
     /// by it), and applied to the attached instance between jobs: after the running job's result and
     /// after any replay at a later attach. A job sent while it is being applied waits until it is
     /// decided (and can be cancelled meanwhile); when it turns into a replay the job is refused as
-    /// during any replay. Each <c>selection</c> gets one <c>selectionResult</c>. A Release worker
+    /// during any replay. Each <c>selection</c> gets one <c>selectionResult</c>, with its <c>seq</c>. A Release worker
     /// refuses an allow list.
     /// </summary>
     private void OnSelection(SelectionMessage message)
@@ -716,7 +716,7 @@ internal sealed class WorkerHost
         if (message.AllowedOnly is not null && !_services.TestFeaturesAllowed)
         {
             _services.Log.Event("selection.refused", "an allow list (allowedOnly) is accepted by Debug builds only; the selection is ignored");
-            Post(new SelectionResultMessage(false, "An allow list (allowedOnly) is accepted by Debug builds only."));
+            Post(new SelectionResultMessage(false, "An allow list (allowedOnly) is accepted by Debug builds only.") { Seq = message.Seq });
             return;
         }
         var next = new InstanceSelection(message);
@@ -724,7 +724,7 @@ internal sealed class WorkerHost
         _services.Log.Event("selection.changed", next.ToString());
         lock (_gate)
         {
-            _selectionsPending++;
+            _selectionsPending.Add(message.Seq);
             if (_ready)
                 StartSelectionApplyLocked(); // before ready, SendReady starts it
         }
@@ -734,7 +734,7 @@ internal sealed class WorkerHost
     // it), one is already being applied, or there is none.
     private void StartSelectionApplyLocked()
     {
-        if (_selectionsPending == 0 || _selectionApplying || _active is not null)
+        if (_selectionsPending.Count == 0 || _selectionApplying || _active is not null)
             return;
         _selectionApplying = true;
         _selectionDecided = Decided();
@@ -751,20 +751,20 @@ internal sealed class WorkerHost
     {
         for (var first = true; ; first = false)
         {
-            int answering;
+            long[] answering;
             TaskCompletionSource decided;
             lock (_gate)
             {
                 // A job sent after this apply began waits for this round; it runs before any later selection.
-                if (_selectionsPending == 0 || (!first && _active is not null) || _stopping.IsCancellationRequested)
+                if (_selectionsPending.Count == 0 || (!first && _active is not null) || _stopping.IsCancellationRequested)
                 {
                     _selectionApplying = false;
                     _selectionDecided.TrySetResult();
                     EndRoundLocked();
                     return;
                 }
-                answering = _selectionsPending;
-                _selectionsPending = 0;
+                answering = [.. _selectionsPending];
+                _selectionsPending.Clear();
                 if (_selectionDecided.Task.IsCompleted)
                     _selectionDecided = Decided();
                 decided = _selectionDecided;
@@ -793,11 +793,12 @@ internal sealed class WorkerHost
                 _services.Log.Event("selection.failed", $"{ex.GetType().Name}: {ex.Message}");
                 outcome = Refused(previous, next, $"The worker failed applying the selection: {ex.GetType().Name}: {ex.Message}");
             }
-            for (var i = 1; i < answering; i++)
-                Post(new SelectionResultMessage(false, "A newer selection replaced it before it was applied."));
+            // Each selection is answered under its own seq: the replaced ones, then the newest with the outcome.
+            foreach (var replaced in answering[..^1])
+                Post(new SelectionResultMessage(false, "A newer selection replaced it before it was applied.") { Seq = replaced });
             lock (_gate)
             {
-                Post(outcome);
+                Post(outcome with { Seq = answering[^1] });
                 EndRoundLocked(); // a job that waited for the rest of the round runs after the answer
             }
             decided.TrySetResult();
