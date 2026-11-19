@@ -135,6 +135,14 @@ Changed:
   until packaged scripts exist).
 - The worker's command line gains `--slot <id>` (§7.1) and `--selection <json>` (the same object as the
   `selection` message), applied **before its first ranking, bind or replay**.
+- `recovery {stage: left_open}` gains `cause` (`unfinished`, the default, or `dialog_stayed_up`: a recovering
+  start with nothing to replay held for a dialog past the 30 minutes, §6) and then names that `dialog`; row 3 of
+  §5.1 answers with its text (as built, B6).
+- **As built (B6):** a `ready` that says attached (or lost) is taken by the bridge together with the `state` the
+  worker posts right after it, so nothing sees a ready, attached slot without its instance; a `cancel` goes out only
+  once the job's `run` has been written (the worker ignores a cancel for a job it does not know); a `status` read
+  from the instance before a switch is checked and posted under the lock the switch's `state` is posted under, and
+  the bridge drops the documents it holds when the attached instance changes.
 
 **In-flight marker (bridge).** Before the bridge sends `run` **while the slot is attached to a
 SolidWorks**, it writes
@@ -184,7 +192,7 @@ unit test. First matching row wins:
 |---|---|---|---|
 | 1 | lifecycle `stopping` | as last known; `modal_dialog` while the stop waits for a held call's dialog (§6) | `sw_busy {what: "SW-Agent is shutting down"}` |
 | 2 | lifecycle `start_failed` | as last known | `sw_busy {what: "worker failed to start"}` |
-| 3 | lifecycle `left_open` | as last known | `sw_busy` with A§5.4's text |
+| 3 | lifecycle `left_open` | as last known | `sw_busy` with A§5.4's text; for a dialog that stayed up with nothing to replay (§6), a text naming the dialog |
 | 4 | recovery holds while a dialog of that SolidWorks is up (A§5.4's rule) | `modal_dialog` | `sw_modal_dialog {title, text}` at once (replaces A's `sw_busy` "a SolidWorks dialog is waiting") |
 | 5 | lifecycle `waiting_for_solidworks`, no dialog | `unresponsive` | A§5.4: waits its first 5 s, then `sw_busy {what: "waiting for SolidWorks to respond"}` |
 | 6 | lifecycle `recycling` | as last known | waits up to 5 s, then `sw_busy {what: "the SolidWorks worker is restarting"}` |
@@ -468,7 +476,8 @@ the listed instances.
   (`ERROR_ACCESS_DENIED`) while the worker is not elevated → `"elevation-mismatch"`, `certain: false`
   (a same-session process whose token a non-elevated user cannot open is, in practice, elevated). Same
   elevation → `reason: "not-registered"` (still starting past 30 s, or a SolidWorks that never
-  registered).
+  registered). **As built (B6):** a SolidWorks whose moniker left the table (as an exiting one's does, seconds
+  before the process ends) is reported `reason: "closing"` for 10 s, and classified only if it still runs then.
 - **The bridge's own elevation** is read at start. An elevated bridge logs it and the tray warns once:
   "SW-Agent is running as administrator; it cannot see a SolidWorks started normally".
 - **Reported:** `sw_status` gains `elevation {bridge: bool, unreachable: [{pid, reason, certain}]}`
