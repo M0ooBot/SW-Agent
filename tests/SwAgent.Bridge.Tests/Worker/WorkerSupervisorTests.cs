@@ -159,14 +159,17 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_ready_that_says_attached_is_taken_with_the_state_that_names_the_instance()
+    public async Task The_state_that_names_the_instance_is_taken_before_the_ready_that_says_attached()
     {
         // B6's acceptance run: sw_status between the worker's ready and its state said "ready", "attached", but no PID
         // ("SolidWorks is attached."); a job sent then had no in-flight marker either.
-        var supervisor = Start("--fake-attached", "4242", "--fake-state-delay", "1500");
-        await FakeWorkers.Until(() => _log.Has("worker.readyAwaitsState"), Wait, "the ready");
-        await Task.Delay(300, TestContext.Current.CancellationToken); // inside the 1.5 s before the state
-        Assert.NotEqual(BridgeState.Ready, supervisor.Snapshot().State);
+        // The worker posts the state before ready (SPEC/02 §4.1 as built): the bridge takes it before it is ready.
+        var supervisor = Start("--fake-attached", "4242", "--fake-ready-delay", "1500");
+        await FakeWorkers.Until(() => _log.Has("worker.state"), Wait, "the state");
+        await Task.Delay(300, TestContext.Current.CancellationToken); // inside the 1.5 s before the ready
+        var before = supervisor.Snapshot();
+        Assert.NotEqual(BridgeState.Ready, before.State);
+        Assert.Equal(4242, before.Attached?.Pid);
 
         await Ready();
         var snapshot = supervisor.Snapshot();
@@ -179,7 +182,9 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     {
         // B6's acceptance run: after a pin switched the worker to a SolidWorks with no document, sw_status still said
         // "1 document open, active: part.SLDPRT" (the instance before's) until the worker's next status.
-        var supervisor = Start("--fake-attached", "4242", "--fake-instances", "4242,4343");
+        // --fake-direct-switch: the new instance's state comes with no NoSolidWorks before it, so only the bridge's own
+        // check (another instance attached) drops the documents.
+        var supervisor = Start("--fake-attached", "4242", "--fake-instances", "4242,4343", "--fake-direct-switch");
         await Ready();
         await FakeWorkers.Until(() => supervisor.Snapshot().Status is not null, Wait, "the first instance's status");
 

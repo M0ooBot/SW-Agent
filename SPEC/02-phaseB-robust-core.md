@@ -138,8 +138,9 @@ Changed:
 - `recovery {stage: left_open}` gains `cause` (`unfinished`, the default, or `dialog_stayed_up`: a recovering
   start with nothing to replay held for a dialog past the 30 minutes, §6) and then names that `dialog`; row 3 of
   §5.1 answers with its text (as built, B6).
-- **As built (B6):** a `ready` that says attached (or lost) is taken by the bridge together with the `state` the
-  worker posts right after it, so nothing sees a ready, attached slot without its instance; a `cancel` goes out only
+- **As built (B6):** the worker posts the `state` that names its instance **before** `ready` (one lock, nothing
+  between them) when it is attached or lost; A§5.4 had `ready` first. The bridge takes the state as at any time, so
+  nothing sees a ready, attached slot without its instance and a job sent at ready gets its in-flight marker; a `cancel` goes out only
   once the job's `run` has been written (the worker ignores a cancel for a job it does not know); a `status` read
   from the instance before a switch is checked and posted under the lock the switch's `state` is posted under, and
   the bridge drops the documents it holds when the attached instance changes.

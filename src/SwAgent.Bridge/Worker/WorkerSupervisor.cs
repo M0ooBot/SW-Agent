@@ -210,8 +210,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private bool _leftOpen;
     private (int Pid, DateTimeOffset Start)? _leftOpenInstance;
     private (JobId Job, TaskCompletionSource Sent)? _runSent; // the last run sent or being sent; Sent completes once it is written or failed
-    private RecoveryMessage? _leftOpenBy;
-    private ReadyMessage? _readyAwaitingState; // a ready that said attached (or lost), taken with the state that follows it // the worker's left_open message: why (row 3's text follows from it)
+    private RecoveryMessage? _leftOpenBy; // the worker's left_open message: why (row 3's text follows from it)
     private DateTimeOffset _startedAt;
     private RecoveryStage? _recoveryStage;
     private string? _waitingDialog;
@@ -909,7 +908,6 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _readyConnectionState = null;
             _connection = null;
             _status = null;
-            _readyAwaitingState = null;
         }
         _log.Event("worker.started", $"pid={worker.Pid} recovering={recovering}{(recovering && predecessor is { } p ? $" for SolidWorks PID {p.Pid}" : "")} exe={_options.Launch.ExePath}");
         try
@@ -1491,22 +1489,15 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     {
         switch (message)
         {
-            case ReadyMessage ready when ready.State != ConnectionState.NoSolidWorks:
-                // The state that names the instance follows at once (the worker posts both together): ready is taken with
-                // it, so nothing sees a ready, attached slot that does not say which SolidWorks (B6: sw_status said
-                // "SolidWorks is attached." with no PID, and a job sent at that moment had no in-flight marker).
-                lock (_gate)
-                    _readyAwaitingState = ready;
-                _log.Event("worker.readyAwaitsState", $"kit={ready.KitVersion} state={ready.State}: taken with the state that follows");
-                break;
-
             case ReadyMessage ready:
+                // When attached (or lost), the state that names the instance came just before (SPEC/02 §4.1 as built), so
+                // nothing sees a ready, attached slot that does not say which SolidWorks (B6: sw_status said "SolidWorks
+                // is attached." with no PID, and a job sent at that moment had no in-flight marker).
                 OnReady(ready);
                 break;
 
             case StateMessage state:
                 bool cleared;
-                ReadyMessage? deferredReady;
                 lock (_gate)
                 {
                     var previous = _connection;
@@ -1520,16 +1511,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     if (state.State != ConnectionState.Attached || previous?.SwPid != state.SwPid || previous?.SwStart != state.SwStart)
                         _status = null;
                     cleared = UpdateLeftOpenLocked(state);
-                    deferredReady = _readyAwaitingState;
-                    _readyAwaitingState = null;
                 }
                 _log.Event("worker.state", $"{state.State} pid={state.SwPid?.ToString(CultureInfo.InvariantCulture) ?? "-"} revision={state.Revision ?? "-"}");
                 RaiseChanged();
                 RaiseAvailability(); // the connection is a row of the table, and the pin's wait ends with an attach
                 Raise(StateReceived, state, "state");
                 Raise(WatchTargetChanged, "watchTarget");
-                if (deferredReady is not null)
-                    OnReady(deferredReady);
                 break;
 
             case StatusMessage status:
