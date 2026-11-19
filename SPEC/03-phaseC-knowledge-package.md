@@ -355,6 +355,8 @@ SELECT number FROM gotchas WHERE gotchas MATCH $q ORDER BY bm25(gotchas, 0, 8.0,
   `lookup.py` implements the same rule. Gotchas:
   `number` as an integer and `title` from `gotchas.json`, `body` the gotcha file treated the same way. Rows inserted in manifest order and in gotcha-number order.
 - The weights are A§9's, unchanged. Changing them is a database release.
+- **Encoding:** every text file in the package is UTF-8 without a byte-order mark; `validate` refuses a
+  BOM or invalid UTF-8, and both readers decode strictly (C1 review R5).
 
 ### 8.4 The match text
 
@@ -462,7 +464,10 @@ and messages as A§9.
 
 The query is `Member` or `Interface.Member`. Rows of `api-ledger.json` match when one of their `members`
 has the query's member part (case-insensitive). **When the query names an interface:** if some matching
-rows carry that interface (on the member or as the row's `interface`), only those are returned; if none
+rows carry that interface, only those are returned. A row carries an interface when the matching
+member is qualified with it; or, when that member is unqualified, when it is the row's `interface` or one
+of the interface names in its `on` cell (C1 review: "Geometry interrogation" rows name the interface
+only there). A member qualified with another interface does not take the section's; if none
 do, all member-part matches are returned with `note: "no row names <Interface>; rows for <Member> on
 other or unnamed interfaces"` (R12-12: most rows name no interface, members are inherited across
 interfaces). Columns `section`, `interface`, `members`, `form`, `status`, `note`, `purpose`, `on`,
@@ -501,7 +506,7 @@ Columns `id`, `title`, `params`, `effects`, `irreversible`, `status`, `majors` (
 | `skills.pending\<version>\` and `skills.pending\<version>.release.json` | one verified package waiting for review, and its release record: tag, notes, asset metadata, `package.json`'s SHA-256 |
 | `skills.staging\` | downloads and extractions in progress; emptied at start |
 | `cache\knowledge-update.json` | `etag`, `lastCheck`, `lastOutcome`, `retryAfter`, `refused` (`{version, reason, bridgeVersion}`) |
-| `index\<version>.db` | as A§9, plus a one-row table holding the indexed package's `package.json` SHA-256; a mismatch rebuilds it |
+| `index\<version>-<sha8>.db` | as A§9, named by the package version and the first 8 hex digits of its `package.json` SHA-256 (C1 review R7: a same-version package with other content gets a new file, never a rebuild over an index still open), with the full SHA-256 in a one-row table checked on open |
 
 **The knowledge lock** (R12-2, R13-3): the file `<data root>\knowledge.lock`, opened with
 `FileShare.None` and held open for the operation (not a named `Mutex`, which must be released on the
