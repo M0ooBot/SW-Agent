@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SwAgent.Core.Paths;
 
 namespace SwAgent.Core.Ipc;
 
@@ -9,8 +10,10 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
     public const string Tool = "sw_run_snippet";
 
     /// <summary>Validate the read-only contract and bind primitive parameters.</summary>
-    public static SnippetRequest Parse(JsonElement payload)
+    public static SnippetRequest Parse(JsonElement payload, CallerInfo caller)
     {
+        ArgumentNullException.ThrowIfNull(caller);
+        caller.Validate();
         var fields = Fields(payload);
         var code = RequiredText("code", 65_536);
         var purpose = RequiredText("purpose", 4096);
@@ -20,6 +23,8 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
             targets.GetArrayLength() == 0)
             throw Invalid("targets must name at least one explicit model.");
         var names = targets.EnumerateArray().Select(target => Text(target, "target", 32_767)).ToArray();
+        foreach (var name in names)
+            ValidateTarget(name, caller);
 
         foreach (var field in fields.Keys)
         {
@@ -49,6 +54,24 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
 
         string RequiredText(string name, int limit) => Text(fields.GetValueOrDefault(name), name, limit);
     }
+
+    private static void ValidateTarget(string name, CallerInfo caller)
+    {
+        if (name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(name[4..]) || name.Any(char.IsControl))
+                throw Invalid("An untitled target must have a document title after 'doc:'.");
+            return;
+        }
+
+        if (!PathTranslator.TryToWindows(name, caller, out var path, out var reason))
+            throw Invalid($"Invalid target: {SnippetWireLimits.Clip(reason, 512)}");
+        var extension = Path.GetExtension(path);
+        if (!ModelExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+            throw Invalid("Each target must name a SolidWorks part, assembly or drawing.");
+    }
+
+    private static readonly string[] ModelExtensions = [".sldprt", ".sldasm", ".slddrw"];
 
     private static Dictionary<string, JsonElement> Fields(JsonElement element)
     {
@@ -82,5 +105,5 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
         _ => throw Invalid($"'{name}' must be a string, boolean, finite number, string array, or null."),
     };
 
-    private static ArgumentException Invalid(string message) => new($"{Tool}: {message}");
+    private static ArgumentException Invalid(string message) => new($"{Tool}: {SnippetWireLimits.Clip(message, 4096)}");
 }

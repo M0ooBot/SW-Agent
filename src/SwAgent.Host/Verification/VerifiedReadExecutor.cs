@@ -37,14 +37,14 @@ internal sealed record VerifiedReadContext(
 internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, CancellationToken cancel)
 {
     internal VerifiedReadOutcome Execute(IReadOnlyList<string> names, Func<VerifiedReadContext, JsonNode?> work,
-        Action? onVerifying = null, Action<VerifiedReadFinding>? onFinding = null)
+        Action? onExecuting = null, Action<Exception?>? onVerifying = null, Action<VerifiedReadFinding>? onFinding = null)
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(work);
         CheckSta();
         using var identities = new UiDocumentScope();
-        var findings = new List<VerifiedReadFinding>();
-        var observed = new HashSet<VerifiedReadFinding>();
+        var reports = new VerifiedReadFindings(Display, onFinding);
+        var findings = reports.Items;
         var liveBaseline = new Dictionary<Guid, LiveState>();
         var retainedForNotices = new List<ModelDoc2>();
         var baselinePartNotices = new Dictionary<Guid, PartUiObservation.Sample>();
@@ -61,14 +61,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
         UiSessionSnapshot? ui = null;
         string? workingDirectory = null;
         bool[]? visibilityDefaults = null;
-        void AddFinding(VerifiedReadFinding finding)
-        {
-            finding = finding with { Identity = Display(finding.Identity) };
-            if (!observed.Add(finding))
-                return;
-            findings.Add(finding);
-            onFinding?.Invoke(finding);
-        }
+        void AddFinding(VerifiedReadFinding finding) => reports.Add(finding);
         try { return ExecuteCore(); }
         finally
         {
@@ -169,10 +162,10 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     throw new InvalidOperationException("SolidWorks changed before the callback could run.");
 
                 cancel.ThrowIfCancellationRequested();
+                onExecuting?.Invoke();
                 dispatched = true;
                 staged = work(new(borrowed, liveModels, aliases, plan, AddFinding))?.DeepClone();
                 completed = true;
-                onVerifying?.Invoke();
             }
 #pragma warning disable CA1031 // Preflight and callback failures are classified without releasing a value.
             catch (Exception error) when (!ComErrors.IsDisconnect(error))
@@ -181,12 +174,13 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (error is OperationCanceledException && !dispatched)
                     throw;
                 var diagnosis = dispatched ? "callbackFailed" : "preflight";
-                AddFinding(new(diagnosis, string.Empty, error.Message));
+                AddFinding(new(diagnosis, string.Empty, VerifiedReadFindings.Diagnosis(error)));
                 if (!dispatched)
                     return new(null, ErrorCode.PreflightFailed, findings, error);
                 callbackError = error;
             }
 
+            onVerifying?.Invoke(callbackError);
             try
             {
                 cancel.ThrowIfCancellationRequested();
@@ -196,18 +190,16 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             {
                 RecordNotices(AddFinding);
                 AddFinding(new("comparisonInterrupted", "(session)", "Cancellation interrupted the final comparison."));
-                return new(null, completed ? ErrorCode.VerifyIncomplete : ErrorCode.Cancelled, findings);
+                return new(null, completed ? ErrorCode.VerifyIncomplete : ErrorCode.QueryFailed, findings, callbackError);
             }
 #pragma warning disable CA1031 // A comparison that could not be read invalidates verification.
             catch (Exception error) when (!ComErrors.IsDisconnect(error))
 #pragma warning restore CA1031
             {
-                AddFinding(new("comparisonUnavailable", "(session)", error.Message));
+                AddFinding(new("comparisonUnavailable", "(session)", VerifiedReadFindings.Diagnosis(error)));
             }
 
-            var verificationFailed = findings.Any(finding =>
-                finding.Kind is not ("changedDuringJob" or "userActivation" or "userSelection" or "callbackFailed" or "scriptSkipped"));
-            if (verificationFailed)
+            if (reports.Failed)
                 return new(null, ErrorCode.VerifyFailed, findings);
             return completed ? new(staged, null, findings) : new(null, ErrorCode.QueryFailed, findings, callbackError);
         }
@@ -269,11 +261,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
         void VerifyCoherently()
         {
             var passes = new ReadVerificationPass();
-            var coherent = passes.Run(() => notices!.Epoch, (remember) => ReadPass(finding =>
-            {
-                remember(finding);
-                AddFinding(finding);
-            }), cancel);
+            var coherent = passes.Run(() => notices!.Epoch, ReadPass, cancel, AddFinding);
             if (!coherent)
                 AddFinding(new("comparisonUnavailable", "(session)", "SolidWorks kept changing during final verification."));
 
@@ -292,11 +280,15 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
         }
 
-        void RecordNotices(Action<VerifiedReadFinding> report) =>
+        void RecordNotices(Action<VerifiedReadFinding> report)
+        {
+            if (notices!.Overflowed)
+                report(new("noticeCoverageLost", "(session)", "SolidWorks event observation exceeded its retention limit."));
             DispatchNotices(notices!.Notices, Display,
                 model => liveBaseline.TryGetValue(model, out var baseline)
                     ? (baseline.Input, baseline.State.Dirty) : null,
                 report);
+        }
 
         void Compare(ModelDoc2 model, LiveState baseline, Action<VerifiedReadFinding> report)
         {

@@ -173,7 +173,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
             if (isSnippet)
-                snippet = SnippetRequest.Parse(run.Payload);
+                snippet = SnippetRequest.Parse(run.Payload, run.Caller);
             code = snippet?.Code ?? QueryArguments(run.Payload);
         }
         catch (ArgumentException ex)
@@ -211,7 +211,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (cancel.IsCancellationRequested)
                 return Failed(run, new JobError(ErrorCode.Cancelled, $"The {subject} was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
 
-            services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
+            if (!isSnippet)
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
             outcome = await OnStaAsync(() => snippet is null ? ExecuteQuery(run, query, findings, cancel) :
                 ExecuteVerifiedScript(run, snippet, query, findings, cancel)).ConfigureAwait(false);
@@ -246,6 +247,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         if (instance is null)
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
         var verifying = false;
+        JobError? callbackFailure = null;
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
         try
         {
             var caller = CallerContext.FromCallerInfo(run.Caller);
@@ -265,17 +268,23 @@ internal sealed class JobRunner(JobRunnerServices services)
                 script.ExecuteScript(runtime, context);
                 context.TryGetResult(out var value);
                 return value;
-            }, () =>
+            }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)), error =>
             {
                 verifying = true;
-                services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying));
+                if (error is not null)
+                    callbackFailure = CallbackError(error, cancel);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying, callbackFailure));
             }, RecordFinding);
             verifying = false;
             if (outcome.Error is { } error)
             {
-                var known = outcome.Cause is { } cause && error is ErrorCode.QueryFailed or ErrorCode.PreflightFailed
-                    ? JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, false)
-                    : null;
+                var known = error switch
+                {
+                    ErrorCode.QueryFailed => callbackFailure,
+                    ErrorCode.PreflightFailed when outcome.Cause is { } cause =>
+                        JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, false),
+                    _ => null,
+                };
                 return Outcome.Failed(known ?? new JobError(error, VerifiedReadMessage(error, outcome.Findings)), clock.ElapsedMilliseconds);
             }
 
@@ -287,12 +296,13 @@ internal sealed class JobRunner(JobRunnerServices services)
 #pragma warning restore CA1031
         {
             var lost = Lost(instance, error);
-            services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {error.Message}");
+            services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
             var diagnosis = JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
-            if (verifying && lost)
+            if (verifying)
             {
-                RecordFinding(new("connectionLost", "(session)", diagnosis.Message));
-                diagnosis = new(ErrorCode.VerifyIncomplete, "The script returned, but SolidWorks disconnected during verification.");
+                RecordFinding(new(lost ? "connectionLost" : "comparisonInterrupted", "(session)", VerifiedReadFindings.Diagnosis(error)));
+                diagnosis = callbackFailure ??
+                    new(ErrorCode.VerifyIncomplete, "The script returned, but final verification was interrupted.");
             }
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
@@ -305,6 +315,13 @@ internal sealed class JobRunner(JobRunnerServices services)
             findings.Add(row);
             services.Send(new FindingMessage(run.JobId, row));
         }
+    }
+
+    private static JobError CallbackError(Exception error, CancellationToken cancel)
+    {
+        var known = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false);
+        return known is null ? new(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error))
+            : known with { Message = SnippetWireLimits.Clip(known.Message, SnippetWireLimits.DetailLength) };
     }
 
     private static string VerifiedReadMessage(ErrorCode error, IReadOnlyList<VerifiedReadFinding> findings) => error switch
@@ -464,6 +481,11 @@ internal sealed class JobRunner(JobRunnerServices services)
 
     private ResultMessage Failed(RunMessage run, JobError error, JobTiming timing)
     {
+        if (run.Kind == JobKind.Snippet)
+        {
+            error = error with { Message = string.IsNullOrWhiteSpace(error.Message) ? error.Code.ToWire() :
+                SnippetWireLimits.Clip(error.Message, 4096) };
+        }
         services.Log.Event("job.failed", $"{run.JobId} {run.Tool ?? run.Kind.ToString()}: {error.Code.ToWire()}: {error.Message}");
         return ResultMessage.Failure(run.JobId, error, timing);
     }

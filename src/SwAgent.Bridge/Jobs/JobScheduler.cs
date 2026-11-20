@@ -332,7 +332,7 @@ internal sealed class JobScheduler : IDisposable
         {
             if (_running is { } job && job.Id == message.JobId && !job.IsDone)
             {
-                job.EnterPhase(message.Phase, _time.GetUtcNow());
+                job.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
                 return;
             }
         }
@@ -352,7 +352,7 @@ internal sealed class JobScheduler : IDisposable
     {
         lock (_gate)
         {
-            if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+            if (_running is { Request.Kind: JobKind.Snippet } job && job.Id == message.JobId && !job.IsDone)
                 job.AddFinding(message.Finding);
         }
     }
@@ -368,6 +368,14 @@ internal sealed class JobScheduler : IDisposable
                 return;
             }
             job = running;
+            var expired = job.IsPastDeadline(_time.GetUtcNow(), out var deadline);
+            if (message.Ok && job.Request.Kind == JobKind.Snippet && (job.DeadlinePassed || expired))
+            {
+                job.DeadlineWhat ??= deadline;
+                message = ResultMessage.Failure(job.Id,
+                    new JobError(ErrorCode.Timeout, job.DeadlineWhat ?? "The snippet ran past its deadline."),
+                    message.Timing) with { Findings = message.Findings };
+            }
             _running = null; // off the worker: the next job can go while this result is shaped
         }
 
@@ -388,10 +396,16 @@ internal sealed class JobScheduler : IDisposable
             job = _running;
             _running = null;
             if (job is not null && !job.IsDone)
+            {
+                if (job.IsVerifying)
+                    job.AddFinding(new("comparisonInterrupted", "(session)", "The worker ended before confirming verification."));
                 job.Complete(JobResults.WithFindings(JobResults.FromWorkerEnd(job, end), job.Findings,
                     job.Request.Caller, _drives), null, _time.GetUtcNow());
+            }
             else
+            {
                 job = null;
+            }
         }
         if (job is null)
             return;

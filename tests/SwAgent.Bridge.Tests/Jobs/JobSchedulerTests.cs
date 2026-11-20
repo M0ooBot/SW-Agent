@@ -46,6 +46,23 @@ public sealed class JobSchedulerTests : IDisposable
     }
 
     [Fact]
+    public async Task Worker_death_during_comparison_preserves_the_original_callback_error()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(tool: SnippetRequest.Tool, kind: JobKind.Snippet));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "snippet dispatch");
+        _port.Finding(job.Id, new("callbackFailed", "", "Callback fault."));
+        _port.Phase(job.Id, JobPhase.Verifying, new(ErrorCode.QueryFailed, "Callback fault."));
+        _port.End(new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "verification deadline"));
+        var result = job.Result!.ToJson();
+        Assert.Equal("query_failed", result["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("Callback fault.", result["error"]!["message"]!.GetValue<string>());
+        Assert.Equal("callbackFailed", result["findings"]![0]!["kind"]!.GetValue<string>());
+        Assert.Equal("comparisonInterrupted", result["findings"]![1]!["kind"]!.GetValue<string>());
+        Assert.False(result.ContainsKey("value"));
+    }
+
+    [Fact]
     public async Task Jobs_go_to_the_worker_one_at_a_time_in_order()
     {
         using var scheduler = Scheduler();

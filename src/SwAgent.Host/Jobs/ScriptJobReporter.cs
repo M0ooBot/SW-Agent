@@ -8,27 +8,44 @@ namespace SwAgent.Host.Jobs;
 internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMessage> send, VerifiedReadContext context,
     Action<VerifiedReadFinding> report) : IScriptReporter
 {
-    public void Log(string line) => Safely(() =>
+    internal const int ProgressLimit = 24;
+    private readonly Lock _progressGate = new();
+    private int _progress;
+
+    public void Log(string line)
     {
-        var text = Bounded(line).ReplaceLineEndings(" ").Trim();
+        lock (_progressGate)
+        {
+            if (_progress <= ProgressLimit)
+                Safely(() => SendProgress(line));
+        }
+    }
+
+    private void SendProgress(string? line)
+    {
+        if (_progress == ProgressLimit)
+        {
+            _progress++;
+            send(new ProgressMessage(id, "Additional snippet progress was suppressed."));
+            return;
+        }
+        var text = SnippetWireLimits.Clip(line, ProgressMessage.MaxLine).ReplaceLineEndings(" ").Trim();
         if (text.Length == 0)
             return;
+        _progress++;
         log.Event("script.progress", $"{id} {text}");
-        send(new ProgressMessage(id, text.Length <= ProgressMessage.MaxLine ? text : text[..ProgressMessage.MaxLine]));
-    });
+        send(new ProgressMessage(id, text));
+    }
 
-    public void Wrote(string path) => Safely(() => context.ReportWrite(Bounded(path)));
+    public void Wrote(string path) => Safely(() => context.ReportWrite(path));
 
     public void Modified(string path) => Wrote(path);
 
     public void Skipped(string path, string why) => Safely(() =>
-        report(new("scriptSkipped", Bounded(path), Bounded(why))));
+        report(new("scriptSkipped", path, why)));
 
     public void Failed(string path, string error) => Safely(() =>
-        report(new("scriptFailed", Bounded(path), Bounded(error))));
-
-    private static string Bounded(string? value) => value is null ? string.Empty :
-        value.Length <= 4096 ? value : value[..4096];
+        report(new("scriptFailed", path, error)));
 
     private static void Safely(Action action)
     {

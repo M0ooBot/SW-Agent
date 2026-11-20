@@ -26,7 +26,13 @@ internal enum JobStage
     /// <summary>Converting the value to JSON.</summary>
     Serialising,
 
-    /// <summary>The script body returned and its read is being verified.</summary>
+    /// <summary>Capturing the verified read baseline.</summary>
+    Preflighting,
+
+    /// <summary>Executing the verified script callback.</summary>
+    Acting,
+
+    /// <summary>The script body ended and its read is being verified.</summary>
     Verifying,
 
     /// <summary>Its call is held by a SolidWorks dialog (SPEC/02 §5.3): its deadline is suspended until the dialog closes.</summary>
@@ -74,9 +80,13 @@ internal sealed class Job
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _computeMs;
     private DateTimeOffset? _computeSince;
-    private const int VerificationDeadlineMs = 600_000;
+    private const int StandardSnippetPhaseMs = 600_000;
     private DateTimeOffset? _openSince;
-    private DateTimeOffset? _verificationSince;
+    private DateTimeOffset? _snippetPhaseSince;
+    private JobPhase _snippetPhase;
+    private string? _expiredSnippetPhase;
+
+    internal JobError? CallbackError { get; private set; }
     private DateTimeOffset? _heldSince;
     private JobStage _stageBeforeHold;
     private SeenDialog? _heldDialog;
@@ -158,6 +168,11 @@ internal sealed class Job
     {
         DispatchedAt = now;
         _computeSince = now;
+        if (Request.Kind == JobKind.Snippet)
+        {
+            _snippetPhase = JobPhase.Compiling;
+            _snippetPhaseSince = now;
+        }
         SetStage(JobStage.Running);
     }
 
@@ -166,42 +181,42 @@ internal sealed class Job
         DispatchedAt = null;
         _computeSince = null;
         _computeMs = 0;
+        _snippetPhaseSince = null;
+        _expiredSnippetPhase = null;
         SetStage(JobStage.Queued);
     }
 
-    internal void EnterPhase(JobPhase phase, DateTimeOffset now)
+    internal void EnterPhase(JobPhase phase, DateTimeOffset now, JobError? callbackError = null)
     {
         if (IsHeld)
             Rebase(now); // the time held so far counts for the phase it was held in
-        var opening = phase == JobPhase.OpeningDocument;
-        if (opening && _openSince is null)
+        if (Request.Kind == JobKind.Snippet)
         {
-            StopCompute(now);
-            _openSince = now; // each open has its own deadline
+            if (phase != _snippetPhase)
+            {
+                _expiredSnippetPhase ??= ExpiredSnippetPhase(now);
+                _snippetPhase = phase;
+                _snippetPhaseSince = now;
+                DecideBy = null;
+            }
+            if (callbackError is not null)
+                CallbackError = callbackError;
         }
-        else if (!opening && _openSince is not null)
+        else
         {
-            _openSince = null;
-            _computeSince = now;
+            var opening = phase == JobPhase.OpeningDocument;
+            if (opening && _openSince is null)
+            {
+                StopCompute(now);
+                _openSince = now; // each open has its own deadline
+            }
+            else if (!opening && _openSince is not null)
+            {
+                _openSince = null;
+                _computeSince = now;
+            }
         }
-        if (phase == JobPhase.Verifying && _verificationSince is null)
-        {
-            StopCompute(now);
-            _verificationSince = now;
-        }
-        else if (phase != JobPhase.Verifying && _verificationSince is not null)
-        {
-            _verificationSince = null;
-            _computeSince = now;
-        }
-        var stage = phase switch
-        {
-            JobPhase.Compiling => JobStage.Compiling,
-            JobPhase.OpeningDocument => JobStage.OpeningDocument,
-            JobPhase.Verifying => JobStage.Verifying,
-            JobPhase.Serialising => JobStage.Serialising,
-            _ => JobStage.Running,
-        };
+        var stage = StageOf(phase);
         if (IsHeld)
             _stageBeforeHold = stage; // still waiting for the dialog; the stage comes back when it closes
         else
@@ -276,7 +291,12 @@ internal sealed class Job
 
     internal IReadOnlyList<string> RecentProgress => Volatile.Read(ref _recentProgress);
 
-    internal void AddFinding(JobFinding finding) => _findings.Add(finding);
+    internal void AddFinding(JobFinding finding)
+    {
+        if (_findings.Contains(finding) || _findings.Count >= SnippetWireLimits.MaxFindings)
+            return;
+        _findings.Add(finding);
+    }
 
     internal IReadOnlyList<JobFinding> Findings => _findings;
 
@@ -296,14 +316,14 @@ internal sealed class Job
         if (DispatchedAt is null || IsDone)
             return false;
         now = _heldSince ?? now; // while held the deadline clock stands still
+        if (Request.Kind == JobKind.Snippet)
+        {
+            what = _expiredSnippetPhase ?? ExpiredSnippetPhase(now);
+            return what is not null;
+        }
         if (_openSince is { } open && now - open > TimeSpan.FromMilliseconds(Request.Deadlines.OpenMs))
         {
             what = $"opening a document took longer than its {Seconds(Request.Deadlines.OpenMs)} deadline";
-            return true;
-        }
-        if (_verificationSince is { } verifying && now - verifying > TimeSpan.FromMilliseconds(VerificationDeadlineMs))
-        {
-            what = $"verification took longer than its {Seconds(VerificationDeadlineMs)} deadline";
             return true;
         }
         var compute = _computeMs + (_computeSince is { } since ? (long)(now - since).TotalMilliseconds : 0);
@@ -314,6 +334,25 @@ internal sealed class Job
         }
         return false;
     }
+
+    private string? ExpiredSnippetPhase(DateTimeOffset now)
+    {
+        var limit = _snippetPhase == JobPhase.Acting ? Request.Deadlines.ComputeMs : StandardSnippetPhaseMs;
+        return _snippetPhaseSince is { } start && now - start > TimeSpan.FromMilliseconds(limit)
+            ? $"snippet {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
+            : null;
+    }
+
+    private static JobStage StageOf(JobPhase phase) => phase switch
+    {
+        JobPhase.Compiling => JobStage.Compiling,
+        JobPhase.Preflighting => JobStage.Preflighting,
+        JobPhase.Acting => JobStage.Acting,
+        JobPhase.Verifying => JobStage.Verifying,
+        JobPhase.OpeningDocument => JobStage.OpeningDocument,
+        JobPhase.Serialising => JobStage.Serialising,
+        _ => JobStage.Running,
+    };
 
     internal void Complete(ToolResult result, JobTiming? timing, DateTimeOffset now)
     {
@@ -338,8 +377,8 @@ internal sealed class Job
         var held = now - since;
         if (_openSince is { } open)
             _openSince = open + held;
-        if (_verificationSince is { } verifying)
-            _verificationSince = verifying + held;
+        if (_snippetPhaseSince is { } snippetPhase)
+            _snippetPhaseSince = snippetPhase + held;
         if (_computeSince is { } compute)
             _computeSince = compute + held;
         _heldSince = now;
@@ -388,6 +427,8 @@ internal static class JobStages
         JobStage.Compiling => "compiling",
         JobStage.OpeningDocument => "opening-document",
         JobStage.Running => "running",
+        JobStage.Preflighting => "preflighting",
+        JobStage.Acting => "acting",
         JobStage.Verifying => "verifying",
         JobStage.Serialising => "serialising",
         JobStage.WaitingForDialog => "waiting-for-dialog",

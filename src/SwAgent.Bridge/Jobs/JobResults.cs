@@ -103,6 +103,8 @@ internal static class JobResults
                 ? "The snippet finished and the read passed verification."
                 : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
+            if (job.Request.Kind == JobKind.Snippet)
+                fields.Add(("contributable", true));
         }
 
         if (message.FullResultPath is { } path)
@@ -124,6 +126,8 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(end);
         if (job.IsVerifying)
         {
+            if (job.CallbackError is { } error)
+                return ToolResult.Failure(error.Code, error.Message);
             return ToolResult.Failure(ErrorCode.VerifyIncomplete,
                 $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
         }

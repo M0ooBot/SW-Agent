@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Core.Tests.Ipc;
@@ -14,7 +15,7 @@ public sealed class SnippetRequestTests
              "targets":["doc:Part1"],"params":{"precision":2,"scale":1.5,"details":true,"labels":["A","B"]},
              "activeConfiguration":"restore","outputFolder":null,"newDocument":null}
             """);
-        var request = SnippetRequest.Parse(data.RootElement);
+        var request = SnippetRequest.Parse(data.RootElement, CallerInfo.Windows);
         Assert.Equal("doc:Part1", Assert.Single(request.Targets));
         Assert.Equal(2, Assert.IsType<int>(request.Parameters["precision"]));
         Assert.Equal(1.5, Assert.IsType<double>(request.Parameters["scale"]));
@@ -46,6 +47,6 @@ public sealed class SnippetRequestTests
         // Preserve duplicate properties and out-of-range numeric values in the inserted JSON.
         json.Remove(field);
         using var data = JsonDocument.Parse(json.ToJsonString().TrimEnd('}') + $",\"{field}\":{replacement}}}");
-        Assert.Throws<ArgumentException>(() => SnippetRequest.Parse(data.RootElement));
+        Assert.Throws<ArgumentException>(() => SnippetRequest.Parse(data.RootElement, CallerInfo.Windows));
     }
 }

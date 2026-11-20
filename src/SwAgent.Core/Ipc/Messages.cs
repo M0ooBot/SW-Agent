@@ -186,13 +186,21 @@ public sealed record CancelMessage(JobId JobId) : IpcMessage
 /// <summary>Worker → bridge: the job entered a phase (deadline accounting).</summary>
 /// <param name="JobId">The job.</param>
 /// <param name="Phase">The phase.</param>
-public sealed record PhaseMessage(JobId JobId, JobPhase Phase) : IpcMessage
+/// <param name="CallbackError">The diagnosis if comparison follows a failed snippet callback.</param>
+public sealed record PhaseMessage(JobId JobId, JobPhase Phase, JobError? CallbackError = null) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Assigned(JobId, "phase");
         Wire.Defined(Phase, "phase.phase");
+        if (CallbackError is { } error)
+        {
+            Wire.Require(Phase == JobPhase.Verifying, "phase: a callback error requires verification.");
+            Wire.Defined(error.Code, "phase.callbackError.code");
+            Wire.Require(!string.IsNullOrWhiteSpace(error.Message) && error.Message.Length <= SnippetWireLimits.DetailLength,
+                "phase: callback error text is invalid.");
+        }
     }
 }
 
@@ -330,7 +338,8 @@ public sealed record FindingMessage(JobId JobId, JobFinding Finding) : IpcMessag
     public override void Validate()
     {
         Wire.Assigned(JobId, "finding");
-        Wire.Require(Finding is { Path: not null } && !string.IsNullOrWhiteSpace(Finding.Kind) && Finding.Detail is not null,
+        Wire.Require(Finding is { Path.Length: <= SnippetWireLimits.PathLength, Kind.Length: > 0 and <= 40,
+                Detail.Length: <= SnippetWireLimits.DetailLength },
             "finding: evidence is missing or malformed.");
     }
 }
@@ -589,6 +598,14 @@ public enum JobPhase
     /// <summary>Converting the value to JSON.</summary>
     [JsonStringEnumMemberName("serialising")]
     Serialising,
+
+    /// <summary>Capturing the verified read baseline.</summary>
+    [JsonStringEnumMemberName("preflighting")]
+    Preflighting,
+
+    /// <summary>Executing a verified script callback.</summary>
+    [JsonStringEnumMemberName("acting")]
+    Acting,
 
     /// <summary>The script returned and verification is in progress.</summary>
     [JsonStringEnumMemberName("verifying")]

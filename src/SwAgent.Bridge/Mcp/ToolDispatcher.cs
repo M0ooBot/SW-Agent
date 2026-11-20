@@ -136,7 +136,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var payload = args.ToPayload("timeoutMinutes");
-                try { _ = SnippetRequest.Parse(payload); }
+                try { _ = SnippetRequest.Parse(payload, session.Caller); }
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload, new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);

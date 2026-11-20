@@ -102,6 +102,29 @@ public sealed class QueryJobTests : IDisposable
         Assert.Equal([JobPhase.Compiling], Phases());
     }
 
+    [Theory]
+    [InlineData("relative")]
+    [InlineData("doc: ")]
+    [InlineData("C:/Temp/sample.txt")]
+    public async Task Invalid_snippet_targets_are_refused_before_the_compile_server(string target)
+    {
+        var result = await Run(SnippetJob(target), Ct);
+        Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
+        Assert.Empty(Phases());
+    }
+
+    [Fact]
+    public async Task A_valid_untitled_identifier_leaves_the_code_to_the_compiler()
+    {
+        var result = await Run(SnippetJob("doc:Part1"), Ct);
+        Assert.Equal(ErrorCode.CompileError, result.Error?.Code);
+        Assert.Equal([JobPhase.Compiling], Phases());
+    }
+
+    private static RunMessage SnippetJob(string target) => new(JobId.New(), JobKind.Snippet,
+        JsonSerializer.SerializeToElement(new { code = "ctx.SetResult(,);", purpose = "Inspect a part",
+            effects = "read-only", targets = new[] { target } }), CallerInfo.Windows, new JobDeadlines(60_000, 600_000));
+
     [Fact]
     public async Task A_member_outside_the_allowlist_is_rejected_symbol_naming_it()
     {
