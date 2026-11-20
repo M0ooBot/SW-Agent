@@ -100,6 +100,17 @@ public static class Kit
             ArgumentException.ThrowIfNullOrWhiteSpace(titleSubstring);
             return ScopedRuntime().FindOpenDocument(titleSubstring);
         }
+
+        /// <summary>Runs a synchronous read with a verified, visible part active on the job STA. Returns to the previous part while Kit can verify that it still owns the temporary activation.</summary>
+        /// <param name="document">A currently open part in the verified scope.</param>
+        /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
+        /// <exception cref="InvalidOperationException">A required switch is unsafe, or a temporary UI scope is already active.</exception>
+        public static void WithActiveDocument(ModelDoc2 document, Action read)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentNullException.ThrowIfNull(read);
+            ScopedRuntime().WithTemporaryUi(document, null, 0, read);
+        }
     }
 
     /// <summary>Feature lookups for full-API scripts and snippets.</summary>
@@ -117,6 +128,27 @@ public static class Kit
             ArgumentNullException.ThrowIfNull(document);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             return ScopedRuntime().FindFeature(document, name);
+        }
+    }
+
+    /// <summary>Temporary reference-plane selection for full-API scripts and snippets.</summary>
+#pragma warning disable CA1716 // The published script language and Kit.Select API are C#.
+    public static class Select
+#pragma warning restore CA1716
+    {
+        /// <summary>Runs a synchronous read with a single marked reference plane selected, temporarily activating its visible part if needed. The original list must be empty or contain restorable reference-plane picks. Kit preserves an observed user takeover and withholds results when restoration cannot be verified.</summary>
+        /// <param name="document">A currently open part in the verified scope.</param>
+        /// <param name="feature">A reference plane borrowed from this part through Kit.Features.FindByName.</param>
+        /// <param name="mark">The nonnegative selection mark.</param>
+        /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
+        /// <exception cref="InvalidOperationException">Activation or selection cannot be safely performed, or a temporary UI scope is already active.</exception>
+        public static void WithFeature(ModelDoc2 document, Feature feature, int mark, Action read)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentNullException.ThrowIfNull(feature);
+            ArgumentOutOfRangeException.ThrowIfNegative(mark);
+            ArgumentNullException.ThrowIfNull(read);
+            ScopedRuntime().WithTemporaryUi(document, feature, mark, read);
         }
     }
 

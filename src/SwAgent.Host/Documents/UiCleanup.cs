@@ -8,14 +8,23 @@ namespace SwAgent.Host.Documents;
 internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, PartUiObservation events)
 {
     internal UiDisposition RestoreSelection(ModelDoc2 doc, UiSelection baseline, UiSelection? installed,
-        PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null)
+        ref PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null)
     {
         var disposition = InspectSelection(doc, baseline, installed, checkpoint);
         if (disposition != UiDisposition.RestoreWorkerState)
             return disposition;
-        // Resolve every reference before making a change. The current prototype only replays
-        // reference-plane picks and never clears an empty list.
-        if (baseline.Picks.Count == 0 || baseline.Picks.Any(pick => pick.Type != (int)swSelectType_e.swSelDATUMPLANES))
+        if (baseline.Picks.Count == 0)
+        {
+            // Clearing a selection is permitted only when the worker can still prove it owns
+            // the installed list and SolidWorks is idle. A user or command may have taken it.
+            if (!MayMutate(baseline.Document, checkpoint,
+                () => doc.Visible && installed!.Matches(scope, UiSelection.Capture(scope, doc), doc)))
+                return SelectionInterruption(baseline.Document, checkpoint);
+
+            doc.ClearSelection2(true);
+            return CheckSelection(doc, baseline, ref checkpoint);
+        }
+        if (baseline.Picks.Any(pick => pick.Type != (int)swSelectType_e.swSelDATUMPLANES))
             return UiDisposition.Ambiguous;
 
         var extension = doc.Extension;
@@ -32,7 +41,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             }
 
             return SelectPlanes(doc, installed!, baseline.Picks, entities,
-                checkpoint, betweenPicks);
+                ref checkpoint, betweenPicks);
         }
         finally
         {
@@ -43,7 +52,8 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
     }
 
     internal UiDisposition SelectPlanes(ModelDoc2 doc, UiSelection installed, IReadOnlyList<UiPick> desired,
-        IReadOnlyList<object> features, PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null)
+        IReadOnlyList<object> features, ref PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null,
+        Func<bool>? guard = null, Action? startingMutation = null)
     {
         var expected = installed;
         var prefix = new List<UiPick>(desired.Count);
@@ -53,9 +63,12 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
                 betweenPicks?.Invoke(index);
             var feature = (Feature)features[index];
             var mark = desired[index].Mark;
-            if (!MayMutate(expected.Document, checkpoint, () => expected.Matches(scope, UiSelection.Capture(scope, doc), doc)))
+            if (!MayMutate(expected.Document, checkpoint,
+                () => doc.Visible && expected.Matches(scope, UiSelection.Capture(scope, doc), doc),
+                guard, throwIfBusy: startingMutation is not null))
                 return SelectionInterruption(expected.Document, checkpoint);
 
+            startingMutation?.Invoke();
             if (!feature.Select2(index > 0, mark))
                 return UiDisposition.Ambiguous;
 
@@ -63,14 +76,45 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             // Any unexpected pick, activation, or interactive signal invalidates this sequence.
             prefix.Add(desired[index]);
             expected = new(installed.Document, prefix.ToArray());
-            var afterCall = events.Read();
-            if (afterCall.Activation != checkpoint.Activation ||
-                afterCall.UserSelection != checkpoint.UserSelection ||
-                !expected.Matches(scope, UiSelection.Capture(scope, doc), doc) ||
-                afterCall != events.Read())
-                return SelectionInterruption(expected.Document, checkpoint);
-            checkpoint = afterCall;
+            var disposition = CheckSelection(doc, expected, ref checkpoint);
+            if (disposition != UiDisposition.RestoreWorkerState)
+                return disposition;
         }
+        return UiDisposition.RestoreWorkerState;
+    }
+
+    internal static bool SupportsReplay(ModelDoc2 doc, UiSelection selection)
+    {
+        var extension = doc.Extension;
+        try
+        {
+            foreach (var pick in selection.Picks)
+            {
+                if (pick.Type != (int)swSelectType_e.swSelDATUMPLANES)
+                    return false;
+                var entity = extension.GetObjectByPersistReference3(pick.Entity, out var status);
+                try
+                {
+                    if (status != 0 || entity is not Feature)
+                        return false;
+                }
+                finally { ComObjects.Release(entity); }
+            }
+            return true;
+        }
+        finally { ComObjects.Release(extension); }
+    }
+
+    private UiDisposition CheckSelection(ModelDoc2 doc, UiSelection expected, ref PartUiObservation.Sample checkpoint)
+    {
+        var afterCall = events.Read();
+        if (afterCall.Activation != checkpoint.Activation ||
+            afterCall.UserSelection != checkpoint.UserSelection ||
+            !expected.Matches(scope, UiSelection.Capture(scope, doc), doc) ||
+            scope.Active(app) != expected.Document ||
+            afterCall != events.Read())
+            return SelectionInterruption(expected.Document, checkpoint);
+        checkpoint = afterCall;
         return UiDisposition.RestoreWorkerState;
     }
 
@@ -107,30 +151,78 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
         if (disposition != UiDisposition.RestoreWorkerState || !restoreOwned)
             return disposition;
 
-        var inventory = scope.Inventory(app);
-        if (baseline is null || !inventory.Contains(baseline) ||
-            inventory.Count(doc => StringComparer.OrdinalIgnoreCase.Equals(doc.Title, baseline.Title)) != 1)
-            return UiDisposition.Ambiguous;
-        var title = baseline.Title;
-        int errors = 0;
-        if (!MayMutate(installed, checkpoint))
-            return UiDisposition.Ambiguous;
-        var activated = app.ActivateDoc3(title, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
+        return baseline is not null && TryActivate(installed, baseline, ref checkpoint)
+            ? UiDisposition.RestoreWorkerState : UiDisposition.Ambiguous;
+    }
+
+    internal bool TryActivate(UiDocument current, UiDocument destination,
+        ref PartUiObservation.Sample checkpoint, Func<bool>? guard = null, Action? startingMutation = null,
+        PartUiObservation? otherPart = null)
+    {
+        var otherBefore = otherPart?.Read();
+        if (!MayMutate(current, checkpoint, () => CanActivate(destination),
+            () => otherBefore == otherPart?.Read() && (guard is null || guard()), throwIfBusy: startingMutation is not null))
+            return false;
+
+        var errors = 0;
+        startingMutation?.Invoke();
+        var activated = app.ActivateDoc3(destination.Title, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
         try
         {
-            return errors == 0 && scope.Active(app) == baseline && events.Read().UserSelection == checkpoint.UserSelection
-                ? UiDisposition.RestoreWorkerState
-                : UiDisposition.Ambiguous;
+            var afterCall = events.Read();
+            if (errors != 0 || activated is not ModelDoc2 model || scope.Identify(model) != destination ||
+                scope.Active(app) != destination || afterCall.UserSelection != checkpoint.UserSelection ||
+                otherBefore?.UserSelection != otherPart?.Read().UserSelection ||
+                afterCall.ActivationNotices != checkpoint.ActivationNotices + 1 || afterCall != events.Read())
+                return false;
+            checkpoint = afterCall;
+            return true;
         }
         finally { ComObjects.Release(activated); }
     }
 
+    internal bool CanActivate(UiDocument destination)
+    {
+        var open = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            var titles = 0;
+            var visible = false;
+            foreach (var item in open)
+            {
+                if (item is not ModelDoc2 model)
+                    return false;
+                var identity = scope.Identify(model);
+                if (StringComparer.OrdinalIgnoreCase.Equals(identity.Title, destination.Title))
+                    titles++;
+                if (identity == destination)
+                    visible = model.Visible;
+            }
+            return titles == 1 && visible;
+        }
+        finally
+        {
+            foreach (var item in open)
+                ComObjects.Release(item);
+        }
+    }
+
     internal bool MayMutate(UiDocument? expectedActive, PartUiObservation.Sample checkpoint,
-        Func<bool>? expectedState = null) =>
-        (expectedState is null || expectedState()) &&
-        InteractivePrecheck.FindBusy(app, pid) is null &&
-        scope.Active(app) == expectedActive &&
-        checkpoint == events.Read();
+        Func<bool>? expectedState = null, Func<bool>? guard = null, bool throwIfBusy = false)
+    {
+        if (expectedState is not null && !expectedState())
+            return false;
+        var busy = InteractivePrecheck.FindBusy(app, pid);
+        if (busy is not null)
+        {
+            if (throwIfBusy)
+                throw new UserBusyException(busy);
+            return false;
+        }
+
+        return scope.Active(app) == expectedActive &&
+            (guard is null || guard()) && checkpoint == events.Read();
+    }
 
     private UiDisposition SelectionInterruption(UiDocument document, PartUiObservation.Sample checkpoint) =>
         scope.Active(app) == document && events.Read().ShowsInteractivePickAfter(checkpoint)

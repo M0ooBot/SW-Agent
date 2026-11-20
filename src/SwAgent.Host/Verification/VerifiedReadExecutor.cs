@@ -27,13 +27,15 @@ internal sealed record VerifiedReadContext(
     IReadOnlyDictionary<string, ModelDoc2> LiveModels,
     IReadOnlyDictionary<string, string> TargetAliases,
     ReadScope Scope,
-    Action<VerifiedReadFinding> ReportFinding)
+    Action<VerifiedReadFinding> ReportFinding,
+    UiDocumentScope UiIdentities,
+    ReadSessionNotices Notices)
 {
     internal void ReportWrite(string identity) => ReportFinding(new("reportedWrite", identity, "The read reported a write."));
 }
 
 /// <summary>Verifies a synchronous read of already-loaded inputs on the worker STA.
-/// The callback may not perform worker-owned opens or UI mutations.</summary>
+/// The callback may temporarily borrow UI state through the guarded Kit scopes.</summary>
 internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, CancellationToken cancel)
 {
     internal VerifiedReadOutcome Execute(IReadOnlyList<string> names, Func<VerifiedReadContext, JsonNode?> work,
@@ -164,7 +166,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 cancel.ThrowIfCancellationRequested();
                 onExecuting?.Invoke();
                 dispatched = true;
-                staged = work(new(borrowed, liveModels, aliases, plan, AddFinding))?.DeepClone();
+                staged = work(new(borrowed, liveModels, aliases, plan, AddFinding, identities, notices))?.DeepClone();
                 completed = true;
             }
 #pragma warning disable CA1031 // Preflight and callback failures are classified without releasing a value.

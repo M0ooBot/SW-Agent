@@ -1,4 +1,3 @@
-using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Jobs;
 using SwAgent.Host.Jobs;
@@ -14,10 +13,7 @@ public sealed class ScriptJobReportingTests
     public void Progress_flood_produces_only_bounded_messages_and_one_notice()
     {
         var messages = new List<IpcMessage>();
-        var models = new Dictionary<string, ModelDoc2>();
-        var context = new VerifiedReadContext(models, models, new Dictionary<string, string>(),
-            new ReadScope([], [], [], []), _ => { });
-        var reporter = new ScriptJobReporter(JobId.New(), new TestLog(), messages.Add, context, context.ReportFinding);
+        var reporter = new ScriptJobReporter(JobId.New(), new TestLog(), messages.Add, _ => { });
         var text = new string('x', 50_000);
         for (var index = 0; index < 20_000; index++)
             reporter.Log(text);
