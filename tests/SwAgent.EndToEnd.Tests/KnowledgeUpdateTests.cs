@@ -94,6 +94,15 @@ public sealed partial class KnowledgeUpdateTests
         Assert.NotEqual(handle, GetForegroundWindow());
         Assert.True(AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(handle), new IntPtr(-4)), "The review window should be PerMonitorV2.");
         Assert.Contains("2.1.0", Text(dialog, AutomationElement.AutomationIdProperty, "KnowledgeHeader"), StringComparison.Ordinal);
+        using (File.Open(bridge.DataRoot.PendingReleasePath("2.1.0"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await CommandAsync(bridge, "knowledge-review");
+            Assert.Contains("review failed", Text(dialog, AutomationElement.AutomationIdProperty, "KnowledgeFeedback"), StringComparison.OrdinalIgnoreCase);
+            Assert.False(Find(dialog, AutomationElement.AutomationIdProperty, "KnowledgeInstall").Current.IsEnabled);
+            Assert.Contains("2.1.0 waiting for review", await CommandAsync(bridge, "knowledge-status"), StringComparison.Ordinal);
+        }
+        await CommandAsync(bridge, "knowledge-review");
+        Assert.True(Find(dialog, AutomationElement.AutomationIdProperty, "KnowledgeInstall").Current.IsEnabled);
         var grid = Find(dialog, AutomationElement.AutomationIdProperty, "KnowledgeScripts");
         var row = grid.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem));
         Assert.NotNull(row);
@@ -124,6 +133,35 @@ public sealed partial class KnowledgeUpdateTests
         Invoke(dialog, "KnowledgeInstall");
         await UntilAsync(() => WindowFor(bridge.Pid) is null, "Install to close the dialog");
         Assert.Equal("Knowledge 2.2.0", await CommandAsync(bridge, "knowledge-status"));
+    }
+
+    [Fact]
+    public async Task A_large_verified_script_has_a_bounded_preview_with_the_complete_source_path()
+    {
+        Assert.SkipUnless(Environment.UserInteractive, "UI Automation requires an interactive Windows desktop.");
+        await using var feed = FakeKnowledgeFeed.Start();
+        var pin = AddPin(feed);
+        await using var bridge = await StartAsync(feed, pin);
+        var package = Package("2.1.0");
+        var source = string.Concat(Enumerable.Repeat("// conversion settings\n", 5000)) + "return 42;";
+        package.Scripts[0] = package.Scripts[0] with { Code = source };
+        feed.Latest = FeedRelease.Of(package);
+        Assert.StartsWith("pending:", await CommandAsync(bridge, "knowledge-check"), StringComparison.Ordinal);
+        await CommandAsync(bridge, "knowledge-review");
+        var dialog = await FindDialogAsync(bridge.Pid);
+
+        var fullPath = Path.Combine(bridge.DataRoot.PendingVersionDir("2.1.0"), "scripts", "convert-step", "script.csx");
+        var editor = Find(dialog, AutomationElement.NameProperty, "script.csx source");
+        var preview = ((ValuePattern)editor.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+        Assert.StartsWith("[Preview only. Complete verified source: " + fullPath, preview, StringComparison.Ordinal);
+        Assert.DoesNotContain("return 42;", preview, StringComparison.Ordinal);
+        Assert.Equal(source, File.ReadAllText(fullPath));
+        var changes = Find(dialog, AutomationElement.NameProperty, "Changes");
+        ((SelectionItemPattern)changes.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        var diff = Find(dialog, AutomationElement.NameProperty, "Script diff");
+        var text = ((TextPattern)diff.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.GetText(-1);
+        Assert.Contains("The full diff exceeds the review display limit", text, StringComparison.Ordinal);
+        Invoke(dialog, "KnowledgeLater");
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -13,6 +14,9 @@ namespace SwAgent.Bridge.Tray;
 
 internal partial class KnowledgeReviewWindow : Window
 {
+    private const int NotesCharacters = 24 * 1024;
+    private const int NotesLines = 160;
+    private const int DiffLines = 1200;
     private static readonly SolidColorBrush Added = Tint(219, 242, 222);
     private static readonly SolidColorBrush Removed = Tint(251, 220, 220);
     private readonly KnowledgeUpdater _updater;
@@ -29,11 +33,11 @@ internal partial class KnowledgeReviewWindow : Window
 
     public KnowledgeReview? Review => _review;
 
-    public void Render(KnowledgeReview? review, string? message)
+    public void Render(KnowledgeReview? review, string? message, string? pending = null)
     {
         if (review is null)
         {
-            Header.Text = "No knowledge update is waiting for review.";
+            Header.Text = pending is null ? "No knowledge update is waiting for review." : $"Review for SW-Macro-Database {pending} is unavailable.";
             Notes.Document = new FlowDocument();
         }
         else
@@ -48,7 +52,8 @@ internal partial class KnowledgeReviewWindow : Window
         Scripts.ItemsSource = review?.Scripts;
         Scripts.SelectedIndex = review?.Scripts.Count > 0 ? 0 : -1;
         InstallButton.IsEnabled = review is not null && !_installing;
-        ShowMessage(message);
+        var partial = review?.Scripts.Any(script => script.Source.Truncated || script.Previous?.Truncated == true) == true;
+        ShowMessage(message ?? (partial ? "Large sources are previewed. Open the complete files at the paths shown in the source tabs before installing." : null));
     }
 
     public void ShowMessage(string? message)
@@ -62,27 +67,37 @@ internal partial class KnowledgeReviewWindow : Window
         if (CodeBox is null)
             return; // DataGrid can fire during InitializeComponent.
         var script = Scripts.SelectedItem as ReviewScript;
-        CodeBox.Text = script?.Code ?? string.Empty;
-        MetadataBox.Text = script?.Metadata ?? string.Empty;
+        CodeBox.Text = script is null ? string.Empty : DisplaySource(script.Source.Code, script.Source.CodeTruncated, script.Source.Folder, "script.csx");
+        MetadataBox.Text = script is null ? string.Empty : DisplaySource(script.Source.Metadata, script.Source.MetadataTruncated, script.Source.Folder, "script.json");
         CodeBox.ScrollToHome();
         MetadataBox.ScrollToHome();
-        if (script?.PreviousCode is { } old && script.PreviousMetadata is { } oldMetadata)
+        if (script is { Previous: { } old })
         {
             ChangesTab.Visibility = Visibility.Visible;
-            var lines = ReviewDiff.Lines(old, script.Code, "script.csx")
-                .Concat(ReviewDiff.Lines(oldMetadata, script.Metadata, "script.json"));
             var paragraph = new Paragraph { Margin = new Thickness(0) };
-            foreach (var line in lines)
+            if (script.Source.Truncated || old.Truncated)
             {
-                if (paragraph.Inlines.Count > 0)
-                    paragraph.Inlines.Add(new LineBreak());
-                var run = new Run(line.Prefix == '\0' ? line.Text : line.Prefix + line.Text);
-                if (line.Prefix is '+' or '-')
+                paragraph.Inlines.Add(new Run($"The full diff exceeds the review display limit. Compare the verified sources in these folders:\n{old.Folder}\n{script.Source.Folder}"));
+            }
+            else
+            {
+                var preview = ReviewDiff.Lines(old.Code, script.Source.Code, "script.csx")
+                    .Concat(ReviewDiff.Lines(old.Metadata, script.Source.Metadata, "script.json"))
+                    .Take(DiffLines + 1).ToArray();
+                foreach (var line in preview.Take(DiffLines))
                 {
-                    run.Background = line.Prefix == '+' ? Added : Removed;
-                    run.Foreground = Brushes.Black;
+                    if (paragraph.Inlines.Count > 0)
+                        paragraph.Inlines.Add(new LineBreak());
+                    var run = new Run(line.Prefix == '\0' ? line.Text : line.Prefix + line.Text);
+                    if (line.Prefix is '+' or '-')
+                    {
+                        run.Background = line.Prefix == '+' ? Added : Removed;
+                        run.Foreground = Brushes.Black;
+                    }
+                    paragraph.Inlines.Add(run);
                 }
-                paragraph.Inlines.Add(run);
+                if (preview.Length > DiffLines)
+                    paragraph.Inlines.Add(new Run($"\nMore lines are omitted. Compare the complete sources in:\n{old.Folder}\n{script.Source.Folder}"));
             }
             DiffBox.Document = new FlowDocument(paragraph) { PagePadding = new Thickness(0) };
         }
@@ -95,10 +110,15 @@ internal partial class KnowledgeReviewWindow : Window
         }
     }
 
+    private static string DisplaySource(string text, bool truncated, string folder, string file) =>
+        truncated ? $"[Preview only. Complete verified source: {Path.Combine(folder, file)}]\n\n" + text : text;
+
     private static FlowDocument ReleaseNotes(string notes)
     {
         var document = new FlowDocument { PagePadding = new Thickness(0) };
-        foreach (var text in notes.ReplaceLineEndings("\n").Split('\n'))
+        using var reader = new StringReader(notes[..Math.Min(notes.Length, NotesCharacters)]);
+        var count = 0;
+        while (count++ < NotesLines && reader.ReadLine() is { } text)
         {
             var line = text.TrimStart();
             var heading = line.TrimStart('#');
@@ -113,6 +133,8 @@ internal partial class KnowledgeReviewWindow : Window
                 Margin = new Thickness(list ? 14 : 0, 0, 0, 1),
             });
         }
+        if (notes.Length > NotesCharacters || reader.Peek() >= 0)
+            document.Blocks.Add(new Paragraph(new Run("Additional release notes are omitted. The complete notes are stored in the pending release record in the SW-Agent data folder.")));
         return document;
     }
 

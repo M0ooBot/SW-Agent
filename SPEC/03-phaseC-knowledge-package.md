@@ -686,6 +686,9 @@ icons beyond the window's.
   (Cascadia Mono, else Consolas), read-only, selectable. For a changed script a third tab **Changes**
   shows a unified line diff against the installed version (added lines tinted green, removed red, both
   pale); for a removed script, the installed source.
+  Large inputs use bounded previews. A source preview displays the complete verified file's path at
+  its top. When a diff is shortened or omitted, it names both source folders for a full comparison.
+  A release-note preview points to the pending release record for the complete notes.
 - **Buttons:** **Later** (Esc, closes; the pending package stays) and **Install** (installs §13.4 with
   the version and `package.json` hash the dialog shows, then closes; on failure the dialog stays open
   with the reason in a line above the buttons).

@@ -44,6 +44,7 @@ internal sealed class KnowledgeReviewController : IDisposable
                 existing.WindowState = System.Windows.WindowState.Normal;
             if (_activate)
                 existing.Activate();
+            await RefreshAsync(existing, first: false).ConfigureAwait(true);
             return;
         }
         var window = new KnowledgeReviewWindow(_updater, _activate);
@@ -81,9 +82,9 @@ internal sealed class KnowledgeReviewController : IDisposable
                 return;
             var previous = window.Review;
             var message = error;
-            if (!first && previous is not null && previous.Version != review?.Version)
+            if (error is null && !first && previous is not null && previous.Version != review?.Version)
                 message = review is null ? $"Update {previous.Version} is no longer pending." : $"A newer update replaced {previous.Version}.";
-            window.Render(review, message);
+            window.Render(review, message, _updater.Status.Pending);
         }
 #pragma warning disable CA1031 // An unavailable package should leave the dialog open with a reason.
         catch (Exception ex)
@@ -91,7 +92,7 @@ internal sealed class KnowledgeReviewController : IDisposable
         {
             _log.Event("knowledge.reviewFailed", ex.ToString());
             if (!_disposed && ReferenceEquals(_window, window) && load == _load)
-                window.Render(null, $"The review could not be opened: {ex.Message}");
+                window.Render(null, $"The review could not be opened: {ex.Message}", _updater.Status.Pending);
         }
     }
 }

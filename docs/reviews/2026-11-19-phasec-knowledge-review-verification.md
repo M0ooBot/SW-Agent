@@ -1,6 +1,6 @@
 # Phase C knowledge review verification
 
-The Windows Debug end-to-end run passed five tests against the real bridge and isolated test instances.
+The Windows Debug end-to-end run passed six tests against the real bridge and isolated test instances.
 
 - The pinned fixture installed through the bridge CLI. A second install was a no-op, and an install
   issued during a delayed release download waited for the knowledge lock.
@@ -8,7 +8,10 @@ The Windows Debug end-to-end run passed five tests against the real bridge and i
   a conditional 304, an HTTP 500, and retry kept the expected package and status.
 - Windows UI Automation found the PerMonitorV2 review window without it becoming the foreground
   window. The test read the selected script row, metadata tab and diff, invoked Later, observed a new
-  pending version replace the dialog contents, and invoked Install for the displayed version.
+  pending version replace the dialog contents, and invoked Install for the displayed version. A locked
+  pending release kept its actionable error visible and left Install disabled until retry succeeded.
+- A large verified script produced a bounded preview and exposed the exact complete source path; the
+  diff named both source folders when it could not show the full comparison.
 - The real bridge rejected the configured package faults, retried the transfer and upload failures, and
   reconsidered the same minKit release after restarting with a newer Kit.
 - A separate MCP session made 80 knowledge tool calls during a real 60-second test job. Each answered
