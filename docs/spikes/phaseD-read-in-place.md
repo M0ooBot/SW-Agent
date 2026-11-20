@@ -114,3 +114,21 @@ establish the referenced configurations of views on every sheet. An unrelated op
 still observed under the session checks. A path-only edge between loaded inputs needs direct
 occurrence evidence for the same loaded model. Derived-part and assembly external references
 whose measured configuration cannot be established therefore refuse preflight.
+
+## Ordinary reads on the same SolidWorks session
+
+The ordinary-read stamp at `c66e5a1` passed separate Windows shim tests on
+SolidWorks 34.0.0. A fixture worker prepared the two-body part described in the
+[measurement report](phaseD-whole-part-measurements.md). An independent worker
+ran `sw_feature_tree` and the allowlisted measurement query with the part open,
+with only the smaller body selected, with the larger body hidden and the part
+dirty, and after the fixture had closed. All eight reads passed. The open cases
+preserved the sampled selection, visibility, configuration, save flag and update
+stamp. A fresh worker confirmed zero documents and three enabled visibility
+defaults after the closed reads. The local records are
+`C:/SwAgentBuild/d3-stamp-live/verify-final.log` and `after.json`.
+
+A counting interop test with 25,000 reported open documents observed ten COM
+calls across both stamp samples for an untitled active part. This measures the
+stamp itself. A requested inventory or feature traversal has its own cost.
+Large-assembly client latency remains a separate acceptance test.
