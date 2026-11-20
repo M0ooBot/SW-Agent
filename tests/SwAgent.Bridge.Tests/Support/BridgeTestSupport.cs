@@ -41,6 +41,10 @@ internal sealed class FakePort : IWorkerPort
 
     public event Action<ProgressMessage>? ProgressReceived;
 
+    public event Action<FindingMessage>? FindingReceived;
+
+    public void Finding(JobId id, JobFinding finding) => FindingReceived?.Invoke(new FindingMessage(id, finding));
+
     public HoldState HoldOf(JobId jobId) => Hold;
 
     public void Progress(JobId id, string line) => ProgressReceived?.Invoke(new ProgressMessage(id, line));
@@ -77,7 +81,8 @@ internal sealed class FakePort : IWorkerPort
 
     public void DeadlinePassed(JobId jobId, string what) => Deadlines.Enqueue((jobId, what));
 
-    public void Phase(JobId id, JobPhase phase) => PhaseReceived?.Invoke(new PhaseMessage(id, phase));
+    public void Phase(JobId id, JobPhase phase, JobError? callbackError = null) =>
+        PhaseReceived?.Invoke(new PhaseMessage(id, phase, callbackError));
 
     public void Result(ResultMessage result) => ResultReceived?.Invoke(result);
 

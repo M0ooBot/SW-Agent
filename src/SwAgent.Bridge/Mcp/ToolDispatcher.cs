@@ -134,6 +134,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 }
                 var timeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+            case SnippetRequest.Tool:
+                var payload = args.ToPayload("timeoutMinutes");
+                try { _ = SnippetRequest.Parse(payload, session.Caller); }
+                catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
+                var minutes = args.Int("timeoutMinutes", 10);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload, new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
@@ -224,6 +230,15 @@ internal sealed class ToolDispatcher(DispatcherServices services)
 
     // SPEC/02 §5.4: a held call's pending answer names the dialog that holds it.
     private static ToolResult Pending(Job job, JobStage stage, string still)
+    {
+        var result = PendingStage(job, stage, still);
+        return job.RecentProgress is { Count: > 0 } progress
+            ? result.WithField("log", new System.Text.Json.Nodes.JsonArray(progress.Select(line =>
+                (System.Text.Json.Nodes.JsonNode?)line).ToArray()))
+            : result;
+    }
+
+    private static ToolResult PendingStage(Job job, JobStage stage, string still)
     {
         if (stage == JobStage.WaitingForDialog && job.HeldDialog is { } dialog)
         {

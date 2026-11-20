@@ -5,6 +5,45 @@ namespace SwAgent.Host.Tests.Verification;
 
 public sealed class ReadScopeReviewTests
 {
+    [Fact]
+    public void An_already_overflowed_notice_baseline_refuses_dispatch_even_if_the_epoch_matches()
+    {
+        var checkpoint = new ReadSessionNotices.Checkpoint(Epoch: 512, Overflowed: true);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            checkpoint.RequirePreflightCoverage(checkpoint.Epoch, "The epoch changed."));
+        Assert.Contains("retention limit", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Notice_overflow_after_dispatch_is_a_hard_verification_finding()
+    {
+        var baseline = new ReadSessionNotices.Checkpoint(Epoch: 512, Overflowed: false);
+        baseline.RequirePreflightCoverage(baseline.Epoch, "The epoch changed.");
+
+        var reports = new VerifiedReadFindings(path => path, null);
+        var final = baseline with { Epoch = 513, Overflowed = true };
+        final.ReportCoverageLoss(reports.Add);
+        Assert.True(reports.Failed);
+        Assert.Equal("noticeCoverageLost", Assert.Single(reports.Items).Kind);
+    }
+
+    [Fact]
+    public void Remapped_alias_invalidates_the_plan_even_when_the_same_files_remain_in_scope()
+    {
+        var baseline = new ReadScope([new("part", "part", null), new("assembly", "assembly", null)],
+            ["part", "assembly"], [], [])
+        {
+            TargetAliases = new Dictionary<string, string> { ["source"] = "part" },
+        };
+        var remapped = baseline with
+        {
+            TargetAliases = new Dictionary<string, string> { ["source"] = "assembly" },
+        };
+
+        Assert.True(baseline.SameTopology(baseline));
+        Assert.False(baseline.SameTopology(remapped));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

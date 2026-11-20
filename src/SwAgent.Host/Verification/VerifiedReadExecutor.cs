@@ -12,7 +12,7 @@ namespace SwAgent.Host.Verification;
 
 internal sealed record VerifiedReadFinding(string Kind, string Identity, string Evidence);
 
-internal sealed record VerifiedReadOutcome(JsonNode? Value, ErrorCode? Error, IReadOnlyList<VerifiedReadFinding> Findings)
+internal sealed record VerifiedReadOutcome(JsonNode? Value, ErrorCode? Error, IReadOnlyList<VerifiedReadFinding> Findings, Exception? Cause = null)
 {
     internal JsonObject ToJson() => new()
     {
@@ -22,34 +22,46 @@ internal sealed record VerifiedReadOutcome(JsonNode? Value, ErrorCode? Error, IR
 }
 
 /// <summary>Models are borrowed for the synchronous callback. Only JSON results may leave it.</summary>
-internal sealed class VerifiedReadContext(IReadOnlyDictionary<string, ModelDoc2> targets, Action<string> reportWrite)
+internal sealed record VerifiedReadContext(
+    IReadOnlyDictionary<string, ModelDoc2> Targets,
+    IReadOnlyDictionary<string, ModelDoc2> LiveModels,
+    IReadOnlyDictionary<string, string> TargetAliases,
+    ReadScope Scope,
+    Action<VerifiedReadFinding> ReportFinding)
 {
-    internal IReadOnlyDictionary<string, ModelDoc2> Targets { get; } = targets;
-    internal void ReportWrite(string identity) => reportWrite(identity);
+    internal void ReportWrite(string identity) => ReportFinding(new("reportedWrite", identity, "The read reported a write."));
 }
 
 /// <summary>Verifies a synchronous read of already-loaded inputs on the worker STA.
 /// The callback may not perform worker-owned opens or UI mutations.</summary>
 internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, CancellationToken cancel)
 {
-    internal VerifiedReadOutcome Execute(IReadOnlyList<string> names, Func<VerifiedReadContext, JsonNode?> work)
+    internal VerifiedReadOutcome Execute(IReadOnlyList<string> names, Func<VerifiedReadContext, JsonNode?> work,
+        Action? onExecuting = null, Action<Exception?>? onVerifying = null, Action<VerifiedReadFinding>? onFinding = null)
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(work);
         CheckSta();
         using var identities = new UiDocumentScope();
-        var findings = new List<VerifiedReadFinding>();
+        var reports = new VerifiedReadFindings(Display, onFinding);
+        var findings = reports.Items;
         var liveBaseline = new Dictionary<Guid, LiveState>();
         var retainedForNotices = new List<ModelDoc2>();
         var baselinePartNotices = new Dictionary<Guid, PartUiObservation.Sample>();
         var borrowed = new Dictionary<string, ModelDoc2>(PathIdentity.Comparer);
+        var liveModels = new Dictionary<string, ModelDoc2>(PathIdentity.Comparer);
+        var aliases = new Dictionary<string, string>(PathIdentity.Comparer);
         FileWriteObservation? disk = null;
         ReadSessionNotices? notices = null;
         JsonNode? staged = null;
+        Exception? callbackError = null;
         var dispatched = false;
         var completed = false;
         ReadScope? plan = null;
         UiSessionSnapshot? ui = null;
+        string? workingDirectory = null;
+        bool[]? visibilityDefaults = null;
+        void AddFinding(VerifiedReadFinding finding) => reports.Add(finding);
         try { return ExecuteCore(); }
         finally
         {
@@ -92,6 +104,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
                 var baselineEpoch = notices.Epoch;
                 ui = UiSessionSnapshot.Capture(app, identities);
+                workingDirectory = app.GetCurrentWorkingDirectory();
+                visibilityDefaults = ReadVisibilityDefaults();
                 if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
                     throw new InvalidOperationException("The UI baseline does not match the armed open document inventory.");
                 disk.CaptureBaseline(cancel);
@@ -106,9 +120,25 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
                     throw new InvalidOperationException("The live content baseline does not match the open document inventory.");
 
-                if (notices.Epoch != baselineEpoch)
-                    throw new InvalidOperationException("SolidWorks changed while the live baseline was being read.");
+                notices.Observation.RequirePreflightCoverage(baselineEpoch,
+                    "SolidWorks changed while the live baseline was being read.");
 
+                foreach (var model in retainedForNotices)
+                {
+                    var identity = identities.Identify(model);
+                    var key = Key(identity);
+                    if (!IsInput(identity, key))
+                        continue;
+                    liveModels.Add(key, model);
+                    if (!string.IsNullOrEmpty(identity.Path))
+                        aliases[PathTranslator.NormalizeWindows(identity.Path)] = key;
+                }
+                foreach (var (alias, key) in plan.TargetAliases)
+                {
+                    if (aliases.TryGetValue(alias, out var liveKey) && !PathIdentity.Comparer.Equals(liveKey, key))
+                        throw new InvalidOperationException($"'{Display(alias)}' identifies a different live model.");
+                    aliases[alias] = key;
+                }
                 foreach (var target in plan.Targets)
                 {
                     var matches = retainedForNotices.Where(model => IsTarget(target, identities.Identify(model))).ToArray();
@@ -125,15 +155,16 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (earlyChanges.Count != 0)
                 {
                     foreach (var finding in earlyChanges)
-                        findings.Add(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
+                        AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
                     throw new InvalidOperationException("Disk observation changed before the callback could run.");
                 }
-                if (notices.Epoch != baselineEpoch)
-                    throw new InvalidOperationException("SolidWorks changed before the callback could run.");
+                notices.Observation.RequirePreflightCoverage(baselineEpoch,
+                    "SolidWorks changed before the callback could run.");
 
+                cancel.ThrowIfCancellationRequested();
+                onExecuting?.Invoke();
                 dispatched = true;
-                staged = work(new(borrowed, identity =>
-                    findings.Add(new("reportedWrite", Display(identity), "The read reported a write."))))?.DeepClone();
+                staged = work(new(borrowed, liveModels, aliases, plan, AddFinding))?.DeepClone();
                 completed = true;
             }
 #pragma warning disable CA1031 // Preflight and callback failures are classified without releasing a value.
@@ -143,11 +174,13 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (error is OperationCanceledException && !dispatched)
                     throw;
                 var diagnosis = dispatched ? "callbackFailed" : "preflight";
-                findings.Add(new(diagnosis, string.Join(", ", names), error.Message));
+                AddFinding(new(diagnosis, string.Empty, VerifiedReadFindings.Diagnosis(error)));
                 if (!dispatched)
-                    return new(null, ErrorCode.PreflightFailed, findings);
+                    return new(null, ErrorCode.PreflightFailed, findings, error);
+                callbackError = error;
             }
 
+            onVerifying?.Invoke(callbackError);
             try
             {
                 cancel.ThrowIfCancellationRequested();
@@ -155,30 +188,29 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
             catch (OperationCanceledException)
             {
-                RecordNotices(finding =>
-                {
-                    if (!findings.Contains(finding))
-                        findings.Add(finding);
-                });
-                return new(null, completed ? ErrorCode.VerifyIncomplete : ErrorCode.Cancelled, findings);
+                RecordNotices(AddFinding);
+                AddFinding(new("comparisonInterrupted", "(session)", "Cancellation interrupted the final comparison."));
+                return new(null, completed ? ErrorCode.VerifyIncomplete : ErrorCode.QueryFailed, findings, callbackError);
             }
 #pragma warning disable CA1031 // A comparison that could not be read invalidates verification.
             catch (Exception error) when (!ComErrors.IsDisconnect(error))
 #pragma warning restore CA1031
             {
-                findings.Add(new("comparisonUnavailable", string.Join(", ", names), error.Message));
+                AddFinding(new("comparisonUnavailable", "(session)", VerifiedReadFindings.Diagnosis(error)));
             }
 
-            var verificationFailed = findings.Any(finding =>
-                finding.Kind is not ("changedDuringJob" or "userActivation" or "userSelection" or "callbackFailed"));
-            if (verificationFailed)
+            if (reports.Failed)
                 return new(null, ErrorCode.VerifyFailed, findings);
-            return completed ? new(staged, null, findings) : new(null, ErrorCode.QueryFailed, findings);
+            return completed ? new(staged, null, findings) : new(null, ErrorCode.QueryFailed, findings, callbackError);
         }
 
         void CompareSurvivingModels(Action<VerifiedReadFinding> report)
         {
             var final = UiSessionSnapshot.Capture(app, identities);
+            if (!PathIdentity.Comparer.Equals(workingDirectory, app.GetCurrentWorkingDirectory()))
+                report(new("preferenceChanged", "(session)", "The SolidWorks working directory changed."));
+            if (!visibilityDefaults!.SequenceEqual(ReadVisibilityDefaults()))
+                report(new("preferenceChanged", "(session)", "The SolidWorks document visibility defaults changed."));
             var seen = new HashSet<Guid>();
             var oldUi = ui!.Documents.ToDictionary(state => state.Selection.Document.Identity);
             var finalUi = final.Documents.ToDictionary(state => state.Selection.Document.Identity);
@@ -229,11 +261,9 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
         void VerifyCoherently()
         {
             var passes = new ReadVerificationPass();
-            bool coherent;
-            try { coherent = passes.Run(() => notices!.Epoch, ReadPass, cancel); }
-            finally { findings.AddRange(passes.Observed); }
+            var coherent = passes.Run(() => notices!.Epoch, ReadPass, cancel, AddFinding);
             if (!coherent)
-                findings.Add(new("comparisonUnavailable", "(session)", "SolidWorks kept changing during final verification."));
+                AddFinding(new("comparisonUnavailable", "(session)", "SolidWorks kept changing during final verification."));
 
             void ReadPass(Action<VerifiedReadFinding> report)
             {
@@ -250,11 +280,14 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
         }
 
-        void RecordNotices(Action<VerifiedReadFinding> report) =>
-            DispatchNotices(notices!.Notices, Display,
+        void RecordNotices(Action<VerifiedReadFinding> report)
+        {
+            notices!.Observation.ReportCoverageLoss(report);
+            DispatchNotices(notices.Notices, Display,
                 model => liveBaseline.TryGetValue(model, out var baseline)
                     ? (baseline.Input, baseline.State.Dirty) : null,
                 report);
+        }
 
         void Compare(ModelDoc2 model, LiveState baseline, Action<VerifiedReadFinding> report)
         {
@@ -297,8 +330,20 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
         static string Key(UiDocument document) =>
             string.IsNullOrEmpty(document.Path) ? "doc:" + document.Title : ReadScope.Canonical(document.Path);
 
-        string Display(string value) => value.StartsWith("doc:", StringComparison.OrdinalIgnoreCase) ||
-            !Path.IsPathFullyQualified(value) ? value : PathTranslator.ToCaller(value, caller.ToCallerInfo());
+        bool[] ReadVisibilityDefaults() =>
+        [
+            app.GetDocumentVisible((int)SolidWorks.Interop.swconst.swDocumentTypes_e.swDocPART),
+            app.GetDocumentVisible((int)SolidWorks.Interop.swconst.swDocumentTypes_e.swDocASSEMBLY),
+            app.GetDocumentVisible((int)SolidWorks.Interop.swconst.swDocumentTypes_e.swDocDRAWING),
+        ];
+
+        string Display(string value)
+        {
+            if (!Path.IsPathFullyQualified(value))
+                return value;
+            try { return PathTranslator.ToCaller(value, caller.ToCallerInfo()); }
+            catch (PathFormatException) { return value; }
+        }
     }
 
     internal static void DispatchNotices(IEnumerable<ReadNotice> notices, Func<string, string> display,

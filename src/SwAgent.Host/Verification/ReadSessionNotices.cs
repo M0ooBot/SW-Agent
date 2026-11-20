@@ -17,7 +17,9 @@ internal sealed class ReadSessionNotices : IDisposable
     private readonly Dictionary<Guid, PartUiObservation> _parts = [];
     private readonly object _gate = new();
     private readonly HashSet<ReadNotice> _notices = [];
+    private const int NoticeLimit = 512;
     private long _epoch;
+    private bool _overflowed;
 
     internal ReadSessionNotices(ISldWorks app)
     {
@@ -32,6 +34,26 @@ internal sealed class ReadSessionNotices : IDisposable
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
+    internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed); } }
+
+    internal readonly record struct Checkpoint(long Epoch, bool Overflowed)
+    {
+        private const string RetentionExceeded = "SolidWorks event observation exceeded its retention limit.";
+
+        internal void RequirePreflightCoverage(long baselineEpoch, string changeMessage)
+        {
+            if (Overflowed)
+                throw new InvalidOperationException(RetentionExceeded);
+            if (Epoch != baselineEpoch)
+                throw new InvalidOperationException(changeMessage);
+        }
+
+        internal void ReportCoverageLoss(Action<VerifiedReadFinding> report)
+        {
+            if (Overflowed)
+                report(new("noticeCoverageLost", "(session)", RetentionExceeded));
+        }
+    }
     internal ReadNotice[] Notices { get { lock (_gate) return [.. _notices]; } }
 
     internal PartUiObservation.Sample? PartSample(Guid identity) =>
@@ -136,7 +158,13 @@ internal sealed class ReadSessionNotices : IDisposable
     {
         lock (_gate)
         {
-            _notices.Add(notice);
+            if (!_overflowed)
+            {
+                if (_notices.Count < NoticeLimit && notice.Identity is { Length: <= 4096 })
+                    _notices.Add(notice);
+                else if (!_notices.Contains(notice))
+                    _overflowed = true;
+            }
             _epoch++;
         }
         return 0;

@@ -76,6 +76,9 @@ internal interface IWorkerPort
     /// <summary>Raised for each worker <c>progress</c> line (SPEC/02 §4.1).</summary>
     event Action<ProgressMessage>? ProgressReceived;
 
+    /// <summary>Structured evidence from an in-progress verified read.</summary>
+    event Action<FindingMessage>? FindingReceived;
+
     /// <summary>
     /// Why a <c>sw_not_running</c> from the worker is so, when the bridge knows more (SPEC/02 §9.3): <c>elevation-mismatch</c>
     /// when every running SolidWorks is unreachable for that reason; else null.

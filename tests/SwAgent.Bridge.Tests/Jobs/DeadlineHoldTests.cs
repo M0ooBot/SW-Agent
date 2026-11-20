@@ -52,6 +52,71 @@ public sealed class DeadlineHoldTests : IDisposable
     private static HoldState Seen => new(Box, false);
 
     [Fact]
+    public void Snippet_act_and_verification_have_separate_deadlines_and_no_late_value_escapes()
+    {
+        var job = _scheduler.Submit(new JobRequest("s1", SnippetRequest.Tool, JobKind.Snippet,
+            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)));
+        _port.Phase(job.Id, JobPhase.Compiling);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        _port.Phase(job.Id, JobPhase.Preflighting);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Empty(_port.Deadlines);
+        _port.Phase(job.Id, JobPhase.Acting);
+        _time.Advance(TimeSpan.FromMilliseconds(150)); // the watchdog has not sampled this phase yet
+        _port.Phase(job.Id, JobPhase.Verifying);
+        Assert.True(job.IsVerifying);
+        Assert.True(job.IsPastDeadline(_time.GetUtcNow(), out var expired));
+        Assert.Contains("acting", expired!, StringComparison.Ordinal);
+
+        _port.Phase(job.Id, JobPhase.Serialising);
+        var result = JsonSerializer.SerializeToElement(new string('x', 25_000));
+        _port.Result(ResultMessage.Success(job.Id, result, new JobTiming(0, 0, 0, 0)));
+        var body = job.Result!.ToJson();
+        Assert.Equal("timeout", body["error"]!["code"]!.GetValue<string>());
+        Assert.False(body.ContainsKey("value"));
+        Assert.False(body.ContainsKey("fullResultPath"));
+        Assert.False(body.ContainsKey("contributable"));
+    }
+
+    [Theory]
+    [InlineData(JobPhase.Preflighting, 600_001, "preflighting")]
+    [InlineData(JobPhase.Acting, 101, "acting")]
+    public void Watchdog_kill_while_verifying_reports_the_earlier_expired_phase(
+        JobPhase phase, int durationMs, string stage)
+    {
+        var now = _time.GetUtcNow();
+        var job = new Job(SwAgent.Core.Jobs.JobId.New(), new JobRequest("s1", SnippetRequest.Tool,
+            JobKind.Snippet, NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)), now);
+        job.MarkDispatched(now);
+        job.EnterPhase(phase, now);
+        now = now.AddMilliseconds(durationMs);
+        job.EnterPhase(JobPhase.Verifying, now);
+        Assert.True(job.IsPastDeadline(now, out var expired));
+        job.DeadlineWhat = expired;
+        var reply = JobResults.FromWorkerEnd(job, new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "watchdog"));
+        var body = reply.ToJson();
+        Assert.Equal("timeout", body["error"]!["code"]!.GetValue<string>());
+        Assert.Contains(stage, body["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(body.ContainsKey("value"));
+    }
+
+    [Fact]
+    public void Verification_time_does_not_consume_the_snippet_act_budget()
+    {
+        var job = _scheduler.Submit(new JobRequest("s1", SnippetRequest.Tool, JobKind.Snippet,
+            NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)));
+        _port.Phase(job.Id, JobPhase.Preflighting);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        _port.Phase(job.Id, JobPhase.Acting);
+        _time.Advance(TimeSpan.FromMilliseconds(50));
+        _port.Phase(job.Id, JobPhase.Verifying);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Empty(_port.Deadlines);
+        _port.Result(ResultMessage.Success(job.Id, JsonSerializer.SerializeToElement(42), new JobTiming(0, 0, 0, 0)));
+        Assert.True(job.Result!.ToJson()["contributable"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public void Without_a_dialog_the_job_is_killed_at_its_deadline()
     {
         var job = Submit();

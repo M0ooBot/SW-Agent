@@ -54,7 +54,7 @@ internal static partial class KitReader
     private static T WithSolidBodies<T>(SwPath path, Func<ModelDoc2, object?[], string, CancellationToken, T> read)
     {
         ArgumentNullException.ThrowIfNull(path);
-        if (DocTypes.FromPath(path.WindowsPath) != DocType.Part)
+        if (!path.IsDocumentIdentity && DocTypes.FromPath(path.WindowsPath) != DocType.Part)
             throw new KitArgumentException($"'{path.Name}' is unsupported for part measurements. Use a SolidWorks part.", nameof(path));
 
         return WithDocument(path, (doc, runtime) =>
