@@ -62,6 +62,7 @@ internal sealed record TestScript(string Id, string Title, string Effects, bool 
     /// <summary>The script's <c>openTargets</c>.</summary>
     public bool OpenTargets { get; init; }
     public bool SupportsDryRun { get; init; } = true;
+    public IReadOnlyList<JsonObject> Evidence { get; init; } = [];
 }
 
 /// <summary>One entry of a test package's zip, as it will be written.</summary>
@@ -268,6 +269,8 @@ internal sealed partial class TestPackageBuilder
         {
             Add($"scripts/{script.Id}/script.json", ScriptJson(script).ToJsonString(Indented) + "\n");
             Add($"scripts/{script.Id}/script.csx", script.Code);
+            foreach (var evidence in script.Evidence)
+                AddSkill($"evidence/{evidence["id"]!.GetValue<string>()}.json", evidence.ToJsonString(Indented) + "\n");
         }
 
         AdjustFiles(files);
@@ -425,7 +428,7 @@ internal sealed partial class TestPackageBuilder
         ["id"] = s.Id,
         ["title"] = s.Title,
         ["status"] = s.Status,
-        ["evidence"] = new JsonArray(),
+        ["evidence"] = Strings(s.Evidence.Select(evidence => evidence["id"]!.GetValue<string>())),
         ["effects"] = s.Effects,
         ["irreversible"] = s.Irreversible,
         ["supportsDryRun"] = s.SupportsDryRun,

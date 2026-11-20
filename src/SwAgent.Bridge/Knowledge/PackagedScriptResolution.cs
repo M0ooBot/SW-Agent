@@ -60,7 +60,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                         return Failed(ErrorCode.InvalidArgument, $"Script '{id}' does not support dry runs.");
                     var code = StrictUtf8.GetString(codeBytes);
                     var provenance = new PackagedExportProvenance(package.Version, verifiedManifestSha256, script.Sha256,
-                        StrictUtf8.GetString(metadataBytes), script.Majors);
+                        StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, metadata.RootElement));
                     var title = provenance.Validate(code);
                     var scope = WritePreflightRequest.FromPackagedExport(parameters, caller);
                     return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
@@ -103,6 +103,48 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
             return Failed(ErrorCode.PreflightFailed, $"Cannot verify script '{id}' in package {package.Version}. {ex.Message}");
         }
     }
+
+    private static IReadOnlyList<int> VerifiedMajors(KnowledgePackage package, PackagedScript script, JsonElement metadata)
+    {
+        if (script.Status != "verified" || !metadata.TryGetProperty("evidence", out var evidence) ||
+            evidence.ValueKind != JsonValueKind.Array || evidence.GetArrayLength() > 64)
+            return [];
+        var verified = new SortedSet<int>();
+        foreach (var reference in evidence.EnumerateArray())
+        {
+            if (reference.ValueKind != JsonValueKind.String || reference.GetString() is not { Length: > 0 and <= 150 } id ||
+                !id.All(character => char.IsAsciiLetterOrDigit(character) || character == '-'))
+                continue;
+            var path = $"skills/sw-macro-database/evidence/{id}.json";
+            if (!package.Files.Any(file => file.Path == path))
+                continue;
+            var bytes = ReadFile(package, path, 64 * 1024);
+            try
+            {
+                using var document = JsonDocument.Parse(bytes);
+                var record = document.RootElement;
+                if (record.ValueKind == JsonValueKind.Object &&
+                    HasText(record, "id", id) && HasText(record, "subject", script.Id) &&
+                    HasText(record, "language", "csharp") && HasText(record, "scope", "full") &&
+                    HasText(record, "result", "pass") && record.TryGetProperty("major", out var major) &&
+                    major.ValueKind == JsonValueKind.Number && major.TryGetInt32(out var version) &&
+                    script.Majors.Contains(version) && RevisionMatchesMajor(record, version))
+                    verified.Add(version);
+            }
+            catch (JsonException)
+            {
+                // An unusable evidence record cannot waive approval.
+            }
+        }
+        return [.. verified];
+    }
+
+    private static bool HasText(JsonElement element, string key, string expected) =>
+        element.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String && value.ValueEquals(expected);
+
+    private static bool RevisionMatchesMajor(JsonElement evidence, int major) =>
+        evidence.TryGetProperty("swRevision", out var revision) && (revision.ValueKind == JsonValueKind.Null ||
+            (revision.ValueKind == JsonValueKind.String && Version.TryParse(revision.GetString(), out var parsed) && parsed.Major == major));
 
     private static byte[] ReadFile(KnowledgePackage package, string relative, int maxBytes)
     {
