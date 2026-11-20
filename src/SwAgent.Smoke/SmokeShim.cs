@@ -40,8 +40,9 @@ internal sealed class SmokeShim : IAsyncDisposable
 
     /// <summary>Starts the shim for a test instance and initializes the MCP session (the shim answers that itself, SPEC/02 §10.2).</summary>
     /// <param name="instance">The test instance.</param>
+    /// <param name="distro">The WSL caller's distro with the standard automount, or null for Windows.</param>
     /// <returns>The session.</returns>
-    public static async Task<SmokeShim> StartAsync(string instance)
+    public static async Task<SmokeShim> StartAsync(string instance, string? distro = null)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Shim.exe");
         var start = new ProcessStartInfo(exe)
@@ -56,6 +57,12 @@ internal sealed class SmokeShim : IAsyncDisposable
             StandardErrorEncoding = Encoding.UTF8,
             ArgumentList = { "--caller", "windows", "--instance", instance },
         };
+        if (distro is not null)
+        {
+            start.ArgumentList.Clear();
+            foreach (var arg in new[] { "--caller", "wsl", "--distro", distro, "--automount", "/mnt/", "--instance", instance })
+                start.ArgumentList.Add(arg);
+        }
         var process = new Process { StartInfo = start };
         var shim = new SmokeShim(process);
         process.ErrorDataReceived += (_, e) =>

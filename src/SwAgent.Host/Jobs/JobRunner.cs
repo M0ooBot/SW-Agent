@@ -144,6 +144,12 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var sample = UiOwnershipProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var measurement) &&
+                measurement.ValueKind == JsonValueKind.String && measurement.GetString() == "measurementFixture")
+            {
+                var sample = MeasurementFixtureJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
