@@ -161,3 +161,18 @@ Two additional cases on `c67f625` distinguished recovery during act from interru
 Both isolated process groups exited. The user's SolidWorks process survived both tests. The transcripts and durable records are under `C:\SwAgentSpikes\e1-real-bridge-restart` and `C:\SwAgentSpikes\e1-worker-verify-interruption`. SolidWorks process loss is a separate case.
 
 On `5a00905`, a second bridge interruption exercised the other side of the durable act boundary. Once `sw_change` reported `verifying` and the STEP existed, the test terminated its bridge (PID 95084). The replacement bridge (PID 72436) returned change `c_01M7X8R168ZMYYE9EMAMQ1KM5W` as `verify_incomplete`, retained the backup undo route and released the write slot. The published STEP had SHA-256 `f80ed38b6985f2250df0100c0b277eddcc27dc138ec7adabcd0ed451439ffae2`. The 192 MiB unrelated file matched its original hash. The transcript and final record are under `C:\SwAgentSpikes\e1-bridge-verify-interruption`.
+
+## Multi-file recovery and SolidWorks process loss
+
+These checks used SolidWorks 2026 SP0 and disposable files. The regular interactive SolidWorks process was PID 14944. The tested closed-file worker code was integrated through `82f6da0`. Two later changes to the MCP tool descriptions are included in `2022f74`.
+
+| Case | Observed result |
+|---|---|
+| Two closed parts | The private fixture ran the production batch actor on two independent parts. Both dimensions changed from 20 to 25 mm. Change `c_01M7XCE1EN9M74X7892N0RZCRS`, backup undo `c_01M7XCE43WJY3Y6T7JFBSAQC77` and undo-of-undo `c_01M7XCE5DPBF438H97WVS1T7TW` recovered both original and both edited file hashes. |
+| Public batch cancelled | The installed MCP route showed one approval for both paths. Owner cancellation of `c_01M7XB47W8WMDQ4CDZTPY7WGGX` completed before backup or act. |
+| Worker terminated between two recoveries | PID 93776 stopped with item one durably restored and item two published. A later writer replaced item one. The replacement worker preserved that file, named the conflict, and restored item two byte for byte. Repeat recovery converged. A separate explicit restore from the partial batch backed up the later writer's state and restored both originals (`c_01M7XBGP1C4PZWJ9G2WK09P3ME`). |
+| Ownership in a second process | With an unrelated part open in test-owned PID 64636, public export `c_01M7XA701114ZRBBNG6CJAWXEQ` succeeded. Opening the actual source in that process made `c_01M7XA748BKSGCJMBQWNDV7R7Q` refuse before acting and name its path and PID. The worker also named the PID of a starting instance whose ownership could not yet be observed. |
+| SolidWorks exited during act | The fixture terminated only its own process, PID 88456, after change `c_01M7XC7ZRV8Z81EKQ3F33M9X5S` durably entered act. The replacement attached to PID 14944. The report retained `sw_lost`, verified the original absence of the output and recorded the recovery outcome `restored`. |
+| Target opened after admission | A second worker opened the disposable target after `c_01M7XCHYETWYCEACY5M23CDY9F` entered act. The actor refused to save. The open target stayed clean at 20 mm, and the diagnostic named the path and its owning PID. |
+
+The durable records, process identities, hash comparisons and independent reads are under `C:\SwAgentSpikes\e1-native-batch-live` and `C:\SwAgentSpikes\e1-owned-rot`. The final cumulative Windows runs had 2,706 passing tests, 23 skips and zero failures. Debug and Release built without warnings. Eighteen end-to-end tests require an environment without a running SolidWorks process.

@@ -42,9 +42,12 @@ The worker also changed a closed native part from 20 to 25 mm and restored its
 original bytes. A second run used the exact packaged dimension recipe. The
 AP214 export ran with the user's original STEP preference restored and produced
 one independently measured solid. These cases used worker-owned private fixtures.
-Cross-instance ownership, multi-file recovery and tray Stop now still need live
-evidence before E1 acceptance.
+The public packaged edit also passed. A test-owned second SolidWorks process,
+two-file restart recovery and a late takeover have since passed live checks.
+The remaining E1 work includes attended batch approval, tray Stop now and the
+dirty, suppressed, lightweight and elevated ownership cases.
 [Native edit and AP214 measurements](spikes/phaseE-packaged-writes.md#closed-native-dimension-and-ap214-recipes)
+· [Multi-file and process-loss evidence](spikes/phaseE-closed-step.md#multi-file-recovery-and-solidworks-process-loss)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
