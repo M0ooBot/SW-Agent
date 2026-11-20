@@ -34,7 +34,9 @@ public sealed class ScriptContractTests
     [Theory]
     [InlineData("""Kit.Docs.FindOpenDocument("Part");""")]
     [InlineData("""Kit.Features.FindByName(null!, "Front Plane");""")]
-    public void Kit_handle_lookups_are_only_available_in_the_full_API_contract(string code)
+    [InlineData("""Kit.Docs.WithActiveDocument(null!, () => { });""")]
+    [InlineData("""Kit.Select.WithFeature(null!, null!, 0, () => { });""")]
+    public void Kit_operations_with_handles_are_only_available_in_the_full_API_contract(string code)
     {
         using var compiler = new QueryCompiler();
         using var cache = new QueryCache(compiler);

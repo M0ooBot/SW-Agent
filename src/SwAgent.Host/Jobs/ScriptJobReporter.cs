@@ -5,7 +5,7 @@ using SwAgent.Host.Verification;
 
 namespace SwAgent.Host.Jobs;
 
-internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMessage> send, VerifiedReadContext context,
+internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMessage> send,
     Action<VerifiedReadFinding> report) : IScriptReporter
 {
     internal const int ProgressLimit = 24;
@@ -37,7 +37,7 @@ internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMess
         send(new ProgressMessage(id, text));
     }
 
-    public void Wrote(string path) => Safely(() => context.ReportWrite(path));
+    public void Wrote(string path) => Safely(() => report(new("reportedWrite", path, "The read reported a write.")));
 
     public void Modified(string path) => Wrote(path);
 
