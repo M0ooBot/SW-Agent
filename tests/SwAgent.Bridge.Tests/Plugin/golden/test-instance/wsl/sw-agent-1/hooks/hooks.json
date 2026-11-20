@@ -11,6 +11,17 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/deny-check.sh", "--shell-warning"],
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

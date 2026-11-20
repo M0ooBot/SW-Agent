@@ -76,6 +76,12 @@ public sealed class DataRoot
     /// <summary><c>logs\</c>: timing logs.</summary>
     public string LogsDir => Path.Combine(Root, "logs");
 
+    /// <summary>Metadata-only shell warnings from the installed shim.</summary>
+    public string DirectComFlagsDir => Path.Combine(LogsDir, DirectComFlagsFolderName);
+
+    /// <summary>The folder name used by the shell warning writer and timing report.</summary>
+    public const string DirectComFlagsFolderName = "direct-com";
+
     /// <summary><c>skills\</c>: installed knowledge packages.</summary>
     public string SkillsDir => Path.Combine(Root, "skills");
 
