@@ -52,7 +52,9 @@ internal static class StepRestoreAct
             tree?.VerifyArchive(CancellationToken.None);
             CheckTree(plan.Archived is not null, requireApproved: false, CancellationToken.None);
         });
-        return transaction.Report(manifest);
+        var report = transaction.Report(manifest);
+        ClosedStepAct.AddPackageProvenance(report, plan.Package, request.PlanHash);
+        return report;
 
         void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
             StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);

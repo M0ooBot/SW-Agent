@@ -107,7 +107,8 @@ internal static class Program
             Queries = queries,
             WorkerGeneration = options.PipeName,
             WriteCapabilities = options.Slot == SlotId.User
-                ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery, WriteCapabilities.PackageStepDryRun] : [],
+                ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
+                    WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,
