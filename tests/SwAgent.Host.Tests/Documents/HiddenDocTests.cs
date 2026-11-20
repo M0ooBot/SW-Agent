@@ -32,6 +32,39 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
+    public void A_blocking_window_is_named_before_hidden_open_changes_the_session()
+    {
+        _host.HiddenOpenBusy = () => "Measure - user.SLDPRT";
+
+        var failure = Assert.Throws<UserBusyException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        Assert.Contains("Measure - user.SLDPRT", failure.Message, StringComparison.Ordinal);
+        Assert.Empty(_events);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    public void An_empty_open_with_zero_error_only_uses_positive_dialog_evidence(int error, bool blocking)
+    {
+        _host.OpenErrors[Assembly] = error;
+        _host.ExternalReferencePreference = 1;
+        var probes = 0;
+        _host.HiddenOpenBusy = () => ++probes == 3 && blocking ? "Open" : null;
+
+        var failure = Record.Exception(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        if (error == 0 && blocking)
+            Assert.IsType<UserBusyException>(failure);
+        else
+            Assert.Equal(error, Assert.IsType<DocumentOpenException>(failure).LoadError);
+        Assert.Equal(error == 0 ? 3 : 2, probes);
+        Assert.True(_log.Has("hidden.externalReferences"));
+        AssertSessionAsFound();
+    }
+
+    [Fact]
     public void Each_change_is_journaled_before_it_happens_and_removed_after_it_is_undone()
     {
         _host.Drags[Assembly] = [new FakeDoc(@"C:\Work\p.SLDPRT")];

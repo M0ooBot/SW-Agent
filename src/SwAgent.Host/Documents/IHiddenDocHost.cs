@@ -17,6 +17,10 @@ internal interface IHiddenDocHost<TDoc>
 {
     (int Pid, DateTimeOffset Started)? SessionIdentity => null;
 
+    string? FindHiddenOpenBusy() => null;
+
+    int? ExternalReferencesSetting() => null;
+
     /// <summary><c>ISldWorks.GetDocumentVisible</c>.</summary>
     bool GetDocumentVisible(int type);
 

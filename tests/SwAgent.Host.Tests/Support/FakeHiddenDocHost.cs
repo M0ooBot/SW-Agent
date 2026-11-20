@@ -122,6 +122,12 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     public Dictionary<int, Exception> RestoreThrows { get; } = [];
 
     /// <summary>How many times what visible documents hold was read (a walk of every visible assembly's components in SolidWorks).</summary>
+    public Func<string?>? HiddenOpenBusy { get; set; }
+    public int? ExternalReferencePreference { get; set; }
+
+    public string? FindHiddenOpenBusy() => HiddenOpenBusy?.Invoke();
+    public int? ExternalReferencesSetting() => ExternalReferencePreference;
+
     public int HolderReads { get; private set; }
 
     /// <summary>Called with each close request before it is acted on (the user acting meanwhile).</summary>

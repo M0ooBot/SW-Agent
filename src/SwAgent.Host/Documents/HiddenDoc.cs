@@ -125,6 +125,7 @@ internal sealed class HiddenDoc<TDoc>
             if (_unrestored.Any)
                 RetryUnrestored(path);
             cancel.ThrowIfCancellationRequested();
+            ThrowIfUserBusy();
             if (_leftovers.Any)
                 RetryLeftovers(gate.ActiveNames());
 
@@ -141,6 +142,9 @@ internal sealed class HiddenDoc<TDoc>
                 throw new HiddenOpenBusyException($"'{dependency.Path}', a dependency of '{path}', is already loaded invisibly in SolidWorks.");
             var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
             userNames = FileNames(users);
+
+            if (_host.ExternalReferencesSetting() is { } references)
+                _log.Event("hidden.externalReferences", $"'{path}' swLoadExternalReferences={(swLoadExternalReferences_e)references} ({references})");
 
             // Suppress windows for any dependencies the open loads, regardless of their type.
             claim.Acquire(gate, scope);
@@ -344,15 +348,24 @@ internal sealed class HiddenDoc<TDoc>
         return [.. candidates.Where(d => !holders.ContainsKey(Path.GetFileName(d.Path))).Select(d => d.Path)];
     }
 
+    private void ThrowIfUserBusy()
+    {
+        if (_host.FindHiddenOpenBusy() is { } busy)
+            throw new UserBusyException(busy);
+    }
+
     private TDoc Open(string path, int type, Action dispatching, out bool alreadyOpen)
     {
         _options.OnOpening?.Invoke(true);
         try
         {
+            ThrowIfUserBusy();
             dispatching();
             var document = _host.Open(path, type, out var errors, out var warnings);
             alreadyOpen = (warnings & (int)swFileLoadWarning_e.swFileLoadWarning_AlreadyOpen) != 0;
             _log.Event("hidden.open", $"'{path}' opened={document is not null} errors={errors} warnings={warnings}");
+            if (document is null && errors == 0)
+                ThrowIfUserBusy();
             return document ?? throw new DocumentOpenException(path, errors, LoadErrors.Describe(errors));
         }
         finally

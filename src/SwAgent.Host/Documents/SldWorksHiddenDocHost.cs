@@ -17,6 +17,10 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
 {
     public (int Pid, DateTimeOffset Started)? SessionIdentity => (pid, started);
 
+    public string? FindHiddenOpenBusy() => InteractivePrecheck.FindBusy(app, pid, hiddenOpen: true);
+
+    public int? ExternalReferencesSetting() => app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swLoadExternalReferences);
+
     private const int OpenOptions = (int)swOpenDocOptions_e.swOpenDocOptions_Silent | (int)swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
 
     /// <inheritdoc/>
