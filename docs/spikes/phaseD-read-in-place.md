@@ -99,11 +99,18 @@ Both assemblies and parts were closed and the instance returned to an empty inve
 Direct API renaming and restoring the same already-dirty feature entirely within the callback
 did not emit an attributable notice on this revision and left the checked fingerprint unchanged.
 This remains within SPEC/04's limitation for transient changes without an observed signal.
-Generic modification, selection and activation notices prompt resampling without attributing a
-content edit. Specific content, configuration and save notices survive verification retries.
+Selection and activation notices prompt resampling without attributing a content edit.
+Document-specific ModifyNotify is retained as first-dirty evidence when the baseline was clean.
+Specific content, configuration and save notices survive verification retries.
 
 The Debug fixtures are authorized only after preparation completes. Each mutating hook checks
 the recorded SolidWorks PID and start time, the originally created native file identity and the
 open model's COM identity as applicable. File identity queries refuse reparse objects. Tests
 exercise denial before the Save3 and QuitDoc callbacks, including a real file replacement and
 a symbolic-link control when the Windows account permits creating one.
+
+The gated read-in-place verifier refuses drawing inputs, including untitled drawings, until it can
+establish the referenced configurations of views on every sheet. An unrelated open drawing is
+still observed under the session checks. A path-only edge between loaded inputs needs direct
+occurrence evidence for the same loaded model. Derived-part and assembly external references
+whose measured configuration cannot be established therefore refuse preflight.

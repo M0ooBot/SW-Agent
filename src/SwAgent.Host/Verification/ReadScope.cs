@@ -6,7 +6,7 @@ using SwAgent.Internal;
 namespace SwAgent.Host.Verification;
 
 internal sealed record ReadTarget(string Identity, string? File, Guid? OpenIdentity);
-internal sealed record ReadReference(string Source, string Name, string Recorded, string Resolved);
+internal sealed record ReadReference(string Source, string Name, string Recorded, string Resolved, string? RecordedFile = null);
 internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, ReadReference[] References, LiveOccurrence[] Occurrences)
 {
     internal static ReadScope Resolve(ISldWorks app, IReadOnlyList<string> targets, UiDocument[] inventory,
@@ -30,8 +30,10 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
             else
             {
                 var path = Canonical(PathTranslator.ToWindows(target, caller.ToCallerInfo()));
-                if (DocTypes.FromPath(path) == DocType.Other)
+                var type = DocTypes.FromPath(path);
+                if (type == DocType.Other)
                     throw new InvalidOperationException($"'{target}' is not a SolidWorks model path.");
+                RequireLoadedSource(type, target);
                 if (!File.Exists(path))
                     throw new InvalidOperationException($"The target '{target}' does not exist or cannot be inspected.");
                 resolved.Add(new(path, path, null));
@@ -72,6 +74,9 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 ResolvePairs(file, recorded, found);
             }
             LiveReferenceInventory.RequireComparable(occurrences, inventory.Select(doc => doc.Identity).ToHashSet());
+            RequireLoadedEdges(references, occurrences,
+                openByPath.ToDictionary(group => group.Key,
+                    group => group.Select(entry => entry.Identity.Identity).ToArray(), PathIdentity.Comparer));
 
             void VisitLive(string file)
             {
@@ -81,6 +86,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                 if (matches.Length == 0)
                     return;
                 var model = matches[0].Model;
+                RequireLoadedSource(DocTypes.FromSolidWorks(model.GetType()), file);
                 ResolvePairs(file, ReadLivePairs(model, file), []);
                 if (model is not AssemblyDoc)
                     return;
@@ -141,8 +147,38 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                     foreach (var file in resolvedSearch)
                         pending.Enqueue(file);
                     foreach (var resolvedFile in resolvedSearch.DefaultIfEmpty(recordedFile!))
-                        references.Add(new(source, name, original, resolvedFile));
+                        references.Add(new(source, name, original, resolvedFile, recordedFile));
                 }
+            }
+        }
+    }
+
+    internal static void RequireLoadedSource(DocType type, string source)
+    {
+        if (type == DocType.Drawing)
+            throw new InvalidOperationException($"The referenced view configurations across sheets of drawing '{source}' are unavailable.");
+    }
+
+    internal static void RequireLoadedEdges(IEnumerable<ReadReference> references, IEnumerable<LiveOccurrence> occurrences,
+        IReadOnlyDictionary<string, Guid[]> loaded)
+    {
+        var direct = occurrences.Where(item => item.Direct && item.Model is not null)
+            .ToLookup(item => item.Owner, PathIdentity.Comparer);
+        foreach (var edge in references)
+        {
+            if (!loaded.ContainsKey(edge.Source))
+                continue;
+            CheckEndpoint(edge.Resolved);
+            if (edge.RecordedFile is { } recorded && !PathIdentity.Comparer.Equals(recorded, edge.Resolved))
+                CheckEndpoint(recorded);
+
+            void CheckEndpoint(string path)
+            {
+                if (!loaded.TryGetValue(path, out var models))
+                    return;
+                if (models.Length != 1 || !direct[edge.Source].Any(occurrence =>
+                    occurrence.Model == models[0] && PathIdentity.Comparer.Equals(occurrence.Path, path)))
+                    throw new InvalidOperationException($"Loaded reference '{path}' from '{edge.Source}' has no proven occurrence configuration.");
             }
         }
     }

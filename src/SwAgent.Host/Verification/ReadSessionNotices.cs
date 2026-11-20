@@ -5,12 +5,12 @@ using SwAgent.Host.Documents;
 
 namespace SwAgent.Host.Verification;
 
-internal enum ReadNoticeKind { Content, Configuration, Save, Closed, Opened }
+internal enum ReadNoticeKind { Modified, Content, Configuration, Save, Closed, Opened }
 
 internal sealed record ReadNotice(Guid? Model, string Identity, ReadNoticeKind Kind);
 
-/// <summary>Specific content and inventory notices are sticky. Generic modification and selection
-/// notices only invalidate an in-flight comparison. Snapshots remain required.</summary>
+/// <summary>Document content and inventory notices are sticky. Selection notices only
+/// invalidate an in-flight comparison. Snapshots remain required.</summary>
 internal sealed class ReadSessionNotices : IDisposable
 {
     private readonly List<Action> _detach = [];
@@ -43,7 +43,7 @@ internal sealed class ReadSessionNotices : IDisposable
         switch (model)
         {
             case DPartDocEvents_Event events:
-                Add(() => events.ModifyNotify += Changed, () => events.ModifyNotify -= Changed);
+                Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
                 Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
@@ -59,7 +59,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
                 break;
             case DAssemblyDocEvents_Event events:
-                Add(() => events.ModifyNotify += Changed, () => events.ModifyNotify -= Changed);
+                Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
                 Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
@@ -76,7 +76,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 Add(() => events.ComponentConfigurationChangeNotify += ComponentConfigurationChanged, () => events.ComponentConfigurationChangeNotify -= ComponentConfigurationChanged);
                 break;
             case DDrawingDocEvents_Event events:
-                Add(() => events.ModifyNotify += Changed, () => events.ModifyNotify -= Changed);
+                Add(() => events.ModifyNotify += Modified, () => events.ModifyNotify -= Modified);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
                 Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
@@ -103,6 +103,7 @@ internal sealed class ReadSessionNotices : IDisposable
         }
 
         int Attributed(ReadNoticeKind kind) => Record(new(identity.Identity, key, kind));
+        int Modified() => Attributed(ReadNoticeKind.Modified);
         int ContentChanged() => Attributed(ReadNoticeKind.Content);
         int ConfigurationChanged() => Attributed(ReadNoticeKind.Configuration);
         int DimensionChanged(object _) => ContentChanged();

@@ -6,7 +6,7 @@ using SwAgent.Internal;
 namespace SwAgent.Host.Verification;
 
 internal sealed record LiveOccurrence(string Owner, string Name, string Path, string Configuration,
-    int Suppression, Guid? Model, string? ActiveConfiguration);
+    int Suppression, Guid? Model, string? ActiveConfiguration, bool Direct = false);
 
 /// <summary>Reads the tree in occurrence context, without switching configuration or resolving components.</summary>
 internal static class LiveReferenceInventory
@@ -79,7 +79,7 @@ internal static class LiveReferenceInventory
                 foreach (var item in siblings)
                 {
                     cancel.ThrowIfCancellationRequested();
-                    var occurrence = describe(item);
+                    var occurrence = describe(item) with { Direct = depth == 0 };
                     result.Add(occurrence);
                     Visit(children(item), depth + 1);
                 }

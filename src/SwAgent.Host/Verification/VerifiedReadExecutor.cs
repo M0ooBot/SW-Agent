@@ -322,6 +322,20 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             !Path.IsPathFullyQualified(value) ? value : PathTranslator.ToCaller(value, caller.ToCallerInfo());
     }
 
+    internal static VerifiedReadFinding? ModelNoticeFinding(ReadNoticeKind kind, string identity, bool input, bool wasDirty)
+    {
+        // ModifyNotify identifies the first clean-to-dirty transition. For a previously dirty
+        // model require a specific notice or the ordinary live fingerprint comparison.
+        var evidence = kind switch
+        {
+            ReadNoticeKind.Modified when !wasDirty => "SolidWorks reported the document becoming modified.",
+            ReadNoticeKind.Content => "SolidWorks reported a content edit.",
+            ReadNoticeKind.Configuration => "SolidWorks reported a configuration change.",
+            _ => null,
+        };
+        return evidence is null ? null : new(input ? "inputChanged" : "changedDuringJob", identity, evidence);
+    }
+
     private static void CheckSta()
     {
         if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
