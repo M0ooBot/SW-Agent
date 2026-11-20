@@ -4,7 +4,8 @@ A local **SolidWorks bridge** for AI coding agents. It holds the connection to a
 SolidWorks, and it gives Claude Code or Codex the tools to work with it through an MCP server — in
 any terminal.
 
-Status: **Phase B accepted, Phase C in progress** ([SPEC/03](SPEC/03-phaseC-knowledge-package.md)). The design is
+**Phase C is accepted.** Claude Code and Codex can use the bridge on Windows and Ubuntu WSL.
+See the [Phase C acceptance record](docs/reviews/2026-11-19-phasec-smoke-verification.md). The design is
 [docs/DESIGN.md](docs/DESIGN.md), and the SW-Macro-Database changes it needs are planned in
 [docs/SW-MACRO-DATABASE-PLAN.md](docs/SW-MACRO-DATABASE-PLAN.md).
 
@@ -42,6 +43,9 @@ Open a new session and ask the SW-Agent plugin to call `sw_status`. Both plugins
 commands and patches that explicitly name SolidWorks binaries or the SolidWorks COM application.
 Review and trust that guard using `/hooks` in Codex CLI or **Settings > Hooks** in the desktop app.
 Use SW-Agent tools for all SolidWorks file and COM access, including paths produced by shell expansion.
+After a knowledge update, Claude Code reads the regenerated skills in a new session. For Codex,
+run `codex plugin add sw-agent@sw-agent-codex` on that platform and open a new session to load
+the refreshed skills. Tool calls already use the bridge's current knowledge package.
 
 Use `-SkipWindowsClaude`, `-SkipWslClaude`, `-SkipWindowsCodex`, or `-SkipWslCodex` to select the
 clients. Use `-SkipWsl` to skip WSL entirely, or `-WslDistro <name>` to pick another distro. For a

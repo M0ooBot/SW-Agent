@@ -14,3 +14,27 @@ build. One Phase B SolidWorks startup held foreground briefly, in 9 of 1,119 sam
 knowledge case did not take foreground. No existing SolidWorks or live client profile was used.
 
 The detailed log is at C:\SwAgentBuild\phaseC-dev-install\phaseC-smoke-acceptance.log.
+
+## Integrated acceptance and live installation
+
+The integrated runtime at `b84a3c9` passed all 210 checks again on SolidWorks 2026.
+The six Windows Debug suites passed 2,397 tests in total. The 24 end-to-end cases were
+run together after Smoke closed its SolidWorks instance. Four cases in the other suites
+were skipped in this run: two opt-in visual checks, a Release-only check, and a symlink
+test requiring Windows privileges. The [review UI record](2026-11-19-phasec-knowledge-review-verification.md)
+includes the separate render and UI Automation checks. The full Windows Release solution
+built with zero warnings or errors. Local integrated results are in
+`C:\SwAgentBuild\phaseC-release-b84a3c9`.
+
+The Windows PowerShell developer installer published the Native AOT shim from `f24cf89`,
+verified the v2.0.0 release digest, registered all four live clients, enabled the scheduled
+task and logon entry, and started the bridge. All 24 installed Claude deny-hook checks passed.
+
+| Live client | Verified behavior |
+|---|---|
+| Claude Code on Windows and Ubuntu WSL | Each enabled its SW-Agent plugin, resolved its active v2.0.0 skill with ten always-listed gotchas, and connected to the plugin's MCP server. The checks used no model turns. |
+| Codex on Windows and Ubuntu WSL | Each advertised twelve tools, read the v2.0.0 skill, and called `sw_status` and `db_search` through the normal bridge. The calls reported the correct platform and package and returned matching search results. |
+
+Codex reported the installed hook as awaiting trust in each profile. The installer leaves
+that decision to the user. The [four-client update check](2026-11-19-phasec-knowledge-review-verification.md)
+records how fresh sessions loaded new skills after a package update.
