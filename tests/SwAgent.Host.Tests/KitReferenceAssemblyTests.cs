@@ -77,6 +77,17 @@ public sealed class KitReferenceAssemblyTests
     }
 
     [Fact]
+    public void The_import_member_names_its_exact_packaged_script_and_scope_entry()
+    {
+        const string prefix = "M:SwAgent.Kit.Docs.ImportStepPart(";
+        var member = KitReferenceMembers().Single(element =>
+            ((string?)element.Attribute("name"))?.StartsWith(prefix, StringComparison.Ordinal) == true);
+        var script = member.Element("packaged-script");
+        Assert.Equal("convert-step-part", (string?)script?.Attribute("id"));
+        Assert.Equal("files-06-import-standalone-step-part", (string?)script?.Attribute("entry"));
+    }
+
+    [Fact]
     public void Only_the_integer_preference_overload_links_to_the_step_protocol_recipe()
     {
         const string entry = "files-04-export-a-body-to-step";

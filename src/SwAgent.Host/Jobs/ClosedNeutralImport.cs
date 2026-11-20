@@ -12,6 +12,9 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Stages a standalone native part and verifies its solid by independently reopening it.</summary>
 internal static class ClosedNeutralImport
 {
+    private const int Interconnect = (int)swUserPreferenceToggle_e.swMultiCAD_Enable3DInterconnect;
+    private const int MaintainLinks = (int)swUserPreferenceToggle_e.swMultiCAD_3DInterconnectMaintainLinks;
+
     internal static double Stage(AttachedInstance instance, WorkerJournal journal, HiddenDoc<ModelDoc2> hidden,
         string snapshot, string stage, CancellationToken cancel, Action? beforeLoad = null, Action? afterLoad = null)
     {
@@ -27,10 +30,10 @@ internal static class ClosedNeutralImport
         var title = Path.GetFileNameWithoutExtension(privateSource) + Path.GetExtension(stage);
         var preferences = new JournaledPreferences(new SldWorksSettings(app), journal);
         var volume = 0d;
-        using (var gate = HiddenOpenLock.Enter((instance.Pid, instance.Started), _ => { }, cancel))
+        var identity = (instance.Pid, instance.Started);
+        using (var gate = HiddenOpenLock.Enter(identity, _ => { }, cancel))
         {
             var pending = journal.BeforeNeutralImport(privateSource, title);
-            var dispatched = false;
             ModelDoc2? model = null;
             try
             {
@@ -41,10 +44,9 @@ internal static class ClosedNeutralImport
                 {
                     foreach (var type in visibility.Keys)
                         app.DocumentVisible(false, type);
-                    preferences.With(PreferenceType.Toggle, (int)swUserPreferenceToggle_e.swMultiCAD_Enable3DInterconnect,
+                    preferences.With(PreferenceType.Toggle, Interconnect,
                         PreferenceEntry.ToJson(false), () => preferences.With(PreferenceType.Toggle,
-                            (int)swUserPreferenceToggle_e.swMultiCAD_3DInterconnectMaintainLinks,
-                            PreferenceEntry.ToJson(false), LoadAndSave, cancel), cancel);
+                            MaintainLinks, PreferenceEntry.ToJson(false), LoadAndSave, cancel), cancel);
                 }
                 finally
                 {
@@ -56,8 +58,9 @@ internal static class ClosedNeutralImport
                 try
                 {
                     if (model is not null && IsSoleHiddenImport(app, model, title))
-                        app.QuitDoc(model.GetTitle());
-                    if (!dispatched || IsEmpty(app))
+                        app.QuitDoc(title);
+                    if (IsEmpty(app) && !HiddenOpenLock.NeedsRepair(identity) &&
+                        !journal.Entries.OfType<PreferenceEntry>().Any(e => e.Preference is Interconnect or MaintainLinks))
                         journal.Restored(pending);
                 }
                 finally
@@ -77,7 +80,6 @@ internal static class ClosedNeutralImport
                     beforeLoad?.Invoke();
                     cancel.ThrowIfCancellationRequested();
                     RequireEmpty(app);
-                    dispatched = true;
                     var errors = 0;
                     model = app.LoadFile4(privateSource, "r", data, ref errors) as ModelDoc2;
                     afterLoad?.Invoke();
@@ -135,7 +137,7 @@ internal static class ClosedNeutralImport
         var documents = ComObjects.AsArray(app.GetDocuments());
         try
         {
-            return documents is [var only] && ReferenceEquals(only, model) && !model.Visible &&
+            return documents is [var only] && ReferenceEquals(only, model) && app.GetDocumentCount() == 1 && !model.Visible &&
                 string.IsNullOrEmpty(model.GetPathName()) &&
                 string.Equals(model.GetTitle(), expectedTitle, StringComparison.OrdinalIgnoreCase);
         }

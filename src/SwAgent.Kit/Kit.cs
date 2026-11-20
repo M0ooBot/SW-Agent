@@ -134,6 +134,7 @@ public static partial class Kit
         /// <param name="source">The approved STEP input.</param>
         /// <param name="destination">The approved new native part path.</param>
         /// <entry id="files-01-batch-convert-step" />
+        /// <packaged-script id="convert-step-part" entry="files-06-import-standalone-step-part" />
         [Entry("files-01-batch-convert-step")]
         public static void ImportStepPart(SwPath source, SwPath destination)
         {
