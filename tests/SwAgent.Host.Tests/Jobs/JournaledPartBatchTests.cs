@@ -45,6 +45,24 @@ public sealed class JournaledPartBatchTests : IDisposable
     }
 
     [Fact]
+    public void A_hidden_part_leaves_the_inapplicable_tree_window_alone()
+    {
+        var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
+        var settings = new FakeSettings([]);
+        settings.OpenDocument(Doc);
+        using (JournaledPartBatch.Begin(settings, journal, Doc, () => [], () => true, () => { }, _ => { },
+            TestContext.Current.CancellationToken, hasTreeWindow: false))
+        {
+            Assert.Equal([true], settings.GetGraphics(Doc, GraphicsTarget.FeatureTreeWindow));
+            Assert.Equal([false], settings.GetGraphics(Doc, GraphicsTarget.FeatureTree));
+            Assert.Equal(3, journal.Entries.Count);
+        }
+        Assert.False(settings.CommandInProgress);
+        Assert.Equal([true], settings.GetGraphics(Doc, GraphicsTarget.FeatureTree));
+        Assert.Empty(journal.Entries);
+    }
+
+    [Fact]
     public void A_new_error_stops_completion_even_when_it_matches_an_existing_error_and_restores_every_setting()
     {
         var journal = Open(new JournalStore(Path.Combine(_directory, "journal.json")));
