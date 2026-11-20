@@ -13,6 +13,9 @@ public static class WriteCapabilities
 
     /// <summary>Conservative reconciliation of a durably interrupted closed STEP change.</summary>
     public const string ClosedStepRecovery = "closed-step-recovery-v1";
+
+    /// <summary>A backed-up dry run of the pinned convert-step script.</summary>
+    public const string PackageStepDryRun = "package-step-dry-run-v1";
 }
 
 /// <summary>A durable write boundary that only the bridge may commit.</summary>
