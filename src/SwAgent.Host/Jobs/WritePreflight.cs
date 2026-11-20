@@ -130,7 +130,9 @@ internal static class WritePreflight
                 }
             }
             if (affected)
-                throw new IOException(loadedBy is null ? $"'{canonical}' is open in SolidWorks." : $"'{canonical}' is loaded by '{loadedBy}'.");
+                throw new IOException(loadedBy is null
+                    ? $"'{canonical}' is open in SolidWorks. Close it first."
+                    : $"'{canonical}' is loaded by '{loadedBy}'. Close the owning document first.");
             if (!string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 unverified.Add($"'{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
