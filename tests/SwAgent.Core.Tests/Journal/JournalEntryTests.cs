@@ -38,6 +38,26 @@ public sealed class JournalEntryTests : IDisposable
         Assert.Equal(0.5, Assert.IsType<PreferenceEntry>(back[3]).Old.GetDouble());
     }
 
+    [Fact]
+    public void Scoped_and_legacy_hidden_opens_have_distinct_recovery_contracts()
+    {
+        var store = new JournalStore(Path.Combine(_dir, "journal", "user.json"));
+        const string target = @"C:\Work\target.SLDASM";
+        const string part = @"C:\Work\dep.SLDPRT";
+        store.Save(JournalDocument.Empty
+            .WithEntry(42, Start, new HiddenOpenEntry("legacy", Start, target, []))
+            .WithEntry(42, Start, new ScopedHiddenOpenEntry("scoped", Start, target, [], [target, part], [target])));
+
+        var text = File.ReadAllText(store.Path);
+        var entries = store.Load()!.EntriesFor(42, Start);
+        Assert.IsType<HiddenOpenEntry>(entries[0]);
+        var scoped = Assert.IsType<ScopedHiddenOpenEntry>(entries[1]);
+        Assert.Equal([target, part], scoped.Scope);
+        Assert.Equal([target], scoped.OwnedPaths);
+        File.WriteAllText(store.Path, text.Replace("scopedHiddenOpen", "unrecognizedHiddenOpen", StringComparison.Ordinal));
+        Assert.Throws<JournalCorruptException>(() => store.Load());
+    }
+
     [Theory]
     [InlineData(PreferenceType.Toggle, "true", true)]
     [InlineData(PreferenceType.Toggle, "1", false)]

@@ -52,6 +52,8 @@ internal sealed class FakeDoc(string path, string? title = null)
 /// </summary>
 internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<FakeDoc>
 {
+    public (int Pid, DateTimeOffset Started)? SessionIdentity { get; set; }
+
     private readonly List<FakeDoc> _open = [];
     private bool _collected;
 
@@ -71,7 +73,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         events.Add($"dependencies {System.IO.Path.GetFileName(path)}");
         if (DependenciesThrow is { } ex)
             throw ex;
-        return Deps.GetValueOrDefault(path) ?? [];
+        return Deps.GetValueOrDefault(path) ?? Drags.GetValueOrDefault(path)?.Select(d => d.Path).ToList() ?? [];
     }
 
     /// <summary>Paths whose open fails, with the load error.</summary>

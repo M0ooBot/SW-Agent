@@ -126,6 +126,13 @@ internal sealed class RecordingJournal(List<string> events) : IWorkerJournal
     /// <summary>Removing visibility entries throws this (a guard against what a store might throw).</summary>
     public Exception? VisibleEntryRemovalThrows { get; set; }
 
+    public void Replace(JournalEntry entry)
+    {
+        var index = Entries.FindIndex(e => e.Id == entry.Id);
+        Entries[index] = entry;
+        events.Add("journal.replace " + Describe(entry));
+    }
+
     public void Append(IReadOnlyList<JournalEntry> entries)
     {
         if (entries.Count == 0)

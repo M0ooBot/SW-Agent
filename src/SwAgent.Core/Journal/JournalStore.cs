@@ -59,6 +59,9 @@ public sealed class JournalStore(string path)
 
         if (document is null)
             throw new JournalCorruptException($"'{Path}' holds JSON null, not a journal.");
+        if (document.Instances.SelectMany(instance => instance.Entries).OfType<ScopedHiddenOpenEntry>()
+            .Any(entry => entry.Scope is null || entry.Scope.Count == 0))
+            throw new JournalCorruptException($"'{Path}' holds a scoped hidden open without its scope.");
         return document;
     }
 

@@ -52,15 +52,82 @@ public sealed class JournalReplayerTests : IDisposable
     }
 
     [Fact]
-    public void Visibility_comes_back_before_anything_is_closed()
+    public void A_local_visibility_journal_without_a_shared_record_is_replayed_before_closing_documents()
     {
         LeaveAKilledHiddenOpen();
+        var identity = (Instance.Pid, Instance.Started);
+        _host.SessionIdentity = identity;
+        Assert.False(SwHiddenOpen.HiddenOpenLock.NeedsRepair(identity));
 
         Replayer().Replay(Instance);
 
         var firstQuit = _events.FindIndex(e => e.StartsWith("quit", StringComparison.Ordinal));
         var lastSet = _events.FindLastIndex(e => e.StartsWith("setVisible", StringComparison.Ordinal));
         Assert.True(lastSet < firstQuit, string.Join("\n", _events));
+    }
+
+    [Theory]
+    [InlineData(Assembly)]
+    [InlineData(Part)]
+    public void Replay_never_claims_a_crash_window_newcomer_using_a_matching_visibility_record(string userOpened)
+    {
+        var (instance, identity) = LeaveScopedVisibilityRecord(owned: null);
+        // The earlier worker died before its OpenDoc6 call. The user's own open is hidden
+        // by the lingering defaults and is indistinguishable from an interrupted worker load.
+        _host.AddDocument(new FakeDoc(userOpened) { Visible = false });
+
+        var pass = Replayer().Replay(instance);
+
+        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.Contains(userOpened, pass.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(_host.Documents, doc => doc.Path == userOpened);
+        Assert.DoesNotContain(_events, e => e.StartsWith("quit", StringComparison.Ordinal));
+        Assert.Null(Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(Store.Load()!.EntriesFor(instance.Pid, instance.Started))).OwnedPaths);
+        Assert.All(_host.Visible.Values, Assert.True);
+        Assert.False(SwHiddenOpen.HiddenOpenLock.NeedsRepair(identity));
+    }
+
+    [Fact]
+    public void Replay_closes_only_durably_observed_owned_documents()
+    {
+        var (instance, identity) = LeaveScopedVisibilityRecord(owned: [Assembly]);
+        _host.AddDocument(new FakeDoc(Assembly) { Visible = false });
+        _host.AddDocument(new FakeDoc(Part) { Visible = false });
+
+        var pass = Replayer().Replay(instance);
+
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.Equal([User, Part], _host.Documents.Select(d => d.Path));
+        Assert.All(_host.Visible.Values, Assert.True);
+        Assert.False(SwHiddenOpen.HiddenOpenLock.NeedsRepair(identity));
+    }
+
+    private (AttachedInstance Instance, (int Pid, DateTimeOffset Started) Identity) LeaveScopedVisibilityRecord(IReadOnlyList<string>? owned)
+    {
+        var instance = Instance with { Pid = Environment.ProcessId, Started = DateTimeOffset.UtcNow };
+        var identity = (instance.Pid, instance.Started);
+        _host.SessionIdentity = identity;
+        var entry = new ScopedHiddenOpenEntry(JournalEntry.NewId(), _clock.Now, Assembly, [User], [Assembly, Part], owned);
+        Store.Save(JournalDocument.Empty.WithEntry(instance.Pid, instance.Started, entry));
+        using (var gate = SwHiddenOpen.HiddenOpenLock.Enter(identity, _ => { }, TestContext.Current.CancellationToken))
+            gate.Record(_ => true, entry.Id);
+        _host.Visible[1] = false;
+        return (instance, identity);
+    }
+
+    [Fact]
+    public void Replay_preserves_and_names_residual_documents_when_pending_ownership_is_unproven()
+    {
+        var pending = new ScopedHiddenOpenEntry(JournalEntry.NewId(), _clock.Now, Assembly, [User], [Assembly, Part]);
+        Store.Save(JournalDocument.Empty.WithEntry(Instance.Pid, Instance.Started, pending));
+        _host.AddDocument(new FakeDoc(Assembly) { Visible = false });
+
+        var pass = Replayer().Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.Contains(Assembly, pass.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(Store.Load()!.EntriesFor(Instance.Pid, Instance.Started));
+        Assert.DoesNotContain(_events, e => e.StartsWith("quit", StringComparison.Ordinal));
     }
 
     [Fact]

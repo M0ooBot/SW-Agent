@@ -168,7 +168,7 @@ internal sealed class WorkerHost
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
         _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
-            services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
+            services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App, i.Pid, i.Started), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }
 
     /// <summary>Serves the bridge on <paramref name="pipe"/> until shutdown or the pipe closes.</summary>
