@@ -25,7 +25,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
     private static readonly string[] Types =
     [
         "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
-        "SwAgent.ConfigInfo", "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
+        "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
+        "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
     ];
 
     private readonly Lazy<Reference?> _reference = new(() => Load(xmlPath), LazyThreadSafetyMode.ExecutionAndPublication);

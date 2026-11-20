@@ -10,7 +10,7 @@ public static class Kit
 {
     /// <summary>
     /// The read-only query surface: open documents, references, feature tree, custom properties,
-    /// configurations. Returns plain data with <see cref="SwPath"/> paths. An open document is read
+    /// configurations and whole-part measurements. Returns plain data with <see cref="SwPath"/> paths. An open document is read
     /// in place; a closed one is opened hidden for the call and closed again. Every call checks
     /// the job's cancellation.
     /// </summary>
@@ -62,5 +62,23 @@ public static class Kit
         /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
         public static IReadOnlyList<ConfigInfo> Configurations(SwPath path) => KitReader.Configurations(path);
+
+        /// <summary>Measures mass, volume and center of mass for all solid bodies in the part's active configuration. Includes hidden bodies and ignores the user's selection.</summary>
+        /// <param name="path">The part to measure.</param>
+        /// <returns>A <see cref="MassPropertiesInfo"/> with kilograms, cubic metres and metres.</returns>
+        /// <exception cref="ArgumentException">The path is invalid or the document is unsupported for part measurements.</exception>
+        /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
+        /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure the part.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        public static MassPropertiesInfo MassProperties(SwPath path) => KitReader.MassProperties(path);
+
+        /// <summary>Measures the approximate model-axis-aligned bounds of all solid bodies in the part's active configuration. Includes hidden bodies and ignores the user's selection.</summary>
+        /// <param name="path">The part to measure.</param>
+        /// <returns>A <see cref="BoundingBoxInfo"/> with minimum and maximum XYZ coordinates in metres.</returns>
+        /// <exception cref="ArgumentException">The path is invalid or the document is unsupported for part measurements.</exception>
+        /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
+        /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure the part.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        public static BoundingBoxInfo BoundingBox(SwPath path) => KitReader.BoundingBox(path);
     }
 }

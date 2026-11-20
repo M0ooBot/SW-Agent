@@ -13,7 +13,7 @@ namespace SwAgent.Internal;
 /// SolidWorks call. Every method returns a list it built for this call (SPEC/01 §8.1: never a
 /// cached one), so a query that downcasts and changes it changes nothing the next call sees.
 /// </summary>
-internal static class KitReader
+internal static partial class KitReader
 {
     private const string FolderType = "FtrFolder";
     private const string FolderEndTag = "___EndTag___";

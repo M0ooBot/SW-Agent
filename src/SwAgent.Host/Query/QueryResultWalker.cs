@@ -63,7 +63,11 @@ internal sealed record QueryResultLimits(int MaxDepth = 32, long MaxCharacters =
 internal sealed class QueryResultWalker
 {
     /// <summary>The records <c>Kit.Read</c> returns (SPEC/01 §8.1).</summary>
-    private static readonly HashSet<Type> KitRecords = [typeof(DocInfo), typeof(RefInfo), typeof(FeatureInfo), typeof(PropInfo), typeof(ConfigInfo)];
+    private static readonly HashSet<Type> KitRecords =
+    [
+        typeof(DocInfo), typeof(RefInfo), typeof(FeatureInfo), typeof(PropInfo), typeof(ConfigInfo),
+        typeof(MassPropertiesInfo), typeof(BoundingBoxInfo), typeof(PointMetres),
+    ];
 
     private readonly CallerContext _caller;
     private readonly CancellationToken _cancel;
