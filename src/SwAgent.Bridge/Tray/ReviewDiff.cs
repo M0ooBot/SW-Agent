@@ -18,8 +18,8 @@ internal static class ReviewDiff
         if (!edits.Any(edit => edit.Prefix != ' '))
             yield break;
 
-        yield return new DiffLine(' ', "--- installed/" + file);
-        yield return new DiffLine(' ', "+++ pending/" + file);
+        yield return new DiffLine('\0', "--- installed/" + file);
+        yield return new DiffLine('\0', "+++ pending/" + file);
         var oldLine = 1;
         var newLine = 1;
         var next = 0;
@@ -61,7 +61,7 @@ internal static class ReviewDiff
             }
             var oldStart = oldCount == 0 ? oldLine - 1 : oldLine;
             var newStart = newCount == 0 ? newLine - 1 : newLine;
-            yield return new DiffLine(' ', string.Create(CultureInfo.InvariantCulture,
+            yield return new DiffLine('\0', string.Create(CultureInfo.InvariantCulture,
                 $"@@ -{oldStart},{oldCount} +{newStart},{newCount} @@"));
             for (; next < end; next++)
                 yield return edits[next];

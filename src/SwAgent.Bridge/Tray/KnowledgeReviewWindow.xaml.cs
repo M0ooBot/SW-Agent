@@ -76,7 +76,7 @@ internal partial class KnowledgeReviewWindow : Window
             {
                 if (paragraph.Inlines.Count > 0)
                     paragraph.Inlines.Add(new LineBreak());
-                var run = new Run(line.Prefix == ' ' ? " " + line.Text : line.Prefix + line.Text);
+                var run = new Run(line.Prefix == '\0' ? line.Text : line.Prefix + line.Text);
                 if (line.Prefix is '+' or '-')
                 {
                     run.Background = line.Prefix == '+' ? Added : Removed;

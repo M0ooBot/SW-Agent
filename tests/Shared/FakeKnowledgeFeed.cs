@@ -69,6 +69,7 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly List<FeedRequest> _requests = [];
     private readonly Dictionary<string, FeedAsset> _downloads = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _delays = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _redirects = new(StringComparer.Ordinal);
     private volatile bool _failWith500;
     private FeedRelease? _latest;
@@ -170,6 +171,13 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
             _redirects[path] = location;
     }
 
+    /// <summary>Delays writing a matched response after the request is logged.</summary>
+    public void DelayResponse(string path, TimeSpan delay)
+    {
+        lock (_gate)
+            _delays[path] = delay;
+    }
+
     /// <summary>The <c>releases/latest</c> ETag of the current <see cref="Latest"/>.</summary>
     /// <returns>The quoted ETag, or null.</returns>
     public string? LatestETag()
@@ -223,8 +231,14 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
                 var stream = client.GetStream();
                 var (path, headers) = await ReadHeadAsync(stream);
                 var (status, body, extra, length) = Answer(path, headers);
+                TimeSpan delay;
                 lock (_gate)
+                {
                     _requests.Add(new FeedRequest(path, headers.GetValueOrDefault("if-none-match"), headers.GetValueOrDefault("user-agent"), headers.GetValueOrDefault("accept"), status));
+                    delay = _delays.GetValueOrDefault(path);
+                }
+                if (delay > TimeSpan.Zero)
+                    await Task.Delay(delay, _stop.Token);
                 var head = new StringBuilder();
                 head.Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {status} {Reason(status)}\r\n");
                 head.Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Length: {length ?? body.Length}\r\n");

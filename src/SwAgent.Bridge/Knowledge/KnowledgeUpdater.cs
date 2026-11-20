@@ -439,19 +439,20 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         _pluginPackageHash = identity;
         try
         {
-            if (!force && _pluginGenerator.StaleSides(_root, package).Count == 0)
-                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "Plugin marketplaces are current.");
-            var result = _pluginGenerator.GenerateSides(_root, package);
+            if (!force && !File.Exists(PluginSides.PathFor(_root)))
+                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No plugin generation is configured.");
+            var result = _pluginGenerator.GenerateSides(_root, package, staleOnly: !force);
             if (!result.Configured)
                 return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No plugin generation is configured.");
             if (result.Sides.Count == 0)
-                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No plugin marketplaces are selected.");
+                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo,
+                    force ? "No plugin marketplaces are selected." : "Plugin marketplaces are current.");
             var refresh = result.Sides.Where(side => side.RefreshCommand is not null).ToList();
             if (refresh.Count > 0)
             {
                 var platforms = string.Join(" and ", refresh.Select(side => side.Side == PluginSides.CodexWindowsSide ? "Windows" : "WSL"));
-                Announce(KnowledgeNoticeKind.PluginRefresh, version + "/" + platforms,
-                    $"Codex plugin updated. Run {refresh[0].RefreshCommand} in {platforms}, then open a new session.");
+                Announce(KnowledgeNoticeKind.PluginRefresh, version + "/" + identity + "/" + platforms,
+                    $"Codex plugin source updated. Run {refresh[0].RefreshCommand} in {platforms}, then open a new session.");
             }
             var details = result.Sides.Select(side =>
                 $"{side.Side}: {side.Detail}" +

@@ -71,11 +71,14 @@ internal sealed class RealBridge : IAsyncDisposable
     /// <summary>Starts the bridge process (headless, pinned, in the test's job) and returns at once.</summary>
     /// <param name="instance">The instance name.</param>
     /// <returns>The process; its standard input is the bridge's Quit.</returns>
-    public static Process Launch(string instance)
+    /// <param name="options">Additional Debug options scoped to this instance.</param>
+    public static Process Launch(string instance, params string[] options)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
         var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
         foreach (var arg in new[] { "--instance", instance, "--sw-pid", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), "--test-headless" })
+            info.ArgumentList.Add(arg);
+        foreach (var arg in options)
             info.ArgumentList.Add(arg);
         var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {exe}.");
         try
@@ -92,10 +95,10 @@ internal sealed class RealBridge : IAsyncDisposable
     }
 
     /// <summary>Starts the bridge, connects a session and waits until the worker is ready.</summary>
-    public static async Task<RealBridge> StartAsync()
+    public static async Task<RealBridge> StartAsync(string? instance = null, params string[] options)
     {
-        var instance = NewInstance();
-        var bridge = new RealBridge(instance, Launch(instance));
+        instance ??= NewInstance();
+        var bridge = new RealBridge(instance, Launch(instance, options));
         try
         {
             await bridge.ConnectAsync().ConfigureAwait(false);

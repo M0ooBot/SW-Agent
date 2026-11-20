@@ -51,17 +51,25 @@ internal sealed class KnowledgeReviewController : IDisposable
         window.Closed += (_, _) => _window = null;
         await RefreshAsync(window, first: true).ConfigureAwait(true);
         if (!_disposed && ReferenceEquals(_window, window))
+        {
             window.Show();
+            RefreshIfChanged(window);
+        }
     }
 
     private void OnKnowledgeChanged() => _dispatcher.BeginInvoke(() =>
     {
         if (_window is not { IsVisible: true } window)
             return;
-        var status = _updater.Status;
-        if (window.Review?.Version != status.Pending || window.Review?.InstalledVersion != status.Current)
-            _ = RefreshAsync(window, first: false);
+        RefreshIfChanged(window);
     });
+
+    private void RefreshIfChanged(KnowledgeReviewWindow window)
+    {
+        var status = _updater.Status;
+        if (window.Review?.Version != status.Pending || (window.Review is { } review && review.InstalledVersion != status.Current))
+            _ = RefreshAsync(window, first: false);
+    }
 
     private async Task RefreshAsync(KnowledgeReviewWindow window, bool first)
     {

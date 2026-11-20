@@ -17,77 +17,82 @@
             <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
         </Style>
     </Window.Resources>
-    <Grid x:Name="LayoutRoot" Margin="16,14">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="20*" MinHeight="65" />
-            <RowDefinition Height="23*" MinHeight="65" />
-            <RowDefinition Height="57*" MinHeight="92" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <TextBlock x:Name="Header" AutomationProperties.AutomationId="KnowledgeHeader" TextWrapping="Wrap"
-                   Margin="0,0,0,10" FontWeight="SemiBold" />
-        <Grid Grid.Row="1" Margin="0,0,0,9">
-            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
-            <TextBlock Text="Release notes" Margin="0,0,0,3"/>
-            <RichTextBox x:Name="Notes" Grid.Row="1" IsReadOnly="True" Padding="7,4"
-                         AutomationProperties.Name="Release notes" VerticalScrollBarVisibility="Auto" />
+    <Border Padding="16,14" Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}">
+        <Grid x:Name="LayoutRoot">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="20*" MinHeight="65" />
+                <RowDefinition Height="23*" MinHeight="65" />
+                <RowDefinition Height="57*" MinHeight="92" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock x:Name="Header" AutomationProperties.AutomationId="KnowledgeHeader" TextWrapping="Wrap"
+                       Margin="0,0,0,10" FontWeight="SemiBold" />
+            <Grid Grid.Row="1" Margin="0,0,0,9">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                <TextBlock Text="Release notes" Margin="0,0,0,3"/>
+                <RichTextBox x:Name="Notes" Grid.Row="1" IsReadOnly="True" Padding="7,4"
+                             AutomationProperties.Name="Release notes" VerticalScrollBarVisibility="Auto" />
+            </Grid>
+            <Grid Grid.Row="2" Margin="0,0,0,9">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                <TextBlock Text="Scripts" Margin="0,0,0,3"/>
+                <DataGrid x:Name="Scripts" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                          CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
+                          SelectionMode="Single" SelectionUnit="FullRow" HeadersVisibility="Column"
+                          GridLinesVisibility="Horizontal" SelectionChanged="ScriptSelected"
+                          RowHeight="25" ColumnHeaderHeight="26" MinColumnWidth="70"
+                          Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"
+                          HorizontalGridLinesBrush="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}"
+                          AutomationProperties.AutomationId="KnowledgeScripts" AutomationProperties.Name="Changed scripts">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Script" Binding="{Binding Id}" MinWidth="178" Width="2*" />
+                        <DataGridTextColumn Header="Change" Binding="{Binding Change}" MinWidth="82" Width="1*" />
+                        <DataGridTextColumn Header="Effects" Binding="{Binding Effects}" MinWidth="140" Width="1.6*" />
+                        <DataGridTemplateColumn Header="Irreversible" MinWidth="104" Width="1.15*">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock FontWeight="Bold" Margin="4,0">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Irreversible}" Value="True">
+                                                        <Setter Property="Text" Value="yes"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" MinWidth="116" Width="1.25*" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Grid>
+            <TabControl x:Name="SourceTabs" Grid.Row="3" AutomationProperties.Name="Selected script source">
+                <TabItem Header="script.csx">
+                    <TextBox x:Name="CodeBox" Style="{StaticResource SourceText}" AutomationProperties.Name="script.csx source" />
+                </TabItem>
+                <TabItem Header="script.json">
+                    <TextBox x:Name="MetadataBox" Style="{StaticResource SourceText}" AutomationProperties.Name="script.json source" />
+                </TabItem>
+                <TabItem x:Name="ChangesTab" Header="Changes" Visibility="Collapsed">
+                    <RichTextBox x:Name="DiffBox" FontFamily="Cascadia Mono, Consolas" IsReadOnly="True" Padding="7,4"
+                                 AutomationProperties.Name="Script diff" VerticalScrollBarVisibility="Auto" />
+                </TabItem>
+            </TabControl>
+            <Grid Grid.Row="4" Margin="0,10,0,0">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <TextBlock x:Name="Feedback" AutomationProperties.AutomationId="KnowledgeFeedback"
+                           TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="LaterButton" Height="28" MinWidth="86" Padding="12,1" Margin="0,0,8,0"
+                            AutomationProperties.AutomationId="KnowledgeLater" Click="LaterClick">Later</Button>
+                    <Button x:Name="InstallButton" Height="28" MinWidth="86" Padding="12,1" IsEnabled="False"
+                            AutomationProperties.AutomationId="KnowledgeInstall" Click="InstallClick">Install</Button>
+                </StackPanel>
+            </Grid>
         </Grid>
-        <Grid Grid.Row="2" Margin="0,0,0,9">
-            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
-            <TextBlock Text="Scripts" Margin="0,0,0,3"/>
-            <DataGrid x:Name="Scripts" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
-                      CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
-                      SelectionMode="Single" SelectionUnit="FullRow" HeadersVisibility="Column"
-                      GridLinesVisibility="Horizontal" SelectionChanged="ScriptSelected"
-                      AutomationProperties.AutomationId="KnowledgeScripts" AutomationProperties.Name="Changed scripts">
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="Script" Binding="{Binding Id}" Width="2*" />
-                    <DataGridTextColumn Header="Change" Binding="{Binding Change}" Width="1*" />
-                    <DataGridTextColumn Header="Effects" Binding="{Binding Effects}" Width="2*" />
-                    <DataGridTemplateColumn Header="Irreversible" Width="1.2*">
-                        <DataGridTemplateColumn.CellTemplate>
-                            <DataTemplate>
-                                <TextBlock FontWeight="Bold" Margin="4,0">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Irreversible}" Value="True">
-                                                    <Setter Property="Text" Value="yes"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </DataTemplate>
-                        </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="1.2*" />
-                </DataGrid.Columns>
-            </DataGrid>
-        </Grid>
-        <TabControl x:Name="SourceTabs" Grid.Row="3" AutomationProperties.Name="Selected script source">
-            <TabItem Header="script.csx">
-                <TextBox x:Name="CodeBox" Style="{StaticResource SourceText}" AutomationProperties.Name="script.csx source" />
-            </TabItem>
-            <TabItem Header="script.json">
-                <TextBox x:Name="MetadataBox" Style="{StaticResource SourceText}" AutomationProperties.Name="script.json source" />
-            </TabItem>
-            <TabItem x:Name="ChangesTab" Header="Changes" Visibility="Collapsed">
-                <RichTextBox x:Name="DiffBox" FontFamily="Cascadia Mono, Consolas" IsReadOnly="True" Padding="7,4"
-                             AutomationProperties.Name="Script diff" VerticalScrollBarVisibility="Auto" />
-            </TabItem>
-        </TabControl>
-        <Grid Grid.Row="4" Margin="0,10,0,0">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <TextBlock x:Name="Feedback" AutomationProperties.AutomationId="KnowledgeFeedback"
-                       TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
-            <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="LaterButton" Height="28" MinWidth="86" Padding="12,1" Margin="0,0,8,0"
-                        AutomationProperties.AutomationId="KnowledgeLater" Click="LaterClick">Later</Button>
-                <Button x:Name="InstallButton" Height="28" MinWidth="86" Padding="12,1" IsEnabled="False"
-                        AutomationProperties.AutomationId="KnowledgeInstall" Click="InstallClick">Install</Button>
-            </StackPanel>
-        </Grid>
-    </Grid>
+    </Border>
 </Window>
