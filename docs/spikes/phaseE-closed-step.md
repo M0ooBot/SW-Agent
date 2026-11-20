@@ -149,4 +149,13 @@ Two runs terminated the actual isolated worker after the durable `acting` transi
 | Destination still absent | `c_01M7X7BMRMDA0W23B6JP05QN92` | Verified original absence, recorded `restored` and retained the original interruption. |
 | Another writer created the destination | `c_01M7X7CCQR5G1BMZM68Y3PWQ0X` | Recorded terminal `partial`, named the conflicting destination and preserved the other writer's bytes. |
 
-Both runs released the write slot and finished with zero documents open. The terminal MCP replies, process identities, stage observations and competing file digest are under `C:\SwAgentSpikes\e1-package-auto-6d719a5\crash`. These cases exercise worker loss before publication. Bridge loss, verification interruption and SolidWorks loss are distinct acceptance cases.
+Both runs released the write slot and finished with zero documents open. The terminal MCP replies, process identities, stage observations and competing file digest are under `C:\SwAgentSpikes\e1-package-auto-6d719a5\crash`.
+
+Two additional cases on `c67f625` distinguished recovery during act from interruption during verification.
+
+| Fault injected on the real installation | Change ID | Durable result |
+|---|---|---|
+| Terminated the test-owned bridge during `acting` after backup, then started a fresh bridge on the same data root | `c_01M7X7WBM8NDHFVZ2TRK6SGFN9` | The new process advanced the original ID through `needs_recovery` and `restore_pending` to `done`. It verified original absence, retained the backup and released the slot. |
+| Terminated the actual child worker after `sw_change` reported `verifying` and the published STEP was present | `c_01M7X7YHMFBZTKJQE3K4PSVXKS` | The report was `verify_incomplete`. The published STEP and backup undo route survived. The 192 MiB sibling retained its complete SHA-256. |
+
+Both isolated process groups exited. The user's SolidWorks process survived both tests. The transcripts and durable records are under `C:\SwAgentSpikes\e1-real-bridge-restart` and `C:\SwAgentSpikes\e1-worker-verify-interruption`. SolidWorks process loss is a separate case.
