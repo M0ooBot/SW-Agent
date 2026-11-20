@@ -60,10 +60,17 @@ status through `kit_help`. The packaged write scripts have separate execution
 evidence.
 [Kit recipe and help results](spikes/phaseE-kit-recipe-smoke.md)
 
-Two E1 capabilities remain open beyond the tested independent-part profile.
-Resolved, clean external dependencies currently prevent a native edit. An
-effectful output job with no native model targets also needs a supported
-executor. The existing `convert-step` dry run covers planning and backups.
+A verified package edited a closed part with a clean external dependency on
+SolidWorks 2026. An independent reopen found the new 25 mm dimension and
+resolved the original dependency. The worker also restored both versions of
+the target from backup. [Linked part and restore evidence](spikes/phaseE-closed-step.md#closed-linked-native-part)
+
+Two E1 file-profile capabilities still need end-to-end acceptance. A STEP import
+with zero native model targets can leave an untitled part if the worker dies
+during import. The existing `convert-step` dry run covers planning and backups.
+The one-off write tool also recognizes specific C# bodies, so equivalent code
+with a local variable or log statement is outside the current executor.
+[Neutral import ownership experiment](spikes/phaseE-neutral-import-ownership.md)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
