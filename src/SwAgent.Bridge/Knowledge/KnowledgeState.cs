@@ -75,7 +75,7 @@ internal sealed record CurrentState(string? Current, string? Previous, IReadOnly
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(path);
+            bytes = KnowledgeFiles.Read(path, KnowledgeFiles.MaxJsonBytes);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -119,7 +119,7 @@ internal sealed record CurrentState(string? Current, string? Previous, IReadOnly
             json["currentManifestSha256"] = CurrentManifestSha256;
         if (PreviousManifestSha256 is not null)
             json["previousManifestSha256"] = PreviousManifestSha256;
-        AtomicFile.Write(path, Encoding.UTF8.GetBytes(json.ToJsonString() + "\n"));
+        AtomicFile.Write(path, Encoding.UTF8.GetBytes(json.ToJsonString() + "\n"), flushToDisk: true);
     }
 
     private static string? Version(JsonObject json, string name) => json[name] switch
@@ -176,7 +176,7 @@ internal sealed record UpdateCache(string? ETag, DateTimeOffset? LastCheck, stri
         {
             if (!File.Exists(path))
                 return Empty;
-            if (JsonNode.Parse(File.ReadAllBytes(path)) is not JsonObject json)
+            if (JsonNode.Parse(KnowledgeFiles.Read(path, KnowledgeFiles.MaxJsonBytes)) is not JsonObject json)
                 throw new JsonException("not an object");
             var refused = json["refused"] as JsonObject;
             return new UpdateCache(
@@ -191,7 +191,7 @@ internal sealed record UpdateCache(string? ETag, DateTimeOffset? LastCheck, stri
                 Release = json["release"] is JsonObject release ? ReleaseFrom(release) : null,
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or KnowledgePackageException)
         {
             log.Event("knowledge.cacheUnreadable", $"{path}: {ex.Message}; a check is due");
             return Empty;
@@ -286,7 +286,7 @@ internal sealed record PendingRelease(string Version, ReleaseInfo Release, Relea
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(path);
+            bytes = KnowledgeFiles.Read(path, KnowledgeFiles.MaxJsonBytes);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

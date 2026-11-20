@@ -34,6 +34,7 @@ internal sealed class KnowledgeStore
     private readonly SemanticVersion _kit;
     private readonly IBridgeLog _log;
     private readonly bool _deletePackages;
+    private readonly VerifierLimits _limits;
 
     /// <summary>The folders of a data root.</summary>
     /// <param name="root">The data root.</param>
@@ -41,13 +42,15 @@ internal sealed class KnowledgeStore
     /// <param name="kit">The running Kit version.</param>
     /// <param name="log">The bridge log.</param>
     /// <param name="deletePackages">Whether this is the running bridge, which owns package cleanup.</param>
-    public KnowledgeStore(DataRoot root, KnowledgePin pin, SemanticVersion kit, IBridgeLog log, bool deletePackages = true)
+    /// <param name="limits">The package limits.</param>
+    public KnowledgeStore(DataRoot root, KnowledgePin pin, SemanticVersion kit, IBridgeLog log, bool deletePackages = true, VerifierLimits? limits = null)
     {
         _root = root ?? throw new ArgumentNullException(nameof(root));
         _pin = pin ?? throw new ArgumentNullException(nameof(pin));
         _kit = kit ?? throw new ArgumentNullException(nameof(kit));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _deletePackages = deletePackages;
+        _limits = limits ?? VerifierLimits.Default;
     }
 
     /// <summary>The data root.</summary>
@@ -154,11 +157,11 @@ internal sealed class KnowledgeStore
         try
         {
             var packageJson = Path.Combine(_root.SkillsVersionDir(previous), "package.json");
-            return File.Exists(packageJson) && System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(packageJson))?["schema"]?.GetValue<int>() == KnowledgePackage.SupportedSchema
+            return File.Exists(packageJson) && System.Text.Json.Nodes.JsonNode.Parse(KnowledgeFiles.Read(packageJson, KnowledgeFiles.MaxJsonBytes))?["schema"]?.GetValue<int>() == KnowledgePackage.SupportedSchema
                 ? previous
                 : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or FormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or FormatException or KnowledgePackageException)
         {
             return null;
         }
@@ -169,7 +172,7 @@ internal sealed class KnowledgeStore
     /// with <c>previous</c> = the old current, switches the service, deletes pending versions at or below the new current,
     /// installed packages other than current and previous, and index files of other packages.
     /// </summary>
-    /// <param name="folder">The verified folder (in staging or pending).</param>
+    /// <param name="folder">The verified folder in staging.</param>
     /// <param name="version">Its version.</param>
     /// <param name="state">current.json now.</param>
     /// <param name="service">The service to switch, or null (a CLI mode).</param>
@@ -189,9 +192,9 @@ internal sealed class KnowledgeStore
         if (Directory.Exists(target) && (!_deletePackages || keep.Contains(version)))
         {
             installed = Load(target);
-            if (installed.PackageJsonSha256 != PackageVerifier.Sha256File(Path.Combine(folder, "package.json")))
+            if (installed.PackageJsonSha256 != PackageVerifier.ManifestHash(Path.Combine(folder, "package.json")))
                 throw new IOException($"{target} is in use by this or another bridge process; its content differs from the verified package");
-            PackageVerifier.CheckFolder(_root, target, SemanticVersion.Parse(version), _kit, installed.PackageJsonSha256);
+            PackageVerifier.CheckFolder(_root, target, SemanticVersion.Parse(version), _kit, installed.PackageJsonSha256, _limits);
         }
         else
         {
@@ -234,17 +237,7 @@ internal sealed class KnowledgeStore
         _log.Event("knowledge.pending", $"{release.Version} changes scripts: waiting for review");
     }
 
-    /// <summary>
-    /// Checks that <c>skills.pending</c> holds exactly the version and <c>package.json</c> hash the review showed and
-    /// every file's hash again (SPEC/03 §13.4).
-    /// </summary>
-    /// <param name="version">The version.</param>
-    /// <param name="packageSha256">The <c>package.json</c> SHA-256.</param>
-    /// <returns>The pending folder, or null when the pending package is not that one (or no longer intact).</returns>
-    public string? CheckPending(string version, string packageSha256) =>
-        ReadPendingPackage(version, packageSha256)?.Root;
-
-    /// <summary>Returns the verified pending package bound to the release and manifest hash.</summary>
+    /// <summary>Verifies the pending package and every file against the reviewed release receipt.</summary>
     public KnowledgePackage? ReadPendingPackage(string version, string packageSha256)
     {
         if (PendingVersion() != version || !SemanticVersion.TryParse(version, out var parsed))
@@ -254,7 +247,7 @@ internal sealed class KnowledgeStore
         {
             if (PendingRelease.Read(_root.PendingReleasePath(version)).PackageSha256 != packageSha256)
                 return null;
-            return PackageVerifier.CheckFolder(_root, folder, parsed!, _kit, packageSha256);
+            return PackageVerifier.CheckFolder(_root, folder, parsed!, _kit, packageSha256, _limits);
         }
         catch (Exception ex) when (ex is KnowledgePackageException or KnowledgeRefusedException)
         {
@@ -263,6 +256,37 @@ internal sealed class KnowledgeStore
             DeletePending(version);
             return null;
         }
+    }
+
+    /// <summary>
+    /// Prepare a second verified copy for installation. The original pending package and receipt remain
+    /// available until Install commits current.json. Startup can drop an orphaned installed copy and retry.
+    /// </summary>
+    public string StagePendingInstall(KnowledgePackage pending)
+    {
+        var stage = Path.Combine(_root.SkillsStagingDir, pending.Version);
+        // The queue holds the knowledge lock and emptied staging during repair.
+        var manifest = KnowledgeFiles.Read(Path.Combine(pending.Root, "package.json"), KnowledgeFiles.MaxJsonBytes);
+        if (PackageVerifier.Sha256(manifest) != pending.PackageJsonSha256)
+            throw new IOException("the pending manifest changed while preparing its installation");
+        Directory.CreateDirectory(stage);
+        using (var output = new FileStream(Path.Combine(stage, "package.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            output.Write(manifest);
+
+        foreach (var file in pending.Files)
+        {
+            var relative = file.Path.Replace('/', Path.DirectorySeparatorChar);
+            var target = Path.Combine(stage, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            using var source = File.OpenRead(Path.Combine(pending.Root, relative));
+            if (source.Length != file.Size)
+                throw new IOException($"'{file.Path}' changed size while preparing its installation");
+            using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            source.CopyTo(output);
+        }
+
+        PackageVerifier.CheckFolder(_root, stage, SemanticVersion.Parse(pending.Version), _kit, pending.PackageJsonSha256, _limits);
+        return stage;
     }
 
     /// <summary>
@@ -319,7 +343,7 @@ internal sealed class KnowledgeStore
         var packageJson = Path.Combine(folder, "package.json");
         try
         {
-            var sha256 = PackageVerifier.Sha256File(packageJson);
+            var sha256 = PackageVerifier.ManifestHash(packageJson);
             if (verifiedManifestSha256 is not null && sha256 != verifiedManifestSha256)
                 return (null, "package.json no longer matches the verified installation", false);
             if (loaded is not null && loaded.Version == version && sha256 == loaded.PackageJsonSha256
@@ -355,11 +379,11 @@ internal sealed class KnowledgeStore
             TryDelete(file, isFolder: false);
     }
 
-    private static KnowledgePackage Load(string folder)
+    private KnowledgePackage Load(string folder)
     {
         try
         {
-            return KnowledgePackage.Load(folder);
+            return KnowledgePackage.Load(folder, _limits);
         }
         catch (KnowledgePackageException ex)
         {
@@ -374,8 +398,14 @@ internal sealed class KnowledgeStore
     {
         try
         {
-            return (Directory.EnumerateDirectories(_root.SkillsPendingDir).Select(Path.GetFileName).OfType<string>().ToList(),
-                Directory.EnumerateFiles(_root.SkillsPendingDir).Select(Path.GetFileName).OfType<string>().ToList());
+            var limit = VerifierLimits.Default.MaxEntries;
+            var folders = Directory.EnumerateDirectories(_root.SkillsPendingDir).Take(limit + 1).Select(Path.GetFileName).OfType<string>().ToList();
+            if (folders.Count > limit)
+                throw new KnowledgePackageException($"The pending folder exceeds the {limit}-entry limit.");
+            var files = Directory.EnumerateFiles(_root.SkillsPendingDir).Take(limit - folders.Count + 1).Select(Path.GetFileName).OfType<string>().ToList();
+            if (folders.Count + files.Count > limit)
+                throw new KnowledgePackageException($"The pending folder exceeds the {limit}-entry limit.");
+            return (folders, files);
         }
         catch (DirectoryNotFoundException)
         {
@@ -464,9 +494,9 @@ internal sealed class KnowledgeStore
             try
             {
                 if (File.Exists(packageJson))
-                    keep.Add(Path.GetFileName(_root.IndexPath(version, PackageVerifier.Sha256File(packageJson))));
+                    keep.Add(Path.GetFileName(_root.IndexPath(version, PackageVerifier.ManifestHash(packageJson))));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or KnowledgePackageException)
             {
                 _log.Event("knowledge.sweepSkipped", $"{packageJson}: {ex.Message}");
                 return; // a failed read does not prove the index isn't needed

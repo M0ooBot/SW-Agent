@@ -107,6 +107,85 @@ public sealed class PackagedReadTests : IDisposable
         Assert.Contains("explicit model", Resolve(Json("{}")).Error!.ToJsonString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void A_replaced_download_cannot_supply_the_manifest_receipt()
+    {
+        const string version = "2.0.1";
+        var zip = Path.Combine(_folder.Path, "candidate.zip");
+        var original = TestPackageBuilder.Standard(version).WriteZip(zip);
+        var replacement = TestPackageBuilder.Standard(version);
+        replacement.Scripts.Clear();
+        replacement.WriteZip(zip);
+
+        var refusal = Assert.Throws<KnowledgeRefusedException>(() => PackageVerifier.Verify(
+            _root, zip, SemanticVersion.Parse(version), Kit, VerifierLimits.Default, original));
+        Assert.Contains("download digest", refusal.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_root.SkillsStagingDir));
+    }
+
+    [Fact]
+    public void A_staging_manifest_that_changed_after_archive_verification_is_refused()
+    {
+        const string version = "2.0.1";
+        var verified = Verify(TestPackageBuilder.Standard(version), version);
+        var manifest = Path.Combine(verified.Folder, "package.json");
+        // Whitespace keeps the manifest valid JSON and leaves all constituent hashes correct.
+        File.AppendAllText(manifest, "\n");
+        var ex = Assert.Throws<KnowledgeRefusedException>(() => PackageVerifier.CheckFolder(
+            _root, verified.Folder, SemanticVersion.Parse(version), Kit, verified.Package.PackageJsonSha256));
+        Assert.Contains("package.json is not the one expected", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Oversized_installed_manifest_and_package_content_are_unusable_during_repair()
+    {
+        var older = Install("2.0.1", 1, CurrentState.Empty);
+        Install("2.0.2", 2, older);
+        var installed = _root.SkillsVersionDir("2.0.2");
+        var manifest = Path.Combine(installed, "package.json");
+        var bytes = File.ReadAllBytes(manifest);
+        var installedState = CurrentState.Read(_root.CurrentJsonPath)!;
+
+        Expand(manifest, KnowledgeFiles.MaxJsonBytes + 1L);
+        var repair = _store.Repair(null);
+        Assert.Equal("2.0.1", repair.State.Current);
+        Assert.Contains("limit", repair.Unusable?.Reason, StringComparison.Ordinal);
+
+        File.WriteAllBytes(manifest, bytes);
+        installedState.Write(_root.CurrentJsonPath);
+        var search = Path.Combine(installed, KnowledgePackage.SkillFolder, "search.sql");
+        Expand(search, VerifierLimits.Default.MaxExtractedBytes + 1);
+        repair = _store.Repair(null);
+        Assert.Equal("2.0.1", repair.State.Current);
+        Assert.Contains("limit", repair.Unusable?.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Oversized_pointer_and_pending_receipt_have_bounded_recovery()
+    {
+        var state = Install("2.0.1", 1, CurrentState.Empty);
+        const string pendingVersion = "2.0.2";
+        var package = Verify(TestPackageBuilder.Standard(pendingVersion), pendingVersion);
+        var digest = package.Package.PackageJsonSha256;
+        var asset = new ReleaseAsset("asset.zip", "uploaded", 1, null, "https://example.invalid/asset.zip");
+        _store.MakePending(package, new PendingRelease(pendingVersion, new ReleaseInfo("v" + pendingVersion, null, null, []), asset, digest));
+        Expand(_root.PendingReleasePath(pendingVersion), KnowledgeFiles.MaxJsonBytes + 1L);
+        Assert.Null(_store.ReadPendingPackage(pendingVersion, digest));
+        Assert.False(Directory.Exists(_root.PendingVersionDir(pendingVersion)));
+
+        Expand(_root.CurrentJsonPath, KnowledgeFiles.MaxJsonBytes + 1L);
+        var repair = _store.Repair(null);
+        Assert.False(repair.HasKnownState);
+        Assert.Contains("limit", repair.Unusable?.Reason, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(_root.SkillsVersionDir(state.Current!)));
+    }
+
+    private static void Expand(string path, long size)
+    {
+        using var file = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None);
+        file.SetLength(size);
+    }
+
     private CurrentState Install(string version, int revision, CurrentState state)
     {
         var builder = TestPackageBuilder.Standard(version);
@@ -125,10 +204,15 @@ public sealed class PackagedReadTests : IDisposable
 
     private CurrentState VerifyAndInstall(TestPackageBuilder builder, string version, CurrentState state)
     {
+        var verified = Verify(builder, version);
+        return _store.Install(verified.Folder, version, state, _service, verified.Package.PackageJsonSha256).State;
+    }
+
+    private VerifiedPackage Verify(TestPackageBuilder builder, string version)
+    {
         var zip = Path.Combine(_folder.Path, version + ".zip");
         builder.WriteZip(zip);
-        var verified = PackageVerifier.Verify(_root, zip, null, Kit, VerifierLimits.Default);
-        return _store.Install(verified.Folder, version, state, _service, verified.Package.PackageJsonSha256).State;
+        return PackageVerifier.Verify(_root, zip, null, Kit, VerifierLimits.Default);
     }
 
     private static VerifiedScriptRequest Parse(PackagedRead resolution, CallerInfo caller)
