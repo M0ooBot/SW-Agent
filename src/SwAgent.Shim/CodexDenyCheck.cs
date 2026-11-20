@@ -45,8 +45,7 @@ internal static partial class CodexDenyCheck
     private static partial Regex ProtectedCommand();
 
     // Patch contents can describe SolidWorks files. Inspect only file operation headers.
-    [GeneratedRegex(@"^\*\*\* (?:(?:Add|Delete|Update) File|Move to): [^
-]*\.(?:sldprt|sldasm|slddrw)[. ]*?$",
+    [GeneratedRegex(@"^\*\*\* (?:(?:Add|Delete|Update) File|Move to): [^\r\n]*\.(?:sldprt|sldasm|slddrw)[. ]*\r?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking | RegexOptions.Multiline)]
     private static partial Regex ProtectedPatchPath();
 }
