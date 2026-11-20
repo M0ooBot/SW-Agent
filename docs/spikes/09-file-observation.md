@@ -1,0 +1,97 @@
+# Phase D file observation feasibility
+
+SPEC/04 §3 needs a write signal even when a watched file has the same final size, timestamp,
+identity and contents. A positive observation should invalidate the job. An unavailable observation
+should refuse the job before dispatch. Two requirements distinguish the observer from a fingerprint:
+an already-open writer may remain open through verification, and a user's save must still complete.
+
+## Native NTFS probe
+
+Run `tools/probe-phase-d-file-observation.ps1` in PowerShell on Windows on a local fixed NTFS volume, passing
+`-Parent` to select an existing directory there. The script uses ordinary disposable files. The
+experiment ran on C: NTFS on Windows build 26300 under the ordinary desktop account.
+
+- A read oplock (R) broke on direct writes from an existing writable handle. Keeping the oplock
+  handle open blocked `MoveFileEx(REPLACE_EXISTING)` with error 5 even with zero desired access
+  and read, write and delete sharing. Repeating the same replacement after closing it succeeded.
+- A read-handle oplock (RH) with the same access and sharing broke on an equal-length write with
+  restored mtime and on a write followed by a revert using a writer already open at arming.
+  The latter writer had already written before arming and remained open through the check.
+- RH also broke for classic replacement, `ReplaceFile`, an exclusive writer, file and ancestor
+  rename/revert, and delete/recreation. All these operations completed after a dedicated thread
+  promptly closed the observer handle on completion of the overlapped request. Metadata reads and
+  a compatible writable open that performed no write left RH pending. NTFS refused the RH request
+  with error 300 when a writable mapping already existed.
+- `ReadDirectoryChangesW` with size and mtime filters remained pending during a write and revert
+  on the pre-existing writer when `SetFileTime` disabled automatic mtime updates for that handle.
+  A subsequent explicit mtime change notified as a positive control. A separate test overflowed the
+  actual kernel notification buffer. Windows returned a successful completion with zero bytes.
+- In a separate shell probe, `fsutil usn readdata` showed the per-file USN advance after a first
+  flushed write/revert, stay unchanged after a second flushed write/revert through the same still-open
+  handle, and advance after that handle closed. That per-file USN cannot prove the second write
+  was absent at a cutoff before close.
+
+## Implementation conditions
+
+RH is a candidate for a one-shot, fail-closed observer on native NTFS. A break permanently invalidates
+the interval. There is no event queue to overflow or periodic rearm gap. Report a break as loss of
+clean coverage unless more specific evidence is available, since some oplock-breaking operations can
+occur without a write. Support requires a pending RH request on each existing watched stream before
+taking the baseline, a coherent path and handle identity check, and confirmation at the end of the
+final comparison pass that there were no completed requests through a fence queued after its
+metadata reads. The single completion-port consumer acknowledges the fence after publishing
+all earlier packets. A cancelled or failed request is loss of coverage. Refuse storage and paths for which the arming,
+identity and cutoff rules have not been proven.
+
+Some RH-breaking operations wait for acknowledgment. Windows documents an unbounded wait if the
+owner does not acknowledge the break, so a production observer needs an independent prompt release
+path for every completion, including errors and cancellation. The release cannot depend on job
+completion, the SolidWorks STA or processing observer findings first. The probe verifies eventual
+and prompt completion with a separate thread. It does not establish a fixed maximum scheduling delay.
+The incompatibility of an existing writable mapping is a preflight refusal. The coverage and
+latency of actual SolidWorks saves still need testing before a tool relying on this observer is exposed.
+
+References: [requesting oplocks](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/granting-oplocks),
+[breaking and acknowledgment](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/breaking-oplocks),
+[rename and delete](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-set-information2),
+[mtime suppression](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfiletime).
+
+## Production observer evidence
+
+The standalone Win32 component uses `NtCreateFile(FILE_OPEN_REQUIRING_OPLOCK)` to reserve the transition
+from open to RH request. In the native acquisition probe, a classic replacement deliberately started
+between the open and the RH request failed with error 5 after an ordinary open. The same operation
+waited under the atomic reservation, broke the RH request after it was submitted, and succeeded
+after the release thread closed the observer handle. A write on an already-open handle can still
+complete before the RH request, which is why the baseline follows successful arming.
+
+The component accepts existing ordinary file paths on direct, fixed NTFS volumes. It refuses
+reparse points, substituted drive letters, UNC paths, explicitly named alternate data streams and
+Windows versions without the native by-name identity query. It compares the armed handle's NTFS
+identity with the pathname's identity before dispatch, then checks metadata and completion packets
+after the final live-state pass. It covers the model's unnamed data stream.
+
+Associated OVERLAPPED status can remain pending until the completion packet is removed from the
+port. The baseline and verification now queue a fence after reading all metadata. The sole
+consumer processes earlier completion packets and acknowledges the fence. The metadata pass
+ends before the fence is queued. Breaks handled after the fence and before findings are read can
+conservatively invalidate the pass as well. If the port fails, the observer releases fence waiters
+with coverage lost, cancels and closes the file handles, and waits for their individual native
+completion events before freeing request buffers. The provided tests pause the consumer before
+dequeue and exercise both a queued break and a pending request under forced loss.
+
+The Windows Win32 tests exercise the production implementation with an open writer, restored mtime,
+replacement, file and ancestor rename/revert, writable mappings, cancellation, native loss of the
+pending request, coherent baseline, cutoff and unsupported storage. A separate process with a
+production observation was terminated after baseline. Classic replacement succeeded after exit.
+There is no live SolidWorks or dispatch integration in this component.
+
+Replacement was timed end to end while the observing STA remained occupied. For 25 calls per API
+on this host, `MoveFileEx` took a median 1.748 ms, p95 2.448 ms and maximum 3.796 ms.
+`ReplaceFile` took a median 2.384 ms, p95 5.950 ms and maximum 6.129 ms. These are totals for the
+whole replacement call, including any wait for the release, on this test machine. Windows does not
+provide an acknowledgment deadline.
+
+References: [atomic create with oplock](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
+and [by-name identity and metadata](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyname),
+[I/O completion port ordering and delayed status](https://learn.microsoft.com/windows/win32/fileio/i-o-completion-ports).

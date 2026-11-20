@@ -1,0 +1,250 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using static SwAgent.Win32.Files.FileObservationNative;
+
+namespace SwAgent.Win32.Files;
+
+/// <summary>The reason a file observation cannot support a successful read.</summary>
+public enum FileObservationFindingKind
+{
+    /// <summary>The kernel ended the read-handle oplock. This can happen without a write.</summary>
+    OplockBroken,
+    /// <summary>The watched path's identity, mtime or length changed, or the path disappeared.</summary>
+    MetadataChanged,
+    /// <summary>The required evidence is unavailable.</summary>
+    CoverageLost,
+}
+
+/// <summary>File observation evidence, without attribution to a process.</summary>
+public sealed record FileObservationFinding(
+    string Path, FileObservationFindingKind Kind, string Evidence, int? NativeError = null);
+
+/// <summary>A watched path could not be armed and baselined before dispatch.</summary>
+public sealed class FileObservationUnavailableException : IOException
+{
+    internal FileObservationUnavailableException(string path, string message, Exception? inner = null)
+        : base(message, inner) => Path = path;
+
+    /// <summary>The path for which coverage was not established.</summary>
+    public string Path { get; }
+}
+
+/// <summary>
+/// One-shot disk observation for existing ordinary file streams on fixed local NTFS with
+/// Windows 11 24H2 or later. Use from one owner and dispose on every exit. The release thread
+/// is independent of the caller. Operations that require a break acknowledgment can wait
+/// briefly for that thread to close the observer handle. Windows supplies no acknowledgment
+/// timeout. No watcher restart or fingerprint comparison can restore clean coverage after
+/// a break. This observes the unnamed data stream at each watched path.
+/// </summary>
+public sealed class FileWriteObservation : IDisposable
+{
+    private const FileAttributes UnsupportedAttributes = FileAttributes.ReparsePoint | FileAttributes.Directory;
+    private readonly FileOplockPort _port;
+    private readonly List<FileOplock> _files = [];
+    private IReadOnlyList<FileStat>? _baseline;
+    private bool _disposed;
+
+    private FileWriteObservation(FileOplockPort port) => _port = port;
+
+    /// <summary>Arm every path before observing the baseline. Dispose the returned observation even
+    /// if later preflight or verification fails. Required paths must already exist.</summary>
+    /// <param name="paths">Canonical fully qualified Windows paths supplied by the caller.</param>
+    /// <param name="cancellationToken">Stops arming and drains all armed requests on cancellation.</param>
+    /// <returns>The owner of the armed requests.</returns>
+    /// <exception cref="FileObservationUnavailableException">One or more paths could not be covered.</exception>
+    public static FileWriteObservation Arm(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
+        Arm(paths, static () => new FileOplockPort(), cancellationToken);
+
+    internal static FileWriteObservation Arm(IEnumerable<string> paths, Func<FileOplockPort> createPort,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        cancellationToken.ThrowIfCancellationRequested();
+        var observation = new FileWriteObservation(createPort());
+        try
+        {
+            var checkedVolumes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var checkedDirectories = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in paths.Distinct(StringComparer.Ordinal))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    ValidateStorage(path, checkedVolumes, checkedDirectories);
+                    var file = FileOplock.Arm(path, observation._port);
+                    observation._files.Add(file);
+                }
+                catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    throw new FileObservationUnavailableException(path, error.Message, error);
+                }
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return observation;
+        }
+        catch
+        {
+            observation.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>After reconciling the caller's inventory, record metadata by path and confirm
+    /// that the armed identities and coverage still hold. Any failure is a preflight refusal.</summary>
+    /// <param name="cancellationToken">Stops the baseline pass.</param>
+    public void CaptureBaseline(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_baseline is not null)
+            throw new InvalidOperationException("The file observation already has a baseline.");
+
+        var snapshots = new List<FileStat>(_files.Count);
+        foreach (var file in _files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var snapshot = ReadPath(file.Path, out var finding);
+            if (finding is not null)
+                throw new FileObservationUnavailableException(finding.Path, finding.Evidence);
+            if (snapshot.Identity != file.Identity)
+                throw new FileObservationUnavailableException(file.Path, "The file identity changed while arming observation.");
+            snapshots.Add(snapshot);
+        }
+
+        _port.Fence(cancellationToken);
+        foreach (var file in _files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ReadCompletion(file) is { } finding)
+                throw new FileObservationUnavailableException(finding.Path, finding.Evidence);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        _baseline = snapshots;
+    }
+
+    /// <summary>Verify after the final live-state pass. An empty result establishes coverage and
+    /// matching corroborating metadata through this method's metadata pass. A fence enqueued
+    /// after that pass also includes all earlier queued completion packets.</summary>
+    /// <param name="cancellationToken">Interrupts verification. The owner must still dispose the observation.</param>
+    /// <returns>All observed reasons the final comparison cannot be trusted.</returns>
+    public IReadOnlyList<FileObservationFinding> Verify(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var baseline = _baseline ?? throw new InvalidOperationException("File observation has no baseline.");
+        var findings = new List<FileObservationFinding>();
+        for (var index = 0; index < _files.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = _files[index].Path;
+            var snapshot = ReadPath(path, out var finding);
+            if (finding is not null)
+                findings.Add(finding);
+            else if (snapshot.Identity != baseline[index].Identity ||
+                     snapshot.Modified != baseline[index].Modified || snapshot.Length != baseline[index].Length)
+                findings.Add(new FileObservationFinding(path, FileObservationFindingKind.MetadataChanged,
+                    "The file identity, modification time or length changed."));
+        }
+
+        // The single consumer drains through the fence posted after metadata. Later completed
+        // requests may also appear in the findings and conservatively invalidate the pass.
+        _port.Fence(cancellationToken);
+        foreach (var file in _files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ReadCompletion(file) is { } finding)
+                findings.Add(finding);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return findings;
+    }
+
+    /// <summary>Cancel and drain pending I/O, release the handles, and stop the completion thread.</summary>
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        foreach (var file in _files)
+            file.Cancel();
+        foreach (var file in _files)
+            file.Dispose();
+        _port.Dispose();
+    }
+
+    private FileObservationFinding? ReadCompletion(FileOplock file) =>
+        _port.Failure is { } error
+            ? new FileObservationFinding(file.Path, FileObservationFindingKind.CoverageLost,
+                "The file oplock completion port lost coverage.", error)
+            : file.ReadCompletion();
+
+    private static unsafe void ValidateStorage(string path, HashSet<string> volumes, HashSet<string> directories)
+    {
+        if (path is null || path.Length is < 4 or > 32762 || !char.IsAsciiLetter(path[0]) ||
+            path[1] != ':' || path[2] != Path.DirectorySeparatorChar || path.AsSpan(2).Contains(':') ||
+            !string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal))
+            throw new IOException("A canonical local drive path without an alternate stream is required.");
+
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
+            throw new IOException("File observation requires Windows 11 version 24H2 or later.");
+
+        var root = Path.GetPathRoot(path)!;
+        if (volumes.Add(root))
+        {
+            // A user can remap a SUBST drive without a filesystem operation on the watched path.
+            // Restrict drive syntax to direct local mount-manager mappings.
+            Span<char> names = stackalloc char[1024];
+            fixed (char* buffer = names)
+            {
+                var length = QueryDosDevice(root[..2], buffer, (uint)names.Length);
+                if (length == 0 || !names[..(int)length].StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The drive must map directly to a local disk volume.");
+            }
+
+            var drive = new DriveInfo(root);
+            if (drive.DriveType != DriveType.Fixed || !string.Equals(drive.DriveFormat, "NTFS", StringComparison.Ordinal))
+                throw new IOException("File observation requires a fixed local NTFS volume.");
+        }
+
+        for (var directory = Path.GetDirectoryName(path); directory is not null && directories.Add(directory);
+             directory = Path.GetDirectoryName(directory))
+        {
+            if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("Reparse points in watched paths are unsupported.");
+        }
+    }
+
+    private static unsafe FileStat ReadPath(string path, out FileObservationFinding? finding)
+    {
+        try
+        {
+            // Query by name without holding a second file handle which could interfere with a save.
+            FileStat stat;
+            if (!GetFileInformationByName(path, FileStatBasicByNameInfo, &stat, (uint)sizeof(FileStat)))
+            {
+                var error = Marshal.GetLastPInvokeError();
+                var missing = error is 2 or 3;
+                finding = new FileObservationFinding(path,
+                    missing ? FileObservationFindingKind.MetadataChanged : FileObservationFindingKind.CoverageLost,
+                    missing ? "The watched path no longer exists." : "File information by name is unavailable.", error);
+                return default;
+            }
+            if ((stat.Attributes & UnsupportedAttributes) != 0 || stat.DeviceType != FileDeviceDisk ||
+                (stat.DeviceCharacteristics & FileRemoteDevice) != 0 || stat.Identity == default)
+            {
+                finding = new FileObservationFinding(path, FileObservationFindingKind.CoverageLost,
+                    "The path no longer identifies a supported ordinary local file.");
+                return default;
+            }
+
+            finding = null;
+            return stat;
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            finding = new FileObservationFinding(path, FileObservationFindingKind.CoverageLost,
+                "File observation requires Windows 11 version 24H2 or later.");
+            return default;
+        }
+    }
+}
