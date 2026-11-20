@@ -115,3 +115,42 @@ restored the original byte, called `UnmapViewOfFile`, and closed the mapping and
 The final USN still matched, and a *new* production RH observation armed successfully.
 Using a managed view that flushes on disposal conceals this case. Replacing continuous
 observation with USN comparisons or rearming after the break would permit a false success.
+
+## Hidden OpenDoc7 comparison
+
+On SolidWorks 2026 SP0 (34.0.0), a Debug worker pinned to the reserved process generation
+prepared two disposable SaveAs copies from validated spike02 run `20261119-031926-spike02`.
+The normal isolated shim called `sw_feature_tree` four times. The instrumented worker
+used `OpenDoc6` on one part and `OpenDoc7` on the other, in the order 6, 7, 7, 6.
+For `OpenDoc7` it set `DocumentType`, `Silent = true` and `ReadOnly = true` on the
+specification from `GetOpenDocSpec`. It armed and captured the production RH baseline
+after dependency and path probes and after setting up the specification, immediately
+before each actual open. After the call it verified the outstanding observation and
+sampled a separate fresh RH baseline with the document still loaded.
+
+| Open method | Successful invisible, read-only opens | Original RH result | Fresh RH after open |
+| --- | ---: | --- | --- |
+| `OpenDoc6` | 2/2 | Broke 2/2 | Armed 2/2 |
+| `OpenDoc7` | 2/2 | Broke 2/2 | Armed 2/2 |
+
+All four breaks reported old level 3 (RH), new level 1 (R), flags 3, access
+`0x120196`, and share 0. Each open returned zero errors and warnings. This isolates
+the incompatible write-capable open request to the actual COM open. The results
+establish an attempted access mode and successful later rearming. They do not
+establish the lifetime of any intermediate handle or prove the absence of disk writes.
+The diagnostic jobs returned 35 features each. Fresh pinned worker STA inventories
+before and after confirmed zero documents and all three visibility defaults true.
+
+The ordinary-file control in `tools/probe-phase-d-file-observation.ps1` again found
+that a classic `MoveFileEx(REPLACE_EXISTING)` returned error 5 while the zero-access,
+share-all R observer was open. It succeeded after that handle closed. Thus even if
+an RH break could be acknowledged down to R without a data observation gap, keeping
+the R handle during that interval prevents classic replacement. Closing the handle
+restores the save path and loses the proposed protection. Fresh RH plus unchanged
+metadata or USN cannot cover that gap, as the mapped-write control above shows.
+Keep the original strict refusal before the measurement callback when the pre-open
+observation breaks. The diagnostic adds no production fallback.
+
+Local evidence: `C:/SwAgentBuild/d3-cold-observation/observations.jsonl` and
+`native-controls.log`. The fresh inventories and shim responses are in
+`C:/SwAgentBuild/d3-cold-d39a8d4e18`.
