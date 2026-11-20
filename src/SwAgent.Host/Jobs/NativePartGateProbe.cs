@@ -17,7 +17,7 @@ internal static class NativePartGateProbe
 {
     internal static JsonObject Run(AttachedInstance instance, SldWorksHiddenDocHost host, HiddenDoc<ModelDoc2> hidden,
         WorkerJournal journal, CallerContext caller, Action<IKitRuntime, ScriptParams> execute,
-        Action<JobFinding> findings, CancellationToken cancel, PackagedFileProvenance? package = null)
+        Action<JobFinding> findings, CancellationToken cancel, PackagedFileProvenance? package = null, ClosedPartEdit? recipeEdit = null)
     {
         var app = (ISldWorks)instance.App;
         var fixture = UndoProbeJob.PreparedPath(app, "dimension.SLDPRT");
@@ -34,14 +34,14 @@ internal static class NativePartGateProbe
             throw new IOException("The private clone did not establish independent identity and matching original bytes.");
 
         var generation = new InstanceRef(instance.Pid, instance.Started);
-        var edit = package?.Id switch
+        var edit = recipeEdit ?? (package?.Id switch
         {
             PackagedFileProvenance.RenameScriptId =>
                 new(Feature: new(ClosedPartFeatureEdit.Rename, "Boss-Extrude1", "E1 renamed extrusion")),
             PackagedFileProvenance.GroupScriptId =>
                 new(Feature: new(ClosedPartFeatureEdit.Group, "Boss-Extrude1", "E1 extrusion folder")),
             _ => new ClosedPartEdit("D1@Boss-Extrude1", 0.025),
-        };
+        });
         var leaf = Path.GetFileName(target);
         var scoped = new WritePreflightRequest(generation, [target], parent, leaf, edit);
         var observed = ClosedStepInputs.Read(WritePreflight.Inspect(scoped, instance, data.Root, cancel)["closedStepInputs"]!)!;

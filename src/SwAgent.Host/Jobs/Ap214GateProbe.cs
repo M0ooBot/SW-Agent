@@ -15,12 +15,12 @@ namespace SwAgent.Host.Jobs;
 internal static class Ap214GateProbe
 {
     internal static JsonObject Run(AttachedInstance instance, SldWorksHiddenDocHost host, HiddenDoc<ModelDoc2> hidden,
-        WorkerJournal journal, CallerContext caller, PackagedFileProvenance package,
+        WorkerJournal journal, CallerContext caller, PackagedFileProvenance? package,
         Action<IDocumentExportRuntime, ScriptParams> execute, Action<JobFinding> findings, CancellationToken cancel)
     {
         const string leaf = "private-ap214.step";
-        const string code = PackagedFileProvenance.PreferenceSourceCode;
-        _ = package.Validate(code);
+        var code = package is null ? ClosedStepPlan.PreferenceCode : PackagedFileProvenance.PreferenceSourceCode;
+        _ = package?.Validate(code);
         var app = (ISldWorks)instance.App;
         var source = UndoProbeJob.PreparedPath(app, "dimension.SLDPRT");
         var sourceState = FileFingerprint.Read(source);

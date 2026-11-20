@@ -443,6 +443,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             what.ValueKind == JsonValueKind.String && what.GetString() == "closedStepProbe" &&
             payload.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object)
         {
+            if (WriteRecipeProbe.Read(args) is { } recipe)
+                return recipe.Code;
             if (args.TryGetProperty("package", out var package) && package.ValueKind == JsonValueKind.Object &&
                 args.EnumerateObject().Count() == 2)
             {
@@ -558,14 +560,15 @@ internal sealed class JobRunner(JobRunnerServices services)
                         ? payload.Deserialize<PackagedFileProvenance>(JsonSerializerOptions.Web)
                             ?? throw new ArgumentException("The test package binding is required.")
                         : null;
+                    var recipe = WriteRecipeProbe.Read(args);
                     var recovery = args.TryGetProperty("nativeBatchRecoveryPrepare", out _);
                     if (recovery || args.TryGetProperty("nativeBatchTransaction", out _))
                         result = ClosedPartGateBatchProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel,
                             recovery ? services.DataRoot : null);
                     else
-                        result = args.TryGetProperty("ap214Transaction", out _)
-                            ? Ap214GateProbe.Run(instance, host, hidden, state.Journal, caller, package!, Execute, findings.Add, cancel)
-                            : NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel, package);
+                        result = recipe is { Edit: null } || args.TryGetProperty("ap214Transaction", out _)
+                            ? Ap214GateProbe.Run(instance, host, hidden, state.Journal, caller, package, Execute, findings.Add, cancel)
+                            : NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel, package, recipe?.Edit);
 
                     void Execute(IKitRuntime runtime, ScriptParams parameters)
                     {
