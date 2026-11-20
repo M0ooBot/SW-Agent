@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using SwAgent.Core;
 using SwAgent.Host.Jobs;
 using SwAgent.Win32.Files;
 using Xunit;
@@ -6,6 +8,67 @@ namespace SwAgent.Host.Tests.Jobs;
 
 public sealed class WritePreflightTests
 {
+    [Fact]
+    public void Backup_preflight_pins_the_configured_root_without_creating_backups()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentBackupScope");
+        try
+        {
+            var data = new DataRoot(folder.FullName);
+            var output = FileObjectIdentity.ReadDirectory(folder.FullName);
+            WritePreflight.RequireBackupCapability(data, output, backupBytes: 0);
+            Assert.False(Directory.Exists(data.BackupsDir));
+
+            Directory.CreateDirectory(data.BackupsDir);
+            WritePreflight.RequireBackupCapability(data, output, backupBytes: 0);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Backup_preflight_reports_an_existing_non_directory_backup_path()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentBackupScope");
+        try
+        {
+            var data = new DataRoot(folder.FullName);
+            File.WriteAllText(data.BackupsDir, "occupied");
+            var output = FileObjectIdentity.ReadDirectory(folder.FullName);
+            var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireBackupCapability(data, output, backupBytes: 0));
+            Assert.Contains(data.BackupsDir, refusal.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Backup_preflight_refuses_a_redirected_data_root_before_creating_backups()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentBackupScope");
+        var link = Path.Combine(folder.FullName, "redirected");
+        try
+        {
+            var target = folder.CreateSubdirectory("ordinary");
+            var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+            foreach (var argument in new[] { "/c", "mklink", "/J", link, target.FullName })
+                start.ArgumentList.Add(argument);
+            using var junction = Process.Start(start)!;
+            junction.WaitForExit();
+            Assert.True(junction.ExitCode == 0, junction.StandardError.ReadToEnd());
+
+            var data = new DataRoot(link);
+            var output = FileObjectIdentity.ReadDirectory(target.FullName);
+            var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireBackupCapability(data, output, backupBytes: 0));
+            Assert.Contains(link, refusal.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(Path.Combine(target.FullName, "backups")));
+        }
+        finally
+        {
+            if (Directory.Exists(link))
+                Directory.Delete(link);
+            folder.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void Output_inventory_includes_existing_file_and_directory_identities()
     {

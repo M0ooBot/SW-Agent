@@ -98,7 +98,9 @@ internal static class WritePreflight
                 throw new IOException("Closed STEP preflight could not establish ownership: " + string.Join("; ", unverified.Select(item => item!.GetValue<string>())));
             var source = targetPaths.Single();
             var stepInputs = ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel);
-            RequireBackupCapability(new DataRoot(dataRoot).BackupsDir, protectedRoot, stepInputs);
+            var backupBytes = checked(stepInputs.SourceState.Length +
+                (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0));
+            RequireBackupCapability(new DataRoot(dataRoot), outputIdentity, backupBytes);
             report["closedStepInputs"] = stepInputs.ToJson();
             if (!OtherProcesses(instance.Pid).SequenceEqual(otherProcesses) || !host.OpenDocuments().SequenceEqual(loaded))
                 throw new IOException("The SolidWorks inventory changed while reading export fingerprints.");
@@ -130,17 +132,45 @@ internal static class WritePreflight
         }
     }
 
-    private static void RequireBackupCapability(string backups, string protectedRoot, ClosedStepInputs inputs)
+    internal static void RequireBackupCapability(DataRoot data, FileObjectIdentity output, long backupBytes)
     {
-        var backupParent = Resolve(Directory.Exists(backups) ? backups : protectedRoot);
-        if (!Contains(protectedRoot, backupParent) || FileObjectIdentity.ReadDirectory(backupParent).Volume != inputs.OutputIdentity.Volume)
+        using var root = PinBackupPath(data.Root);
+        using var backups = BackupDirectoryExists(data.BackupsDir) ? PinBackupPath(data.BackupsDir) : null;
+        var backupParent = backups ?? root;
+        if (backupParent.Identity.Volume != output.Volume)
             throw new IOException("The STEP output and private backup root must identify locations on the same volume.");
-        var drive = new DriveInfo(Path.GetPathRoot(backupParent)!);
-        if (!string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) || drive.DriveType != DriveType.Fixed)
-            throw new IOException("The STEP output and private backup root require the same fixed NTFS volume.");
-        var total = checked(inputs.SourceState.Length + (inputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? inputs.ExistingOutput?.Length ?? 0));
-        if (total > drive.AvailableFreeSpace / 2)
+        var drive = new DriveInfo(Path.GetPathRoot(backupParent.Path)!);
+        if (backupBytes > drive.AvailableFreeSpace / 2)
             throw new IOException("The private backup volume does not have twice the expected backup size free.");
+    }
+
+    private static OutputDirectory PinBackupPath(string path)
+    {
+        try
+        {
+            return OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            throw new IOException($"Cannot securely pin the private backup path '{path}': {error.Message}", error);
+        }
+    }
+
+    private static bool BackupDirectoryExists(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Cannot inspect the private backup path '{path}': {error.Message}", error);
+        }
     }
 
     private static ClosedStepInputs ReadStepInputs(string source, FileObjectIdentity sourceIdentity,
