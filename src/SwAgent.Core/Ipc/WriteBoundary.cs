@@ -14,6 +14,9 @@ public static class WriteCapabilities
     /// <summary>The worker can archive, stage and restore an explicitly bound native dependency closure.</summary>
     public const string NativePartClosure = "native-part-closure-v1";
 
+    /// <summary>The worker can run hash-bound C# bodies through declared file-operation grants.</summary>
+    public const string ScopedFileScripts = "scoped-file-scripts-v1";
+
     /// <summary>The native edit and restore actors can validate and report packaged provenance.</summary>
     public const string PackagedNativeClosedPart = "package-native-closed-part-v1";
 

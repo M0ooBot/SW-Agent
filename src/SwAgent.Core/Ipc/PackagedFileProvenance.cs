@@ -7,7 +7,8 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>The verified installation receipt and exact script metadata bound to a closed file change.</summary>
 public sealed record PackagedFileProvenance(string PackageVersion, string ManifestSha256, string ScriptSha256,
-    string Metadata, IReadOnlyList<int> VerifiedMajors)
+    string Metadata, IReadOnlyList<int> VerifiedMajors,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Code = null)
 {
     /// <summary>The reviewed package script identifier accepted by the closed STEP actor.</summary>
     public const string ScriptId = "export-closed-step";
@@ -45,7 +46,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>The alternate reviewed export body that explicitly scopes the STEP protocol.</summary>
     public const string PreferenceSourceCode = ClosedStepPlan.PreferenceCode + "\n";
 
-    /// <summary>The exact packaged native import body.</summary>
+    /// <summary>The exact packaged standalone neutral import body.</summary>
     public const string ImportPartSourceCode = ClosedStepPlan.ImportPartCode + "\n";
 
     /// <summary>The script identifier from the exact checked metadata.</summary>
@@ -59,10 +60,26 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         }
     }
 
+    /// <summary>Whether the exact reviewed metadata requires an irreversible-change confirmation.</summary>
+    [JsonIgnore]
+    public bool Irreversible
+    {
+        get
+        {
+            using var document = JsonDocument.Parse(Metadata);
+            return document.RootElement.GetProperty("irreversible").GetBoolean();
+        }
+    }
+
+    /// <summary>Whether the reviewed package declares a native closed-part edit.</summary>
+    [JsonIgnore]
+    public bool ModifiesModels => Id != ImportPartScriptId && ReadDeclaration().Native;
+
     /// <summary>Checks the executable body, bound file hash and expected package parameter roles.</summary>
     public string Validate(string? code)
     {
-        if (code is not (SourceCode or PreferenceSourceCode or NativeDimensionSourceCode or RenameSourceCode or GroupSourceCode or ImportPartSourceCode) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
+        if (string.IsNullOrWhiteSpace(code) || code.Length > VerifiedScriptRequest.MaxCodeLength ||
+            (Code is not null && code != Code) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
             !IsDigest(ScriptSha256) || string.IsNullOrWhiteSpace(Metadata) ||
             VerifiedMajors is null || VerifiedMajors.Any(major => major <= 0) || VerifiedMajors.Distinct().Count() != VerifiedMajors.Count)
             throw Invalid();
@@ -70,63 +87,132 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         if (!MatchesCode(code))
             throw Invalid();
 
+        return Id == ImportPartScriptId ? ReadImportDeclaration(code) : ReadDeclaration().Title;
+    }
+
+    internal FileScriptDeclaration ReadDeclaration()
+    {
         using var document = JsonDocument.Parse(Metadata);
         var metadata = SnippetRequest.Fields(document.RootElement, VerifiedScriptRequest.PackageTool);
         var title = SnippetRequest.Text(metadata.GetValueOrDefault("title"), "title", 4096, VerifiedScriptRequest.PackageTool);
         var status = String(metadata, "status");
-        var id = String(metadata, "id");
-        var native = IsNativeScript(id);
-        if (code != (id switch
-            {
-                ScriptId => SourceCode,
-                PreferenceScriptId => PreferenceSourceCode,
-                ImportPartScriptId => ImportPartSourceCode,
-                NativeDimensionScriptId or LinkedDimensionScriptId => NativeDimensionSourceCode,
-                RenameScriptId => RenameSourceCode,
-                GroupScriptId => GroupSourceCode,
-                _ => null,
-            }) ||
-            String(metadata, "effects") != (native ? "modifies-models" : "writes-new-files") ||
+        var id = SnippetRequest.Text(metadata.GetValueOrDefault("id"), "id", 150, VerifiedScriptRequest.PackageTool);
+        var effect = String(metadata, "effects");
+        var native = effect == "modifies-models";
+        if (effect is not ("modifies-models" or "writes-new-files") ||
             status is not ("unverified" or "partly-verified" or "verified") ||
             metadata.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
-            metadata.GetValueOrDefault("supportsDryRun").ValueKind != JsonValueKind.False ||
-            metadata.GetValueOrDefault("irreversible").ValueKind != JsonValueKind.False ||
+            metadata.GetValueOrDefault("supportsDryRun").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            metadata.GetValueOrDefault("irreversible").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
             metadata.GetValueOrDefault("params") is not { ValueKind: JsonValueKind.Array } declarations ||
-            declarations.GetArrayLength() != 3)
+            declarations.GetArrayLength() is < 3 or > 4)
             throw Invalid();
 
-        var expected = new Dictionary<string, (string Type, string? Role)>(StringComparer.Ordinal)
-        {
-            [id == ImportPartScriptId ? "source" : "targets"] =
-                id == ImportPartScriptId ? ("file", null) : ("files", "targets"),
-        };
-        switch (id)
-        {
-            case NativeDimensionScriptId:
-            case LinkedDimensionScriptId:
-                expected.Add("dimension", ("string", null));
-                expected.Add("metres", ("number", null));
-                break;
-            case RenameScriptId:
-            case GroupScriptId:
-                expected.Add("feature", ("string", null));
-                expected.Add(id == RenameScriptId ? "newName" : "folder", ("string", null));
-                break;
-            default:
-                expected.Add("output", ("folder", "output"));
-                expected.Add("fileName", ("string", null));
-                break;
-        }
+        string? target = null;
+        string? output = null;
+        var single = false;
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var declaration in declarations.EnumerateArray())
         {
             var parameter = SnippetRequest.Fields(declaration, VerifiedScriptRequest.PackageTool);
-            if (String(parameter, "name") is not { } name || !expected.Remove(name, out var role) ||
-                String(parameter, "type") != role.Type || String(parameter, "role") != role.Role ||
-                (role.Role is null && parameter.ContainsKey("role")) ||
+            if (String(parameter, "name") is not { } name || !WriteScriptRoles.IsName(name) || !names.Add(name) ||
+                String(parameter, "type") is not { } type ||
                 parameter.GetValueOrDefault("required").ValueKind != JsonValueKind.True || parameter.ContainsKey("default"))
                 throw Invalid();
+            switch (String(parameter, "role"))
+            {
+                case "targets" when target is null && type is "file" or "files":
+                    target = name;
+                    single = type == "file";
+                    break;
+                case "output" when output is null && type == "folder":
+                    output = name;
+                    break;
+                case null when !parameter.ContainsKey("role"):
+                    fields.Add(name, type);
+                    break;
+                default:
+                    throw Invalid();
+            }
         }
-        return title;
+        if (target is null || (native ? output is not null : output is null))
+            throw Invalid();
+        var signature = native ? NativeSignature(fields) : StepSignature(fields, id);
+        var roles = new WriteScriptRoles(target, single, output, signature == "ap214" ? 214 : null);
+        roles.Validate(native, batch: false, fields.Keys.ToArray());
+        return new(title, native, roles, signature, names);
+    }
+
+    private static string NativeSignature(Dictionary<string, string> fields)
+    {
+        if (fields.Count != 2)
+            throw Invalid();
+        if (fields.GetValueOrDefault("dimension") == "string" && fields.GetValueOrDefault("metres") == "number")
+            return "dimension";
+        if (fields.GetValueOrDefault("feature") == "string")
+        {
+            if (fields.GetValueOrDefault("newName") == "string")
+                return ClosedPartFeatureEdit.Rename;
+            if (fields.GetValueOrDefault("folder") == "string")
+                return ClosedPartFeatureEdit.Group;
+        }
+        throw Invalid();
+    }
+
+    private static string StepSignature(Dictionary<string, string> fields, string id)
+    {
+        if (fields.GetValueOrDefault("fileName") != "string")
+            throw Invalid();
+        if ((fields.Count == 2 && fields.GetValueOrDefault("stepProtocol") == "int") ||
+            (fields.Count == 1 && id == PreferenceScriptId))
+            return "ap214";
+        return fields.Count == 1 ? "step" : throw Invalid();
+    }
+
+    internal void RequireScope(WriteScriptRoles? roles, ClosedPartEdit? edit, string code)
+    {
+        var declaration = ReadDeclaration();
+        var effective = roles ?? new WriteScriptRoles("targets", false, edit is null ? "output" : null,
+            code.Trim() == ClosedStepPlan.PreferenceCode ? 214 : null);
+        if (effective != declaration.Roles || declaration.Native != (edit is not null) ||
+            (edit is not null && declaration.Signature != (edit.Feature?.Operation ?? "dimension")))
+            throw Invalid();
+    }
+
+    internal sealed record FileScriptDeclaration(string Title, bool Native, WriteScriptRoles Roles,
+        string Signature, IReadOnlySet<string> Parameters);
+
+    private string ReadImportDeclaration(string code)
+    {
+        if (code != ImportPartSourceCode)
+            throw Invalid();
+        using var document = JsonDocument.Parse(Metadata);
+        var metadata = SnippetRequest.Fields(document.RootElement, VerifiedScriptRequest.PackageTool);
+        if (String(metadata, "effects") != "writes-new-files" ||
+            String(metadata, "status") is not ("unverified" or "partly-verified" or "verified") ||
+            metadata.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
+            metadata.GetValueOrDefault("supportsDryRun").ValueKind != JsonValueKind.False ||
+            metadata.GetValueOrDefault("irreversible").ValueKind != JsonValueKind.False ||
+            metadata.GetValueOrDefault("params") is not { ValueKind: JsonValueKind.Array } parameters ||
+            parameters.GetArrayLength() != 3)
+            throw Invalid();
+        var expected = new Dictionary<string, (string Type, string? Role)>(StringComparer.Ordinal)
+        {
+            ["source"] = ("file", null),
+            ["output"] = ("folder", "output"),
+            ["fileName"] = ("string", null),
+        };
+        foreach (var row in parameters.EnumerateArray())
+        {
+            var field = SnippetRequest.Fields(row, VerifiedScriptRequest.PackageTool);
+            if (String(field, "name") is not { } name || !expected.Remove(name, out var shape) ||
+                String(field, "type") != shape.Type || String(field, "role") != shape.Role ||
+                (shape.Role is null && field.ContainsKey("role")) ||
+                field.GetValueOrDefault("required").ValueKind != JsonValueKind.True || field.ContainsKey("default"))
+                throw Invalid();
+        }
+        return SnippetRequest.Text(metadata.GetValueOrDefault("title"), "title", 4096, VerifiedScriptRequest.PackageTool);
     }
 
     /// <summary>Checks the installation's passing evidence for an attached SolidWorks revision major.</summary>
@@ -142,7 +228,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     internal void ValidateArchived()
     {
         string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode, ImportPartSourceCode];
-        _ = Validate(supported.FirstOrDefault(MatchesCode));
+        _ = Validate(Code ?? supported.FirstOrDefault(MatchesCode));
     }
 
     private bool MatchesCode(string code)

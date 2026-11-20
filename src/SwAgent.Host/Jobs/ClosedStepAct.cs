@@ -27,7 +27,7 @@ internal static class ClosedStepAct
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var app = (ISldWorks)instance.App;
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
-            throw new IOException("The closed STEP file gate is verified only on SolidWorks 2026 SP0.");
+            throw new IOException("Closed STEP export is verified only on SolidWorks 2026 SP0.");
         Recheck(verifyClosedDependencies: !plan.ImportsPart, cancel);
         if (plan.OutputTree is null)
             RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
@@ -42,6 +42,7 @@ internal static class ClosedStepAct
             throw new IOException("The approved source bytes changed before backup.");
         using var tree = plan.OutputTree is null ? null : StepOutputBackup.Capture(output, backup, plan.FileName,
             new HashSet<FileObjectIdentity> { snapshot.Baseline.Identity }, plan.OutputTree, cancel);
+        using var scriptObservation = RequireScriptOutputObservation(plan, cancel);
         var transaction = new StepOutputChange(output, backup, plan.FileName);
         var manifest = transaction.BackUp(request.ChangeId, plan.Source, snapshot.Baseline, snapshot.BackupState, snapshot.ModifiedUtc,
             ExistingState(plan.ExistingOutput), tree);
@@ -54,20 +55,31 @@ internal static class ClosedStepAct
         CheckTree(plan.ExistingOutput is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
 
-        var runtime = new StepFileRuntime(instance, caller, plan, snapshot, hidden, work, journal,
+        var runtime = new ExportRuntime(instance, caller, plan, snapshot, hidden, work, journal,
             new JournaledPreferences(new SldWorksSettings(app), journal), beforeImport, afterImport, cancel);
-        var parameters = new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
+        var scriptValues = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            [plan.ImportsPart ? "source" : "targets"] = plan.ImportsPart ? plan.Source : Array.AsReadOnly(new[] { plan.Source }),
-            ["output"] = plan.OutputFolder,
+            [plan.ImportsPart ? "source" : plan.ScriptRoles?.Targets ?? "targets"] = plan.ImportsPart || plan.ScriptRoles?.SingleTarget == true
+                ? plan.Source : Array.AsReadOnly(new[] { plan.Source }),
+            [plan.ScriptRoles?.Output ?? "output"] = plan.OutputFolder,
             ["fileName"] = plan.FileName,
-        });
-        execute(runtime, parameters);
+        };
+        if (plan.StepProtocol is { } protocol)
+            scriptValues["stepProtocol"] = protocol;
+        execute(runtime, new ScriptParams(scriptValues));
+        if (runtime.Denied)
+            throw new IOException("The C# body attempted a Kit operation outside its approved export grant.");
         if (!runtime.Staged)
-            throw new IOException("The approved script did not stage its output.");
+            throw new IOException("The approved C# body did not stage its output.");
         snapshot.VerifyCopies();
         CheckSession(cancel);
         RequireOriginal(snapshot, cancel);
+        if (scriptObservation?.Verify(cancel) is { Count: > 0 } scriptFindings)
+        {
+            foreach (var finding in scriptFindings)
+                reportFinding(new("unexpectedScriptWrite", finding.Path, finding.Evidence));
+            throw new IOException($"The C# body could not verify unchanged output scope at '{scriptFindings[0].Path}' before publication.");
+        }
         manifest = transaction.Publish(manifest,
             () => CheckBeforePublication(plan.ExistingOutput is not null),
             () => CheckBeforePublication(destinationPresent: false));
@@ -88,9 +100,10 @@ internal static class ClosedStepAct
             ["sessionPreserved"] = true,
             ["stepHashMatched"] = true,
             ["geometryImported"] = plan.ImportsPart,
-
             ["outputTree"] = tree is null ? "selected leaf only" : "approved inventory, verified backups and final comparison",
-            ["outputNamespaceCoverage"] = "sampled without checking transient unrelated names",
+            ["outputNamespaceCoverage"] = scriptObservation is null
+                ? "sampled without checking transient unrelated names"
+                : "continuous through body execution, sampled during gate publication",
         };
         if (runtime.ImportVolume is { } volume)
         {
@@ -132,6 +145,27 @@ internal static class ClosedStepAct
             }
         }
 
+    }
+
+    private static FileWriteObservation? RequireScriptOutputObservation(ClosedStepPlan plan, CancellationToken cancel)
+    {
+        if (plan.ScriptRoles is null)
+            return null;
+        var tree = plan.OutputTree ?? throw new IOException("The scripted STEP grant requires a complete approved output inventory.");
+        var paths = tree.Where(entry => !entry.IsDirectory).Select(entry => Path.Combine(plan.OutputFolder, entry.RelativePath));
+        var folders = tree.Where(entry => entry.IsDirectory).Select(entry => Path.Combine(plan.OutputFolder, entry.RelativePath))
+            .Prepend(plan.OutputFolder);
+        var observer = FileWriteObservation.ArmTree(paths, folders, cancel);
+        try
+        {
+            observer.CaptureBaseline(cancel);
+            return observer;
+        }
+        catch
+        {
+            observer.Dispose();
+            throw;
+        }
     }
 
     internal static void AddPackageProvenance(JsonObject report, PackagedFileProvenance? package, string planHash)
@@ -245,22 +279,26 @@ internal static class ClosedStepAct
     internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel) =>
         _ = CaptureSession(app, ui, cancel, expected);
 
-    private sealed class StepFileRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
+    private sealed class ExportRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
         ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, string work, WorkerJournal journal,
-        JournaledPreferences preferences, Action? beforeImport, Action? afterImport, CancellationToken cancel) : IDocumentExportRuntime, IDocumentImportRuntime, IPreferenceRuntime
+        JournaledPreferences preferences, Action? beforeImport, Action? afterImport, CancellationToken cancel)
+        : IDocumentExportRuntime, IDocumentImportRuntime, IPreferenceRuntime
     {
         public ISldWorks App => (ISldWorks)instance.App;
         public CallerContext Caller => caller;
         public CancellationToken Cancel => cancel;
         internal bool Staged { get; private set; }
         internal double? ImportVolume { get; private set; }
+        internal bool Denied { get; private set; }
+        private bool _preferenceActive;
+        private bool _usedPreference;
 
         public void ImportStepPart(SwPath source, SwPath destination)
         {
             cancel.ThrowIfCancellationRequested();
             if (!plan.ImportsPart || Staged || !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
                 !PathIdentity.Comparer.Equals(destination.WindowsPath, Path.Combine(plan.OutputFolder, plan.FileName)))
-                throw new InvalidOperationException("The STEP import arguments do not match the approved scope.");
+                throw Reject("The STEP import arguments do not match the approved scope.");
             RequireOriginal(snapshot, cancel);
             var stage = Path.Combine(work, StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, plan.FileName));
             ImportVolume = ClosedNeutralImport.Stage(instance, journal, hidden, snapshot.Snapshot, stage, cancel, beforeImport, afterImport);
@@ -268,22 +306,29 @@ internal static class ClosedStepAct
         }
 
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
-            throw new InvalidOperationException("This write grant only allows the approved export.");
+            throw Reject("This write grant only allows the approved export.");
 
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action)
         {
-            if (plan.Code.Trim() != ClosedStepPlan.PreferenceCode || type != PreferenceType.IntegerValue ||
-                id != (int)swUserPreferenceIntegerValue_e.swStepAP || !value.TryGetInt32(out var protocol) || protocol != 214)
-                throw new InvalidOperationException("This write grant does not allow the requested application preference.");
-            preferences.With(type, id, value, action, cancel);
+            if (plan.StepProtocol is not { } approved || _usedPreference || type != PreferenceType.IntegerValue ||
+                id != (int)swUserPreferenceIntegerValue_e.swStepAP || !value.TryGetInt32(out var protocol) || protocol != approved)
+                throw Reject("This write grant does not allow the requested application preference.");
+            _usedPreference = true;
+            preferences.With(type, id, value, () =>
+            {
+                _preferenceActive = true;
+                try { action(); }
+                finally { _preferenceActive = false; }
+            }, cancel);
         }
 
         public void Export(SwPath source, SwPath destination)
         {
             cancel.ThrowIfCancellationRequested();
-            if (plan.ImportsPart || Staged || !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
+            if (plan.ImportsPart || Staged || (plan.StepProtocol is not null && !_preferenceActive) ||
+                !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
                 !PathIdentity.Comparer.Equals(destination.WindowsPath, Path.Combine(plan.OutputFolder, plan.FileName)))
-                throw new InvalidOperationException("The export arguments do not match the approved scope.");
+                throw Reject("The export arguments or preference scope do not match the approved grant.");
             var staged = Path.Combine(work, StepOutputChange.StagedLeaf);
             var host = new SldWorksHiddenDocHost(App, plan.Instance.Pid, plan.Instance.Start);
             if (host.Dependencies(snapshot.Snapshot).Count != 0)
@@ -295,6 +340,12 @@ internal static class ClosedStepAct
                 return 0;
             }, cancel);
             Staged = true;
+        }
+
+        private InvalidOperationException Reject(string message)
+        {
+            Denied = true;
+            return new(message);
         }
 
     }

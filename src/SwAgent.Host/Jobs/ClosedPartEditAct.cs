@@ -70,7 +70,10 @@ internal static class ClosedPartEditAct
                 item.CheckBeforeAct();
             acknowledge(ChangeBoundary.Acting);
             var runtimes = entries.Select(item => item.Start(caller, hidden, journal, report)).ToArray();
-            execute(new BatchRuntime(caller, runtimes), Parameters(request.Plan, scope.Targets.ToArray()));
+            var batchRuntime = new BatchRuntime(caller, runtimes);
+            execute(batchRuntime, Parameters(request.Plan, scope.Targets.ToArray()));
+            if (batchRuntime.Denied)
+                throw new IOException("The C# body attempted a Kit operation outside its approved native batch.");
             for (var i = 0; i < entries.Count; i++)
                 entries[i].CheckStage(runtimes[i], hidden);
             foreach (var item in entries)
@@ -102,7 +105,8 @@ internal static class ClosedPartEditAct
         var edit = plan.NativeEdit!;
         var values = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            ["targets"] = Array.AsReadOnly(sources),
+            [plan.ScriptRoles?.Targets ?? "targets"] = plan.ScriptRoles?.SingleTarget == true
+                ? sources.Single() : Array.AsReadOnly(sources),
         };
         if (edit.Feature is { } feature)
         {
@@ -199,6 +203,8 @@ internal static class ClosedPartEditAct
 
         internal void CheckStage(Runtime runtime, HiddenDoc<ModelDoc2> hidden)
         {
+            if (runtime.Denied)
+                throw new IOException($"The C# body attempted a Kit operation outside the approved edit of '{_plan.Source}'.");
             if (!runtime.Saved || (closure is null && _host.Dependencies(staged).Count != 0))
                 throw new IOException($"The native output for '{_plan.Source}' was not saved under its approved reference scope.");
             closure?.RequirePrivateGraph(_app, staged, cancel);
@@ -320,28 +326,35 @@ internal static class ClosedPartEditAct
     private sealed class BatchRuntime(CallerContext caller, Runtime[] items) : IClosedPartEditRuntime
     {
         private Runtime? _active;
+        internal bool Denied { get; private set; }
 
         public ISldWorks App => items[0].App;
         public CallerContext Caller => caller;
         public CancellationToken Cancel => items[0].Cancel;
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
-            throw new InvalidOperationException("The native batch grants only approved private part editors.");
+            throw Reject("The native batch grants only approved private part editors.");
 
         public void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit)
         {
             if (_active is not null)
-                throw new InvalidOperationException("The native batch cannot nest editor callbacks.");
+                throw Reject("The native batch cannot nest editor callbacks.");
             _active = items.SingleOrDefault(item => PathIdentity.Comparer.Equals(source.WindowsPath, item.Source))
-                ?? throw new InvalidOperationException("The native batch target did not match the approved files.");
+                ?? throw Reject("The native batch target did not match the approved files.");
             try { _active.EditClosedPart(source, edit); }
             finally { _active = null; }
         }
 
-        private Runtime Active => _active ?? throw new InvalidOperationException("The editor callback is not active.");
+        private Runtime Active => _active ?? throw Reject("The editor callback is not active.");
         public IDisposable BeginBatch(ClosedPartEditor document) => Active.BeginBatch(document);
         public void SetDrivingDimension(ClosedPartEditor document, string name, double metres) =>
             Active.SetDrivingDimension(document, name, metres);
         public void Save(ClosedPartEditor document) => Active.Save(document);
+
+        private InvalidOperationException Reject(string message)
+        {
+            Denied = true;
+            return new(message);
+        }
     }
 
     private static void RequirePrivatePart(ModelDoc2 model, string path, ClosedStepPlan plan)
@@ -377,6 +390,7 @@ internal static class ClosedPartEditAct
         private bool _changed;
         private bool _begun;
         internal bool Saved { get; private set; }
+        internal bool Denied { get; private set; }
         internal double BeforeMetres { get; private set; }
         internal string Source => plan.Source;
 
@@ -384,12 +398,12 @@ internal static class ClosedPartEditAct
         public CallerContext Caller => caller;
         public CancellationToken Cancel => cancel;
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
-            throw new InvalidOperationException("The native write grants only the approved private editor.");
+            throw Reject("The native write grants only the approved private editor.");
 
         public void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit)
         {
             if (_begun || !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source))
-                throw new InvalidOperationException("The editor arguments differ from the approved native target.");
+                throw Reject("The editor arguments differ from the approved native target.");
             _begun = true;
             hidden.With(snapshotPath, model =>
             {
@@ -407,7 +421,7 @@ internal static class ClosedPartEditAct
         {
             var model = Owned(document);
             if (_batchBegun)
-                throw new InvalidOperationException("The native edit grants one batch.");
+                throw Reject("The native edit grants one batch.");
             _batchBegun = true;
             return JournaledPartBatch.Begin(app, model, snapshotPath, journal, () => _ = Owned(document), warnings =>
             {
@@ -421,7 +435,7 @@ internal static class ClosedPartEditAct
         {
             var model = Owned(document);
             if (!_batchBegun || _batchClosed || _changed || name != intent.Dimension || metres != intent.Metres)
-                throw new InvalidOperationException("The dimension edit differs from the approved batch.");
+                throw Reject("The dimension edit differs from the approved batch.");
             var dimension = FindDimension(model, name);
             try
             {
@@ -449,7 +463,7 @@ internal static class ClosedPartEditAct
         {
             var model = Owned(document);
             if (!_batchBegun || _batchClosed || _changed || intent.Feature != requested)
-                throw new InvalidOperationException("The feature edit differs from the approved batch.");
+                throw Reject("The feature edit differs from the approved batch.");
             if (requested.Operation == ClosedPartFeatureEdit.Rename)
                 ClosedPartFeatureEdits.Rename(model, requested.Name, requested.Destination, () => _ = Owned(document), cancel);
             else
@@ -461,7 +475,7 @@ internal static class ClosedPartEditAct
         {
             var model = Owned(document);
             if (!_changed || !_batchClosed || Saved || Path.Exists(stagedPath))
-                throw new InvalidOperationException("A finished approved edit and new private stage are required.");
+                throw Reject("A finished approved edit and new private stage are required.");
             var extension = model.Extension;
             try
             {
@@ -481,10 +495,16 @@ internal static class ClosedPartEditAct
         {
             cancel.ThrowIfCancellationRequested();
             if (_model is not { } model || !ReferenceEquals(document, _editor))
-                throw new InvalidOperationException("This editor is outside its active native write callback.");
+                throw Reject("This editor is outside its active native write callback.");
             requireSource();
             RequirePrivatePart(model, snapshotPath, plan);
             return model;
+        }
+
+        private InvalidOperationException Reject(string message)
+        {
+            Denied = true;
+            return new(message);
         }
     }
 }

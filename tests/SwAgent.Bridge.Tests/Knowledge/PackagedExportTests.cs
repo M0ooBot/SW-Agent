@@ -292,12 +292,52 @@ public sealed class PackagedExportTests
     public async Task Invalid_and_incompatible_packaged_exports_never_enter_the_write_gate(string fault)
     {
         await using var bridge = await Start(null, data => Install(data, [], fault), capability: fault != "worker");
+        if (fault == "code")
+        {
+            var path = Path.Combine(bridge.DataRoot.SkillsVersionDir("2.2.0"), "scripts", Script, "script.csx");
+            File.AppendAllText(path, "// The installed executable bytes no longer match the reviewed archive.\n");
+        }
         await using var client = await bridge.ConnectAsync();
         var (refusal, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
             new { id = Script, @params = Args, dryRun = fault == "dry-run" });
         Assert.True(error, refusal.ToJsonString());
-        Assert.Equal(fault == "worker" ? "bridge_unavailable" : "invalid_argument", refusal["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(fault switch { "worker" => "bridge_unavailable", "code" => "preflight_failed", _ => "invalid_argument" },
+            refusal["error"]!["code"]!.GetValue<string>());
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Fact]
+    public async Task A_verified_package_uses_its_declared_roles_and_exact_distinct_body()
+    {
+        const string script = "project-step-delivery";
+        const string body = """
+            var source = ctx.Params.GetFile("model");
+            var destination = Path.Combine(ctx.Params.GetFolder("deliverables"), ctx.Params.GetString("fileName"));
+            ctx.Log("Exporting the reviewed model.");
+            Kit.Docs.Export(source, destination);
+            """;
+        const string roles = """
+            [
+              {"name":"model","type":"file","required":true,"role":"targets"},
+              {"name":"deliverables","type":"folder","required":true,"role":"output"},
+              {"name":"fileName","type":"string","required":true}
+            ]
+            """;
+        await using var bridge = await Start(null, data => Install(data, [34], scriptId: script, body: body, declaredRoles: roles));
+        await using var client = await bridge.ConnectAsync();
+        var (pending, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = script, @params = new { model = Source, deliverables = Output, fileName = FileName } });
+        Assert.False(error, pending.ToJsonString());
+        var id = (pending["id"] ?? pending["changeId"])!.GetValue<string>();
+        var result = await Final(client, id);
+        var record = bridge.Host.Changes.Find(id)!;
+        var request = WriteActRequest.Parse(record.Approval!.Value);
+        Assert.Equal(body, request.Plan.Code);
+        Assert.Equal(new WriteScriptRoles("model", true, "deliverables"), request.Plan.ScriptRoles);
+        Assert.Equal(Source, request.Plan.Source);
+        Assert.Equal(Output, request.Plan.OutputFolder);
+        Assert.DoesNotContain(record.Stages, stage => stage.Stage == ChangeStage.Confirming);
+        AssertReceipt(result, request.Plan.Package!, "ok", script);
     }
 
     private static void AssertReceipt(JsonObject receipt, PackagedFileProvenance package, string outcome, string script = Script)
@@ -338,20 +378,22 @@ public sealed class PackagedExportTests
         return bridge;
     }
 
-    private static void Install(DataRoot data, int[] majors, string? fault = null, string scriptId = Script)
+    private static void Install(DataRoot data, int[] majors, string? fault = null, string scriptId = Script,
+        string? body = null, string? declaredRoles = null)
     {
         var builder = TestPackageBuilder.Standard("2.2.0");
-        var code = fault == "code" ? "ctx.Log(\"different code\");\n" :
-            scriptId == Script ? PackagedFileProvenance.SourceCode : PackagedFileProvenance.PreferenceSourceCode;
-        var roles = fault == "roles" ? Roles.Replace("\"output\",\"type", "\"destination\",\"type", StringComparison.Ordinal) : Roles;
+        var code = body ?? (scriptId == PackagedFileProvenance.PreferenceScriptId
+            ? PackagedFileProvenance.PreferenceSourceCode : PackagedFileProvenance.SourceCode);
+        var roles = declaredRoles ?? (fault == "roles"
+            ? Roles.Replace("\"output\",\"type", "\"destination\",\"type", StringComparison.Ordinal) : Roles);
         builder.Scripts.Add(new TestScript(scriptId, "Export one closed part", "writes-new-files", false,
             majors.Length == 0 ? "unverified" : "verified", roles, majors, code)
         {
             SupportsDryRun = false,
             Evidence = fault == "missing-evidence" ? [] : [.. majors.Select(major => new JsonObject
             {
-                ["id"] = $"2026-11-20-{Script}-cs-{major}",
-                ["subject"] = Script,
+                ["id"] = $"2026-11-20-{scriptId}-cs-{major}",
+                ["subject"] = scriptId,
                 ["language"] = "csharp",
                 ["swRevision"] = fault == "contradictory-revision" ? "32.0.0" : $"{major}.0.0",
                 ["major"] = major,

@@ -111,7 +111,7 @@ internal static class Program
                     WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
-                    WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure] : [],
+                    WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,

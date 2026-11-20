@@ -19,7 +19,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClosedStepInputs>? NativeBatch = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -36,8 +37,9 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [JsonIgnore]
     public bool ImportsPart => Code == PackagedFileProvenance.ImportPartSourceCode;
 
-    /// <summary>Checks the complete body against the reviewed closed STEP routes.</summary>
-    public static bool SupportsCode(string? code) => code?.Trim() is SupportedCode or PreferenceCode;
+    /// <summary>The approved STEP protocol, including historical AP214 plans.</summary>
+    [JsonIgnore]
+    public int? StepProtocol => ScriptRoles is { } roles ? roles.StepProtocol : Code.Trim() == PreferenceCode ? 214 : null;
 
     /// <summary>Hashes the exact approved plan, including the original code and resolved argument paths.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -46,6 +48,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     internal void Validate()
     {
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
+            string.IsNullOrWhiteSpace(Code) || Code.Length > VerifiedScriptRequest.MaxCodeLength ||
             string.IsNullOrWhiteSpace(Source) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(Source) || !Path.IsPathFullyQualified(OutputFolder) ||
             (ImportsPart ? !IsStepLeaf(Path.GetFileName(Source)) :
@@ -54,11 +57,13 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             !IsIdentity(OutputIdentity) || !IsFingerprint(SourceState) ||
             (ExistingOutput is not null && !IsFingerprint(ExistingOutput)))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
+        ScriptRoles?.Validate(NativeEdit is not null, NativeBatch is not null, "dimension", "metres",
+            "feature", "newName", "folder", "fileName", "stepProtocol");
         if (NativeEdit is not null)
         {
             NativeEdit.Validate();
-            if (Code?.Trim() != (NativeBatch is null ? NativeEdit.SupportedCode : ClosedPartEdit.BatchCode) || OutputTree is not null ||
-                !IsPartLeaf(FileName) || SourceState != ExistingOutput ||
+            if ((ScriptRoles is null && Code.Trim() != (NativeBatch is null ? NativeEdit.SupportedCode : ClosedPartEdit.BatchCode)) ||
+                OutputTree is not null || !IsPartLeaf(FileName) || SourceState != ExistingOutput ||
                 !string.Equals(Source, Path.Combine(OutputFolder, FileName), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("The native model edit must replace its exact approved closed part.");
             if (NativeBatch is not null)
@@ -72,6 +77,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             if (Package is { } nativePackage)
             {
                 nativePackage.Validate(Code);
+                nativePackage.RequireScope(ScriptRoles, NativeEdit, Code);
                 if ((nativePackage.Id == PackagedFileProvenance.LinkedDimensionScriptId) != (NativeClosure is not null))
                     throw new ArgumentException("The native dependency closure differs from the reviewed package profile.");
             }
@@ -79,18 +85,24 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
         }
         if (ImportsPart)
         {
-            if (NativeBatch is not null || NativeClosure is not null || Package is null || ExistingOutput is not null ||
+            if (NativeBatch is not null || NativeClosure is not null || ScriptRoles is not null || Package is null ||
+                Package.Id != PackagedFileProvenance.ImportPartScriptId || ExistingOutput is not null ||
                 OutputTree is null || !IsPartLeaf(FileName))
                 throw new ArgumentException("A STEP import must create one new native part under its inventoried output folder.");
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
             Package.Validate(Code);
             return;
         }
-        if (NativeBatch is not null || NativeClosure is not null || !SupportsCode(Code) || !IsStepLeaf(FileName))
+        if (NativeBatch is not null || NativeClosure is not null || !IsStepLeaf(FileName) ||
+            (ScriptRoles is null && Code.Trim() is not (SupportedCode or PreferenceCode)))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
-        Package?.Validate(Code);
+        if (Package is { } exportPackage)
+        {
+            exportPackage.Validate(Code);
+            exportPackage.RequireScope(ScriptRoles, edit: null, Code);
+        }
     }
 
     private void ValidateNativeBatch()

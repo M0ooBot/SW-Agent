@@ -557,6 +557,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 var state = slot.Supervisor.Snapshot();
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
                     (running.NativeClosure is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.NativePartClosure)) &&
+                    (running.Export?.ScriptRoles is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ScopedFileScripts)) &&
                     (running.Provenance is not { } provenance || HasCapability(state, running.Instance, running.WorkerGeneration,
                         PackagedCapability(provenance))) &&
                     (!running.UsesPreferences || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepPreferences));
@@ -604,16 +605,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var code = package?.Code ?? running.Original.GetProperty("code").GetString()!;
         var plan = new ClosedStepPlan(running.Instance, code, inputs.Source, inputs.SourceState, inputs.OutputFolder,
             inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree, package?.Provenance,
-            running.Export?.NativeEdit, NativeClosure: inputs.NativeClosure);
-        if (plan.NativeClosure is not null &&
-            !PathIdentity.Comparer.Equals(plan.Source, running.Export?.Targets.SingleOrDefault()))
-            throw new ArgumentException("The native closure root differs from the requested part.");
+            running.Export?.NativeEdit, NativeClosure: inputs.NativeClosure, ScriptRoles: running.Export?.ScriptRoles);
+        var requestedSource = running.Export?.NeutralSource ?? running.Export?.Targets.SingleOrDefault();
+        if (!PathIdentity.Comparer.Equals(plan.Source, requestedSource) ||
+            !PathIdentity.Comparer.Equals(plan.OutputFolder, running.Export?.OutputFolder))
+            throw new ArgumentException("The observed file scope differs from the requested paths.");
         var linkedPackage = package?.Provenance.Id == PackagedFileProvenance.LinkedDimensionScriptId;
         if (package is not null && linkedPackage != (plan.NativeClosure is not null))
             throw new ArgumentException("The observed native dependency scope differs from the reviewed package profile.");
-        if (plan.ImportsPart && (running.Export?.NeutralSource is not { } input ||
-            !PathIdentity.Comparer.Equals(plan.Source, input)))
-            throw new ArgumentException("The observed STEP input differs from the requested source.");
+        if (plan.ImportsPart != (running.Export?.NeutralSource is not null))
+            throw new ArgumentException("The observed source differs from the approved file profile.");
         var nonce = Guid.NewGuid();
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
@@ -621,7 +622,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         running.NativeClosure = plan.NativeClosure;
         // The package identity binds the verified input profile, including whether linked parts are supported.
         var revision = slot.Supervisor.Snapshot().Connection?.Revision;
-        if ((plan.NativeClosure?.Members.Count ?? 1) <= 20 && package is not null && Version.TryParse(revision, out var version) &&
+        if ((plan.NativeClosure?.Members.Count ?? 1) <= 20 && package is { Provenance.Irreversible: false } &&
+            Version.TryParse(revision, out var version) &&
             package.Provenance.IsVerifiedOn(version.Major))
             return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, Display: null);
         var destination = Path.Combine(plan.OutputFolder, leaf);
@@ -629,6 +631,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         {
             var nativePurpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
                 $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
+            if (package?.Provenance.Irreversible == true)
+                nativePurpose += " The package declares irreversible effects.";
             nativePurpose += native.Feature switch
             {
                 { Operation: ClosedPartFeatureEdit.Rename } feature => $" · Rename {feature.Name} to {feature.Destination}.",
@@ -654,6 +658,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
         var purpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
             $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
+        if (package?.Provenance.Irreversible == true)
+            purpose += " The package declares irreversible effects.";
+        if (plan.StepProtocol is { } protocol)
+            purpose += FormattableString.Invariant($" · STEP protocol AP{protocol}.");
         var review = Approval(running, "writes-new-files", purpose,
             plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
@@ -671,7 +679,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var first = files[0];
         var edit = running.Export.NativeEdit!;
         var plan = new ClosedStepPlan(running.Instance, code, first.Source, first.SourceState, first.OutputFolder,
-            first.OutputIdentity, first.FileName, first.ExistingOutput, "Default", NativeEdit: edit, NativeBatch: files);
+            first.OutputIdentity, first.FileName, first.ExistingOutput, "Default", NativeEdit: edit, NativeBatch: files,
+            ScriptRoles: running.Export.ScriptRoles);
         var nonce = Guid.NewGuid();
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
@@ -932,7 +941,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         PackagedFileProvenance.NativeDimensionScriptId => WriteCapabilities.PackagedNativeClosedPart,
         PackagedFileProvenance.LinkedDimensionScriptId => WriteCapabilities.NativePartClosure,
         PackagedFileProvenance.RenameScriptId or PackagedFileProvenance.GroupScriptId => WriteCapabilities.PackagedNativeFeature,
-        _ => WriteCapabilities.PackagedStepExport,
+        PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => WriteCapabilities.PackagedStepExport,
+        _ => WriteCapabilities.ScopedFileScripts,
     };
 
     private static bool MatchesPackagedReceipt(JsonObject receipt, PackagedFileProvenance package, string? planHash)
@@ -1049,9 +1059,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public ResolvedPackagedFileWrite? PackagedExport { get; } = packagedExport;
         public PackagedFileProvenance? Provenance { get; } = provenance;
         public JsonElement Original { get; } = original;
-        public bool UsesPreferences => Provenance is { } package
-            ? package.Id == PackagedFileProvenance.PreferenceScriptId
-            : Export is not null && Original.TryGetProperty("code", out var code) && code.GetString()?.Trim() == ClosedStepPlan.PreferenceCode;
+        public bool UsesPreferences => Export?.ScriptRoles?.StepProtocol is not null ||
+            Provenance?.Id == PackagedFileProvenance.PreferenceScriptId ||
+            (Export is not null && Original.TryGetProperty("code", out var code) && code.GetString()?.Trim() == ClosedStepPlan.PreferenceCode);
         public string? WorkerGeneration { get; } = workerGeneration;
         public CancellationTokenSource Cancellation { get; } = new();
         public WriteBoundaryIdentity? Boundary { get; set; }

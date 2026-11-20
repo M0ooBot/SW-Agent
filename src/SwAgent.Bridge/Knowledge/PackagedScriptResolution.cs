@@ -31,13 +31,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         var inspectUpgrade = script.Id == UpgradeTargetInspection.ScriptId &&
             script.Effects == "modifies-models" && script.Irreversible && !script.OpenTargets &&
             script.Sha256 == UpgradeTargetInspection.ScriptSha256;
-        var expectedEffect = script.Id switch
-        {
-            PackageWriteBinding.SupportedId or PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId or PackagedFileProvenance.ImportPartScriptId => "writes-new-files",
-            _ when PackagedFileProvenance.IsNativeScript(script.Id) => "modifies-models",
-            _ => null,
-        };
-        if (write && !inspectUpgrade && (script.Effects != expectedEffect || script.Irreversible || script.OpenTargets))
+        if (write && !inspectUpgrade && (script.Effects is not ("writes-new-files" or "modifies-models") || script.OpenTargets))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
             return Failed(ErrorCode.PreflightFailed, $"Package {package.Version} has no verified installation manifest.");
@@ -70,13 +64,12 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                         return Failed(ErrorCode.InvalidArgument, $"Script '{id}' does not support dry runs.");
                     var code = StrictUtf8.GetString(codeBytes);
                     var provenance = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
-                        StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, metadata.RootElement));
+                        StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, metadata.RootElement), code);
                     var title = provenance.Validate(code);
-                    var scope = PackagedFileProvenance.IsNativeScript(script.Id)
-                        ? WritePreflightRequest.FromPackagedNative(script.Id, parameters, caller)
-                        : script.Id == PackagedFileProvenance.ImportPartScriptId
-                            ? WritePreflightRequest.FromPackagedImport(parameters, caller)
-                            : WritePreflightRequest.FromPackagedExport(parameters, caller);
+                    var scope = WritePreflightRequest.FromPackage(provenance, parameters, caller);
+                    if ((scope.NativeEdit is null ? "writes-new-files" : "modifies-models") != script.Effects ||
+                        provenance.Irreversible != script.Irreversible)
+                        return Failed(ErrorCode.PreflightFailed, "The installed script declaration does not match its manifest.");
                     return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
                 }
                 if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)

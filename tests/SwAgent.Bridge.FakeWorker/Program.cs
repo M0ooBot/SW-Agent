@@ -271,6 +271,8 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackagedNativeClosedPart);
                 if (_packagedNativeFeature)
                     capabilities.Add(WriteCapabilities.PackagedNativeFeature);
+                if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
+                    capabilities.Add(WriteCapabilities.ScopedFileScripts);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)

@@ -45,11 +45,14 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
     }
 
     internal static IReadOnlyDictionary<string, object?> ParseParameters(JsonElement supplied)
+        => supplied.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+            ? new Dictionary<string, object?>(StringComparer.Ordinal)
+            : BindParameterFields(Fields(supplied));
+
+    internal static IReadOnlyDictionary<string, object?> BindParameterFields(Dictionary<string, JsonElement> fields)
     {
         var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (supplied.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return parameters;
-        foreach (var (name, value) in Fields(supplied))
+        foreach (var (name, value) in fields)
         {
             if (string.IsNullOrWhiteSpace(name) || name.Equals("targets", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("output", StringComparison.OrdinalIgnoreCase))
