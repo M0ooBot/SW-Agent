@@ -28,8 +28,27 @@ The separately reviewed database candidate `4debf0c180241fd1889f0d871afd1ad5f46f
 
 The candidate declares one closed target, an existing output folder and a single STEP filename. It uses the same Kit exporter as the attended snippet. Its metadata declares it unverified. With this exact archive installed in an isolated Windows instance, a public `sw_run_script` call reached the real tray confirmation for `packaged-dimension.step`. The dialog showed the source, destination, code, script version, backup path and plan hash. The keyboard focus stayed in the other application. The owner cancelled through `sw_cancel` while the change was confirming. The terminal change `c_01M7X4DDEJ2TTX7G73ZDQ5GJ4N` retained the package manifest and executable hashes. There was no backup directory or output file. SolidWorks ended with zero documents open.
 
-The Windows pipe tests installed the same candidate bytes and exercised approval, successful export receipt and separately approved backup undo using a test presenter and worker. Other fixtures checked automatic approval for a package carrying passing evidence for the running major, confirmation on another major and refusal of incompatible code, roles and worker versions. The live positive export and undo by package ID still require a user-approved run. The earlier attended result covers the snippet entry point.
+The Windows pipe tests installed the same candidate bytes and exercised approval, successful export receipt and separately approved backup undo using a test presenter and worker. Other fixtures checked automatic approval for a package carrying passing evidence for the running major, confirmation on another major and refusal of incompatible code, roles and worker versions. The first live run exercised cancellation. The subsequent attended export and undo are recorded below. The earlier attended result covers the snippet entry point.
 
 Candidate transcript, approval text and installed package receipt are under `C:\SwAgentSpikes\e1-package-export-live`.
 
 A second live run on `7ecfbb0` verified the displayed caller. The dialog for change `c_01M7X4V2YKKSZ03FYD5AXG5Q2C` showed “Requested by E1 candidate acceptance (Windows)”. The durable history recorded that same initialized MCP client name and its bound session ID. Owner cancellation took the change from confirmation to done, with zero backups, output files or open documents. The isolated processes exited. Inspection results and the MCP transcript are under `C:\SwAgentSpikes\e1-package-export-live\named\checked`.
+
+## Attended packaged export and backup undo
+
+On 2026-11-20 the user approved `export-closed-step` by package ID in the Windows tray. The isolated installation ran `6d719a5` and package `2.2.0-e1.1` on SolidWorks 2026 SP0 revision 34.0.0. Change `c_01M7X6Q0H55J2XP4ZJ89MXK2AD` created the STEP. Open CASCADE read one valid solid in millimetres with volume 114835.17687777565 mm³. Its SHA-256 was `ac6dfc9a00f293bdd5909cc6345c064db52980bbadd0f0437a482122341edac9`.
+
+The user approved backup undo `c_01M7X6SV0559T2S425G71M2ZHA`. The worker verified the destination's original absence. Its retained copy matched the exported bytes. The write slot cleared and the same SolidWorks process finished with zero open documents. The archived STEP, geometry, tool transcripts, package receipt, change records and final inventory are under `C:\SwAgentSpikes\e1-package-effectful-6d719a5`. Database commit `cb2d7b8` records passing evidence for the unchanged script source on major 34.
+
+## Registered Codex and Claude Code clients
+
+The developer installer installed the candidate, Native AOT shim, WSL launcher and four generated plugins in isolated client profiles. Native Codex on each platform used the app-server tool interface. Claude Code used a loopback model fixture that requested the public tools through its installed plugin. Each client discovered the candidate script, supplied native Windows or Ubuntu paths to the released importer’s dry run, and obtained its verified report again from `sw_change`.
+
+| Registered client | Change ID |
+|---|---|
+| Windows Codex | `c_01M7X6WBAW65ZYQPZT62ZHJXC6` |
+| Ubuntu Codex | `c_01M7X6WD8CVBXHCX6FJDESAT6D` |
+| Windows Claude Code | `c_01M7X6WE6QWJK1FVD62CTSB224` |
+| Ubuntu Claude Code | `c_01M7X6WFPSRCESZ7VA10E2BSV4` |
+
+All four reported the expected platform, SolidWorks process and package. They obtained the same plan hash, two input backups, one output backup and preserved session state. Install output, individual tool transcripts and independent checks are under `C:\SwAgentSpikes\e1-registered-clients-6d719a5`.
