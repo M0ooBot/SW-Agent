@@ -75,6 +75,26 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         return new(null, [target!], folder!, leaf);
     }
 
+    /// <summary>Binds the declared target and driving dimension of the reviewed native part script.</summary>
+    public static WritePreflightRequest FromPackagedNativeDimension(JsonElement parameters, CallerInfo caller)
+    {
+        const string tool = VerifiedScriptRequest.PackageTool;
+        var fields = SnippetRequest.Fields(parameters, tool);
+        var targets = fields.GetValueOrDefault("targets");
+        var metres = fields.GetValueOrDefault("metres");
+        var name = SnippetRequest.Text(fields.GetValueOrDefault("dimension"), "dimension", 255, tool);
+        if (fields.Count != 3 || targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1 ||
+            metres.ValueKind != JsonValueKind.Number || !metres.TryGetDouble(out var value))
+            throw new ArgumentException($"{tool}: set-closed-part-dimension requires one saved part, dimension and metres.");
+        var source = SnippetRequest.Text(targets[0], "targets", 32_767, tool);
+        if (!PathTranslator.TryToWindows(source, caller, out var target, out _) || target is null ||
+            !ClosedStepPlan.IsPartLeaf(Path.GetFileName(target)))
+            throw new ArgumentException($"{tool}: set-closed-part-dimension requires an absolute path to a saved part.");
+        var edit = new ClosedPartEdit(name, value);
+        edit.Validate();
+        return new(null, [target], Path.GetDirectoryName(target)!, Path.GetFileName(target), edit);
+    }
+
     /// <summary>Send only the inspection scope to the worker.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.WritePreflightRequest);
 

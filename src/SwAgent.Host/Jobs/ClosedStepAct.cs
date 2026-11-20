@@ -124,7 +124,7 @@ internal static class ClosedStepAct
 
     }
 
-    internal static void AddPackageProvenance(JsonObject report, PackagedExportProvenance? package, string planHash)
+    internal static void AddPackageProvenance(JsonObject report, PackagedFileProvenance? package, string planHash)
     {
         if (package is null)
             return;

@@ -126,7 +126,7 @@
     {
       "name": "sw_run_script",
       "title": "Run an installed SolidWorks script",
-      "description": "Run a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Verified read-only scripts require explicit, already-open targets and openTargets enabled. The reviewed convert-step script supports a backed-up, verified dry run with dryRun: true. The reviewed export-closed-step script exports one closed part through the write gate when installed with a compatible worker. Poll sw_change(id) if pending.",
+      "description": "Run a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Verified read-only scripts require explicit, already-open targets and openTargets enabled. The reviewed convert-step script supports a backed-up, verified dry run with dryRun: true. Reviewed closed-part STEP exports and set-closed-part-dimension use the write gate when installed with a compatible worker. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {

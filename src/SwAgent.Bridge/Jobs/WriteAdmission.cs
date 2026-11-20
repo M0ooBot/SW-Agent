@@ -39,7 +39,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         JsonElement original, TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new PackageSubmission(original, binding, timeoutMinutes), inlineWindow, clientCancel);
 
-    public Task<ToolResult> RunPackagedExportAsync(AgentSession session, ResolvedPackagedExport package, JsonElement original,
+    public Task<ToolResult> RunPackagedFileWriteAsync(AgentSession session, ResolvedPackagedFileWrite package, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new ExportSubmission(original, package.Scope, package), inlineWindow, clientCancel);
 
@@ -323,8 +323,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 WritePreflightRequest? export = null;
                 WriteRecoveryRequest? previous = null;
                 PackageSubmission? package = null;
-                ResolvedPackagedExport? packagedExport = null;
-                PackagedExportProvenance? provenance = null;
+                ResolvedPackagedFileWrite? packagedExport = null;
+                PackagedFileProvenance? provenance = null;
                 string preflightTool, publicTool, summary;
                 JsonElement preflight;
                 if (request is ExportSubmission snippet)
@@ -335,13 +335,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot edit a closed native part."));
                     if (packagedExport is not null &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepExport))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run the reviewed packaged STEP export."));
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration,
+                            PackagedCapability(snippet.Scope.NativeEdit is not null)))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run this reviewed packaged file write."));
                     export = snippet.Scope with { Instance = instance };
                     preflight = export.ToPayload();
                     (preflightTool, publicTool, summary) = packagedExport is null
                         ? (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope")
-                        : (WritePreflightRequest.Tool, VerifiedScriptRequest.PackageTool, "Inspect packaged STEP export scope");
+                        : (WritePreflightRequest.Tool, VerifiedScriptRequest.PackageTool, "Inspect packaged file write scope");
                 }
                 else if (request is PackageSubmission script)
                 {
@@ -356,13 +357,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 {
                     var restore = (RestoreSubmission)request;
                     if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed STEP restore is unavailable on the attached worker."));
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed file restore is unavailable on the attached worker."));
                     if (changes.Find(restore.PriorChangeId) is not { } prior)
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
                     if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null ||
                         !prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
                         prior.Outcome is not ("ok" or "restored" or "verify_failed" or "verify_incomplete"))
-                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible published STEP output and retained backup."));
+                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible published file and retained backup."));
                     var target = ApprovedOutput(prior, instance);
                     previous = target.Request;
                     provenance = target.Package;
@@ -370,10 +371,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
                     if (provenance is not null &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepExport))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore the packaged STEP export."));
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(previous.NativePart)))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore this packaged file write."));
                     preflight = previous.ToPayload();
-                    (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect STEP backup restore scope");
+                    (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect backup restore scope");
                 }
                 var owner = new ChangeOwner(session.SessionId, session.DisplayClient);
                 var frozen = JsonSerializer.SerializeToElement(new
@@ -443,7 +444,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (prepared.Display is { } display)
             {
                 if (presenter is null)
-                    return Finish(running, expected, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The required STEP approval could not be displayed."));
+                    return Finish(running, expected, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The required file change approval could not be displayed."));
                 lock (_gate)
                 {
                     if (running.Cancellation.IsCancellationRequested)
@@ -489,7 +490,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 var state = slot.Supervisor.Snapshot();
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
-                    (running.Provenance is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.PackagedStepExport)) &&
+                    (running.Provenance is null || HasCapability(state, running.Instance, running.WorkerGeneration,
+                        PackagedCapability(running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true))) &&
                     (!running.UsesPreferences || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepPreferences));
             }
         }
@@ -541,7 +543,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var destination = Path.Combine(plan.OutputFolder, leaf);
         if (plan.NativeEdit is { } native)
         {
-            var nativePurpose = running.Original.GetProperty("purpose").GetString()!;
+            var nativePurpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
+                $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
             nativePurpose += FormattableString.Invariant($" · {native.Dimension} → {native.Metres:G17} m.");
             var nativeReview = Approval(running, "modifies-models", nativePurpose, "Edit", destination, code,
                 [new("Closed part to back up and replace", destination, plan.SourceState.Sha256)], plan.OutputFolder, intent.PlanHash);
@@ -642,7 +645,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName,
                     restore.Plan.NativePart), restore.Plan.Package);
         }
-        throw new ArgumentException("The retained approval does not match the published STEP change.");
+        throw new ArgumentException("The retained approval does not match the published file change.");
     }
 
     private WriteApproval Approval(RunningWrite running, string effect, string purpose, string action, string destination,
@@ -739,7 +742,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         findings.OfType<JsonObject>().Any(finding =>
             finding["kind"] is JsonValue kind && kind.TryGetValue<string>(out var value) && value == "dryRunVerified");
 
-    private static bool MatchesPackagedReceipt(JsonObject receipt, PackagedExportProvenance package, string? planHash)
+    private static string PackagedCapability(bool native) =>
+        native ? WriteCapabilities.PackagedNativeClosedPart : WriteCapabilities.PackagedStepExport;
+
+    private static bool MatchesPackagedReceipt(JsonObject receipt, PackagedFileProvenance package, string? planHash)
         => MatchesPackage(receipt, package.Id, package.PackageVersion,
             package.ManifestSha256, package.ScriptSha256, planHash);
 
@@ -759,7 +765,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult Finish(RunningWrite running, ChangeStage stage, ToolResult report) =>
         changes.Finish(running.Id, stage, report.Error?.ToWire() ?? "ok", undoAvailable: false, WithPackage(report, running.Provenance)).ToResult();
 
-    private static ToolResult WithPackage(ToolResult result, PackagedExportProvenance? package)
+    private static ToolResult WithPackage(ToolResult result, PackagedFileProvenance? package)
     {
         if (package is null)
             return result;
@@ -812,16 +818,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     }
 
     private sealed record PreparedWrite(string Tool, JsonElement Payload, Guid Nonce, string PlanHash, WriteApproval? Display);
-    private sealed record ApprovedStepOutput(WriteRecoveryRequest Request, PackagedExportProvenance? Package);
+    private sealed record ApprovedStepOutput(WriteRecoveryRequest Request, PackagedFileProvenance? Package);
 
     private abstract record Submission(JsonElement Original);
-    private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedExport? Package = null) : Submission(Original);
+    private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedFileWrite? Package = null) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
     private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
 
     private sealed class RunningWrite(string id, Job job, AgentSession session, InstanceRef instance, WritePreflightRequest? export,
-        WriteRecoveryRequest? previousOutput, PackageSubmission? package, ResolvedPackagedExport? packagedExport,
-        PackagedExportProvenance? provenance, JsonElement original, string? workerGeneration)
+        WriteRecoveryRequest? previousOutput, PackageSubmission? package, ResolvedPackagedFileWrite? packagedExport,
+        PackagedFileProvenance? provenance, JsonElement original, string? workerGeneration)
     {
         public string Id { get; } = id;
         public Job Job { get; set; } = job;
@@ -830,11 +836,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WritePreflightRequest? Export { get; } = export;
         public WriteRecoveryRequest? PreviousOutput { get; } = previousOutput;
         public PackageSubmission? Package { get; } = package;
-        public ResolvedPackagedExport? PackagedExport { get; } = packagedExport;
-        public PackagedExportProvenance? Provenance { get; } = provenance;
+        public ResolvedPackagedFileWrite? PackagedExport { get; } = packagedExport;
+        public PackagedFileProvenance? Provenance { get; } = provenance;
         public JsonElement Original { get; } = original;
         public bool UsesPreferences => Provenance is { } package
-            ? package.Id == PackagedExportProvenance.PreferenceScriptId
+            ? package.Id == PackagedFileProvenance.PreferenceScriptId
             : Export is not null && Original.TryGetProperty("code", out var code) && code.GetString()?.Trim() == ClosedStepPlan.PreferenceCode;
         public string? WorkerGeneration { get; } = workerGeneration;
         public CancellationTokenSource Cancellation { get; } = new();

@@ -10,11 +10,11 @@ using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Knowledge;
 
-internal sealed record ResolvedPackagedExport(WritePreflightRequest Scope, PackagedExportProvenance Provenance,
+internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, PackagedFileProvenance Provenance,
     string Code, string Title, int TimeoutMinutes);
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
-    PackageWriteBinding? Write = null, ResolvedPackagedExport? Export = null)
+    PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null)
 {
     internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
@@ -27,9 +27,13 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         if (script is null)
             return Failed(ErrorCode.NotFound, $"Package {package.Version} has no script '{id}'.");
         var write = script.Effects != "read-only";
-        if (write && (script.Id is not (PackageWriteBinding.SupportedId or PackagedExportProvenance.ScriptId or PackagedExportProvenance.PreferenceScriptId) ||
-            script.Effects != "writes-new-files" ||
-            script.Irreversible || script.OpenTargets))
+        var expectedEffect = script.Id switch
+        {
+            PackageWriteBinding.SupportedId or PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => "writes-new-files",
+            PackagedFileProvenance.NativeDimensionScriptId => "modifies-models",
+            _ => null,
+        };
+        if (write && (script.Effects != expectedEffect || script.Irreversible || script.OpenTargets))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
             return Failed(ErrorCode.PreflightFailed, $"Package {package.Version} has no verified installation manifest.");
@@ -54,15 +58,17 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out var timeout) ||
                     timeout <= 0 || timeout > int.MaxValue / 60_000)
                     return Failed(ErrorCode.InvalidArgument, "The script timeout is outside the supported range.");
-                if (script.Id is PackagedExportProvenance.ScriptId or PackagedExportProvenance.PreferenceScriptId)
+                if (script.Id != PackageWriteBinding.SupportedId)
                 {
                     if (dryRun)
                         return Failed(ErrorCode.InvalidArgument, $"Script '{id}' does not support dry runs.");
                     var code = StrictUtf8.GetString(codeBytes);
-                    var provenance = new PackagedExportProvenance(package.Version, verifiedManifestSha256, script.Sha256,
+                    var provenance = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
                         StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, metadata.RootElement));
                     var title = provenance.Validate(code);
-                    var scope = WritePreflightRequest.FromPackagedExport(parameters, caller);
+                    var scope = script.Id == PackagedFileProvenance.NativeDimensionScriptId
+                        ? WritePreflightRequest.FromPackagedNativeDimension(parameters, caller)
+                        : WritePreflightRequest.FromPackagedExport(parameters, caller);
                     return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
                 }
                 if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)

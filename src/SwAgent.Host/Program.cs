@@ -108,7 +108,7 @@ internal static class Program
             WorkerGeneration = options.PipeName,
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
-                    WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport,
+                    WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,

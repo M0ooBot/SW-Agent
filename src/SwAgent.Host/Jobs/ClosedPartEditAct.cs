@@ -92,7 +92,7 @@ internal static class ClosedPartEditAct
         });
         var result = transaction.Report(manifest);
         result["summary"] = "Verified the closed native part edit.";
-        result["planHash"] = request.PlanHash;
+        ClosedStepAct.AddPackageProvenance(result, plan.Package, request.PlanHash);
         result["dimension"] = edit.Dimension;
         result["beforeMetres"] = runtime.BeforeMetres;
         result["afterMetres"] = persisted;
