@@ -137,3 +137,16 @@ Pressing Enter and Space in the first dialog left it open. When the last dialog 
 The local evidence is under `C:\SwAgentSpikes\e1-attended-20261120b\checked`. It includes the MCP transcript, durable records, independent STEP geometry and byte comparisons, deadline measurements, and final inventory. This run used an isolated Windows MCP client. Installed Codex and Claude Code profile checks and a live negative fixture with equations remain open.
 
 Two earlier attempts exposed defects. A bridge launched inside the Codex Windows app container encountered a redirected backup path after approval. The worker refused during backup. Preflight now pins the configured backup path before prompting. On the normal Windows launch, SolidWorks supplied a design-table object even though `HasDesignTable()` was false and the equation count was zero. The worker now checks the explicit presence flag. That failed attempt also exposed a recovery reporting error. After restarting the repaired bridge on the same data root, the original change `c_01M7X2DS76AWCX2AEACCQMV57K` reported restored absence, kept its original failure code and released the write slot. The next export used that same slot.
+
+## Scope and worker interruption under the packaged exporter
+
+The verified package on SolidWorks 2026 SP0 exposed a path discrepancy. On `6d719a5`, change `c_01M7X7215YV2DK5PC4R0A88HXK` accepted an output folder reached through an NTFS junction and published at its resolved destination. The corrected worker refused the same request before backup, naming the supplied path and resolved location, as change `c_01M7X75YJZE3BGWFJYSFZT19SN`. A separate call with a visible, test-owned source part, `c_01M7X77GBB5H8210XQMYJ00M66`, named the open file in its refusal. The part remained active and clean. Test cleanup then closed it.
+
+Two runs terminated the actual isolated worker after the durable `acting` transition and verified recovery through the restarted worker. The private backup was complete at termination, before STEP publication. The attached SolidWorks process survived.
+
+| Case | Change ID | Observed result |
+|---|---|---|
+| Destination still absent | `c_01M7X7BMRMDA0W23B6JP05QN92` | Verified original absence, recorded `restored` and retained the original interruption. |
+| Another writer created the destination | `c_01M7X7CCQR5G1BMZM68Y3PWQ0X` | Recorded terminal `partial`, named the conflicting destination and preserved the other writer's bytes. |
+
+Both runs released the write slot and finished with zero documents open. The terminal MCP replies, process identities, stage observations and competing file digest are under `C:\SwAgentSpikes\e1-package-auto-6d719a5\crash`. These cases exercise worker loss before publication. Bridge loss, verification interruption and SolidWorks loss are distinct acceptance cases.
