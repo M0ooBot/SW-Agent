@@ -33,7 +33,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         var expectedEffect = script.Id switch
         {
             PackageWriteBinding.SupportedId or PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => "writes-new-files",
-            PackagedFileProvenance.NativeDimensionScriptId => "modifies-models",
+            _ when PackagedFileProvenance.IsNativeScript(script.Id) => "modifies-models",
             _ => null,
         };
         if (write && !inspectUpgrade && (script.Effects != expectedEffect || script.Irreversible || script.OpenTargets))
@@ -71,8 +71,8 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     var provenance = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
                         StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, metadata.RootElement));
                     var title = provenance.Validate(code);
-                    var scope = script.Id == PackagedFileProvenance.NativeDimensionScriptId
-                        ? WritePreflightRequest.FromPackagedNativeDimension(parameters, caller)
+                    var scope = PackagedFileProvenance.IsNativeScript(script.Id)
+                        ? WritePreflightRequest.FromPackagedNative(script.Id, parameters, caller)
                         : WritePreflightRequest.FromPackagedExport(parameters, caller);
                     return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
                 }

@@ -12,7 +12,7 @@ using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
 
-/// <summary>Stages a native dimension edit privately before replacing one unchanged closed part.</summary>
+/// <summary>Stages an approved native part edit privately before replacing one unchanged closed part.</summary>
 internal static class ClosedPartEditAct
 {
     internal static JsonObject Run(WriteActRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
@@ -48,12 +48,21 @@ internal static class ClosedPartEditAct
 
         var runtime = new Runtime(app, caller, plan, edit, snapshot.Snapshot, staged, hidden, journal,
             RequireSource, report, cancel);
-        var parameters = new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
+        var rawParameters = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["targets"] = Array.AsReadOnly(new[] { plan.Source }),
-            ["dimension"] = edit.Dimension,
-            ["metres"] = edit.Metres,
-        });
+        };
+        if (edit.Feature is { } feature)
+        {
+            rawParameters["feature"] = feature.Name;
+            rawParameters[feature.Operation == ClosedPartFeatureEdit.Rename ? "newName" : "folder"] = feature.Destination;
+        }
+        else
+        {
+            rawParameters["dimension"] = edit.Dimension;
+            rawParameters["metres"] = edit.Metres;
+        }
+        var parameters = new ScriptParams(rawParameters);
         execute(runtime, parameters);
         if (!runtime.Saved || host.Dependencies(staged).Count != 0)
             throw new IOException("The independent native output was not saved or still has external references.");
@@ -64,12 +73,21 @@ internal static class ClosedPartEditAct
         var persisted = hidden.With(staged, reopened =>
         {
             RequirePrivatePart(reopened, staged, plan.Configuration);
-            var dimension = FindDimension(reopened, edit.Dimension);
+            if (edit.Feature is { } approvedFeature)
+            {
+                if (approvedFeature.Operation == ClosedPartFeatureEdit.Rename)
+                    ClosedPartFeatureEdits.RequireRenamed(reopened, approvedFeature.Name, approvedFeature.Destination, cancel);
+                else
+                    ClosedPartFeatureEdits.RequireFolder(reopened, approvedFeature.Name, approvedFeature.Destination, cancel);
+                return (double?)null;
+            }
+            var dimension = FindDimension(reopened, edit.Dimension!);
             try { return DimensionValue(dimension); }
             finally { ComObjects.Release(dimension); }
         }, cancel);
-        if (!SameValue(persisted, edit.Metres) || FileFingerprint.Read(staged) != stagedState)
-            throw new IOException($"The staged native part did not persist the approved value for '{edit.Dimension}'.");
+        if ((edit.Metres is { } expected && (persisted is not { } value || !SameValue(value, expected))) ||
+            FileFingerprint.Read(staged) != stagedState)
+            throw new IOException("The staged native part did not persist the approved edit.");
 
         manifest = transaction.Publish(manifest, () =>
         {
@@ -93,9 +111,18 @@ internal static class ClosedPartEditAct
         var result = transaction.Report(manifest);
         result["summary"] = "Verified the closed native part edit.";
         ClosedStepAct.AddPackageProvenance(result, plan.Package, request.PlanHash);
-        result["dimension"] = edit.Dimension;
-        result["beforeMetres"] = runtime.BeforeMetres;
-        result["afterMetres"] = persisted;
+        if (edit.Feature is { } appliedFeature)
+        {
+            result["featureOperation"] = appliedFeature.Operation;
+            result["feature"] = appliedFeature.Name;
+            result[appliedFeature.Operation == ClosedPartFeatureEdit.Rename ? "newName" : "folder"] = appliedFeature.Destination;
+        }
+        else
+        {
+            result["dimension"] = edit.Dimension;
+            result["beforeMetres"] = runtime.BeforeMetres;
+            result["afterMetres"] = persisted;
+        }
         return result;
 
         void RequireSource()
@@ -140,7 +167,7 @@ internal static class ClosedPartEditAct
 
     private sealed class Runtime(ISldWorks app, CallerContext caller, ClosedStepPlan plan, ClosedPartEdit intent,
         string snapshotPath, string stagedPath, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal,
-        Action requireSource, Action<JobFinding> report, CancellationToken cancel) : IClosedPartEditRuntime
+        Action requireSource, Action<JobFinding> report, CancellationToken cancel) : IClosedPartEditRuntime, IClosedPartFeatureEditRuntime
     {
         private ModelDoc2? _model;
         private ClosedPartEditor? _editor;
@@ -208,6 +235,24 @@ internal static class ClosedPartEditAct
                 _changed = true;
             }
             finally { ComObjects.Release(dimension); }
+        }
+
+        public void Rename(ClosedPartEditor document, string source, string destination) =>
+            EditFeature(document, new(ClosedPartFeatureEdit.Rename, source, destination));
+
+        public void GroupInFolder(ClosedPartEditor document, string source, string destination) =>
+            EditFeature(document, new(ClosedPartFeatureEdit.Group, source, destination));
+
+        private void EditFeature(ClosedPartEditor document, ClosedPartFeatureEdit requested)
+        {
+            var model = Owned(document);
+            if (!_batchBegun || _batchClosed || _changed || intent.Feature != requested)
+                throw new InvalidOperationException("The feature edit differs from the approved batch.");
+            if (requested.Operation == ClosedPartFeatureEdit.Rename)
+                ClosedPartFeatureEdits.Rename(model, requested.Name, requested.Destination, () => _ = Owned(document), cancel);
+            else
+                ClosedPartFeatureEdits.GroupInFolder(model, requested.Name, requested.Destination, () => _ = Owned(document), cancel);
+            _changed = true;
         }
 
         public void Save(ClosedPartEditor document)

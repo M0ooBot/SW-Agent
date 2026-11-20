@@ -11,6 +11,9 @@ public static class WriteCapabilities
     /// <summary>The native edit and restore actors can validate and report packaged provenance.</summary>
     public const string PackagedNativeClosedPart = "package-native-closed-part-v1";
 
+    /// <summary>The native actor supports verified packaged top-level feature rename and grouping.</summary>
+    public const string PackagedNativeFeature = "package-native-feature-edit-v1";
+
     /// <summary>A compiled export from one closed independent part to one STEP file.</summary>
     public const string ClosedStep = "closed-step-v1";
 

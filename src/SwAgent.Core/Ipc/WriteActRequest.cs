@@ -46,7 +46,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
         if (NativeEdit is not null)
         {
             NativeEdit.Validate();
-            if (Code?.Trim() != ClosedPartEdit.Code || OutputTree is not null ||
+            if (Code?.Trim() != NativeEdit.SupportedCode || OutputTree is not null ||
                 !IsPartLeaf(FileName) || SourceState != ExistingOutput ||
                 !string.Equals(Source, Path.Combine(OutputFolder, FileName), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("The native model edit must replace its exact approved closed part.");

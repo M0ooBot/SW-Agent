@@ -50,7 +50,7 @@ internal static class NativePartGateProbe
         var after = Sample(target);
         if (!stages.SequenceEqual([ChangeBoundary.Acting, ChangeBoundary.Verifying]) ||
             changed.Identity == original.Identity || changed.Sha256 == original.Sha256 ||
-            Math.Abs(after.Depth - edit.Metres) > 1e-10 || Math.Abs(before.Volume - after.Volume) < 1e-10)
+            Math.Abs(after.Depth - edit.Metres!.Value) > 1e-10 || Math.Abs(before.Volume - after.Volume) < 1e-10)
             throw new IOException("The private native transaction did not persist the intended dimension and geometry changes.");
 
         var locator = new WriteRecoveryRequest(act.ChangeId, generation, parent, observed.OutputIdentity, leaf, NativePart: true);
@@ -85,7 +85,7 @@ internal static class NativePartGateProbe
         (double Depth, double Volume) Sample(string path) => hidden.With(path, model =>
         {
             ClosedPartStepExport.RequireOwnedPart(model, path);
-            var dimension = model.Parameter(edit.Dimension) as Dimension ??
+            var dimension = model.Parameter(edit.Dimension!) as Dimension ??
                 throw new IOException("The private part no longer contains the expected depth.");
             var extension = model.Extension;
             try

@@ -75,22 +75,36 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         return new(null, [target!], folder!, leaf);
     }
 
-    /// <summary>Binds the declared target and driving dimension of the reviewed native part script.</summary>
-    public static WritePreflightRequest FromPackagedNativeDimension(JsonElement parameters, CallerInfo caller)
+    /// <summary>Binds the declared target and typed action of a reviewed native part script.</summary>
+    public static WritePreflightRequest FromPackagedNative(string id, JsonElement parameters, CallerInfo caller)
     {
         const string tool = VerifiedScriptRequest.PackageTool;
         var fields = SnippetRequest.Fields(parameters, tool);
         var targets = fields.GetValueOrDefault("targets");
-        var metres = fields.GetValueOrDefault("metres");
-        var name = SnippetRequest.Text(fields.GetValueOrDefault("dimension"), "dimension", 255, tool);
-        if (fields.Count != 3 || targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1 ||
-            metres.ValueKind != JsonValueKind.Number || !metres.TryGetDouble(out var value))
-            throw new ArgumentException($"{tool}: set-closed-part-dimension requires one saved part, dimension and metres.");
+        if (!PackagedFileProvenance.IsNativeScript(id) || fields.Count != 3 ||
+            targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1)
+            throw new ArgumentException($"{tool}: '{id}' requires one saved part and its declared edit parameters.");
         var source = SnippetRequest.Text(targets[0], "targets", 32_767, tool);
         if (!PathTranslator.TryToWindows(source, caller, out var target, out _) || target is null ||
             !ClosedStepPlan.IsPartLeaf(Path.GetFileName(target)))
-            throw new ArgumentException($"{tool}: set-closed-part-dimension requires an absolute path to a saved part.");
-        var edit = new ClosedPartEdit(name, value);
+            throw new ArgumentException($"{tool}: '{id}' requires an absolute path to a saved part.");
+        ClosedPartEdit edit;
+        if (id == PackagedFileProvenance.NativeDimensionScriptId)
+        {
+            var name = SnippetRequest.Text(fields.GetValueOrDefault("dimension"), "dimension", 255, tool);
+            var metres = fields.GetValueOrDefault("metres");
+            if (metres.ValueKind != JsonValueKind.Number || !metres.TryGetDouble(out var value))
+                throw new ArgumentException($"{tool}: '{id}' requires a driving dimension and numeric value in metres.");
+            edit = new(name, value);
+        }
+        else
+        {
+            var operation = id == PackagedFileProvenance.RenameScriptId ? ClosedPartFeatureEdit.Rename : ClosedPartFeatureEdit.Group;
+            var destinationField = operation == ClosedPartFeatureEdit.Rename ? "newName" : "folder";
+            var name = SnippetRequest.Text(fields.GetValueOrDefault("feature"), "feature", 255, tool);
+            var destination = SnippetRequest.Text(fields.GetValueOrDefault(destinationField), destinationField, 255, tool);
+            edit = new(null, null, new(operation, name, destination));
+        }
         edit.Validate();
         return new(null, [target], Path.GetDirectoryName(target)!, Path.GetFileName(target), edit);
     }

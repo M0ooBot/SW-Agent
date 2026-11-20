@@ -29,7 +29,7 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
         Package?.ValidateArchived();
-        if (Package is { } package && (package.Id == PackagedFileProvenance.NativeDimensionScriptId) != NativePart)
+        if (Package is { } package && PackagedFileProvenance.IsNativeScript(package.Id) != NativePart)
             throw new ArgumentException("The archived package does not match the restore profile.");
     }
 }

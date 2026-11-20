@@ -18,6 +18,18 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>The reviewed script for one approved native part dimension edit.</summary>
     public const string NativeDimensionScriptId = "set-closed-part-dimension";
 
+    /// <summary>The reviewed script for one top-level feature rename.</summary>
+    public const string RenameScriptId = "rename-closed-part-feature";
+
+    /// <summary>The reviewed script for putting one feature into one new folder.</summary>
+    public const string GroupScriptId = "group-closed-part-feature";
+
+    /// <summary>The exact packaged native rename body.</summary>
+    public const string RenameSourceCode = ClosedPartEdit.RenameCode + "\n";
+
+    /// <summary>The exact packaged native grouping body.</summary>
+    public const string GroupSourceCode = ClosedPartEdit.GroupCode + "\n";
+
     /// <summary>The exact packaged native dimension body.</summary>
     public const string NativeDimensionSourceCode = ClosedPartEdit.Code + "\n";
 
@@ -41,7 +53,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>Checks the executable body, bound file hash and expected package parameter roles.</summary>
     public string Validate(string? code)
     {
-        if (code is not (SourceCode or PreferenceSourceCode or NativeDimensionSourceCode) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
+        if (code is not (SourceCode or PreferenceSourceCode or NativeDimensionSourceCode or RenameSourceCode or GroupSourceCode) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
             !IsDigest(ScriptSha256) || string.IsNullOrWhiteSpace(Metadata) ||
             VerifiedMajors is null || VerifiedMajors.Any(major => major <= 0) || VerifiedMajors.Distinct().Count() != VerifiedMajors.Count)
             throw Invalid();
@@ -54,8 +66,16 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         var title = SnippetRequest.Text(metadata.GetValueOrDefault("title"), "title", 4096, VerifiedScriptRequest.PackageTool);
         var status = String(metadata, "status");
         var id = String(metadata, "id");
-        var native = id == NativeDimensionScriptId && code == NativeDimensionSourceCode;
-        if (!(native || id == ScriptId && code == SourceCode || id == PreferenceScriptId && code == PreferenceSourceCode) ||
+        var native = IsNativeScript(id);
+        if (code != (id switch
+            {
+                ScriptId => SourceCode,
+                PreferenceScriptId => PreferenceSourceCode,
+                NativeDimensionScriptId => NativeDimensionSourceCode,
+                RenameScriptId => RenameSourceCode,
+                GroupScriptId => GroupSourceCode,
+                _ => null,
+            }) ||
             String(metadata, "effects") != (native ? "modifies-models" : "writes-new-files") ||
             status is not ("unverified" or "partly-verified" or "verified") ||
             metadata.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
@@ -69,15 +89,21 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         {
             ["targets"] = ("files", "targets"),
         };
-        if (native)
+        switch (id)
         {
-            expected.Add("dimension", ("string", null));
-            expected.Add("metres", ("number", null));
-        }
-        else
-        {
-            expected.Add("output", ("folder", "output"));
-            expected.Add("fileName", ("string", null));
+            case NativeDimensionScriptId:
+                expected.Add("dimension", ("string", null));
+                expected.Add("metres", ("number", null));
+                break;
+            case RenameScriptId:
+            case GroupScriptId:
+                expected.Add("feature", ("string", null));
+                expected.Add(id == RenameScriptId ? "newName" : "folder", ("string", null));
+                break;
+            default:
+                expected.Add("output", ("folder", "output"));
+                expected.Add("fileName", ("string", null));
+                break;
         }
         foreach (var declaration in declarations.EnumerateArray())
         {
@@ -98,9 +124,12 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         return document.RootElement.GetProperty("status").GetString() == "verified" && VerifiedMajors.Contains(major);
     }
 
+    /// <summary>Whether this is a recognized packaged native part edit.</summary>
+    public static bool IsNativeScript(string? id) => id is NativeDimensionScriptId or RenameScriptId or GroupScriptId;
+
     internal void ValidateArchived()
     {
-        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode];
+        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode];
         _ = Validate(supported.FirstOrDefault(MatchesCode));
     }
 

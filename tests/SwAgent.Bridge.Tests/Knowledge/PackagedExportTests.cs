@@ -154,6 +154,37 @@ public sealed class PackagedExportTests
         AssertReceipt(await Final(client, undo), package, "restored", script);
     }
 
+    [Theory]
+    [InlineData(PackagedFileProvenance.RenameScriptId, "newName", ClosedPartFeatureEdit.Rename, PackagedFileProvenance.RenameSourceCode)]
+    [InlineData(PackagedFileProvenance.GroupScriptId, "folder", ClosedPartFeatureEdit.Group, PackagedFileProvenance.GroupSourceCode)]
+    public async Task Packaged_feature_actions_bind_distinct_bodies_and_exact_names_before_confirmation(
+        string id, string parameter, string operation, string code)
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Start(presenter, data => InstallNative(data, id), native: true, features: true);
+        await using var client = await bridge.ConnectAsync();
+        var (started, failed) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new
+        {
+            id,
+            @params = new Dictionary<string, object>
+            {
+                ["targets"] = new[] { Source },
+                ["feature"] = "Boss-Extrude1",
+                [parameter] = "ReviewedName",
+            },
+        });
+        Assert.False(failed, started.ToJsonString());
+        var change = (started["id"] ?? started["changeId"])!.GetValue<string>();
+        var (review, accept) = await presenter.Next();
+        Assert.Equal(code, review.Code);
+        Assert.Contains("ReviewedName", review.Purpose, StringComparison.Ordinal);
+        var plan = WriteActRequest.Parse(bridge.Host.Changes.Find(change)!.Approval!.Value).Plan;
+        Assert.Equal(new ClosedPartFeatureEdit(operation, "Boss-Extrude1", "ReviewedName"), plan.NativeEdit!.Feature);
+        Assert.Equal(id, plan.Package!.Id);
+        accept.SetResult(true);
+        AssertReceipt(await Final(client, change), plan.Package, "ok", id);
+    }
+
     [Fact]
     public async Task An_older_native_worker_refuses_packaged_dimension_edit_before_approval()
     {
@@ -260,7 +291,7 @@ public sealed class PackagedExportTests
     }
 
     private static async Task<BridgeUnderTest> Start(Presenter? presenter, Action<DataRoot> install,
-        bool capability = true, bool wrongReceipt = false, bool preferences = false, bool native = false, bool packagedNative = true)
+        bool capability = true, bool wrongReceipt = false, bool preferences = false, bool native = false, bool packagedNative = true, bool features = false)
     {
         string[] flags = capability ? ["--fake-packaged-step-export"] : [];
         if (wrongReceipt)
@@ -271,6 +302,8 @@ public sealed class PackagedExportTests
             flags = [.. flags, "--fake-native-closed-part"];
         if (native && packagedNative)
             flags = [.. flags, "--fake-packaged-native-closed-part"];
+        if (features)
+            flags = [.. flags, "--fake-packaged-native-feature"];
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
@@ -314,24 +347,32 @@ public sealed class PackagedExportTests
         InstallZip(data, path);
     }
 
-    private static void InstallNative(DataRoot data)
+    private static void InstallNative(DataRoot data, string id = PackagedFileProvenance.NativeDimensionScriptId)
     {
-        var actual = Environment.GetEnvironmentVariable("SWAGENT_TEST_NATIVE_PART_PACKAGE");
+        var actual = Environment.GetEnvironmentVariable(id == PackagedFileProvenance.NativeDimensionScriptId
+            ? "SWAGENT_TEST_NATIVE_PART_PACKAGE"
+            : "SWAGENT_TEST_NATIVE_FEATURE_PACKAGE");
         if (actual is not null)
         {
             InstallZip(data, actual);
             return;
         }
         var builder = TestPackageBuilder.Standard("2.2.0");
-        const string roles = """
+        var (first, second, type, code) = id switch
+        {
+            PackagedFileProvenance.RenameScriptId => ("feature", "newName", "string", PackagedFileProvenance.RenameSourceCode),
+            PackagedFileProvenance.GroupScriptId => ("feature", "folder", "string", PackagedFileProvenance.GroupSourceCode),
+            _ => ("dimension", "metres", "number", PackagedFileProvenance.NativeDimensionSourceCode),
+        };
+        var roles = $$"""
             [
               {"name":"targets","type":"files","required":true,"role":"targets"},
-              {"name":"dimension","type":"string","required":true},
-              {"name":"metres","type":"number","required":true}
+              {"name":"{{first}}","type":"string","required":true},
+              {"name":"{{second}}","type":"{{type}}","required":true}
             ]
             """;
-        builder.Scripts.Add(new(PackagedFileProvenance.NativeDimensionScriptId, "Set one driving dimension",
-            "modifies-models", false, "unverified", roles, [], PackagedFileProvenance.NativeDimensionSourceCode)
+        builder.Scripts.Add(new(id, "Edit one approved native part",
+            "modifies-models", false, "unverified", roles, [], code)
         {
             SupportsDryRun = false,
         });

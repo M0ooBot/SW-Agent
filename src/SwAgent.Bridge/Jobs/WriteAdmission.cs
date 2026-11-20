@@ -336,7 +336,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot edit a closed native part."));
                     if (packagedExport is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration,
-                            PackagedCapability(snippet.Scope.NativeEdit is not null)))
+                            PackagedCapability(packagedExport.Provenance)))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run this reviewed packaged file write."));
                     export = snippet.Scope with { Instance = instance };
                     preflight = export.ToPayload();
@@ -371,7 +371,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
                     if (provenance is not null &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(previous.NativePart)))
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(provenance)))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore this packaged file write."));
                     preflight = previous.ToPayload();
                     (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect backup restore scope");
@@ -490,8 +490,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 var state = slot.Supervisor.Snapshot();
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
-                    (running.Provenance is null || HasCapability(state, running.Instance, running.WorkerGeneration,
-                        PackagedCapability(running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true))) &&
+                    (running.Provenance is not { } provenance || HasCapability(state, running.Instance, running.WorkerGeneration,
+                        PackagedCapability(provenance))) &&
                     (!running.UsesPreferences || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepPreferences));
             }
         }
@@ -545,7 +545,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         {
             var nativePurpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
                 $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
-            nativePurpose += FormattableString.Invariant($" · {native.Dimension} → {native.Metres:G17} m.");
+            nativePurpose += native.Feature switch
+            {
+                { Operation: ClosedPartFeatureEdit.Rename } feature => $" · Rename {feature.Name} to {feature.Destination}.",
+                { } feature => $" · Put {feature.Name} into new folder {feature.Destination}.",
+                _ => FormattableString.Invariant($" · {native.Dimension} → {native.Metres:G17} m."),
+            };
             var nativeReview = Approval(running, "modifies-models", nativePurpose, "Edit", destination, code,
                 [new("Closed part to back up and replace", destination, plan.SourceState.Sha256)], plan.OutputFolder, intent.PlanHash);
             return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, nativeReview);
@@ -742,8 +747,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         findings.OfType<JsonObject>().Any(finding =>
             finding["kind"] is JsonValue kind && kind.TryGetValue<string>(out var value) && value == "dryRunVerified");
 
-    private static string PackagedCapability(bool native) =>
-        native ? WriteCapabilities.PackagedNativeClosedPart : WriteCapabilities.PackagedStepExport;
+    private static string PackagedCapability(PackagedFileProvenance package) => package.Id switch
+    {
+        PackagedFileProvenance.NativeDimensionScriptId => WriteCapabilities.PackagedNativeClosedPart,
+        PackagedFileProvenance.RenameScriptId or PackagedFileProvenance.GroupScriptId => WriteCapabilities.PackagedNativeFeature,
+        _ => WriteCapabilities.PackagedStepExport,
+    };
 
     private static bool MatchesPackagedReceipt(JsonObject receipt, PackagedFileProvenance package, string? planHash)
         => MatchesPackage(receipt, package.Id, package.PackageVersion,
