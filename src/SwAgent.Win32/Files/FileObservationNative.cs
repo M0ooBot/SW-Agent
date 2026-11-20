@@ -71,7 +71,9 @@ internal static partial class FileObservationNative
 
     // FILE_OPEN_REQUIRING_OPLOCK covers the interval between opening the handle and issuing the
     // request. An ordinary open in that interval can make another process's replacement fail.
-    internal static unsafe SafeFileHandle OpenForOplock(string path)
+    internal static SafeFileHandle OpenForOplock(string path) => OpenOrdinaryFile(path, reserveOplock: true);
+
+    internal static unsafe SafeFileHandle OpenOrdinaryFile(string path, bool reserveOplock)
     {
         var ntPath = @"\??\" + path;
         fixed (char* buffer = ntPath)
@@ -90,7 +92,7 @@ internal static partial class FileObservationNative
             };
             var status = NtCreateFile(out var handle, ReadAttributesAndSynchronize, &attributes, out _,
                 0, 0, FileShare.ReadWrite | FileShare.Delete, FileOpen,
-                FileNonDirectoryFile | FileOpenRequiringOplock, 0, 0);
+                FileNonDirectoryFile | (reserveOplock ? FileOpenRequiringOplock : 0), 0, 0);
             if (status == 0 && !handle.IsInvalid)
                 return handle;
             handle.Dispose();
