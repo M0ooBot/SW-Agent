@@ -19,6 +19,13 @@ public sealed class WritePreflightTests
             WritePreflight.RequireBackupCapability(data, output, backupBytes: 0);
             Assert.False(Directory.Exists(data.BackupsDir));
 
+            var drive = new DriveInfo(Path.GetPathRoot(folder.FullName)!);
+            var backupLargerThanHalfTheVolume = drive.TotalSize / 2 + 1;
+            var refused = Assert.Throws<IOException>(() =>
+                WritePreflight.RequireBackupCapability(data, output, backupLargerThanHalfTheVolume));
+            Assert.Contains("twice the expected backup size", refused.Message, StringComparison.Ordinal);
+            Assert.False(Directory.Exists(data.BackupsDir));
+
             Directory.CreateDirectory(data.BackupsDir);
             WritePreflight.RequireBackupCapability(data, output, backupBytes: 0);
         }
