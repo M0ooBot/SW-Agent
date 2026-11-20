@@ -11,16 +11,19 @@ internal sealed record StepOutputBackupEntry(WriteOutputEntry Original, string? 
 internal sealed class StepOutputBackup : IDisposable
 {
     private readonly OutputDirectory _output;
-    private readonly string _selected;
+    private readonly string? _selected;
+    private readonly bool _recursive;
+    private readonly Predicate<string>? _includeFile;
     private readonly IReadOnlySet<FileObjectIdentity> _protectedFiles;
     private readonly WriteOutputEntry[] _siblings;
     private readonly FileWriteObservation? _observation;
     private readonly OutputDirectory _archive;
 
-    private StepOutputBackup(OutputDirectory output, string selected, IReadOnlySet<FileObjectIdentity> protectedFiles,
-        WriteOutputEntry[] siblings, FileWriteObservation? observation, OutputDirectory archive, StepOutputBackupEntry[] entries, DateTime? selectedWriteUtc)
+    private StepOutputBackup(OutputDirectory output, string? selected, IReadOnlySet<FileObjectIdentity> protectedFiles,
+        WriteOutputEntry[] siblings, FileWriteObservation? observation, OutputDirectory archive, StepOutputBackupEntry[] entries, DateTime? selectedWriteUtc, bool recursive, Predicate<string>? includeFile)
     {
-        (_output, _selected, _protectedFiles, _siblings) = (output, selected, protectedFiles, siblings);
+        (_output, _selected, _protectedFiles, _siblings, _recursive, _includeFile) =
+            (output, selected, protectedFiles, siblings, recursive, includeFile);
         (_observation, _archive, Entries) = (observation, archive, entries);
         SelectedWriteUtc = selectedWriteUtc;
     }
@@ -29,20 +32,21 @@ internal sealed class StepOutputBackup : IDisposable
     internal IReadOnlyList<StepOutputBackupEntry> Entries { get; }
     internal DateTime? SelectedWriteUtc { get; }
 
-    internal static StepOutputBackup Capture(OutputDirectory output, OutputDirectory work, string selected,
-        IReadOnlySet<FileObjectIdentity> protectedFiles, IReadOnlyList<WriteOutputEntry> approved, CancellationToken cancel)
+    internal static StepOutputBackup Capture(OutputDirectory output, OutputDirectory work, string? selected,
+        IReadOnlySet<FileObjectIdentity> protectedFiles, IReadOnlyList<WriteOutputEntry> approved, CancellationToken cancel,
+        string archiveFolder = ArchiveFolder, bool recursive = true, Predicate<string>? includeFile = null, bool observeFiles = true)
     {
         WriteOutputTree.Validate(approved, StepOutputInventory.Wire(output.Identity));
         var selectedWriteUtc = approved.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, selected))?.LastWriteUtc;
         var siblings = approved.Where(entry => !PathIdentity.Comparer.Equals(entry.RelativePath, selected)).ToArray();
         var paths = siblings.Where(entry => !entry.IsDirectory).Select(entry => Path.Combine(output.Path, entry.RelativePath)).ToArray();
-        var archive = work.CreateChild(ArchiveFolder);
+        var archive = work.CreateChild(archiveFolder);
         FileWriteObservation? observation = null;
         try
         {
-            observation = paths.Length == 0 ? null : FileWriteObservation.Arm(paths, cancel);
+            observation = !observeFiles || paths.Length == 0 ? null : FileWriteObservation.Arm(paths, cancel);
             observation?.CaptureBaseline(cancel);
-            if (!StepOutputInventory.Read(output, protectedFiles, cancel).SequenceEqual(approved))
+            if (!StepOutputInventory.Read(output, protectedFiles, cancel, recursive: recursive, includeFile: includeFile).SequenceEqual(approved))
                 throw new IOException("The output tree no longer matches the approved inventory.");
             var entries = new StepOutputBackupEntry[siblings.Length];
             for (var index = 0; index < siblings.Length; index++)
@@ -67,7 +71,7 @@ internal sealed class StepOutputBackup : IDisposable
                     throw new IOException($"The independent backup of '{original}' failed verification.");
                 entries[index] = new(entry, leaf, copy.State);
             }
-            var captured = new StepOutputBackup(output, selected, protectedFiles, siblings, observation, archive, entries, selectedWriteUtc);
+            var captured = new StepOutputBackup(output, selected, protectedFiles, siblings, observation, archive, entries, selectedWriteUtc, recursive, includeFile);
             if (captured.FindChanges(cancel).Count != 0)
                 throw new IOException("The output tree changed while its backups were made.");
             return captured;
@@ -82,7 +86,7 @@ internal sealed class StepOutputBackup : IDisposable
 
     internal IReadOnlyList<JobFinding> FindChanges(CancellationToken cancel)
     {
-        var actual = StepOutputInventory.Read(_output, _protectedFiles, cancel, _selected)
+        var actual = StepOutputInventory.Read(_output, _protectedFiles, cancel, _selected, _recursive, _includeFile)
             .ToDictionary(entry => entry.RelativePath, PathIdentity.Comparer);
         var findings = new List<JobFinding>();
         foreach (var expected in _siblings)

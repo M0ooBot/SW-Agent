@@ -8,10 +8,10 @@ namespace SwAgent.Host.Jobs;
 internal static class StepOutputInventory
 {
     internal static WriteOutputEntry[] Read(OutputDirectory output, IReadOnlySet<FileObjectIdentity> protectedFiles,
-        CancellationToken cancel, string? excludeLeaf = null)
+        CancellationToken cancel, string? excludeLeaf = null, bool recursive = true, Predicate<string>? includeFile = null)
     {
         output.RequireCurrent();
-        var inventory = WritePreflight.Inventory(output.Path, protectedFiles, cancel);
+        var inventory = WritePreflight.Inventory(output.Path, protectedFiles, cancel, recursive, includeFile);
         var result = new List<WriteOutputEntry>(inventory.Count);
         foreach (var entry in inventory)
         {

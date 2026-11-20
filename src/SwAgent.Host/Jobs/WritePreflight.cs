@@ -24,7 +24,7 @@ internal static class WritePreflight
         string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
 
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
-        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel)
+        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true)
     {
         var app = (ISldWorks)instance.App;
         var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
@@ -56,7 +56,7 @@ internal static class WritePreflight
             targets.Add(new JsonObject { ["path"] = path, ["identity"] = JsonSerializer.SerializeToNode(identity, Wire) });
         }
 
-        var existingOutput = Inventory(output, targetIdentities, cancel);
+        var existingOutput = Inventory(output, targetIdentities, cancel, recursive);
         var affectedFiles = existingOutput.Where(entry => !entry.Directory).Select(entry => entry.Identity)
             .Concat(targetIdentities).ToHashSet();
         var unverified = new JsonArray();
@@ -201,7 +201,7 @@ internal static class WritePreflight
     }
 
     internal static IReadOnlyList<OutputEntry> Inventory(string root, IReadOnlySet<FileObjectIdentity> protectedFiles,
-        CancellationToken cancel)
+        CancellationToken cancel, bool recursive = true, Predicate<string>? includeFile = null)
     {
         var rootAttributes = File.GetAttributes(root);
         if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
@@ -225,9 +225,10 @@ internal static class WritePreflight
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
                     result.Add(new(canonical, true, FileObjectIdentity.ReadDirectory(canonical), null, Directory.GetLastWriteTimeUtc(canonical)));
-                    folders.Push(canonical);
+                    if (recursive)
+                        folders.Push(canonical);
                 }
-                else
+                else if (includeFile?.Invoke(canonical) != false)
                 {
                     var identity = FileObjectIdentity.Read(canonical);
                     if (protectedFiles.Contains(identity) || !fileObjects.Add(identity))
@@ -255,7 +256,7 @@ internal static class WritePreflight
         }
     }
 
-    private static string Resolve(string path)
+    internal static string Resolve(string path)
     {
         var resolved = PathCanonicalizer.Windows.ResolveForGate(path);
         if (!resolved.Complete)
@@ -263,7 +264,7 @@ internal static class WritePreflight
         return Path.TrimEndingDirectorySeparator(resolved.Path);
     }
 
-    private static bool Contains(string directory, string path) => PathIdentity.Comparer.Equals(directory, path) ||
+    internal static bool Contains(string directory, string path) => PathIdentity.Comparer.Equals(directory, path) ||
         path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 

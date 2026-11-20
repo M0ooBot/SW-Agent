@@ -168,18 +168,18 @@ internal static class ClosedStepAct
     internal static OutputFileState? ExistingState(WriteFileState? state) => state is null ? null :
         new(Identity(state.Identity), state.Length, state.Sha256.ToUpperInvariant());
 
-    private sealed class SessionChangedException(string model, string message) : IOException(message)
+    internal sealed class SessionChangedException(string model, string message) : IOException(message)
     {
         internal string Model { get; } = model;
     }
 
-    private sealed record SessionModel(UiSelection Selection, bool Visible, ReadModelState State);
-    private sealed record SessionState(UiDocument? Active, IReadOnlyDictionary<Guid, SessionModel> Models)
+    internal sealed record SessionModel(UiSelection Selection, bool Visible, ReadModelState State);
+    internal sealed record SessionState(UiDocument? Active, IReadOnlyDictionary<Guid, SessionModel> Models)
     {
         internal int Count => Models.Count;
     }
 
-    private static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel, SessionState? expected = null)
+    internal static SessionState CaptureSession(ISldWorks app, UiDocumentScope ui, CancellationToken cancel, SessionState? expected = null)
     {
         var active = ui.Active(app);
         var documents = ComObjects.AsArray(app.GetDocuments());
@@ -212,7 +212,7 @@ internal static class ClosedStepAct
         }
     }
 
-    private static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel) =>
+    internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel) =>
         _ = CaptureSession(app, ui, cancel, expected);
 
     private sealed class ExportRuntime(ISldWorks app, CallerContext caller, ClosedStepPlan plan,
