@@ -20,9 +20,15 @@ internal static class ClosedStepProbe
         var args = new Payload(payload, "closedStepProbe");
         var replace = args.OptionalBool("replaceDuringExport", false);
         var withDecoy = args.OptionalBool("withDecoy", false);
+        var native = args.OptionalBool("nativePartEdit", false);
         args.RejectUnknown();
         var source = UndoProbeJob.PreparedPath(app, "dimension.SLDPRT");
         var sourceIdentity = FileObjectIdentity.Read(source);
+        if (native)
+        {
+            Require(!replace && !withDecoy, "Native private edit requires the plain disposable fixture.");
+            return NativePartEditProbe.Run(host, hidden, source, sourceIdentity, cancel);
+        }
         var decoyVolume = withDecoy ? MeasurementFixtureJob.WithProbeDecoy(app, Volume) : (double?)null;
         var decoy = withDecoy ? ReadDecoy(app) : null;
         var decoyHash = decoy is null ? null : FileFingerprint.Read(decoy.Path).Sha256;
