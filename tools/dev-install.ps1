@@ -1,8 +1,9 @@
-<#
+﻿<#
 .SYNOPSIS
     The development install of SW-Agent on this machine (SPEC/01 section 10): publishes the bridge,
     the worker and the shim, builds the knowledge package, generates the Claude Code plugin and
-    registers it with Claude Code on Windows and in WSL. Safe to re-run.
+    registers it with Claude Code on Windows and in WSL. Also installs the local Codex plugin
+    when Codex is available. Safe to re-run.
 
 .DESCRIPTION
     Run on Windows from a clone of the repository (Windows PowerShell 5.1 or PowerShell 7):
@@ -92,6 +93,21 @@
 .PARAMETER WslClaudeConfigDir
     CLAUDE_CONFIG_DIR for the claude commands in WSL, as a Linux path.
 
+.PARAMETER SkipWindowsCodex
+    Do not register the local plugin with Windows-native Codex.
+
+.PARAMETER SkipWslCodex
+    Do not register the local plugin with Codex in the selected WSL distros.
+
+.PARAMETER SkipWslClaude
+    Do not register the Claude Code plugin in the selected WSL distros. The shared launcher is still installed.
+
+.PARAMETER CodexHome
+    Absolute CODEX_HOME for the Windows Codex commands. Required for test instance registration.
+
+.PARAMETER WslCodexHome
+    Absolute Linux CODEX_HOME for the Codex commands in WSL. Required for test instance registration.
+
 .PARAMETER Start
     Start the bridge once installed (through its task; detached when -SkipTask). It attaches to a
     running SolidWorks.
@@ -131,6 +147,11 @@ param(
     [switch] $SkipWindowsClaude,
     [string] $ClaudeConfigDir,
     [string] $WslClaudeConfigDir,
+    [switch] $SkipWindowsCodex,
+    [switch] $SkipWslCodex,
+    [switch] $SkipWslClaude,
+    [string] $CodexHome,
+    [string] $WslCodexHome,
     [switch] $Start,
     [ValidateRange(0, 3600)] [int] $QuitTimeoutSeconds = 60,
     [switch] $SkipTask,
@@ -169,6 +190,7 @@ $script:summary = New-Object System.Collections.Generic.List[string]
 . (Join-Path $PSScriptRoot 'lib\process.ps1')
 . (Join-Path $PSScriptRoot 'lib\install.ps1')
 . (Join-Path $PSScriptRoot 'lib\task.ps1')
+. (Join-Path $PSScriptRoot 'lib\codex.ps1')
 $userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $taskName = Get-BridgeTaskName $userSid $Instance
 
@@ -385,6 +407,15 @@ function Test-SameMarketplacePath($Side, [string] $Listed) {
 }
 
 # Registers the side's marketplace and installs the plugin from it, through its claude CLI.
+function Register-ClaudePlugin($Side) {
+    try {
+        Register-Plugin $Side
+    }
+    catch {
+        Add-InstallWarning "$($Side.Name): Claude Code plugin registration failed: $($_.Exception.Message)"
+    }
+}
+
 function Register-Plugin($Side) {
     $name = $Side.Name
     $dir = $Side.Dir
@@ -450,11 +481,26 @@ if ($Instance -and $registerWindows -and -not $ClaudeConfigDir) {
     Write-Note 'Test instance: the Windows registration needs -ClaudeConfigDir (a scratch Claude Code configuration); skipping it.'
     $registerWindows = $false
 }
-$registerWsl = $true
-if ($Instance -and $distros.Count -gt 0 -and -not $WslClaudeConfigDir) {
+$registerWsl = -not $SkipWslClaude
+if ($Instance -and $registerWsl -and $distros.Count -gt 0 -and -not $WslClaudeConfigDir) {
     Write-Note 'Test instance: the WSL registration needs -WslClaudeConfigDir (a scratch Claude Code configuration); skipping it.'
     $registerWsl = $false
 }
+
+if ($CodexHome -and $CodexHome -notmatch '^(?:[a-zA-Z]:[\\/]|\\\\[^\\])') {
+    throw '-CodexHome must be an absolute Windows path.'
+}
+if ($WslCodexHome -and -not $WslCodexHome.StartsWith('/')) { throw '-WslCodexHome must be an absolute Linux path.' }
+$registerWindowsCodex = -not $SkipWindowsCodex -and (-not $Instance -or [bool] $CodexHome)
+$registerWslCodex = -not $SkipWslCodex -and $distros.Count -gt 0 -and (-not $Instance -or [bool] $WslCodexHome)
+if ($Instance -and -not $SkipWindowsCodex -and -not $CodexHome) {
+    Write-Note 'Test instance: Windows Codex registration needs -CodexHome. Skipping it.'
+}
+if ($Instance -and -not $SkipWslCodex -and $distros.Count -gt 0 -and -not $WslCodexHome) {
+    Write-Note 'Test instance: WSL Codex registration needs -WslCodexHome. Skipping it.'
+}
+$codexWindows = Join-Path $pluginRoot 'codex-windows'
+$codexWsl = Join-Path $pluginRoot 'codex-wsl'
 
 $staging = Join-Path $appRoot 'app.staging'
 $bridgeWasRunning = $false
@@ -462,11 +508,14 @@ $taskWasDisabled = $false
 $taskRegistered = $false
 try {
     Write-Step 'Checking what is in the way'
+    if ($Instance -and $registerWindowsCodex) { Initialize-CodexTestHome $CodexHome }
     # Anything the install would replace that it did not create stops it before any work: the app
     # folder and its staging folder, the marketplaces and their staging folders, and each distro's
     # launcher.
     $inTheWay = @($appDir, $staging)
     foreach ($side in @('windows', 'wsl')) { $inTheWay += @((Join-Path $pluginRoot $side), (Join-Path $pluginRoot "$side.staging")) }
+    if ($registerWindowsCodex) { $inTheWay += @($codexWindows, "$codexWindows.staging") }
+    if ($registerWslCodex) { $inTheWay += @($codexWsl, "$codexWsl.staging") }
     foreach ($path in $inTheWay) { Assert-OwnedOrMissing $path }
     New-Item -ItemType Directory -Path $workDir -Force | Out-Null
     $helperFile = Join-Path $workDir 'dev-install-wsl.sh'
@@ -482,6 +531,10 @@ try {
         Write-Note "${distro}: the data root is $path"
         $result = Invoke-Wsl $distro @('sh', "$path/cache/dev-install/dev-install-wsl.sh", 'check-launcher', $launcherName)
         if ($result.ExitCode -ne 0) { throw "${distro}: $(Format-ProcessOutput $result)" }
+        if ($Instance -and $registerWslCodex) {
+            $result = Invoke-Wsl $distro @('sh', "$path/cache/dev-install/dev-install-wsl.sh", '--codex-home', $WslCodexHome, 'init-codex-test-home')
+            if ($result.ExitCode -ne 0) { throw "${distro}: $(Format-ProcessOutput $result)" }
+        }
     }
 
     Write-Step 'Publishing the bridge, the worker and the shim'
@@ -578,7 +631,7 @@ if ($distros.Count -gt 0) {
 }
 $script:summary.Add("marketplaces: $pluginRoot ($marketplaceName)")
 
-Write-Step 'Registering the plugin'
+Write-Step 'Registering the Claude Code plugin'
 if ($registerWindows) {
     $claudeExe = Find-WindowsClaude
     if (-not $claudeExe) {
@@ -588,7 +641,7 @@ if ($registerWindows) {
         Write-Note "Windows: claude is $claudeExe"
         $environment = @{}
         if ($ClaudeConfigDir) { $environment.CLAUDE_CONFIG_DIR = $ClaudeConfigDir }
-        Register-Plugin @{ Name = 'Windows'; Exe = $claudeExe; Environment = $environment; Dir = $windowsMarketplace }
+        Register-ClaudePlugin @{ Name = 'Windows'; Exe = $claudeExe; Environment = $environment; Dir = $windowsMarketplace }
     }
 }
 elseif ($SkipWindowsClaude) {
@@ -606,16 +659,58 @@ foreach ($distro in $distros) {
     Write-Note "${distro}: launcher $($result.StdOut.Trim())"
     $script:summary.Add("${distro}: launcher $($result.StdOut.Trim())")
 
-    if (-not $registerWsl) { continue }
-    $prefix = @('sh', $helper)
-    if ($WslClaudeConfigDir) { $prefix += @('--config-dir', $WslClaudeConfigDir) }
-    $located = Invoke-Wsl $distro ($prefix + @('locate-claude'))
-    if ($located.ExitCode -ne 0) {
-        Add-InstallWarning "${distro}: Claude Code was not found (login and interactive shells, then the usual install folders), so the plugin is not registered there. $(Format-ProcessOutput $located)"
-        continue
+    if ($registerWsl) {
+        $prefix = @('sh', $helper)
+        if ($WslClaudeConfigDir) { $prefix += @('--config-dir', $WslClaudeConfigDir) }
+        $located = Invoke-Wsl $distro ($prefix + @('locate-claude'))
+        if ($located.ExitCode -ne 0) {
+            Add-InstallWarning "${distro}: Claude Code was not found (login and interactive shells, then the usual install folders), so the plugin is not registered there. $(Format-ProcessOutput $located)"
+        }
+        else {
+            Write-Note "${distro}: claude is $($located.StdOut.Trim())"
+            Register-ClaudePlugin @{ Name = $distro; Distro = $distro; Prefix = $prefix; Dir = "$root/plugin/wsl" }
+        }
     }
-    Write-Note "${distro}: claude is $($located.StdOut.Trim())"
-    Register-Plugin @{ Name = $distro; Distro = $distro; Prefix = $prefix; Dir = "$root/plugin/wsl" }
+}
+
+if ($registerWindowsCodex -or $registerWslCodex) {
+    Write-Step 'Registering the Codex plugin'
+    $codexMarketplaceName = "sw-agent-codex$suffix"
+    $codexPluginId = "sw-agent@$codexMarketplaceName"
+    $sharedSkill = Join-Path $repoRoot 'plugin\common\sw-agent\skills\sw-agent\SKILL.md'
+    $instanceArgs = if ($Instance) { @('--instance', $Instance) } else { @() }
+    if ($registerWindowsCodex) {
+        $codex = Find-WindowsCodex
+        if ($null -eq $codex) { Write-Note 'Windows: Codex is not on PATH. Skipping its plugin.' }
+        else {
+            # Codex can run a hook through PowerShell or cmd.exe. The encoded command runs under
+            # either and treats the shim path as a literal. Hook stdin passes to the native shim.
+            $scriptText = "& '$($shimPath.Replace("'", "''"))' --codex-deny-check"
+            $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($scriptText))
+            $hook = "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded"
+            New-CodexMarketplace -Target $codexWindows -MarketplaceName $codexMarketplaceName -Version $bridgeVersion `
+                -SharedSkill $sharedSkill -Command $shimPath -CommandArgs (@('--caller', 'windows') + $instanceArgs) -HookCommand $hook
+            $environment = @{}
+            if ($CodexHome) { $environment.CODEX_HOME = $CodexHome }
+            Register-CodexPlugin @{ Name = 'Windows'; Exe = $codex.Exe; Arguments = $codex.Arguments; Environment = $environment; Dir = $codexWindows } $codexPluginId
+        }
+    }
+    if ($registerWslCodex) {
+        $launcher = '"$HOME/.local/bin/' + $launcherName + '"'
+        $command = (@("exec $launcher") + $instanceArgs) -join ' '
+        New-CodexMarketplace -Target $codexWsl -MarketplaceName $codexMarketplaceName -Version $bridgeVersion `
+            -SharedSkill $sharedSkill -Command '/bin/sh' -CommandArgs @('-c', $command) -HookCommand "$launcher --codex-deny-check"
+        foreach ($distro in $distros) {
+            $root = $wslRoots[$distro]
+            $prefix = @('sh', "$root/cache/dev-install/dev-install-wsl.sh")
+            if ($WslCodexHome) { $prefix += @('--codex-home', $WslCodexHome) }
+            $located = Invoke-Wsl $distro ($prefix + @('locate-codex'))
+            if ($located.ExitCode -ne 0) { Write-Note "${distro}: Codex was not found. Skipping its plugin." }
+            else {
+                Register-CodexPlugin @{ Name = $distro; Distro = $distro; Prefix = $prefix; Dir = "$root/plugin/codex-wsl" } $codexPluginId
+            }
+        }
+    }
 }
 
 $started = $false

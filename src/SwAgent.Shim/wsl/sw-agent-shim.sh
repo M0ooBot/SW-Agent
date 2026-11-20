@@ -9,6 +9,10 @@
 # the exec line below replaced by the data root's WSL path (wslpath -u), with each ' in that path written as '\'' (the
 # path sits in single quotes, so nothing in it is expanded). Keep it LF, UTF-8 without a BOM.
 # tools/test-wsl-launcher.sh checks it.
+shim='@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe'
+if [ "$#" -eq 1 ] && [ "$1" = --codex-deny-check ]; then
+  exec "$shim" --codex-deny-check
+fi
 root=$(awk -F= '
   /^[[:space:]]*\[/ { sec = tolower($0); next }
   sec ~ /\[automount\]/ && $1 ~ /^[[:space:]]*root[[:space:]]*$/ {
@@ -20,4 +24,4 @@ distro=${WSL_DISTRO_NAME:-}
 if [ -z "$distro" ]; then
   distro=$(wslpath -w / 2>/dev/null | sed -n -e 's|^\\\\wsl\.localhost\\\([^\\]*\).*|\1|p' -e 's|^\\\\wsl\$\\\([^\\]*\).*|\1|p' | head -n1)
 fi
-exec '@DATA_ROOT_WSL@/bin/SwAgent.Shim.exe' --caller wsl --distro "$distro" --automount "$root" "$@"
+exec "$shim" --caller wsl --distro "$distro" --automount "$root" "$@"
