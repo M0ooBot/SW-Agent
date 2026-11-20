@@ -110,6 +110,8 @@ internal sealed record SupervisorOptions(WorkerLaunch Launch, bool KillEnabled)
 /// <param name="NotResponding">The attached SolidWorks' main window is hung (SPEC/02 §5.2); it changes no row.</param>
 /// <param name="RunningJob">The job the worker runs, or null (tray Stop now is shown while there is one).</param>
 /// <param name="KillWaitsFor">A kill waits for this dialog to close first (SPEC/02 §6), or null.</param>
+/// <param name="WriteCapabilities">Executable write routes from the current worker's ready message.</param>
+/// <param name="WorkerGeneration">The current worker's unique private pipe generation.</param>
 internal sealed record SupervisorSnapshot(
     BridgeState State,
     DateTimeOffset Since,
@@ -134,7 +136,8 @@ internal sealed record SupervisorSnapshot(
     bool NotResponding = false,
     JobId? RunningJob = null,
     SeenDialog? KillWaitsFor = null,
-    IReadOnlyList<string>? WriteCapabilities = null)
+    IReadOnlyList<string>? WriteCapabilities = null,
+    string? WorkerGeneration = null)
 {
     /// <summary>The dialog of SPEC/02 §5.1 rows 4 and 10 (connection <c>modal_dialog</c>): holding recovery or the running call, or (row 1) the one a stop waits for; else null.</summary>
     public SeenDialog? ModalDialog => Answer.Dialog;
@@ -442,7 +445,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var userDialog = _watch.Dialog is { } up && answer.Dialog is null ? up.Title : null; // up, holding no call (SPEC/02 §5.1)
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
                 answer, state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport, _selection, PinWaitLocked(), _instances,
-                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null, _jobInFlight, _killWaitsFor, _writeCapabilities);
+                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null,
+                _jobInFlight, _killWaitsFor, _writeCapabilities, _worker?.PipeName);
         }
     }
 
