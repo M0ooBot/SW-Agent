@@ -17,6 +17,9 @@ Agent instructions live in this file, never in `CLAUDE.md`, which is only the li
 - Destructive operations always follow preflight → backup → act → verify → report.
 
 General Instructions
+- The coordinator delegates implementation to Sol subagents and keeps its own edits minor.
+  Run at most two subagents at once. Have a Sol subagent other than the author review new code,
+  then verify the review fixes before merging.
 - When writing commit messages, NEVER auto-add your agent name as co-author
 - When making technical decisions, do not give much weight to development cost.
 Instead, prefer quality, simplicity, robustness, scalability, and long term maintainability.

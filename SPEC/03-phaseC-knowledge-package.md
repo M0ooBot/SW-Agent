@@ -873,8 +873,9 @@ dropped: the bridge regenerates the plugin itself, §15):
 
 ## 21. Build order
 
-Every batch, the database track (C0) included, is built by builder subagents (opus), **at most two at once**, each in its own worktree and branch, built and tested on
-Windows from an rsync mirror (`C:\SwAgentBuild\check.cmd`), reviewed by a fresh opus subagent, verified
+Every batch, the database track (C0) included, follows the coordinator and independent review rules in
+`AGENTS.md`. Each builder uses its own worktree and branch. Changes are built and tested on
+Windows from an rsync mirror (`C:\SwAgentBuild\check.cmd`), reviewed by an independent Sol subagent, verified
 after fixes. **They merge into an integration branch `phaseC`, not `main`** (R12-3): between C1 and C3,
 `main`'s bridge would read only schema 2 while its pin and dev install still made a schema-1 package.
 `phaseC` merges to `main` after C4. Mirrors are deleted after merge (HANDOFF: disk).

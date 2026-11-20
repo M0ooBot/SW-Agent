@@ -1,5 +1,15 @@
 # Handoff for the next session (2026-11-19, evening)
 
+## Current work
+
+Claude Code and Codex are both supported-client targets. Finish and review the dual-client setup
+first, then continue Phase C on its integration branch. The database release (C0), reader (C1)
+and plugin generator library (C3a) are complete. The updater (C2) has review fixes in progress in
+the `phaseC-c2` worktree. After C2, follow SPEC/03 §21 for C3b and C4.
+
+Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
+record the earlier Phase B handoff.
+
 Read this first, then `AGENTS.md`, `docs/DESIGN.md` (§14 knowledge package, §15 what SW-Agent needs from
 SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the latest spec style). Check
 `git log` for anything newer.
@@ -13,7 +23,7 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
   marker: confirmed by the user.
 - **Engineering Harness:** SW-Agent is the core CAD server of the harness stack (DESIGN §1 "In the
   Engineering Harness"). Order: C → D → E1 → E2 → **E3 (clients and the study instance)** → F → G. Claude
-  only for now; nothing Codex-specific.
+  was the initial client. The current scope includes Codex.
 - **Tray (merged 2026-11-19):** the icon showed all along (under ^); now the SW-Agent icon (design C, light
   tile), diagnostics, tooltip and elevation status line.
 - **Flaky test to fix:** `QueryCompilerLimitsTests.A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(anon, 20)`
@@ -33,13 +43,13 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
 1. Write `SPEC/03-phaseC-knowledge-package.md` in the style of SPEC/02, from DESIGN §19 Phase C, §14, §15 and
    `docs/SW-MACRO-DATABASE-PLAN.md` (the database restructure to v2.0.0, done in the public SW-Macro-Database
    repo). Spec edits are written by the main session itself; subagents only review.
-2. Review it with fresh opus subagents (two rounds were used for B), fold the findings, commit, push.
+2. Review it with independent subagents (two rounds were used for B), fold the findings, commit, push.
 3. Build in batches, coordinator style (below).
 
 ## How the user wants the work done (standing)
 
 - **Coordinator only.** The main session coordinates; **builder subagents** do the development,
-  **at most 2 at once**, every subagent on model **opus**.
+  **at most 2 at once**, every subagent on model **Sol**.
 - **Every batch is reviewed by a fresh subagent** before merging. For throwaway spike code a quick
   safety-only review is enough (the user asked for lighter reviews there).
 - **Commit and push to `main` any time** (standing OK). No agent co-author lines (AGENTS.md).
