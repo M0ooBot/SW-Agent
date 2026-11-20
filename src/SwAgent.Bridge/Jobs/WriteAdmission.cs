@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tools;
@@ -37,6 +38,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     public Task<ToolResult> RunPackageAsync(AgentSession session, PackageWriteBinding binding, int timeoutMinutes,
         JsonElement original, TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new PackageSubmission(original, binding, timeoutMinutes), inlineWindow, clientCancel);
+
+    public Task<ToolResult> RunPackagedExportAsync(AgentSession session, ResolvedPackagedExport package, JsonElement original,
+        TimeSpan inlineWindow, CancellationToken clientCancel) =>
+        RunSubmissionAsync(session, new ExportSubmission(original, package.Scope, package), inlineWindow, clientCancel);
 
     private async Task<ToolResult> RunSubmissionAsync(AgentSession session, Submission request,
         TimeSpan inlineWindow, CancellationToken clientCancel)
@@ -168,17 +173,17 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 record.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
                 isRunning(record.Instance.Pid, record.Instance.Started) != false)
                 return;
-            var locator = ApprovedOutput(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
+            var target = ApprovedOutput(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
             var report = ToolResult.Failure(ErrorCode.SwLost,
                 "The original SolidWorks process exited and no instance is attached to verify recovery ownership.")
                 .WithField("recovery", new JsonObject
                 {
                     ["stage"] = "conflict",
-                    ["destination"] = Path.Combine(locator.OutputFolder, locator.FileName),
+                    ["destination"] = Path.Combine(target.Request.OutputFolder, target.Request.FileName),
                 });
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
-            changes.Finish(id, record.Stage, "partial", undoAvailable: false, WithBackupDirectory(report, id));
+            changes.Finish(id, record.Stage, "partial", undoAvailable: false, WithPackage(WithBackupDirectory(report, id), target.Package));
         }
         catch (Exception error) when (IsLedgerFailure(error) || error is ArgumentException or ObjectDisposedException)
         {
@@ -191,6 +196,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         try
         {
             ChangeRecord record;
+            ApprovedStepOutput target;
             Job job;
             lock (_gate)
             {
@@ -201,11 +207,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 if (record.Approval is null || !record.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
                     record.Stages.Any(step => step.Stage == ChangeStage.Verifying))
                     return;
-                var request = ApprovedOutput(record, attached);
+                target = ApprovedOutput(record, attached);
                 if (record.Stage == ChangeStage.NeedsRecovery)
                     changes.Advance(id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
-                    request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines));
+                    target.Request.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines));
             }
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
             var result = recovery.ToJson();
@@ -238,7 +244,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var report = ToolResult.Failure(cause, message).WithField("recovery", result);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
-            changes.Finish(id, ChangeStage.RestorePending, outcome, undoAvailable: false, WithBackupDirectory(report, id));
+            changes.Finish(id, ChangeStage.RestorePending, outcome, undoAvailable: false, WithPackage(WithBackupDirectory(report, id), target.Package));
         }
         catch (Exception error) when (IsLedgerFailure(error) || error is ArgumentException or ObjectDisposedException)
         {
@@ -313,13 +319,22 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 WritePreflightRequest? export = null;
                 WriteRecoveryRequest? previous = null;
                 PackageSubmission? package = null;
+                ResolvedPackagedExport? packagedExport = null;
+                PackagedExportProvenance? provenance = null;
                 string preflightTool, publicTool, summary;
                 JsonElement preflight;
                 if (request is ExportSubmission snippet)
                 {
+                    packagedExport = snippet.Package;
+                    provenance = packagedExport?.Provenance;
+                    if (packagedExport is not null &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepExport))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run the reviewed packaged STEP export."));
                     export = snippet.Scope with { Instance = instance };
                     preflight = export.ToPayload();
-                    (preflightTool, publicTool, summary) = (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope");
+                    (preflightTool, publicTool, summary) = packagedExport is null
+                        ? (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope")
+                        : (WritePreflightRequest.Tool, VerifiedScriptRequest.PackageTool, "Inspect packaged STEP export scope");
                 }
                 else if (request is PackageSubmission script)
                 {
@@ -337,16 +352,21 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed STEP restore is unavailable on the attached worker."));
                     if (changes.Find(restore.PriorChangeId) is not { } prior)
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
-                    if (prior.Stage != ChangeStage.Done || prior.Approval is null ||
+                    if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null ||
                         !prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
                         prior.Outcome is not ("ok" or "restored" or "verify_failed" or "verify_incomplete"))
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible published STEP output and retained backup."));
-                    previous = ApprovedOutput(prior, instance);
+                    var target = ApprovedOutput(prior, instance);
+                    previous = target.Request;
+                    provenance = target.Package;
+                    if (provenance is not null &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepExport))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore the packaged STEP export."));
                     preflight = previous.ToPayload();
                     (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect STEP backup restore scope");
                 }
                 var owner = new ChangeOwner(session.SessionId, session.Client);
-                var frozen = JsonSerializer.SerializeToElement(new { original = request.Original, scope = preflight });
+                var frozen = JsonSerializer.SerializeToElement(new { original = request.Original, scope = preflight, package = provenance });
                 if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
                         summary, frozen, out var admitted))
                     return (null, Busy(HeldWrite.From(admitted)));
@@ -354,7 +374,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
-                var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package, request.Original, supervisor.WorkerGeneration);
+                var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
+                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration);
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -386,8 +407,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return Finish(running, ChangeStage.Preflight, check);
             var capability = running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.PreviousOutput is null ? WriteCapabilities.ClosedStep : WriteCapabilities.ClosedStepRestore;
-            if ((running.Package is null && presenter is null) ||
-                !HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, capability))
+            if (!HasCurrentCapability())
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.BridgeUnavailable,
                     "The closed export checks completed. A confirmed write executor is unavailable; no snippet was executed.")
                     .WithField("preflight", check.ToJson()));
@@ -405,6 +425,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var expected = ChangeStage.Preflight;
             if (prepared.Display is { } display)
             {
+                if (presenter is null)
+                    return Finish(running, expected, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The required STEP approval could not be displayed."));
                 lock (_gate)
                 {
                     if (running.Cancellation.IsCancellationRequested)
@@ -421,15 +443,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 if (running.Cancellation.IsCancellationRequested)
                     return Finish(running, expected, Cancelled());
-                if (!HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, capability))
+                if (!HasCurrentCapability())
                     return Finish(running, expected,
                         ToolResult.Failure(ErrorCode.SwLost, "The bound SolidWorks generation or executable capability changed after preflight."));
                 changes.Advance(running.Id, expected, ChangeStage.Backup,
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var deadlines = running.Package is { } script
-                        ? new JobDeadlines(checked(script.TimeoutMinutes * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
+                    var minutes = running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
+                    var deadlines = minutes is { } timeout
+                        ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;
                     actJob = slot.Scheduler.Submit(new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
                         prepared.Payload, running.Session.Caller, deadlines));
@@ -444,6 +467,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 running.Job = actJob;
             }
             return FinishAct(running, await JobResultAsync(actJob).ConfigureAwait(false));
+
+            bool HasCurrentCapability()
+            {
+                var state = slot.Supervisor.Snapshot();
+                return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
+                    (running.Provenance is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.PackagedStepExport));
+            }
         }
         catch (Exception error) when (IsLedgerFailure(error)) { return PersistenceFailure(error, running.Id); }
         finally
@@ -481,9 +511,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (running.Export?.StepFileName is not { } leaf || observed["closedStepInputs"] is not { } node ||
             ClosedStepInputs.Read(node) is not { } inputs || !string.Equals(inputs.FileName, leaf, StringComparison.Ordinal))
             throw new ArgumentException("This executor supports only the guarded compiled single-part STEP route with complete file evidence.");
-        var code = running.Original.GetProperty("code").GetString()!;
+        var package = running.PackagedExport;
+        var code = package?.Code ?? running.Original.GetProperty("code").GetString()!;
         var plan = new ClosedStepPlan(running.Instance, code, inputs.Source, inputs.SourceState, inputs.OutputFolder,
-            inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree);
+            inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree, package?.Provenance);
         var nonce = Guid.NewGuid();
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
@@ -495,7 +526,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             new(plan.ExistingOutput is null ? "Create STEP" : "Replace STEP", destination, plan.ExistingOutput?.Sha256),
         };
         AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
-        var review = Approval(running, "writes-new-files", running.Original.GetProperty("purpose").GetString()!,
+        var purpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
+            $"{package.Title} · {PackagedExportProvenance.ScriptId} ({package.Provenance.PackageVersion})";
+        var revision = slot.Supervisor.Snapshot().Connection?.Revision;
+        var verified = package is not null && Version.TryParse(revision, out var version) &&
+            package.Provenance.IsVerifiedOn(version.Major);
+        var review = verified ? null : Approval(running, "writes-new-files", purpose,
             plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
@@ -515,7 +551,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (observed["stepRestoreInputs"] is not { } node)
             throw new ArgumentException("The worker did not establish the current STEP and the archived state.");
         var inputs = StepRestoreInputs.Read(node);
-        var plan = inputs.Plan;
+        var plan = inputs.Plan with { Package = running.Provenance };
         if (plan.PriorChangeId != previous.ChangeId || plan.Instance != running.Instance ||
             plan.OutputFolder != previous.OutputFolder || plan.OutputIdentity != previous.OutputIdentity || plan.FileName != previous.FileName)
             throw new ArgumentException("The observed restore scope differs from the previous approved output.");
@@ -532,6 +568,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             paths.Add(new("Restore from backup", archive, plan.Archived?.Sha256));
         AddSiblingApprovalPaths(paths, plan.OutputFolder, plan.FileName, plan.OutputTree);
         var purpose = $"Restore the STEP output from change {plan.PriorChangeId}.";
+        if (plan.Package is { } package)
+            purpose += $" Original script {PackagedExportProvenance.ScriptId} ({package.PackageVersion}).";
         if (inputs.CurrentChanged)
             purpose += " The current destination differs from the published receipt. This change takes a separate backup of the observed current state before restoring.";
         var review = Approval(running, "restore from backup", purpose, plan.Archived is null ? "Remove" : "Restore",
@@ -552,23 +590,24 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
     }
 
-    private static WriteRecoveryRequest ApprovedOutput(ChangeRecord previous, InstanceRef attached)
+    private static ApprovedStepOutput ApprovedOutput(ChangeRecord previous, InstanceRef attached)
     {
         if (previous.Approval is not { } approval)
             throw new ArgumentException("The durable change does not contain an approved output locator.");
-        if (previous.Tool == SnippetRequest.Tool)
+        if (previous.Tool is SnippetRequest.Tool or VerifiedScriptRequest.PackageTool && !IsPackagedDryRun(previous))
         {
             var export = WriteActRequest.Parse(approval);
             if (export.ChangeId == previous.Id && export.OwnerSessionId == previous.Owner.SessionId &&
-                export.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started))
-                return new(previous.Id, attached, export.Plan.OutputFolder, export.Plan.OutputIdentity, export.Plan.FileName);
+                export.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started) &&
+                (export.Plan.Package is not null) == (previous.Tool == VerifiedScriptRequest.PackageTool))
+                return new(new(previous.Id, attached, export.Plan.OutputFolder, export.Plan.OutputIdentity, export.Plan.FileName), export.Plan.Package);
         }
         else if (previous.Tool == UndoTool)
         {
             var restore = WriteRestoreRequest.Parse(approval);
             if (restore.ChangeId == previous.Id && restore.OwnerSessionId == previous.Owner.SessionId &&
                 restore.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started))
-                return new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName);
+                return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName), restore.Plan.Package);
         }
         throw new ArgumentException("The retained approval does not match the published STEP change.");
     }
@@ -623,7 +662,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         if (stage == ChangeStage.Verifying)
         {
-            var report = WithUndoRoute(result, running.Id);
+            var report = WithPackage(WithUndoRoute(result, running.Id), running.Provenance);
             return changes.Finish(running.Id, stage, report.Error?.ToWire() ?? (running.PreviousOutput is null ? "ok" : "restored"),
                 undoAvailable: true, report).ToResult();
         }
@@ -668,7 +707,19 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         package.TryGetProperty("dryRun", out var dryRun) && dryRun.ValueKind == JsonValueKind.True;
 
     private ToolResult Finish(RunningWrite running, ChangeStage stage, ToolResult report) =>
-        changes.Finish(running.Id, stage, report.Error?.ToWire() ?? "ok", undoAvailable: false, report).ToResult();
+        changes.Finish(running.Id, stage, report.Error?.ToWire() ?? "ok", undoAvailable: false, WithPackage(report, running.Provenance)).ToResult();
+
+    private static ToolResult WithPackage(ToolResult result, PackagedExportProvenance? package)
+    {
+        if (package is null)
+            return result;
+        var body = result.ToJson();
+        body["scriptId"] = PackagedExportProvenance.ScriptId;
+        body["packageVersion"] = package.PackageVersion;
+        body["manifestSha256"] = package.ManifestSha256;
+        body["scriptSha256"] = package.ScriptSha256;
+        return ToolResult.FromPersisted(body, result.Error);
+    }
 
     private ToolResult WithBackupDirectory(ToolResult report, string changeId) => report.ToJson()["backupDir"] is null
         ? report.WithField("backupDir", JsonValue.Create(Path.Combine(backupsDirectory, changeId))!) : report;
@@ -711,14 +762,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     }
 
     private sealed record PreparedWrite(string Tool, JsonElement Payload, Guid Nonce, string PlanHash, WriteApproval? Display);
+    private sealed record ApprovedStepOutput(WriteRecoveryRequest Request, PackagedExportProvenance? Package);
 
     private abstract record Submission(JsonElement Original);
-    private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope) : Submission(Original);
+    private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedExport? Package = null) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
     private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
 
     private sealed class RunningWrite(string id, Job job, AgentSession session, InstanceRef instance, WritePreflightRequest? export,
-        WriteRecoveryRequest? previousOutput, PackageSubmission? package, JsonElement original, string? workerGeneration)
+        WriteRecoveryRequest? previousOutput, PackageSubmission? package, ResolvedPackagedExport? packagedExport,
+        PackagedExportProvenance? provenance, JsonElement original, string? workerGeneration)
     {
         public string Id { get; } = id;
         public Job Job { get; set; } = job;
@@ -727,6 +780,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WritePreflightRequest? Export { get; } = export;
         public WriteRecoveryRequest? PreviousOutput { get; } = previousOutput;
         public PackageSubmission? Package { get; } = package;
+        public ResolvedPackagedExport? PackagedExport { get; } = packagedExport;
+        public PackagedExportProvenance? Provenance { get; } = provenance;
         public JsonElement Original { get; } = original;
         public string? WorkerGeneration { get; } = workerGeneration;
         public CancellationTokenSource Cancellation { get; } = new();

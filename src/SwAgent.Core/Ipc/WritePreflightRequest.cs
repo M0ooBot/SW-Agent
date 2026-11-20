@@ -42,6 +42,25 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         }
     }
 
+    /// <summary>Binds the exact public parameters of the reviewed packaged closed STEP export.</summary>
+    public static WritePreflightRequest FromPackagedExport(JsonElement parameters, CallerInfo caller)
+    {
+        const string tool = VerifiedScriptRequest.PackageTool;
+        var fields = SnippetRequest.Fields(parameters, tool);
+        var targets = fields.GetValueOrDefault("targets");
+        var output = SnippetRequest.Text(fields.GetValueOrDefault("output"), "output", 32_767, tool);
+        var leaf = SnippetRequest.Text(fields.GetValueOrDefault("fileName"), "fileName", 255, tool);
+        if (fields.Count != 3 || targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1 ||
+            !ClosedStepPlan.IsStepLeaf(leaf))
+            throw new ArgumentException($"{tool}: export-closed-step requires one saved part, an output folder and a single STEP filename.");
+        var source = SnippetRequest.Text(targets[0], "targets", 32_767, tool);
+        if (!PathTranslator.TryToWindows(source, caller, out var target, out _) ||
+            !string.Equals(Path.GetExtension(target), ".sldprt", StringComparison.OrdinalIgnoreCase) ||
+            !PathTranslator.TryToWindows(output, caller, out var folder, out _))
+            throw new ArgumentException($"{tool}: export-closed-step requires a path to a saved part and an absolute output folder.");
+        return new(null, [target!], folder!, leaf);
+    }
+
     /// <summary>Send only the inspection scope to the worker.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.WritePreflightRequest);
 

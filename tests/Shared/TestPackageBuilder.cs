@@ -61,6 +61,7 @@ internal sealed record TestScript(string Id, string Title, string Effects, bool 
 {
     /// <summary>The script's <c>openTargets</c>.</summary>
     public bool OpenTargets { get; init; }
+    public bool SupportsDryRun { get; init; } = true;
 }
 
 /// <summary>One entry of a test package's zip, as it will be written.</summary>
@@ -427,7 +428,7 @@ internal sealed partial class TestPackageBuilder
         ["evidence"] = new JsonArray(),
         ["effects"] = s.Effects,
         ["irreversible"] = s.Irreversible,
-        ["supportsDryRun"] = true,
+        ["supportsDryRun"] = s.SupportsDryRun,
         ["timeoutMinutes"] = 120,
         ["openTargets"] = s.OpenTargets,
         ["params"] = JsonNode.Parse(s.ParamsJson),

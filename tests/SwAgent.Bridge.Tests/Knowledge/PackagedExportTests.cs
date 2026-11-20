@@ -1,0 +1,195 @@
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Knowledge;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Tests.Shared;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Knowledge;
+
+public sealed class PackagedExportTests
+{
+    private const string Script = PackagedExportProvenance.ScriptId;
+    private const string Source = @"C:\Work\sample.SLDPRT";
+    private const string Output = @"C:\Work\export";
+    private const string FileName = "sample.step";
+    private const string Roles = """
+        [
+          {"name":"targets","type":"files","required":true,"role":"targets"},
+          {"name":"output","type":"folder","required":true,"role":"output"},
+          {"name":"fileName","type":"string","required":true}
+        ]
+        """;
+    private static readonly object Args = new { targets = new[] { Source }, output = Output, fileName = FileName };
+
+    [Fact]
+    public async Task An_unverified_packaged_export_and_its_undo_each_bind_provenance_before_confirmation()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Start(presenter, data =>
+        {
+            var actual = Environment.GetEnvironmentVariable("SWAGENT_TEST_CLOSED_STEP_PACKAGE");
+            if (actual is null)
+                Install(data, []);
+            else
+                InstallZip(data, actual);
+        });
+        await using var client = await bridge.ConnectAsync();
+        var id = await Submit(client);
+        var (review, approve) = await presenter.Next();
+        Assert.Equal(id, review.ChangeId);
+        Assert.Contains(Script, review.Purpose, StringComparison.Ordinal);
+        Assert.Equal(PackagedExportProvenance.SourceCode, review.Code);
+        Assert.Equal(Path.Combine(Output, FileName), review.Destination);
+        Assert.Contains(review.Paths, path => path.Role == "Closed source" && path.Path == Source);
+        var waiting = bridge.Host.Changes.Find(id)!;
+        Assert.Equal(ChangeStage.Confirming, waiting.Stage);
+        var authorized = WriteActRequest.Parse(waiting.Approval!.Value);
+        var package = Assert.IsType<PackagedExportProvenance>(authorized.Plan.Package);
+        Assert.Equal(CurrentState.Read(bridge.DataRoot.CurrentJsonPath)!.CurrentManifestSha256, package.ManifestSha256);
+        Assert.Equal(review.PlanSha256, authorized.PlanHash);
+        Assert.Equal(FileName, authorized.Plan.FileName);
+        approve.SetResult(true);
+        AssertReceipt(await Final(client, id), package, "ok");
+
+        var (pending, undoError) = await client.CallAsync("sw_undo_change", new { changeId = id });
+        Assert.False(undoError, pending.ToJsonString());
+        var undoId = pending["id"]!.GetValue<string>();
+        var (undoReview, undoApproval) = await presenter.Next();
+        Assert.Contains(Script, undoReview.Purpose, StringComparison.Ordinal);
+        var undo = WriteRestoreRequest.Parse(bridge.Host.Changes.Find(undoId)!.Approval!.Value);
+        Assert.Equal(package.ScriptSha256, undo.Plan.Package!.ScriptSha256);
+        Assert.Equal(id, undo.Plan.PriorChangeId);
+        undoApproval.SetResult(true);
+        AssertReceipt(await Final(client, undoId), package, "restored");
+    }
+
+    [Fact]
+    public async Task Verified_major_automatically_binds_the_same_plan_and_runs_without_a_presenter()
+    {
+        await using var bridge = await Start(null, data => Install(data, [34]));
+        await using var client = await bridge.ConnectAsync();
+        var id = await Submit(client);
+        var report = await Final(client, id);
+        var record = bridge.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(record.Stages, stage => stage.Stage == ChangeStage.Confirming);
+        AssertReceipt(report, WriteActRequest.Parse(record.Approval!.Value).Plan.Package!, "ok");
+    }
+
+    [Fact]
+    public async Task A_package_verified_only_on_another_major_still_requires_consent()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Start(presenter, data => Install(data, [32]));
+        await using var client = await bridge.ConnectAsync();
+        var id = await Submit(client);
+        var (review, approve) = await presenter.Next();
+        Assert.Equal(id, review.ChangeId);
+        Assert.Equal(ChangeStage.Confirming, bridge.Host.Changes.Find(id)!.Stage);
+        approve.SetResult(false);
+        var declined = await Final(client, id);
+        Assert.Equal("not_confirmed", declined["error"]!["code"]!.GetValue<string>());
+        Assert.DoesNotContain(bridge.Host.Changes.Find(id)!.Stages, stage => stage.Stage == ChangeStage.Acting);
+    }
+
+    [Theory]
+    [InlineData("code")]
+    [InlineData("roles")]
+    [InlineData("dry-run")]
+    [InlineData("worker")]
+    public async Task Invalid_and_incompatible_packaged_exports_never_enter_the_write_gate(string fault)
+    {
+        await using var bridge = await Start(null, data => Install(data, [], fault), capability: fault != "worker");
+        await using var client = await bridge.ConnectAsync();
+        var (refusal, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = Script, @params = Args, dryRun = fault == "dry-run" });
+        Assert.True(error, refusal.ToJsonString());
+        Assert.Equal(fault == "worker" ? "bridge_unavailable" : "invalid_argument", refusal["error"]!["code"]!.GetValue<string>());
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    private static void AssertReceipt(JsonObject receipt, PackagedExportProvenance package, string outcome)
+    {
+        Assert.True(receipt["ok"]!.GetValue<bool>(), receipt.ToJsonString());
+        Assert.Equal(outcome, receipt["outcome"]!.GetValue<string>());
+        Assert.Equal(Script, receipt["scriptId"]!.GetValue<string>());
+        Assert.Equal(package.PackageVersion, receipt["packageVersion"]!.GetValue<string>());
+        Assert.Equal(package.ManifestSha256, receipt["manifestSha256"]!.GetValue<string>());
+        Assert.Equal(package.ScriptSha256, receipt["scriptSha256"]!.GetValue<string>());
+        Assert.Equal("backup", receipt["undo"]!.GetValue<string>());
+    }
+
+    private static async Task<BridgeUnderTest> Start(Presenter? presenter, Action<DataRoot> install, bool capability = true)
+    {
+        string[] flags = capability ? ["--fake-packaged-step-export"] : [];
+        var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            BeforeStart = install,
+            WriteApprovalPresenter = presenter,
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-step-restore", .. flags],
+        });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+            TimeSpan.FromSeconds(10), "the packaged export worker");
+        return bridge;
+    }
+
+    private static void Install(DataRoot data, int[] majors, string? fault = null)
+    {
+        var builder = TestPackageBuilder.Standard("2.2.0");
+        var code = fault == "code" ? "ctx.Log(\"different code\");\n" : PackagedExportProvenance.SourceCode;
+        var roles = fault == "roles" ? Roles.Replace("\"output\",\"type", "\"destination\",\"type", StringComparison.Ordinal) : Roles;
+        builder.Scripts.Add(new TestScript(Script, "Export one closed part", "writes-new-files", false,
+            majors.Length == 0 ? "unverified" : "verified", roles, majors, code) { SupportsDryRun = false });
+        using var temp = new TempFolder();
+        var path = Path.Combine(temp.Path, "package.zip");
+        builder.WriteZip(path);
+        InstallZip(data, path);
+    }
+
+    private static void InstallZip(DataRoot data, string path)
+    {
+        var verified = PackageVerifier.Verify(data, path, null, BuiltKit.Version, VerifierLimits.Default);
+        var store = new KnowledgeStore(data, KnowledgePin.Compiled, BuiltKit.Version, new MemoryLog());
+        store.Install(verified.Folder, verified.Package.Version, CurrentState.Empty, null, verified.Package.PackageJsonSha256);
+    }
+
+    private static async Task<string> Submit(BridgeUnderTest.Client client)
+    {
+        var (result, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id = Script, @params = Args });
+        Assert.False(error, result.ToJsonString());
+        return (result["id"] ?? result["changeId"])!.GetValue<string>();
+    }
+
+    private static async Task<JsonObject> Final(BridgeUnderTest.Client client, string id)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var (reply, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
+            if (reply["pending"] is null)
+                return reply;
+        }
+        throw new TimeoutException("The packaged export did not finish.");
+    }
+
+    private sealed class Presenter : IWriteApprovalPresenter
+    {
+        private readonly Channel<(WriteApproval Review, TaskCompletionSource<bool> Decision)> _prompts =
+            Channel.CreateUnbounded<(WriteApproval, TaskCompletionSource<bool>)>();
+
+        public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await _prompts.Writer.WriteAsync((approval, decision), cancellationToken);
+            return await decision.Task.WaitAsync(cancellationToken);
+        }
+
+        internal Task<(WriteApproval Review, TaskCompletionSource<bool> Decision)> Next() =>
+            _prompts.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+}

@@ -10,8 +10,11 @@ using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Knowledge;
 
+internal sealed record ResolvedPackagedExport(WritePreflightRequest Scope, PackagedExportProvenance Provenance,
+    string Code, string Title, int TimeoutMinutes);
+
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
-    PackageWriteBinding? Write = null)
+    PackageWriteBinding? Write = null, ResolvedPackagedExport? Export = null)
 {
     internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
@@ -24,7 +27,8 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         if (script is null)
             return Failed(ErrorCode.NotFound, $"Package {package.Version} has no script '{id}'.");
         var write = script.Effects != "read-only";
-        if (write && (script.Id != PackageWriteBinding.SupportedId || script.Effects != "writes-new-files" ||
+        if (write && (script.Id is not (PackageWriteBinding.SupportedId or PackagedExportProvenance.ScriptId) ||
+            script.Effects != "writes-new-files" ||
             script.Irreversible || script.OpenTargets))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
@@ -45,6 +49,22 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
             CheckUtf8(codeBytes);
             if (write)
             {
+                using var metadata = JsonDocument.Parse(metadataBytes);
+                if (!metadata.RootElement.TryGetProperty("timeoutMinutes", out var duration) ||
+                    duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out var timeout) ||
+                    timeout <= 0 || timeout > int.MaxValue / 60_000)
+                    return Failed(ErrorCode.InvalidArgument, "The script timeout is outside the supported range.");
+                if (script.Id == PackagedExportProvenance.ScriptId)
+                {
+                    if (dryRun)
+                        return Failed(ErrorCode.InvalidArgument, $"Script '{id}' does not support dry runs.");
+                    var code = StrictUtf8.GetString(codeBytes);
+                    var provenance = new PackagedExportProvenance(package.Version, verifiedManifestSha256, script.Sha256,
+                        StrictUtf8.GetString(metadataBytes), script.Majors);
+                    var title = provenance.Validate(code);
+                    var scope = WritePreflightRequest.FromPackagedExport(parameters, caller);
+                    return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
+                }
                 if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)
                     return Failed(ErrorCode.PreflightFailed, $"The installed package does not match the supported convert-step script.");
                 if (!dryRun)
@@ -53,8 +73,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     StrictUtf8.GetString(codeBytes), StrictUtf8.GetString(metadataBytes),
                     PackageWriteBinding.BindParameters(parameters, caller), dryRun);
                 binding.Validate();
-                using var metadata = JsonDocument.Parse(metadataBytes);
-                return new(default, metadata.RootElement.GetProperty("timeoutMinutes").GetInt32(), null, binding);
+                return new(default, timeout, null, binding);
             }
 
             var buffer = new ArrayBufferWriter<byte>();
