@@ -223,13 +223,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             }
 
             var outcome = state switch { "restored" => "restored", "conflict" => "partial", _ => "verify_incomplete" };
-            var cause = record.Interruption?["error"]?["code"]?.GetValue<string>() switch
-            {
-                "sw_lost" => ErrorCode.SwLost,
-                "timeout" => ErrorCode.Timeout,
-                "cancelled" => ErrorCode.Cancelled,
-                _ => ErrorCode.BridgeRestarted,
-            };
+            var wireCode = record.Interruption?["error"]?["code"]?.GetValue<string>();
+            var cause = ErrorCodes.TryParse(wireCode, out var original) ? original : ErrorCode.BridgeRestarted;
             var message = state switch
             {
                 "restored" => "The interrupted STEP change was rolled back and verified.",

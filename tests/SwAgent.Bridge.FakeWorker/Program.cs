@@ -92,6 +92,7 @@ internal static class Program
     private static bool _verifyCrash;
     private static bool _stepRestore;
     private static string? _stepRecovery;
+    private static int _stepRecoveryAttempts;
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
@@ -555,9 +556,11 @@ internal static class Program
                     restore.Plan.Instance, restore.Plan.FileName, cancel);
             case WriteRecoveryRequest.Tool:
                 var interrupted = WriteRecoveryRequest.Parse(run.Payload);
-                return Value(run, new { summary = "Reconciled the interrupted file.", stage = _stepRecovery,
-                    destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
-                    detail = _stepRecovery == "conflict" ? "The destination is open in SolidWorks." : null });
+                var stage = _stepRecovery == "retryable-then-restored"
+                    ? Interlocked.Increment(ref _stepRecoveryAttempts) == 1 ? "retryable" : "restored"
+                    : _stepRecovery;
+                return Value(run, new { stage, destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
+                    detail = stage == "conflict" ? "The destination is open in SolidWorks." : null });
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -629,7 +632,7 @@ internal static class Program
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
             Environment.Exit(3);
-        return Value(run, new { summary = "Fake compiler behavior was admitted and verified.", planHash, fileName });
+        return Value(run, new { stage = "verified", planHash, fileName });
 
         ResultMessage Refused(string reason) =>
             ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);
