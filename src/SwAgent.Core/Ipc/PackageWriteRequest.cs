@@ -9,13 +9,18 @@ namespace SwAgent.Core.Ipc;
 public sealed record PackageWriteBinding(string PackageVersion, string ManifestSha256, string ScriptSha256,
     string Code, string Metadata, JsonElement Parameters, bool DryRun)
 {
+    /// <summary>The supported script identifier from the reviewed manifest.</summary>
     public const string SupportedId = "convert-step";
+    /// <summary>The release version of the supported script.</summary>
     public const string SupportedVersion = "2.0.0";
+    /// <summary>The expected SHA-256 of the installed release manifest.</summary>
     public const string SupportedManifestSha256 = "bcf00cd57071df560db3a5cb66d2977d24c26e05a00be2874f3738902dfeefb6";
+    /// <summary>The expected SHA-256 of metadata followed by source bytes.</summary>
     public const string SupportedScriptSha256 = "5734b9ecd4c0597655ecb8d99c8dfa20dd0c60437a93cdb127a7f12a4f57e32e";
     private const string CodeSha256 = "62f460d0e05436e857b2ea3a24a1a7e02580f91f60df068ac5ad2938b28ed451";
     private const string MetadataSha256 = "8b0d77546ca56b30d397c3818faf0a3f09397db09300861f600e5713a49c64b7";
 
+    /// <summary>Requires the exact reviewed files and fully bound dry-run arguments.</summary>
     public void Validate()
     {
         if (!DryRun || PackageVersion != SupportedVersion || ManifestSha256 != SupportedManifestSha256 ||
@@ -29,6 +34,7 @@ public sealed record PackageWriteBinding(string PackageVersion, string ManifestS
             throw new ArgumentException("Packaged write arguments must be completely bound to Windows paths.");
     }
 
+    /// <summary>Validates caller parameters, translates folders and applies the pinned recurse default.</summary>
     public static JsonElement BindParameters(JsonElement parameters, CallerInfo caller)
     {
         var fields = SnippetRequest.Fields(parameters, VerifiedScriptRequest.PackageTool);
@@ -61,9 +67,12 @@ internal sealed record PackageFolders(string SourceFolder, string OutputFolder, 
 /// <summary>Worker-side preflight for a bound packaged dry run.</summary>
 public sealed record PackageDryRunPreflightRequest(InstanceRef Instance, PackageWriteBinding Package)
 {
+    /// <summary>Internal worker tool name.</summary>
     public const string Tool = "write_package_preflight";
+    /// <summary>Serializes the worker's preflight payload.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.PackageDryRunPreflightRequest);
 
+    /// <summary>Reads and validates an exact pinned dry-run preflight request.</summary>
     public static PackageDryRunPreflightRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
@@ -78,6 +87,7 @@ public sealed record PackageDryRunPreflightRequest(InstanceRef Instance, Package
 /// <summary>The pinned package, process generation and exact scope the worker observed.</summary>
 public sealed record PackageDryRunPlan(InstanceRef Instance, PackageWriteBinding Package, JsonElement Scope)
 {
+    /// <summary>Hashes the exact package, bound arguments and worker-observed scope.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
         JsonSerializer.SerializeToUtf8Bytes(this, IpcJsonContext.Default.PackageDryRunPlan)));
 
@@ -94,9 +104,12 @@ public sealed record PackageDryRunPlan(InstanceRef Instance, PackageWriteBinding
 public sealed record PackageDryRunActRequest(string ChangeId, string OwnerSessionId, string Nonce,
     string PlanHash, PackageDryRunPlan Plan)
 {
+    /// <summary>Internal worker tool name.</summary>
     public const string Tool = "write_package_dry_run";
+    /// <summary>Serializes the worker's authorized dry-run payload.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.PackageDryRunActRequest);
 
+    /// <summary>Validates the supplied package scope and its credentials.</summary>
     public static PackageDryRunActRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
