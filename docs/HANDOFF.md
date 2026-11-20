@@ -47,10 +47,11 @@ two-file restart recovery and a late takeover have since passed live checks.
 The user approved one two-part native edit through the tray. Both parts measured
 25 mm afterward and retained their individual backups. Dirty, suppressed and
 lightweight dependencies each produced a named preflight refusal on real fixtures.
-The actual tray Stop now action restored an interrupted public export and released the slot for a verified successor. Elevated-instance ownership still needs an attended check.
+The actual tray Stop now action restored an interrupted public export and released the slot for a verified successor. A medium-integrity bridge also refused a file held read-only by an elevated SolidWorks instance. Closing that instance restored exclusive access to the original file without changing its bytes or identity.
 [Native edit and AP214 measurements](spikes/phaseE-packaged-writes.md#closed-native-dimension-and-ap214-recipes)
 · [Multi-file and process-loss evidence](spikes/phaseE-closed-step.md#multi-file-recovery-and-solidworks-process-loss)
 · [Dependency ownership evidence](spikes/phaseE-dependency-ownership.md)
+· [Elevated lock and read overlap](spikes/phaseE-elevation-and-read-overlap.md)
 
 Reads now retain the active change ID and stage when their declared paths
 overlap. The Kit helpers have six new C# recipe sidecars with SolidWorks 34.0.0
