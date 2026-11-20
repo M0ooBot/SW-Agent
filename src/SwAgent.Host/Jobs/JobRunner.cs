@@ -35,6 +35,9 @@ internal sealed record JobRunnerServices(
     Action<IpcMessage> Send,
     TimeSpan TestDelayOpen = default)
 {
+    /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
+    public TimeSpan TestDelayWork { get; init; }
+
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 
@@ -323,7 +326,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                 {
                     if (!findings.Contains(finding))
                         findings.Add(finding);
-                }));
+                }, services.TestDelayWork));
         },
         cancel);
 

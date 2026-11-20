@@ -34,7 +34,9 @@ internal enum CloseOutcome
 /// the immediate ownership inventory, so a killed worker leaves evidence for replay.
 /// </param>
 /// <param name="OnFinding">Reports an observed outcome to the current job.</param>
-internal sealed record HiddenDocOptions(Action<bool>? OnOpening = null, TimeSpan TestDelayOpen = default, Action<JobFinding>? OnFinding = null);
+/// <param name="TestDelayWork">Debug acceptance hold before model work, after releasing the visibility mutex.</param>
+internal sealed record HiddenDocOptions(Action<bool>? OnOpening = null, TimeSpan TestDelayOpen = default, Action<JobFinding>? OnFinding = null,
+    TimeSpan TestDelayWork = default);
 
 /// <summary>
 /// Opens a closed document hidden and read-only, reads it, then cleans up only the call's
@@ -251,6 +253,12 @@ internal sealed class HiddenDoc<TDoc>
                 cancel.ThrowIfCancellationRequested();
                 if (!owned.Contains(path) || identities.TryGetValue(path, out var initial) && !_host.Matches(path, initial))
                     throw new HiddenOpenBusyException($"'{path}' was not found in the immediate hidden-open inventory.");
+                if (_options.TestDelayWork > TimeSpan.Zero)
+                {
+                    _log.Event("hidden.testDelayWork", $"'{path}' holding before model work outside the visibility mutex");
+                    cancel.WaitHandle.WaitOne(_options.TestDelayWork);
+                    cancel.ThrowIfCancellationRequested();
+                }
                 result = work(document!);
             }
         }

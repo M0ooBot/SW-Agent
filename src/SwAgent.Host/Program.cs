@@ -100,6 +100,7 @@ internal static class Program
             options.TestDelayOpen)
         {
             Queries = queries,
+            TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,
             PinnedPid = options.SwPid,
