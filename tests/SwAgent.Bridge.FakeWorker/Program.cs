@@ -90,6 +90,7 @@ internal static class Program
     private static bool _stopAfterActing;
     private static bool _packageDryRun;
     private static bool _packagedStepExport;
+    private static bool _wrongPackagedReceipt;
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
     private static bool _packageDryRunVerifiedCancelled;
@@ -152,6 +153,7 @@ internal static class Program
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-package-dry-run": _packageDryRun = true; break;
                 case "--fake-packaged-step-export": _packagedStepExport = true; break;
+                case "--fake-wrong-packaged-receipt": _wrongPackagedReceipt = true; break;
                 case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
                 case "--fake-package-dry-run-cancelled": _packageDryRun = _packageDryRunVerifiedCancelled = true; break;
@@ -559,7 +561,8 @@ internal static class Program
                 return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance, closedStepInputs = inputs });
             case WriteActRequest.Tool:
                 var act = WriteActRequest.Parse(run.Payload);
-                return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance, act.Plan.FileName, cancel);
+                return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance,
+                    act.Plan.FileName, act.Plan.Package, cancel);
             case PackageDryRunPreflightRequest.Tool:
                 var packageCheck = PackageDryRunPreflightRequest.Parse(run.Payload);
                 return Value(run, new { summary = "Inspected the source and output folders.", packageDryRunScope = packageCheck.Package.Parameters });
@@ -584,6 +587,7 @@ internal static class Program
                         with { Findings = [new("dryRunVerified", @"C:\Work\converted", "Verified empty diff after cancellation.")] };
                 return Value(run, new { summary = "Ran the script.", dryRun = true,
                     stage = _packageDryRunUnsealed ? null : "verified", verification = new { expectedDiff = "empty" },
+                    scriptId = PackageWriteBinding.SupportedId, packageVersion = packageAct.Plan.Package.PackageVersion,
                     manifestSha256 = packageAct.Plan.Package.ManifestSha256, scriptSha256 = packageAct.Plan.Package.ScriptSha256,
                     parameters = packageAct.Plan.Package.Parameters, planHash = packageAct.PlanHash });
             case WriteRecoveryRequest.RestorePreviewTool:
@@ -593,7 +597,7 @@ internal static class Program
             case WriteRestoreRequest.Tool:
                 var restore = WriteRestoreRequest.Parse(run.Payload);
                 return FakeWriteAct(run, restore.ChangeId, restore.OwnerSessionId, restore.Nonce, restore.PlanHash,
-                    restore.Plan.Instance, restore.Plan.FileName, cancel);
+                    restore.Plan.Instance, restore.Plan.FileName, restore.Plan.Package, cancel);
             case WriteRecoveryRequest.Tool:
                 var interrupted = WriteRecoveryRequest.Parse(run.Payload);
                 var stage = _stepRecovery == "retryable-then-restored"
@@ -655,7 +659,7 @@ internal static class Program
         }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
-        InstanceRef instance, string fileName, CancellationToken cancel)
+        InstanceRef instance, string fileName, PackagedExportProvenance? package, CancellationToken cancel)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
@@ -672,7 +676,14 @@ internal static class Program
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
             Environment.Exit(3);
-        return Value(run, new { stage = "verified", planHash, fileName });
+        if (package is null)
+            return Value(run, new { stage = "verified", planHash, fileName });
+        return Value(run, new
+        {
+            stage = "verified", planHash, fileName, scriptId = PackagedExportProvenance.ScriptId,
+            packageVersion = package.PackageVersion, manifestSha256 = package.ManifestSha256,
+            scriptSha256 = _wrongPackagedReceipt ? null : package.ScriptSha256,
+        });
 
         ResultMessage Refused(string reason) =>
             ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);

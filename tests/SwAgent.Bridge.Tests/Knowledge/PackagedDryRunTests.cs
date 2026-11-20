@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
@@ -5,6 +6,7 @@ using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
@@ -112,6 +114,48 @@ public sealed class PackagedDryRunTests
         Assert.Equal("preflight_failed", tampered["error"]!["code"]!.GetValue<string>());
         Assert.Contains("no longer matches", tampered["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Restarted_dry_run_does_not_claim_verification_or_dispatch_a_rollback(bool verifying)
+    {
+        var id = string.Empty;
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            BeforeStart = data =>
+            {
+                InstallPinned(data);
+                var pin = KnowledgePin.Compiled;
+                var script = Path.Combine(data.SkillsVersionDir(pin.Version.ToString()), "scripts", PackageWriteBinding.SupportedId);
+                var binding = new PackageWriteBinding(pin.Version.ToString(),
+                    CurrentState.Read(data.CurrentJsonPath)!.CurrentManifestSha256!, PackageWriteBinding.SupportedScriptSha256,
+                    File.ReadAllText(Path.Combine(script, "script.csx")), File.ReadAllText(Path.Combine(script, "script.json")),
+                    PackageWriteBinding.BindParameters(JsonSerializer.SerializeToElement(Args), CallerInfo.Windows), true);
+                var store = new ChangeHistory(data.ChangesDir, TimeProvider.System);
+                var owner = new ChangeOwner("original-session", "test agent");
+                var instance = new InstanceRef(4242, DateTimeOffset.UtcNow);
+                Assert.True(store.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), VerifiedScriptRequest.PackageTool,
+                    "Interrupted dry run", JsonSerializer.SerializeToElement(Args), out var record));
+                id = record.Id;
+                var plan = new PackageDryRunPlan(instance, binding, binding.Parameters);
+                var request = new PackageDryRunActRequest(id, owner.SessionId, Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+                store.Advance(id, ChangeStage.Queued, ChangeStage.Preflight);
+                store.Advance(id, ChangeStage.Preflight, ChangeStage.Backup, request.ToPayload());
+                store.Advance(id, ChangeStage.Backup, ChangeStage.Acting);
+                if (verifying)
+                    store.Advance(id, ChangeStage.Acting, ChangeStage.Verifying);
+            },
+        });
+        await using var client = await bridge.ConnectAsync();
+        var final = await Final(client, id);
+        Assert.Equal("verify_incomplete", final["outcome"]!.GetValue<string>());
+        Assert.True(final["dryRun"]!.GetValue<bool>());
+        Assert.Equal(Path.Combine(bridge.DataRoot.BackupsDir, id), final["backupDir"]!.GetValue<string>());
+        Assert.False(bridge.Host.Changes.Find(id)!.UndoAvailable);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
     }
 
     private static async Task<BridgeUnderTest> Start(params string[] flags)
