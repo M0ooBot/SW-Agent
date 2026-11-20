@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
