@@ -95,3 +95,23 @@ provide an acknowledgment deadline.
 References: [atomic create with oplock](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
 and [by-name identity and metadata](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyname),
 [I/O completion port ordering and delayed status](https://learn.microsoft.com/windows/win32/fileio/i-o-completion-ports).
+
+## First SolidWorks integration and USN experiment
+
+On SolidWorks 2026 revision 34.0.0, opening a closed disposable part with `OpenDoc6`
+in silent, read-only mode broke the observation before the measurement callback. The
+kernel reported an RH-to-R break with an exclusive write-capable open request. That
+request alone does not establish that SolidWorks wrote to the model. Keeping the
+existing refusal prevents an unverifiable measurement. In two worker runs a per-file
+USN established immediately before the hidden open stayed unchanged through that open.
+
+A separate non-elevated experiment used ordinary disposable NTFS files and
+`FSCTL_WRITE_USN_CLOSE_RECORD` on a transient read handle. After forcing the close
+record, a write and revert through an existing writer advanced the per-file USN even
+though an earlier repetition had been coalesced. An exclusive open and close with no
+write left it unchanged. The same technique missed an unflushed memory-mapped write
+and revert. In 25 of 25 runs, the probe wrote through a native `MapViewOfFile` view,
+restored the original byte, called `UnmapViewOfFile`, and closed the mapping and writer.
+The final USN still matched, and a *new* production RH observation armed successfully.
+Using a managed view that flushes on disposal conceals this case. Replacing continuous
+observation with USN comparisons or rearming after the break would permit a false success.
