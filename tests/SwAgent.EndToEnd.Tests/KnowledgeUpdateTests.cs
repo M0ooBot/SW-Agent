@@ -74,6 +74,37 @@ public sealed partial class KnowledgeUpdateTests
     }
 
     [Fact]
+    public async Task A_failed_pointer_commit_preserves_the_approved_candidate_across_process_restart()
+    {
+        await using var feed = FakeKnowledgeFeed.Start();
+        var pin = AddPin(feed);
+        await using var first = await StartAsync(feed, pin);
+        const string candidate = "2.1.0";
+        feed.Latest = FeedRelease.Of(Package(candidate, scriptChanged: true));
+        Assert.StartsWith("pending:", await CommandAsync(first, "knowledge-check"), StringComparison.Ordinal);
+        var root = first.DataRoot;
+        var receipt = JsonNode.Parse(File.ReadAllText(root.PendingReleasePath(candidate)))!;
+        var command = $"knowledge-install-pending {candidate} {receipt["packageSha256"]!.GetValue<string>()}";
+
+        using (File.Open(root.CurrentJsonPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var failure = await CommandAsync(first, command, expectFailure: true);
+            Assert.Contains("was not installed", failure, StringComparison.Ordinal);
+            Assert.True(Directory.Exists(root.PendingVersionDir(candidate)));
+            Assert.True(File.Exists(root.PendingReleasePath(candidate)));
+            Assert.Equal(0, await first.StopAsync());
+        }
+
+        await using var restarted = await StartAsync(feed, pin, first.Instance);
+        Assert.Contains($"{candidate} waiting for review", await CommandAsync(restarted, "knowledge-status"), StringComparison.Ordinal);
+        Assert.Equal($"Knowledge {candidate}", await CommandAsync(restarted, command));
+        Assert.Equal(candidate, (await restarted.CallAsync("sw_status")).Result["versions"]!["package"]!.GetValue<string>());
+        Assert.False(Directory.Exists(root.PendingVersionDir(candidate)));
+        Assert.False(File.Exists(root.PendingReleasePath(candidate)));
+        Assert.Equal($"Knowledge {candidate}", await CommandAsync(restarted, command));
+    }
+
+    [Fact]
     public async Task Review_window_uses_UIA_patterns_and_never_activates()
     {
         Assert.SkipUnless(Environment.UserInteractive, "UI Automation requires an interactive Windows desktop.");
@@ -306,7 +337,7 @@ public sealed partial class KnowledgeUpdateTests
         }
     }
 
-    private static async Task<string> CommandAsync(RealBridge bridge, string instruction)
+    private static async Task<string> CommandAsync(RealBridge bridge, string instruction, bool expectFailure = false)
     {
         var name = Endpoints.AgentPipeName(CurrentUser.Sid(), bridge.Instance);
         await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -318,8 +349,8 @@ public sealed partial class KnowledgeUpdateTests
         using var reader = new StreamReader(pipe, Encoding.UTF8);
         var answer = JsonNode.Parse(await reader.ReadLineAsync(Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(40), Ct)
             ?? throw new InvalidOperationException("The command returned no output."));
-        Assert.True(answer?["ok"]?.GetValue<bool>() == true, answer?.ToJsonString());
-        return answer!["message"]!.GetValue<string>();
+        Assert.True(answer?["ok"]?.GetValue<bool>() == !expectFailure, answer?.ToJsonString());
+        return answer![expectFailure ? "error" : "message"]!.GetValue<string>();
     }
 
     private static async Task<string> RunCliAsync(string instance, params string[] arguments)

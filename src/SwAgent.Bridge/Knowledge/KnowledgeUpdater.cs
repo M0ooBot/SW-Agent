@@ -204,7 +204,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? throw new ArgumentNullException(nameof(time));
-        _store = new KnowledgeStore(root, options.Pin, options.Kit, log, deletePackages: !options.Cli);
+        _store = new KnowledgeStore(root, options.Pin, options.Kit, log, deletePackages: !options.Cli, limits: options.Limits);
         _timer = time.CreateTimer(_ => OnTimer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _reloadTimer = time.CreateTimer(_ => Reload(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _pluginTimer = time.CreateTimer(_ => CheckPlugin(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -304,13 +304,22 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 var version = verified.Package.Version;
                 if (version == repair.State.Current)
                 {
+                    var digest = verified.Package.PackageJsonSha256;
+                    if (repair.Current?.PackageJsonSha256 != digest)
+                    {
+                        _store.EmptyStaging();
+                        return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Refused, $"another package of version {version} is current; not replaced"));
+                    }
+                    if (repair.State.CurrentManifestSha256 is null)
+                    {
+                        var (next, _) = _store.Install(verified.Folder, version, repair.State, _service, digest);
+                        SetState(next);
+                    }
                     _store.EmptyStaging();
-                    return Task.FromResult(repair.Current?.PackageJsonSha256 == verified.Package.PackageJsonSha256
-                        ? new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, $"knowledge {version} is installed already")
-                        : new KnowledgeOutcome(KnowledgeOutcomeKind.Refused, $"another package of version {version} is current; not replaced"));
+                    return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, $"knowledge {version} is installed already"));
                 }
                 SetInstalling(version);
-                Install(verified.Folder, version, repair.State, $"Knowledge {version} installed");
+                Install(verified.Folder, version, verified.Package.PackageJsonSha256, repair.State, $"Knowledge {version} installed");
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed knowledge {version} from {zipPath}"));
             }
             catch (KnowledgeRefusedException ex)
@@ -343,16 +352,20 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     {
         var outcome = await RunAsync("install-pending", (repair, _) =>
         {
-            if (_store.CheckPending(version, packageSha256) is not { } folder)
+            // The caller may have lost the reply after the pointer committed.
+            if (repair.State.Current == version && repair.State.CurrentManifestSha256 == packageSha256)
+                return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed {version}"));
+            if (_store.ReadPendingPackage(version, packageSha256) is not { } pending)
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, "the pending update changed; open the review again"));
             try
             {
                 SetInstalling(version);
-                Install(folder, version, repair.State, $"Knowledge updated to {version}");
+                var folder = _store.StagePendingInstall(pending);
+                Install(folder, version, packageSha256, repair.State, $"Knowledge updated to {version}");
                 WriteCache(c => c with { LastOutcome = $"installed {version} (reviewed)" });
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed {version}"));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgeTransientException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgeTransientException or KnowledgePackageException or KnowledgeRefusedException)
             {
                 RecordFailure($"{version} was not installed: {ex.Message}");
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"{version} was not installed: {ex.Message}"));
@@ -693,9 +706,9 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
         if (repair.Current is { } current)
         {
-            if (!ReferenceEquals(current, _service.Package))
+            if (!_service.IsCurrent(current, repair.State.CurrentManifestSha256))
             {
-                _service.Switch(current);
+                _service.Switch(current, repair.State.CurrentManifestSha256);
                 _log.Event("knowledge.loaded", current.Version);
             }
         }
@@ -743,11 +756,11 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             var download = await client.DownloadAsync(source.PinnedUrl, null, _options.Limits.MaxAssetBytes, _root.SkillsStagingDir, cancel).ConfigureAwait(false);
             if (download.Sha256 != pin.Sha256)
                 throw new KnowledgeRefusedException($"the pinned package's SHA-256 is {download.Sha256}, not the pin's {pin.Sha256}");
-            var verified = await Task.Run(() => PackageVerifier.Verify(_root, download.Path, pin.Version, _options.Kit, _options.Limits), cancel).ConfigureAwait(false);
+            var verified = await Task.Run(() => PackageVerifier.Verify(_root, download.Path, pin.Version, _options.Kit, _options.Limits, pin.Sha256), cancel).ConfigureAwait(false);
             CurrentState state;
             lock (_gate)
                 state = _state;
-            var announced = await Task.Run(() => Install(verified.Folder, pin.Version.Text, state, $"Knowledge {pin.Version.Text} installed"), cancel).ConfigureAwait(false);
+            var announced = await Task.Run(() => Install(verified.Folder, pin.Version.Text, verified.Package.PackageJsonSha256, state, $"Knowledge {pin.Version.Text} installed"), cancel).ConfigureAwait(false);
             lock (_gate)
                 _pinnedFailure = null;
             ClearRetry();
@@ -813,7 +826,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             var download = await client.DownloadAsync(url, asset.Size, _options.Limits.MaxAssetBytes, _root.SkillsStagingDir, cancel).ConfigureAwait(false);
             if (download.Size != asset.Size || download.Sha256 != sha256)
                 throw new KnowledgeRefusedException($"the download's SHA-256 is {download.Sha256}, not the release's digest {sha256}");
-            var verified = await Task.Run(() => PackageVerifier.Verify(_root, download.Path, version, _options.Kit, _options.Limits), cancel).ConfigureAwait(false);
+            var verified = await Task.Run(() => PackageVerifier.Verify(_root, download.Path, version, _options.Kit, _options.Limits, sha256), cancel).ConfigureAwait(false);
             if (ScriptChange.Between(repair.Current, verified.Package) is { Count: > 0 } changes)
             {
                 var record = new PendingRelease(version!.Text, release, asset, verified.Package.PackageJsonSha256);
@@ -822,7 +835,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 return End(answer.ETag, release, $"{version.Text} waits for review ({string.Join(", ", changes.Select(c => $"{c.Id} {c.Kind.ToString().ToLowerInvariant()}"))})", KnowledgeOutcomeKind.Pending) with { Announced = announced };
             }
             SetInstalling(version!.Text);
-            var announcedInstall = await Task.Run(() => Install(verified.Folder, version.Text, repair.State, $"Knowledge updated to {version.Text}"), cancel).ConfigureAwait(false);
+            var announcedInstall = await Task.Run(() => Install(verified.Folder, version.Text, verified.Package.PackageJsonSha256, repair.State, $"Knowledge updated to {version.Text}"), cancel).ConfigureAwait(false);
             return End(answer.ETag, release, $"installed {version.Text}", KnowledgeOutcomeKind.Installed) with { Announced = announcedInstall };
         }
         catch (KnowledgeRefusedException ex)
@@ -842,9 +855,9 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     }
 
     // An install (SPEC/03 §13.4), with its balloon.
-    private bool Install(string folder, string version, CurrentState state, string balloon)
+    private bool Install(string folder, string version, string verifiedManifestSha256, CurrentState state, string balloon)
     {
-        var (next, _) = _store.Install(folder, version, state, _service);
+        var (next, _) = _store.Install(folder, version, state, _service, verifiedManifestSha256);
         SetState(next);
         return Announce(KnowledgeNoticeKind.Installed, version, balloon + ".");
     }
@@ -945,7 +958,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 _status = next;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgePackageException)
         {
             _log.Event("knowledge.statusNotRead", ex.Message); // the last status stays; the next operation reads it again
             return;

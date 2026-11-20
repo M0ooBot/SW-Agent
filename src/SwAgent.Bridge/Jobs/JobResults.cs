@@ -99,11 +99,13 @@ internal static class JobResults
         }
         else
         {
-            summary = job.Request.Kind == JobKind.Snippet
-                ? "The snippet finished and the read passed verification."
-                : Describe(value, cut: message.FullResultPath is not null);
+            summary = job.Request.Tool == VerifiedScriptRequest.PackageTool
+                ? "The packaged script finished and the read passed verification."
+                : job.Request.Kind == JobKind.Snippet
+                    ? "The snippet finished and the read passed verification."
+                    : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
-            if (job.Request.Kind == JobKind.Snippet)
+            if (job.Request.Kind == JobKind.Snippet && job.Request.Tool != VerifiedScriptRequest.PackageTool)
                 fields.Add(("contributable", true));
         }
 

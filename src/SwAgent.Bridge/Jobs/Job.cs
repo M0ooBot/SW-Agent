@@ -341,7 +341,7 @@ internal sealed class Job
     {
         var limit = _snippetPhase == JobPhase.Acting ? Request.Deadlines.ComputeMs : StandardSnippetPhaseMs;
         return _snippetPhaseSince is { } start && now - start > TimeSpan.FromMilliseconds(limit)
-            ? $"snippet {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
+            ? $"{(Request.Tool == VerifiedScriptRequest.PackageTool ? "packaged script" : "snippet")} {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
             : null;
     }
 

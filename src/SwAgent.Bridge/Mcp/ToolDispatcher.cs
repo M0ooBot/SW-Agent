@@ -140,6 +140,13 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload, new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+            case VerifiedScriptRequest.PackageTool:
+                var packaged = await Task.Run(() => services.Knowledge.ResolveScript(args.String("id")!,
+                    args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
+                if (packaged.Error is { } packageError)
+                    return new(packageError);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, packaged.Payload,
+                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);

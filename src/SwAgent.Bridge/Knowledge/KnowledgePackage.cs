@@ -100,9 +100,10 @@ internal sealed class KnowledgePackage
 
     /// <summary>Reads a package folder.</summary>
     /// <param name="root">The extracted package (the folder holding <c>package.json</c>).</param>
+    /// <param name="limits">The package size and entry limits.</param>
     /// <returns>The package.</returns>
     /// <exception cref="KnowledgePackageException">A file is missing or malformed.</exception>
-    public static KnowledgePackage Load(string root)
+    public static KnowledgePackage Load(string root, VerifierLimits? limits = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         root = Path.GetFullPath(root);
@@ -110,26 +111,29 @@ internal sealed class KnowledgePackage
             throw new KnowledgePackageException($"The knowledge package folder '{root}' does not exist.");
 
         const string packagePath = "package.json";
-        var packageBytes = ReadBytes(root, packagePath);
+        var reader = new PackageReader(root, limits ?? VerifierLimits.Default);
+        var packageBytes = reader.ReadBytes(packagePath);
         var package = ParseObject(packageBytes, packagePath);
         var schema = Int(package, "schema", packagePath);
         if (schema != SupportedSchema)
             throw new KnowledgePackageException($"{packagePath}: schema {schema} is not supported; this bridge reads schema {SupportedSchema}.");
 
+        var files = LoadFiles(package, packagePath);
+        reader.CheckManifest(files);
         var scriptMeta = ScriptMetadata(package, packagePath);
-        var entries = LoadEntries(root);
+        var entries = LoadEntries(reader);
         var result = new KnowledgePackage(root)
         {
             PackageJsonSha256 = Convert.ToHexStringLower(SHA256.HashData(packageBytes)),
             Version = Text(package, "version", packagePath),
             BuiltFrom = Text(package, "builtFrom", packagePath),
             MinKit = Text(package, "minKit", packagePath),
-            Files = LoadFiles(package, packagePath),
+            Files = files,
             Entries = entries,
-            Gotchas = LoadGotchas(root),
-            Ledger = LoadLedger(root),
-            Scripts = LoadScripts(root, scriptMeta),
-            Search = SearchSql.Parse(ReadText(root, SkillFolder + "/search.sql"), SkillFolder + "/search.sql"),
+            Gotchas = LoadGotchas(reader),
+            Ledger = LoadLedger(reader),
+            Scripts = LoadScripts(reader, scriptMeta),
+            Search = SearchSql.Parse(reader.ReadText(SkillFolder + "/search.sql"), SkillFolder + "/search.sql"),
         };
         foreach (var entry in entries)
             result._entriesById.Add(entry.Id, entry);
@@ -156,10 +160,10 @@ internal sealed class KnowledgePackage
         return scripts;
     }
 
-    private static List<KnowledgeEntry> LoadEntries(string root)
+    private static List<KnowledgeEntry> LoadEntries(PackageReader reader)
     {
         const string manifestPath = SkillFolder + "/manifest.json";
-        var manifest = ReadJson(root, manifestPath);
+        var manifest = reader.ReadJson(manifestPath);
         var schema = Int(manifest, "schema", manifestPath);
         if (schema != SupportedManifestSchema)
             throw new KnowledgePackageException($"{manifestPath}: schema {schema} is not supported; this bridge reads schema {SupportedManifestSchema}.");
@@ -183,14 +187,14 @@ internal sealed class KnowledgePackage
                 Text(e, "status", where),
                 NullableText(e, "verified_on", where),
                 IntList(e, "majors", where),
-                LoadRecipe(root, e, where),
+                LoadRecipe(reader, e, where),
                 NullableText(e, "superseded_by", where),
-                ReadText(root, SkillFolder + "/" + path)));
+                reader.ReadText(SkillFolder + "/" + path)));
         }
         return entries;
     }
 
-    private static EntryRecipe? LoadRecipe(string root, JsonObject entry, string where)
+    private static EntryRecipe? LoadRecipe(PackageReader reader, JsonObject entry, string where)
     {
         if (!entry.ContainsKey("recipe"))
             throw new KnowledgePackageException($"{where}: 'recipe' is missing (an object or null).");
@@ -202,15 +206,15 @@ internal sealed class KnowledgePackage
         var path = SkillPath(Text(recipe, "path", at), at, "path");
         if (!path.EndsWith(".csx", StringComparison.Ordinal))
             throw new KnowledgePackageException($"{at}: 'path' must name a .csx file (got '{path}').");
-        var code = ReadText(root, SkillFolder + "/" + path);
+        var code = reader.ReadText(SkillFolder + "/" + path);
         var (effects, parameters) = RecipeHeader.Parse(code, SkillFolder + "/" + path);
         return new EntryRecipe(path, Text(recipe, "status", at), IntList(recipe, "majors", at), effects, parameters, code);
     }
 
-    private static List<Gotcha> LoadGotchas(string root)
+    private static List<Gotcha> LoadGotchas(PackageReader reader)
     {
         const string gotchasPath = SkillFolder + "/gotchas.json";
-        var json = ReadJson(root, gotchasPath);
+        var json = reader.ReadJson(gotchasPath);
         var schema = Int(json, "schema", gotchasPath);
         if (schema != SupportedGotchasSchema)
             throw new KnowledgePackageException($"{gotchasPath}: schema {schema} is not supported; this bridge reads schema {SupportedGotchasSchema}.");
@@ -231,15 +235,15 @@ internal sealed class KnowledgePackage
                 [.. TextList(g, "members", where).Select(ApiName.FromTag)],
                 TextList(g, "languages", where),
                 path,
-                Markdown.WithoutFrontMatter(ReadText(root, SkillFolder + "/" + path))));
+                Markdown.WithoutFrontMatter(reader.ReadText(SkillFolder + "/" + path))));
         }
         return [.. gotchas.OrderBy(g => g.Number)];
     }
 
-    private static List<LedgerRow> LoadLedger(string root)
+    private static List<LedgerRow> LoadLedger(PackageReader reader)
     {
         const string ledgerPath = SkillFolder + "/api-ledger.json";
-        var json = ReadJson(root, ledgerPath);
+        var json = reader.ReadJson(ledgerPath);
         var rows = new List<LedgerRow>();
         foreach (var (r, where) in Objects(json, "rows", "row", ledgerPath))
         {
@@ -258,17 +262,17 @@ internal sealed class KnowledgePackage
         return rows;
     }
 
-    private static List<PackagedScript> LoadScripts(string root, Dictionary<string, (string Sha256, IReadOnlyList<int> Majors)> listed)
+    private static List<PackagedScript> LoadScripts(PackageReader reader, Dictionary<string, (string Sha256, IReadOnlyList<int> Majors)> listed)
     {
         var scripts = new List<PackagedScript>();
-        var folder = Path.Combine(root, "scripts");
+        var folder = Path.Combine(reader.Root, "scripts");
         if (Directory.Exists(folder))
         {
-            foreach (var dir in Directory.GetDirectories(folder).Order(StringComparer.Ordinal))
+            foreach (var dir in reader.ScriptDirectories(folder))
             {
                 var name = Path.GetFileName(dir);
                 var rel = $"scripts/{name}/script.json";
-                var json = ReadJson(root, rel);
+                var json = reader.ReadJson(rel);
                 var id = Text(json, "id", rel);
                 if (id != name)
                     throw new KnowledgePackageException($"{rel}: 'id' is '{id}', not its folder's name '{name}'.");
@@ -307,43 +311,68 @@ internal sealed class KnowledgePackage
     private static string FullPath(string root, string relative) =>
         Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
 
-    /// <summary>
-    /// A package file's bytes; one that starts with a UTF-8 byte-order mark is refused (SPEC/03 §8.3). A file that is not
-    /// there is the package's fault; one that cannot be read (locked, denied, a disk error) is not a verdict on the
-    /// content (SPEC/03 §13.4, C2 review R2): that <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>
-    /// reaches the caller as it is.
-    /// </summary>
-    private static byte[] ReadBytes(string root, string relative)
+    private sealed class PackageReader(string root, VerifierLimits limits)
     {
-        byte[] bytes;
-        try
-        {
-            bytes = File.ReadAllBytes(FullPath(root, relative));
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            throw new KnowledgePackageException($"{relative}: is missing.", ex);
-        }
-        if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
-            throw new KnowledgePackageException($"{relative}: starts with a byte-order mark; package files are UTF-8 without one.");
-        return bytes;
-    }
+        private long _remaining = limits.MaxExtractedBytes;
 
-    /// <summary>A package text file, decoded as strict UTF-8 (SPEC/03 §8.3).</summary>
-    private static string ReadText(string root, string relative)
-    {
-        var bytes = ReadBytes(root, relative);
-        try
-        {
-            return StrictUtf8.GetString(bytes);
-        }
-        catch (DecoderFallbackException ex)
-        {
-            throw new KnowledgePackageException($"{relative}: not valid UTF-8 ({ex.Message}).", ex);
-        }
-    }
+        internal string Root => root;
 
-    private static JsonObject ReadJson(string root, string relative) => ParseObject(ReadBytes(root, relative), relative);
+        internal void CheckManifest(List<PackageFile> files)
+        {
+            if (files.Count >= limits.MaxEntries)
+                throw new KnowledgePackageException($"package.json lists too many files (limit {limits.MaxEntries} entries).");
+            var remaining = _remaining;
+            foreach (var file in files)
+            {
+                if (file.Size > remaining)
+                    throw new KnowledgePackageException($"The package exceeds the {limits.MaxExtractedBytes}-byte extracted size limit.");
+                remaining -= file.Size;
+            }
+        }
+
+        internal IEnumerable<string> ScriptDirectories(string folder)
+        {
+            var directories = Directory.EnumerateDirectories(folder).Take(limits.MaxEntries + 1).ToArray();
+            if (directories.Length > limits.MaxEntries)
+                throw new KnowledgePackageException("The package has too many script directories.");
+            return directories.Order(StringComparer.Ordinal);
+        }
+
+        internal byte[] ReadBytes(string relative)
+        {
+            byte[] bytes;
+            try
+            {
+                var limit = relative.EndsWith(".json", StringComparison.Ordinal)
+                    ? Math.Min(_remaining, KnowledgeFiles.MaxJsonBytes)
+                    : _remaining;
+                bytes = KnowledgeFiles.Read(FullPath(root, relative), limit);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                throw new KnowledgePackageException($"{relative}: is missing.", ex);
+            }
+            _remaining -= bytes.Length;
+            if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+                throw new KnowledgePackageException($"{relative}: starts with a byte-order mark; package files are UTF-8 without one.");
+            return bytes;
+        }
+
+        internal string ReadText(string relative)
+        {
+            var bytes = ReadBytes(relative);
+            try
+            {
+                return StrictUtf8.GetString(bytes);
+            }
+            catch (DecoderFallbackException ex)
+            {
+                throw new KnowledgePackageException($"{relative}: not valid UTF-8 ({ex.Message}).", ex);
+            }
+        }
+
+        internal JsonObject ReadJson(string relative) => ParseObject(ReadBytes(relative), relative);
+    }
 
     /// <summary>
     /// Parses a JSON file's bytes after checking they are strict UTF-8: System.Text.Json accepts invalid

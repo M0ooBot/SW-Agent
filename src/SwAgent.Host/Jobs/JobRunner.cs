@@ -166,20 +166,20 @@ internal sealed class JobRunner(JobRunnerServices services)
 
     private async Task<ResultMessage> RunCompiledAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
-        var isSnippet = run.Kind == JobKind.Snippet;
-        var subject = isSnippet ? "snippet" : "query";
-        SnippetRequest? snippet = null;
+        var isScript = run.Kind == JobKind.Snippet;
+        VerifiedScriptRequest? request = null;
         string code;
         try
         {
-            if (isSnippet)
-                snippet = SnippetRequest.Parse(run.Payload, run.Caller);
-            code = snippet?.Code ?? QueryArguments(run.Payload);
+            if (isScript)
+                request = VerifiedScriptRequest.Parse(run.Payload, run.Caller);
+            code = request?.Code ?? QueryArguments(run.Payload);
         }
         catch (ArgumentException ex)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, ex.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
+        var subject = request?.PackageVersion is not null ? "packaged script" : isScript ? "snippet" : "query";
         if (services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.QueryFailed, "This worker has no query compiler."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
 
@@ -189,7 +189,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
             // Off the STA thread, on the thread pool: QueryCompiler.Compile refuses an STA caller.
-            compiled = await Task.Run(() => isSnippet ? queries.GetOrCompileScript(code, cancel) :
+            compiled = await Task.Run(() => isScript ? queries.GetOrCompileScript(code, cancel) :
                 queries.GetOrCompile(code, cancel), CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -207,26 +207,26 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             if (!compiled.Succeeded)
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
-            services.Log.Event($"{subject}.compiled", $"{run.JobId} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms{(compiled.ServerElapsed is { } server ? $" (server {server.TotalMilliseconds:0} ms)" : "")}");
+            services.Log.Event(request?.PackageVersion is not null ? "script.compiled" : $"{subject}.compiled", $"{run.JobId} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms{(compiled.ServerElapsed is { } server ? $" (server {server.TotalMilliseconds:0} ms)" : "")}");
             if (cancel.IsCancellationRequested)
                 return Failed(run, new JobError(ErrorCode.Cancelled, $"The {subject} was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
 
-            if (!isSnippet)
+            if (!isScript)
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
-            outcome = await OnStaAsync(() => snippet is null ? ExecuteQuery(run, query, findings, cancel) :
-                ExecuteVerifiedScript(run, snippet, query, findings, cancel)).ConfigureAwait(false);
+            outcome = await OnStaAsync(() => request is null ? ExecuteQuery(run, query, findings, cancel) :
+                ExecuteVerifiedScript(run, request, query, findings, cancel)).ConfigureAwait(false);
         }
         ReportLost(outcome);
         if (outcome.Error is { } error)
             return Failed(run, error, new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds));
 
         var timing = new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
-        if (isSnippet)
+        if (isScript)
         {
             // The bounded, verified JSON travels to the bridge, where the final envelope and
-            // findings can be cut together. Only the bridge writes a snippet full-result file.
-            services.Log.Event("job.done", $"{run.JobId} snippet compile={compileMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
+            // findings can be cut together. Only the bridge writes a script full-result file.
+            services.Log.Event("job.done", $"{run.JobId} {subject} compile={compileMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
             return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing);
         }
 
@@ -239,7 +239,7 @@ internal sealed class JobRunner(JobRunnerServices services)
     }
 
     // The script and its verification run synchronously on the worker STA.
-    private Outcome ExecuteVerifiedScript(RunMessage run, SnippetRequest snippet, CompiledQuery script,
+    private Outcome ExecuteVerifiedScript(RunMessage run, VerifiedScriptRequest request, CompiledQuery script,
         List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
@@ -254,14 +254,14 @@ internal sealed class JobRunner(JobRunnerServices services)
             var caller = CallerContext.FromCallerInfo(run.Caller);
             var app = (ISldWorks)instance.App;
             var executor = new VerifiedReadExecutor(app, caller, cancel);
-            services.Log.Event("script.purpose", $"{run.JobId} {snippet.Purpose}");
-            var outcome = executor.Execute(snippet.Targets, scope =>
+            services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
+            var outcome = executor.Execute(request.Targets, scope =>
             {
-                var parameters = new Dictionary<string, object?>(snippet.Parameters, StringComparer.Ordinal)
+                var parameters = new Dictionary<string, object?>(request.Parameters, StringComparer.Ordinal)
                 {
-                    ["targets"] = Array.AsReadOnly(scope.Targets.Keys.ToArray()),
+                    [request.TargetParameter] = request.SingleTarget ? scope.Targets.Keys.Single() : Array.AsReadOnly(scope.Targets.Keys.ToArray()),
                 };
-                var context = new ScriptContext(app, new ScriptParams(parameters), false, null,
+                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
                     new ScriptJobReporter(run.JobId, services.Log, services.Send, scope, scope.ReportFinding),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 using var runtime = new VerifiedScriptRuntime(app, caller, scope, scope.ReportFinding, cancel);
@@ -274,7 +274,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (error is not null)
                     callbackFailure = CallbackError(error, cancel);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying, callbackFailure));
-            }, RecordFinding);
+            }, RecordFinding, request.OpenTargets);
             verifying = false;
             if (outcome.Error is { } error)
             {
