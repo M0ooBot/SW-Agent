@@ -21,10 +21,11 @@ undo of an overwrite, undo of a newly created file, undo of a restore, and takeo
 before either rename. An isolated real shim and bridge advertised both write tools and
 rejected an unsupported undo route before creating a change record.
 
-The next hands-on check is to approve a new export, an overwrite and their restores in the
-actual tray dialog on disposable files. The coordinator can prepare the inputs, measure the
-STEP, compare restored bytes, and collect the change IDs. The installed-client checks include
-focus, Enter and Space, and leaving an approval open through a client timeout.
+The attended E1 STEP round trip passed on SolidWorks 2026 SP0. A user approved a new export,
+an overwrite, restoration of the original bytes, undo of that restore and removal of the
+newly created file. The final approval survived a 60-second client read timeout. SolidWorks
+finished with zero documents open and the bridge released its write slot.
+[Attended results and change IDs](spikes/phaseE-closed-step.md#attended-public-step-export-and-restore) ·
 [E1 acceptance](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance)
 
 The pinned v2.0.0 knowledge archive passed all 10 Windows package tests. Its

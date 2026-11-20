@@ -74,7 +74,7 @@ specifies an active source for STEP. The tested SolidWorks build nevertheless ex
 hidden returned model directly with a different model active. This proves a single native
 standalone fixture on revision 34.0.0. Assemblies, external references, path-sensitive models,
 arbitrary raw COM or file I/O, output publication, restore and other revisions require their
-own evidence. Product write entry points remain disabled.
+own evidence. Product write entry points were disabled for this experiment.
 
 ## Reproduce
 
@@ -102,7 +102,9 @@ The Debug bridge exposes `closedStepProbe` only with the opt-in build and test j
 
 ## First worker activation slice
 
-At `c401f29` the combined Windows solution built in Debug and Release with zero warnings. The six Debug test projects passed 2,621 tests and skipped 23. Eighteen skips were end-to-end cases that require SolidWorks to be closed. On a separate bridge instance with an empty SolidWorks allowlist, the real shim discovered 16 tools. Both `sw_run_snippet` and `sw_undo_change` advertised write capability. Requesting `route: "undo"` returned `invalid_argument`, named the supported backup route, and left change history empty. Approval layout was checked at 100% and 150% display scaling. An attended installed-client run is still needed to exercise actual focus, deliberate approval and the live CAD round trip.
+The attended run on 2026-11-20 is recorded under [Attended public STEP export and restore](#attended-public-step-export-and-restore).
+
+At `c401f29` the combined Windows solution built in Debug and Release with zero warnings. The six Debug test projects passed 2,621 tests and skipped 23. Eighteen skips were end-to-end cases that require SolidWorks to be closed. On a separate bridge instance with an empty SolidWorks allowlist, the real shim discovered 16 tools. Both `sw_run_snippet` and `sw_undo_change` advertised write capability. Requesting `route: "undo"` returned `invalid_argument`, named the supported backup route, and left change history empty. Approval layout was checked at 100% and 150% display scaling.
 
 The scoped worker executes the compiled Kit.Docs.Export snippet through the private write runtime. It backs up the observed source and any prior destination under the change ID, stages the STEP inside that backup directory, and publishes with handle-relative no-replace renames. The worker verifies the final source observation, open model state, output identity and hash before recording a verified manifest. Neutral geometry import is part of the disposable acceptance experiment and is outside this worker verification.
 
@@ -110,10 +112,28 @@ The first slice covered standalone closed parts on 2026 SP0 using the Default co
 
 An explicit restore backs up the current file shown during approval, even if it differs from the original exported file. Restoring that restore reinstates those backed-up bytes or absence. If a later process replaces the destination after approval, the worker preserves that file. Interrupted Acting can recover when the manifest and live file IDs establish ownership. A Verifying interruption retains the destination and backups for inspection.
 
-Native Windows tests cover publication to an unused name, replacement, restore and undo of restore, edits before and after restore approval, a later competing name, and recovery with an unrelated sibling. The product approval UI and normal installed-client writes still require attended end-to-end acceptance.
+Native Windows tests cover publication to an unused name, replacement, restore and undo of restore, edits before and after restore approval, a later competing name, and recovery with an unrelated sibling.
 
 ## Output trees with existing siblings
 
 The broader worker scope binds a deterministic inventory of existing directories and files in approval. The worker checks the approved directory identities, file identities, and timestamps, and hashes every existing ordinary file. It verifies independent sibling copies under the private `output-tree` directory and commits their original relative paths, metadata, and backup fingerprints in the durable change manifest before acting. It grants publication and restore for one STEP leaf. Restore takes a fresh backup of the current tree and does not replay sibling backups over it.
 
-Windows tests cover nested backups, same-byte replacement after approval, and publication followed by restore while a user edit to a sibling survives. Existing sibling file streams are observed with NTFS oplocks. The worker compares the namespace at preflight, publication, and verification and reports surviving unrelated entries and observable sibling changes as `changedDuringJob`. Transient names created and removed between comparisons are outside the namespace evidence. This remains on the same fixed NTFS volume and refuses ambiguous aliases and additional streams. Live CAD acceptance of the broader scope is pending.
+Windows tests cover nested backups, same-byte replacement after approval, and publication followed by restore while a user edit to a sibling survives. Existing sibling file streams are observed with NTFS oplocks. The worker compares the namespace at preflight, publication, and verification and reports surviving unrelated entries and observable sibling changes as `changedDuringJob`. Transient names created and removed between comparisons are outside the namespace evidence. This remains on the same fixed NTFS volume and refuses ambiguous aliases and additional streams.
+
+## Attended public STEP export and restore
+
+On 2026-11-20 the user approved changes in the actual tray dialog. An isolated Windows stdio client called the public MCP tools through the real shim, bridge and worker in the installed layout. The combined build was `77961e4`. SolidWorks 2026 SP0 revision 34.0.0, PID 14944, had zero open documents at start. The closed source was the standalone fixture from the controlled runs above. Its file ID was 3096224747568282 and its SHA-256 was `c3b2f9a6538feed6f737476ec20b1febcdc880e4a65921ba1d383963873ffd4b`. The worker reported continuous source observation and preserved session state for both exports.
+
+| Operation | Public change ID | Independent observation |
+|---|---|---|
+| Create `dimension.step` | `c_01M7X2S6DCKR6FKXK6J2F0Z6XM` | One valid solid, volume 114835.17687777565 mm³. Output SHA-256 began `32a24b3f`. |
+| Overwrite a seeded `overwrite.step` | `c_01M7X2TKBK4YG5MGP9QP5KPDWW` | The replacement differed byte-for-byte from the seed. Its SHA-256 began `e38e4245`. The sibling `dimension.step` retained its hash. |
+| Undo the overwrite | `c_01M7X2W1ZAYDTQW5YCZC6XNM4B` | The restored file matched the complete seed bytes, SHA-256 beginning `ce5b9de3`. |
+| Undo that restore | `c_01M7X2X280C2HH59G7J3GHE88X` | Reinstated the replacement bytes. |
+| Undo the original create | `c_01M7X2ZK118QJMWCWZR7GZJ6YQ` | Removed `dimension.step`. The surviving `overwrite.step` matched the replacement bytes. |
+
+Pressing Enter and Space in the first dialog left it open. When the last dialog opened, keyboard focus stayed on the same window in another process. A status read for the final change reached its client deadline after 60.095 seconds. The same change and approval remained active. After the user clicked **Remove STEP**, the client received the late response and retrieved the verified final record. The bridge released the slot. The same SolidWorks process finished with zero open documents.
+
+The local evidence is under `C:\SwAgentSpikes\e1-attended-20261120b\checked`. It includes the MCP transcript, durable records, independent STEP geometry and byte comparisons, deadline measurements, and final inventory. This run used an isolated Windows MCP client. Installed Codex and Claude Code profile checks and a live negative fixture with equations remain open.
+
+Two earlier attempts exposed defects. A bridge launched inside the Codex Windows app container encountered a redirected backup path after approval. The worker refused during backup. Preflight now pins the configured backup path before prompting. On the normal Windows launch, SolidWorks supplied a design-table object even though `HasDesignTable()` was false and the equation count was zero. The worker now checks the explicit presence flag. That failed attempt also exposed a recovery reporting error. After restarting the repaired bridge on the same data root, the original change `c_01M7X2DS76AWCX2AEACCQMV57K` reported restored absence, kept its original failure code and released the write slot. The next export used that same slot.

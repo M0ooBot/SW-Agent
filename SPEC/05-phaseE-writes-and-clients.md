@@ -46,7 +46,7 @@ Before changing a file, journal the intended path, original identity and operati
 
 Build the first vertical slice through the installed tool on a disposable part. Extend it to packaged writes, recovery and Kit coverage before accepting E1. Use isolated Windows fixtures, the actual tray/shim and SolidWorks 2026 for live cases. Keep build compatibility with the 2024 interop. Record revision, file and process identities, expected/actual hashes and relevant change IDs.
 
-On SolidWorks 2026 SP0 the worker continuously observed the original closed part while exporting from a hidden, independently verified private copy. The resulting STEP contained one valid solid of the expected volume. The check detected a byte-identical replacement of the original during export. This establishes the route for the standalone part and configuration in the experiment. The installed-client confirmation and undo cases below remain open. [Closed-part STEP measurements](../docs/spikes/phaseE-closed-step.md)
+On SolidWorks 2026 SP0 the worker continuously observed the original closed part while exporting from a hidden, independently verified private copy. The resulting STEP contained one valid solid of the expected volume. The check detected a byte-identical replacement of the original during export. An attended Windows MCP run through the installed layout verified create, overwrite, byte-exact undo, undo of restore, removal of the created file and approval after a client read timeout. The named Codex and Claude Code profile checks remain open. [Closed-part STEP measurements and attended results](../docs/spikes/phaseE-closed-step.md#attended-public-step-export-and-restore)
 
 | Case | Acceptance evidence |
 |---|---|
