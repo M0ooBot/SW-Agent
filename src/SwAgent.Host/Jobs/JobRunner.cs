@@ -93,8 +93,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
 #if HOLD_OFF_PROBE
-            JobKind.Test when IsNativePartGateProbe(run.Payload) =>
-                await RunNativePartGateProbeAsync(run, total, cancel).ConfigureAwait(false),
+            JobKind.Test when PrivateWriteProbeCode(run.Payload) is { } probeCode =>
+                await RunPrivateWriteProbeAsync(run, total, probeCode, cancel).ConfigureAwait(false),
 #endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
@@ -418,20 +418,34 @@ internal sealed class JobRunner(JobRunnerServices services)
     }
 
 #if HOLD_OFF_PROBE
-    private static bool IsNativePartGateProbe(JsonElement payload) =>
-        payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("what", out var what) &&
-        what.ValueKind == JsonValueKind.String && what.GetString() == "closedStepProbe" &&
-        payload.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object &&
-        args.TryGetProperty("nativePartTransaction", out var mode) && mode.ValueKind == JsonValueKind.True &&
-        args.EnumerateObject().Count() == 1;
+    private static string? PrivateWriteProbeCode(JsonElement payload)
+    {
+        if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("what", out var what) &&
+            what.ValueKind == JsonValueKind.String && what.GetString() == "closedStepProbe" &&
+            payload.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object)
+        {
+            if (args.TryGetProperty("package", out var package) && package.ValueKind == JsonValueKind.Object &&
+                args.EnumerateObject().Count() == 2)
+            {
+                if (args.TryGetProperty("ap214Transaction", out var ap) && ap.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.PreferenceSourceCode;
+                if (args.TryGetProperty("nativePartTransaction", out var native) && native.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.NativeDimensionSourceCode;
+            }
+            if (args.TryGetProperty("nativePartTransaction", out var mode) && mode.ValueKind == JsonValueKind.True &&
+                args.EnumerateObject().Count() == 1)
+                return ClosedPartEdit.Code;
+        }
+        return null;
+    }
 
-    private async Task<ResultMessage> RunNativePartGateProbeAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    private async Task<ResultMessage> RunPrivateWriteProbeAsync(RunMessage run, Stopwatch total, string code, CancellationToken cancel)
     {
         if (services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The test script compiler is unavailable."), JobTiming.Zero);
         try
         {
-            using var compiled = await Task.Run(() => queries.GetOrCompileScript(ClosedPartEdit.Code, cancel),
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(code, cancel),
                 CancellationToken.None).ConfigureAwait(false);
             if (!compiled.Succeeded)
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
@@ -439,7 +453,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            return Failed(run, new JobError(ErrorCode.Cancelled, "The native gate probe was cancelled."), JobTiming.Zero);
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The private write probe was cancelled."), JobTiming.Zero);
         }
     }
 #endif
@@ -447,7 +461,7 @@ internal sealed class JobRunner(JobRunnerServices services)
     // On the STA thread. Never throws: every failure becomes the job's error.
     private Outcome ExecuteTest(RunMessage run, CancellationToken cancel
 #if HOLD_OFF_PROBE
-        , CompiledQuery? nativeScript = null
+        , CompiledQuery? probeScript = null
 #endif
         )
     {
@@ -506,17 +520,24 @@ internal sealed class JobRunner(JobRunnerServices services)
                     services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
                 var args = run.Payload.GetProperty("args");
                 JsonObject result;
-                if (nativeScript is not null)
+                if (probeScript is not null)
                 {
                     var caller = CallerContext.FromCallerInfo(run.Caller);
-                    result = NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller,
-                        (runtime, parameters) =>
-                        {
-                            var context = new ScriptContext(app, parameters, dryRun: false, document: null,
-                                new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
-                                value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                            nativeScript.ExecuteScript(runtime, context);
-                        }, findings.Add, cancel);
+                    var package = args.TryGetProperty("package", out var payload)
+                        ? payload.Deserialize<PackagedFileProvenance>(JsonSerializerOptions.Web)
+                            ?? throw new ArgumentException("The test package binding is required.")
+                        : null;
+                    result = args.TryGetProperty("ap214Transaction", out _)
+                        ? Ap214GateProbe.Run(instance, host, hidden, state.Journal, caller, package!, Execute, findings.Add, cancel)
+                        : NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel, package);
+
+                    void Execute(IKitRuntime runtime, ScriptParams parameters)
+                    {
+                        var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        probeScript.ExecuteScript(runtime, context);
+                    }
                 }
                 else
                     result = ClosedStepProbe.Run(app, host, hidden, args, cancel);

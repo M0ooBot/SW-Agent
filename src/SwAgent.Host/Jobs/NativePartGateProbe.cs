@@ -17,7 +17,7 @@ internal static class NativePartGateProbe
 {
     internal static JsonObject Run(AttachedInstance instance, SldWorksHiddenDocHost host, HiddenDoc<ModelDoc2> hidden,
         WorkerJournal journal, CallerContext caller, Action<IKitRuntime, ScriptParams> execute,
-        Action<JobFinding> findings, CancellationToken cancel)
+        Action<JobFinding> findings, CancellationToken cancel, PackagedFileProvenance? package = null)
     {
         var app = (ISldWorks)instance.App;
         var fixture = UndoProbeJob.PreparedPath(app, "dimension.SLDPRT");
@@ -38,8 +38,9 @@ internal static class NativePartGateProbe
         var leaf = Path.GetFileName(target);
         var scoped = new WritePreflightRequest(generation, [target], parent, leaf, edit);
         var observed = ClosedStepInputs.Read(WritePreflight.Inspect(scoped, instance, data.Root, cancel)["closedStepInputs"]!)!;
-        var plan = new ClosedStepPlan(generation, ClosedPartEdit.Code, observed.Source, observed.SourceState,
-            parent, observed.OutputIdentity, leaf, observed.ExistingOutput, "Default", NativeEdit: edit);
+        var code = package is null ? ClosedPartEdit.Code : PackagedFileProvenance.NativeDimensionSourceCode;
+        var plan = new ClosedStepPlan(generation, code, observed.Source, observed.SourceState,
+            parent, observed.OutputIdentity, leaf, observed.ExistingOutput, "Default", Package: package, NativeEdit: edit);
         var act = new WriteActRequest(NewChangeId(), "test-private-native", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
         var before = Sample(target);
         var stages = new List<ChangeBoundary>();
@@ -53,7 +54,8 @@ internal static class NativePartGateProbe
             throw new IOException("The private native transaction did not persist the intended dimension and geometry changes.");
 
         var locator = new WriteRecoveryRequest(act.ChangeId, generation, parent, observed.OutputIdentity, leaf, NativePart: true);
-        var previous = StepRestoreInputs.Read(StepRestorePreflight.Inspect(locator, instance, data, cancel)["stepRestoreInputs"]!).Plan;
+        var previous = StepRestoreInputs.Read(StepRestorePreflight.Inspect(locator, instance, data, cancel)["stepRestoreInputs"]!).Plan
+            with { Package = package };
         var restore = new WriteRestoreRequest(NewChangeId(), "test-private-native", Guid.NewGuid().ToString("N"),
             previous.ComputeHash(), previous);
         stages.Clear();
