@@ -68,11 +68,7 @@ internal sealed class VerifiedScriptRuntime(ISldWorks app, CallerContext caller,
         {
             RequireCurrent(open, key, document);
             var feature = FindPartFeature(document, name);
-            if (feature is null)
-            {
-                var remaining = 5000;
-                feature = WalkFeatures(document.FirstFeature(), name, depth: 0, ref remaining);
-            }
+            feature ??= FeatureLookup.Walk(document, name, cancel);
             if (feature is not null)
                 _borrowedFeatures.Add(feature);
             return feature;
@@ -109,35 +105,6 @@ internal sealed class VerifiedScriptRuntime(ISldWorks app, CallerContext caller,
             return null;
         }
         finally { ComObjects.Release(candidate); }
-    }
-
-    private Feature? WalkFeatures(object? item, string name, int depth, ref int remaining)
-    {
-        try
-        {
-            while (item is Feature feature && remaining > 0)
-            {
-                cancel.ThrowIfCancellationRequested();
-                remaining--;
-                if (string.Equals(feature.Name, name, StringComparison.Ordinal))
-                {
-                    item = null; // Transfer the reference to the job.
-                    return feature;
-                }
-
-                if (depth < 4 && remaining > 0 &&
-                    WalkFeatures(feature.GetFirstSubFeature(), name, depth + 1, ref remaining) is { } found)
-                    return found;
-
-                if (remaining == 0)
-                    break;
-                var next = depth == 0 ? feature.GetNextFeature() : feature.GetNextSubFeature();
-                ComObjects.Release(item);
-                item = next;
-            }
-            return null;
-        }
-        finally { ComObjects.Release(item); }
     }
 
     public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) => WithDocument(path, read);

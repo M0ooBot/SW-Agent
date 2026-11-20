@@ -109,6 +109,7 @@ public static class Kit
         /// <param name="document">A currently open model in the verified scope.</param>
         /// <param name="name">The feature's name as displayed by SolidWorks.</param>
         /// <returns>The matching feature, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
+        /// <exception cref="InvalidOperationException">The document is outside the verified scope, or the feature walk exceeded its entry limit.</exception>
         /// <entry id="connect-08-find-feature-by-name" />
         [Entry("connect-08-find-feature-by-name")]
         public static Feature? FindByName(ModelDoc2 document, string name)
