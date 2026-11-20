@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
@@ -61,6 +62,12 @@ internal sealed class KnowledgeService : IDisposable
         }
     }
 
+    internal bool IsCurrent(KnowledgePackage package, string? verifiedManifestSha256)
+    {
+        lock (_gate)
+            return _loaded is { } loaded && loaded.Package == package && loaded.VerifiedManifestSha256 == verifiedManifestSha256;
+    }
+
     /// <summary>Versions that still have open lookups, plus the loaded version for new lookups.</summary>
     public HashSet<string> ProtectedVersions()
     {
@@ -102,11 +109,12 @@ internal sealed class KnowledgeService : IDisposable
     /// <exception cref="KnowledgePackageException">The package's index cannot be built from its <c>search.sql</c>.</exception>
     /// <exception cref="Microsoft.Data.Sqlite.SqliteException">The index cannot be opened.</exception>
     /// <exception cref="System.IO.IOException">The index cannot be written.</exception>
-    public void Switch(KnowledgePackage package)
+    /// <param name="verifiedManifestSha256">The installed manifest digest from the verifier, if available.</param>
+    public void Switch(KnowledgePackage package, string? verifiedManifestSha256 = null)
     {
         ArgumentNullException.ThrowIfNull(package);
         var index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_dataRoot, package), package);
-        var next = new Loaded(package, index, new KnowledgeTools(package, index, _drives));
+        var next = new Loaded(package, index, new KnowledgeTools(package, index, _drives), verifiedManifestSha256);
         Loaded? old;
         lock (_gate)
         {
@@ -164,6 +172,11 @@ internal sealed class KnowledgeService : IDisposable
     /// <inheritdoc cref="KnowledgeTools.GotchasFor"/>
     public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic, string? language) => Run(t => t.GotchasFor(members, topic, language));
 
+    /// <summary>Resolves and checks script bytes while holding the active package's lookup lease.</summary>
+    public PackagedRead ResolveScript(string id, JsonElement parameters, bool dryRun, CallerInfo caller) =>
+        WithPackage(loaded => PackagedRead.Resolve(loaded.Package, loaded.VerifiedManifestSha256, id, parameters, dryRun, caller),
+            problem => PackagedRead.Failed(ErrorCode.NotFound, problem));
+
     /// <summary>Closes the index's pooled connections (once the lookups in flight end).</summary>
     public void Dispose()
     {
@@ -179,7 +192,10 @@ internal sealed class KnowledgeService : IDisposable
         old?.Retire();
     }
 
-    private ToolResult Run(Func<KnowledgeTools, ToolResult> call)
+    private ToolResult Run(Func<KnowledgeTools, ToolResult> call) =>
+        WithPackage(loaded => call(loaded.Tools), problem => ToolResult.Failure(ErrorCode.NotFound, problem));
+
+    private T WithPackage<T>(Func<Loaded, T> call, Func<string, T> unavailable)
     {
         Loaded? loaded;
         string problem;
@@ -191,10 +207,10 @@ internal sealed class KnowledgeService : IDisposable
             loaded?.Enter();
         }
         if (loaded is null)
-            return ToolResult.Failure(ErrorCode.NotFound, problem);
+            return unavailable(problem);
         try
         {
-            return call(loaded.Tools);
+            return call(loaded);
         }
         finally
         {
@@ -203,7 +219,7 @@ internal sealed class KnowledgeService : IDisposable
     }
 
     /// <summary>A loaded package with its index and the lookups using it; its pool is cleared once retired and unused.</summary>
-    private sealed class Loaded(KnowledgePackage package, KnowledgeIndex index, KnowledgeTools tools)
+    private sealed class Loaded(KnowledgePackage package, KnowledgeIndex index, KnowledgeTools tools, string? verifiedManifestSha256)
     {
         private readonly Lock _gate = new();
         private int _users;
@@ -212,6 +228,8 @@ internal sealed class KnowledgeService : IDisposable
         public KnowledgePackage Package => package;
 
         public KnowledgeTools Tools => tools;
+
+        public string? VerifiedManifestSha256 => verifiedManifestSha256;
 
         public bool InUse
         {

@@ -39,7 +39,7 @@ internal sealed record VerifiedReadContext(
 internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, CancellationToken cancel)
 {
     internal VerifiedReadOutcome Execute(IReadOnlyList<string> names, Func<VerifiedReadContext, JsonNode?> work,
-        Action? onExecuting = null, Action<Exception?>? onVerifying = null, Action<VerifiedReadFinding>? onFinding = null)
+        Action? onExecuting = null, Action<Exception?>? onVerifying = null, Action<VerifiedReadFinding>? onFinding = null, bool allowOpenTargets = true)
     {
         ArgumentNullException.ThrowIfNull(names);
         ArgumentNullException.ThrowIfNull(work);
@@ -81,7 +81,7 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             try
             {
                 var initial = identities.Inventory(app);
-                plan = ReadScope.Resolve(app, names, initial, identities, caller, cancel);
+                plan = ReadScope.Resolve(app, names, initial, identities, caller, cancel, allowOpenTargets);
                 foreach (var target in plan.Targets)
                 {
                     if (!initial.Any(document => IsTarget(target, document)))

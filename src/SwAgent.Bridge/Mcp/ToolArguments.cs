@@ -112,6 +112,9 @@ internal sealed class ToolArguments
     /// <returns>The value.</returns>
     public string? String(string name) => Get(name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
 
+    /// <summary>A JSON object argument, or its default.</summary>
+    public JsonElement ObjectValue(string name) => Get(name) ?? EmptyObject;
+
     /// <summary>An integer argument, or its default.</summary>
     /// <param name="name">The argument name.</param>
     /// <param name="fallback">The value when neither given nor defaulted.</param>
