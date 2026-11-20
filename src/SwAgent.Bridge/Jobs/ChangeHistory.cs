@@ -189,9 +189,14 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
 
     public ChangeRecord? Find(string id)
     {
-        try { return Read(PathFor(id)); }
-        catch (FileNotFoundException) { return null; }
-        catch (DirectoryNotFoundException) { return null; }
+        // Windows can refuse replacement of an open destination even with FileShare.Delete.
+        // Close bridge-owned read handles under the same gate as the durable stage writes.
+        lock (_gate)
+        {
+            try { return Read(PathFor(id)); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
     }
 
     public async Task<ChangeRecord?> WaitAsync(string id, TimeSpan timeout, CancellationToken cancellationToken)
@@ -212,7 +217,11 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
         return Find(id);
     }
 
-    public IReadOnlyList<ChangeRecord> Recent(int limit) => Paths().Take(limit).Select(Read).ToArray();
+    public IReadOnlyList<ChangeRecord> Recent(int limit)
+    {
+        lock (_gate)
+            return Paths().Take(limit).Select(Read).ToArray();
+    }
 
     private IEnumerable<string> Paths()
     {

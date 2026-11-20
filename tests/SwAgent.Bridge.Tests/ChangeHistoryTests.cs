@@ -13,6 +13,50 @@ namespace SwAgent.Bridge.Tests;
 public sealed class ChangeHistoryTests
 {
     [Fact]
+    public async Task Concurrent_polling_and_history_reads_do_not_block_durable_recovery_updates()
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        var request = JsonSerializer.SerializeToElement(new { scope = new string('x', 64 * 1024) });
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "test agent"), new ChangeInstance(4242, DateTimeOffset.UtcNow),
+            "sw_run_snippet", "Export STEP", request, out var admitted));
+        var id = admitted.Id;
+        history.Advance(id, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(id, ChangeStage.Preflight, ChangeStage.Backup);
+        history.Advance(id, ChangeStage.Backup, ChangeStage.Acting);
+        history.Advance(id, ChangeStage.Acting, ChangeStage.NeedsRecovery);
+        history.Advance(id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var pollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var polling = Task.Run(() => ReadUntilStopped(() => history.Find(id)!.Id, pollStarted), stop.Token);
+        var listing = Task.Run(() => ReadUntilStopped(() => Assert.Single(history.Recent(10)).Id, listStarted), stop.Token);
+        try
+        {
+            await Task.WhenAll(pollStarted.Task, listStarted.Task).WaitAsync(stop.Token);
+            for (var attempt = 0; attempt < 16; attempt++)
+                history.RecordRecoveryAttempt(id, ToolResult.Success("Reconciled interrupt evidence."));
+            history.Finish(id, ChangeStage.RestorePending, "restored", undoAvailable: false,
+                ToolResult.Failure(ErrorCode.BridgeRestarted, "The interrupted act was rolled back."));
+            Assert.Equal("restored", history.Find(id)!.Outcome);
+            Assert.Null(history.SlotStatus);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Task.WhenAll(polling, listing);
+        }
+
+        void ReadUntilStopped(Func<string> read, TaskCompletionSource started)
+        {
+            started.SetResult();
+            while (!stop.IsCancellationRequested)
+                Assert.Equal(id, read());
+        }
+    }
+
+    [Fact]
     public async Task Another_session_polls_and_lists_active_and_final_changes_across_bridge_restarts()
     {
         using var folder = new TempFolder();
