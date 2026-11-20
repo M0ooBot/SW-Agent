@@ -1,0 +1,187 @@
+using System.ComponentModel;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+using static SwAgent.Win32.Files.FileObservationNative;
+
+namespace SwAgent.Win32.Files;
+
+/// <summary>Content and NTFS identity captured from the same pinned open handle.</summary>
+public sealed record OutputFileState(FileObjectIdentity Identity, long Length, string Sha256);
+
+/// <summary>A local NTFS directory held against delete and rename while publishing an output.</summary>
+public sealed class OutputDirectory : IDisposable
+{
+    private readonly SafeFileHandle _handle;
+    private readonly IReadOnlyList<SafeFileHandle> _ancestors;
+
+    private OutputDirectory(string path, FileObjectIdentity identity, SafeFileHandle handle,
+        IReadOnlyList<SafeFileHandle> ancestors) =>
+        (Path, Identity, _handle, _ancestors) = (path, identity, handle, ancestors);
+
+    /// <summary>The approved local Windows directory path.</summary>
+    public string Path { get; }
+
+    /// <summary>The approved directory's stable identity.</summary>
+    public FileObjectIdentity Identity { get; }
+
+    /// <summary>Pins the approved directory after comparing its identity, refusing any reparse.</summary>
+    public static OutputDirectory Pin(string path, FileObjectIdentity expected)
+    {
+        if (path.Length is < 4 or > 32762 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+            path.AsSpan(2).Contains(':') ||
+            !string.Equals(System.IO.Path.GetFullPath(path), path, StringComparison.Ordinal))
+            throw new IOException("Output publication requires a canonical drive-qualified directory.");
+        var root = System.IO.Path.GetPathRoot(path)!;
+        RequireDirectNtfs(root);
+        var hierarchy = new Stack<string>();
+        for (var current = System.IO.Path.GetDirectoryName(path);
+             current is not null && current.Length > root.Length; current = System.IO.Path.GetDirectoryName(current))
+            hierarchy.Push(current);
+        var ancestors = new List<SafeFileHandle>(hierarchy.Count);
+        SafeFileHandle? handle = null;
+        try
+        {
+            foreach (var ancestor in hierarchy)
+                ancestors.Add(PinOutputDirectory(ancestor));
+            handle = PinOutputDirectory(path);
+            if (OutputIdentity(handle) != expected)
+                throw new IOException($"The directory identity changed for '{path}'.");
+            return new(path, expected, handle, ancestors);
+        }
+        catch
+        {
+            handle?.Dispose();
+            ReleaseAncestors(ancestors);
+            throw;
+        }
+    }
+
+    /// <summary>Checks the held directory is still reachable via its approved full path.</summary>
+    public void RequireCurrent()
+    {
+        ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
+        using var current = PinOutputDirectory(Path);
+        if (OutputIdentity(current) != Identity)
+            throw new IOException($"The directory identity changed for '{Path}'.");
+    }
+
+    /// <summary>Creates a child relative to the held parent and pins its exact identity.</summary>
+    public OutputDirectory CreateChild(string name, bool allowExisting = false)
+    {
+        RequireLeaf(name);
+        RequireCurrent();
+        using var child = CreateOutputDirectory(_handle, name, allowExisting);
+        return Pin(System.IO.Path.Combine(Path, name), OutputIdentity(child));
+    }
+
+    /// <summary>Reads the identity under the anchored directory, or null if the leaf is absent.</summary>
+    public FileObjectIdentity? Find(string leaf)
+    {
+        RequireLeaf(leaf);
+        RequireCurrent();
+        try
+        {
+            using var file = OpenOutputRelative(_handle, leaf, pinFile: false);
+            return OutputIdentity(file);
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode is 2 or 3)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Opens the named file for reading and rename, denying competing writes and deletes.</summary>
+    public OutputFile Open(string leaf)
+    {
+        RequireLeaf(leaf);
+        RequireCurrent();
+        var handle = OpenOutputRelative(_handle, leaf, pinFile: true);
+        try { return new OutputFile(this, leaf, handle); }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Releases the directory pin.</summary>
+    public void Dispose()
+    {
+        _handle.Dispose();
+        ReleaseAncestors(_ancestors);
+    }
+
+    private static void ReleaseAncestors(IReadOnlyList<SafeFileHandle> ancestors)
+    {
+        for (var i = ancestors.Count - 1; i >= 0; i--)
+            ancestors[i].Dispose();
+    }
+
+    internal static void RequireLeaf(string leaf)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leaf);
+        if (leaf.Length > 255 || leaf[^1] is ' ' or '.' || leaf.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
+            throw new ArgumentException("Output publication accepts one ordinary file name.", nameof(leaf));
+    }
+
+    /// <summary>A stable file object, held against competing writes and deletes until disposed.</summary>
+    public sealed class OutputFile : IDisposable
+    {
+        private readonly SafeFileHandle _handle;
+        private OutputDirectory _directory;
+        private string _name;
+
+        internal OutputFile(OutputDirectory directory, string name, SafeFileHandle handle)
+        {
+            _directory = directory;
+            _name = name;
+            _handle = handle;
+            var identity = OutputIdentity(handle);
+            var length = OutputSize(handle);
+            RequireSingleDataStream(handle);
+            using var borrowed = new SafeFileHandle(handle.DangerousGetHandle(), ownsHandle: false);
+            using var stream = new FileStream(borrowed, FileAccess.Read, 4096, isAsync: false);
+            State = new(identity, length, Convert.ToHexString(SHA256.HashData(stream)));
+            LastWriteUtc = File.GetLastWriteTimeUtc(handle);
+        }
+
+        /// <summary>The content and identity captured with the file pinned.</summary>
+        public OutputFileState State { get; }
+
+        /// <summary>The pinned object's observed last-write timestamp.</summary>
+        public DateTime LastWriteUtc { get; }
+
+        /// <summary>Writes an independent new backup from the same pinned object and flushes its contents.</summary>
+        public void CopyBackup(string destination)
+        {
+            ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
+            using var borrowed = new SafeFileHandle(_handle.DangerousGetHandle(), ownsHandle: false);
+            using var input = new FileStream(borrowed, FileAccess.Read, 4096, isAsync: false);
+            input.Position = 0;
+            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            input.CopyTo(output);
+            output.Flush(flushToDisk: true);
+        }
+
+        /// <summary>Moves this exact file object to the pinned destination. Any competing leaf wins.</summary>
+        public void MoveNoReplace(OutputDirectory destination, string name)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            RequireLeaf(name);
+            ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
+            if (State.Identity.Volume != destination.Identity.Volume)
+                throw new IOException("Output publication requires an atomic rename on the same volume.");
+            if (_directory.Find(_name) != State.Identity)
+                throw new IOException("The pinned output no longer occupies its original name.");
+            destination.RequireCurrent();
+            RenameOutput(_handle, destination._handle, name);
+            _directory = destination;
+            _name = name;
+            if (destination.Find(name) != State.Identity)
+                throw new IOException("The published output identity could not be confirmed.");
+        }
+
+        /// <summary>Releases the file pin.</summary>
+        public void Dispose() => _handle.Dispose();
+    }
+}

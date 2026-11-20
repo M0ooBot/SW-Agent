@@ -45,3 +45,9 @@ internal interface IScopedKitRuntime : IKitRuntime
 
     IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search);
 }
+
+/// <summary>The narrower document export capability installed only for an approved write.</summary>
+internal interface IDocumentExportRuntime : IKitRuntime
+{
+    void Export(SwPath source, SwPath destination);
+}

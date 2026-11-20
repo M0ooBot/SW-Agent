@@ -1,5 +1,4 @@
 #if HOLD_OFF_PROBE
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -26,7 +25,7 @@ internal static class ClosedStepProbe
         var sourceIdentity = FileObjectIdentity.Read(source);
         var decoyVolume = withDecoy ? MeasurementFixtureJob.WithProbeDecoy(app, Volume) : (double?)null;
         var decoy = withDecoy ? ReadDecoy(app) : null;
-        var decoyHash = decoy is null ? null : Fingerprint(decoy.Path);
+        var decoyHash = decoy is null ? null : FileFingerprint.Read(decoy.Path).Sha256;
         if (decoy is not null)
             Require(decoy.Visible && !decoy.Dirty && Math.Abs(decoyVolume!.Value - 0.000009) < 1e-10,
                 "The active decoy must be the clean independently measured visible two-body fixture.");
@@ -35,24 +34,11 @@ internal static class ClosedStepProbe
 
         var folder = Path.Combine(Path.GetDirectoryName(source)!, "closed-step-" + Guid.NewGuid().ToString("N"));
         Require(!Path.Exists(folder), "The private probe directory already exists.");
-        Directory.CreateDirectory(folder);
-        var snapshotFolder = Path.Combine(folder, "snapshot");
-        Directory.CreateDirectory(snapshotFolder);
-        var snapshot = Path.Combine(snapshotFolder, Path.GetFileName(source));
-        var backup = Path.Combine(folder, "backup.SLDPRT");
         var output = Path.Combine(folder, "export.step");
-
-        using var observation = FileWriteObservation.Arm([source], cancel);
-        UndoProbeJob.RequirePreparedPath(app, source);
-        observation.CaptureBaseline(cancel);
-        Copy(source, backup);
-        Copy(backup, snapshot);
-        var hash = Fingerprint(source);
-        var snapshotIdentity = FileObjectIdentity.Read(snapshot);
-        var backupIdentity = FileObjectIdentity.Read(backup);
-        Require(hash == Fingerprint(backup) && hash == Fingerprint(snapshot) &&
-            snapshotIdentity != sourceIdentity && backupIdentity != sourceIdentity && snapshotIdentity != backupIdentity &&
-            observation.Verify(cancel).Count == 0, "The opaque copies could not be verified under continuous source observation.");
+        using var captured = ClosedPartSnapshot.Capture(source, sourceIdentity, folder, cancel);
+        var snapshot = captured.Snapshot;
+        var backup = captured.Backup;
+        var hash = captured.Baseline.Sha256;
         Require(host.Dependencies(snapshot).Count == 0,
             "The private snapshot has external file dependencies.");
 
@@ -60,21 +46,23 @@ internal static class ClosedStepProbe
         var replacement = Path.Combine(folder, "replacement.SLDPRT");
         if (replace)
         {
-            Copy(backup, replacement);
-            Require(Fingerprint(replacement) == hash && FileObjectIdentity.Read(replacement) != sourceIdentity,
+            ClosedPartSnapshot.Copy(backup, replacement);
+            var replacementState = FileFingerprint.Read(replacement);
+            Require(replacementState.Sha256 == hash && replacementState.Identity != sourceIdentity,
                 "The synthetic replacement must be an independently identified byte-identical fixture.");
         }
 
         var snapshotVolume = hidden.With(snapshot, model =>
         {
-            CheckHiddenModel(model, snapshot);
+            ClosedPartStepExport.RequireOwnedPart(model, snapshot);
             RequireInventory(host, decoy, snapshot);
             Require(decoy is null || ReadDecoy(app) == decoy, "Opening the snapshot changed the active decoy.");
             var volume = Volume(model);
             Require(Math.Abs(volume - 0.00011483517687777564) < 1e-10, "Snapshot geometry differs from the fixture.");
-            Require(observation.Verify(cancel).Count == 0, "Continuous source coverage was lost during the hidden open.");
+            Require(captured.VerifySource(cancel).IsUnchanged(captured.Baseline),
+                "Continuous source coverage was lost during the hidden open.");
             Require(decoy is null || ReadDecoy(app) == decoy, "Measuring the snapshot changed the active decoy.");
-            Export(model, snapshot, output);
+            ClosedPartStepExport.Write(model, snapshot, output, "Default");
             Require(decoy is null || ReadDecoy(app) == decoy, "Export changed the active decoy.");
 
             if (replace)
@@ -82,31 +70,26 @@ internal static class ClosedStepProbe
                 // Inject an authorized change to the test file while the detached snapshot is still loaded.
                 cancel.ThrowIfCancellationRequested();
                 UndoProbeJob.RequirePreparedPath(app, source);
-                Require(Fingerprint(source) == hash && observation.Verify(cancel).Count == 0 && !Path.Exists(displaced),
+                Require(captured.VerifySource(cancel).IsUnchanged(captured.Baseline) && !Path.Exists(displaced),
                     "The disposable source changed before the synthetic replacement.");
                 File.Replace(replacement, source, displaced);
-                Require(FileObjectIdentity.Read(displaced) == sourceIdentity && Fingerprint(displaced) == hash,
+                Require(FileFingerprint.Read(displaced) == captured.Baseline,
                     "The displaced original was not preserved.");
             }
             return volume;
         }, cancel);
 
         RequireInventory(host, decoy, snapshot: null);
-        Require(decoy is null || (ReadDecoy(app) == decoy && Fingerprint(decoy.Path) == decoyHash),
+        Require(decoy is null || (ReadDecoy(app) == decoy && FileFingerprint.Read(decoy.Path).Sha256 == decoyHash),
             "Cleanup changed the active decoy.");
-        Require(Fingerprint(snapshot) == hash && Fingerprint(backup) == hash &&
-            FileObjectIdentity.Read(snapshot) == snapshotIdentity && FileObjectIdentity.Read(backup) == backupIdentity,
-            "Export changed the private snapshot or backup on disk.");
-        var outputHash = Fingerprint(output);
-        var outputIdentity = FileObjectIdentity.Read(output);
-        var finalHash = Fingerprint(source);
-        var finalIdentity = FileObjectIdentity.Read(source);
-        var findings = observation.Verify(cancel);
-        var covered = findings.Count == 0 && finalHash == hash && finalIdentity == sourceIdentity;
+        captured.VerifyCopies();
+        var outputState = FileFingerprint.Read(output);
+        var final = captured.VerifySource(cancel);
+        var covered = final.IsUnchanged(captured.Baseline);
         Require(covered != replace, "Continuous observation did not produce the expected verdict.");
         if (replace)
-            Require(finalIdentity != sourceIdentity && finalHash == hash &&
-                findings.Any(finding => finding.Kind == FileObservationFindingKind.OplockBroken),
+            Require(final.Current.Identity != sourceIdentity && final.Current.Sha256 == hash &&
+                final.Findings.Any(finding => finding.Kind == FileObservationFindingKind.OplockBroken),
                 "The replacement did not demonstrate a detected oplock break with unchanged bytes.");
         return JsonSerializer.SerializeToNode(new
         {
@@ -114,18 +97,18 @@ internal static class ClosedStepProbe
             Snapshot = snapshot,
             Backup = backup,
             Output = output,
-            OutputHash = outputHash,
-            OutputIdentity = outputIdentity,
+            OutputHash = outputState.Sha256,
+            OutputIdentity = outputState.Identity,
             Displaced = replace ? displaced : null,
             SourceHash = hash,
-            FinalHash = finalHash,
+            FinalHash = final.Current.Sha256,
             SourceIdentity = sourceIdentity,
-            SnapshotIdentity = snapshotIdentity,
-            BackupIdentity = backupIdentity,
-            FinalIdentity = finalIdentity,
+            SnapshotIdentity = captured.SnapshotState.Identity,
+            BackupIdentity = captured.BackupState.Identity,
+            FinalIdentity = final.Current.Identity,
             Replaced = replace,
             ObservationPassed = covered,
-            Findings = findings,
+            Findings = final.Findings,
             SnapshotVolume = snapshotVolume,
             Decoy = decoy,
             DecoyHash = decoyHash,
@@ -156,33 +139,6 @@ internal static class ClosedStepProbe
 
     private static bool SamePath(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-    private static void Export(ModelDoc2 model, string snapshot, string output)
-    {
-        CheckHiddenModel(model, snapshot);
-        Require(!Path.Exists(output), "The STEP output must be new.");
-        model.ClearSelection2(true);
-        var extension = model.Extension;
-        try
-        {
-            int errors = 0, warnings = 0;
-            var saved = extension.SaveAs3(output, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
-            Require(saved && errors == 0 && warnings == 0 && new FileInfo(output).Length > 0,
-                $"STEP export failed (errors {errors}, warnings {warnings}).");
-        }
-        finally { ComObjects.Release(extension); }
-        CheckHiddenModel(model, snapshot);
-    }
-
-    private static void CheckHiddenModel(ModelDoc2 model, string snapshot)
-    {
-        Require(string.Equals(model.GetPathName(), snapshot, StringComparison.OrdinalIgnoreCase) &&
-            model.IsOpenedReadOnly() && !model.Visible, "The owned snapshot was remapped, writable, or made visible.");
-        var extension = model.Extension;
-        try { Require(extension.ListExternalFileReferencesCount() == 0, "The snapshot contains external references."); }
-        finally { ComObjects.Release(extension); }
-    }
-
     private static double Volume(ModelDoc2 model)
     {
         var extension = model.Extension;
@@ -194,24 +150,6 @@ internal static class ClosedStepProbe
             return values![3];
         }
         finally { ComObjects.Release(extension); }
-    }
-
-    // The only native-file operations here keep opaque, independently identified backup bytes.
-    private static FileStream OpenForBackup(string path) => new(path, FileMode.Open, FileAccess.Read,
-        FileShare.ReadWrite | FileShare.Delete);
-
-    private static void Copy(string source, string destination)
-    {
-        using var input = OpenForBackup(source);
-        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        input.CopyTo(output);
-        output.Flush(flushToDisk: true);
-    }
-
-    private static string Fingerprint(string path)
-    {
-        using var input = OpenForBackup(path);
-        return Convert.ToHexString(SHA256.HashData(input));
     }
 
     private static void Require(bool condition, string why)

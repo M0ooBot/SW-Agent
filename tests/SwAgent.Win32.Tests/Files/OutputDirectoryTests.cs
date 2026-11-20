@@ -1,0 +1,152 @@
+using System.ComponentModel;
+using SwAgent.Win32.Files;
+using Xunit;
+using static SwAgent.Win32.Files.FileObservationNative;
+
+namespace SwAgent.Win32.Tests.Files;
+
+public sealed class OutputDirectoryTests : IDisposable
+{
+    private readonly DirectoryInfo _scratch = Directory.CreateTempSubdirectory("swagent-output-pin-");
+
+    [Fact]
+    public void Backup_rejects_named_streams_without_changing_either_stream()
+    {
+        var (_, output) = MakeDirectories();
+        var file = Path.Combine(output, "destination");
+        File.WriteAllText(file, "primary");
+        File.WriteAllText(file + ":comment", "secondary");
+        using var outputPin = Pin(output);
+        Assert.Throws<IOException>(() => outputPin.Open("destination"));
+        Assert.Equal("primary", File.ReadAllText(file));
+        Assert.Equal("secondary", File.ReadAllText(file + ":comment"));
+    }
+
+    [Fact]
+    public void Private_child_creation_is_exclusive_and_pins_the_directory()
+    {
+        var (work, _) = MakeDirectories();
+        using var parent = Pin(work);
+        using var child = parent.CreateChild("private");
+        File.WriteAllText(Path.Combine(child.Path, "other-data"), "later contents");
+        Assert.Throws<Win32Exception>(() => parent.CreateChild("private"));
+        Assert.ThrowsAny<IOException>(() => Directory.Move(child.Path, Path.Combine(work, "displaced")));
+        Assert.Equal("later contents", File.ReadAllText(Path.Combine(child.Path, "other-data")));
+    }
+
+    [Fact]
+    public void Publishing_a_new_leaf_moves_the_exact_staged_object()
+    {
+        var (work, output) = MakeDirectories();
+        File.WriteAllText(Path.Combine(work, "staged"), "new contents");
+        using var workPin = Pin(work);
+        using var outputPin = Pin(output);
+        Assert.Null(outputPin.Find("destination"));
+        using (var staged = workPin.Open("staged"))
+        {
+            staged.MoveNoReplace(outputPin, "destination");
+            Assert.Equal(staged.State.Identity, outputPin.Find("destination"));
+            Assert.Null(workPin.Find("staged"));
+        }
+        Assert.Equal("new contents", File.ReadAllText(Path.Combine(output, "destination")));
+    }
+
+    [Fact]
+    public void A_late_output_claim_wins_without_replacing_the_competing_contents()
+    {
+        var (work, output) = MakeDirectories();
+        File.WriteAllText(Path.Combine(work, "staged"), "new contents");
+        using var workPin = Pin(work);
+        using var outputPin = Pin(output);
+        Assert.Null(outputPin.Find("destination"));
+        File.WriteAllText(Path.Combine(output, "destination"), "competing claimant");
+
+        using (var staged = workPin.Open("staged"))
+        {
+            Assert.Throws<Win32Exception>(() => staged.MoveNoReplace(outputPin, "destination"));
+            Assert.Equal(staged.State.Identity, workPin.Find("staged"));
+        }
+        Assert.Equal("competing claimant", File.ReadAllText(Path.Combine(output, "destination")));
+    }
+
+    [Fact]
+    public void The_approved_original_can_be_displaced_published_and_restored_by_identity()
+    {
+        var (work, output) = MakeDirectories();
+        var destination = Path.Combine(output, "destination");
+        File.WriteAllText(destination, "original bytes");
+        File.WriteAllText(Path.Combine(work, "staged"), "replacement bytes");
+        using var workPin = Pin(work);
+        using var outputPin = Pin(output);
+        OutputFileState original;
+        using (var occupied = outputPin.Open("destination"))
+        {
+            original = occupied.State;
+            Assert.ThrowsAny<IOException>(() => File.WriteAllText(destination, "late writer"));
+            Assert.ThrowsAny<IOException>(() => File.Move(destination, Path.Combine(output, "elsewhere")));
+            occupied.MoveNoReplace(workPin, "original");
+            Assert.Equal(original.Identity, workPin.Find("original"));
+        }
+        using (var staged = workPin.Open("staged"))
+            staged.MoveNoReplace(outputPin, "destination");
+        Assert.Equal("replacement bytes", File.ReadAllText(destination));
+
+        using (var replacement = outputPin.Open("destination"))
+            replacement.MoveNoReplace(workPin, "undo-backup");
+        using (var backup = workPin.Open("original"))
+        {
+            Assert.Equal(original, backup.State);
+            backup.MoveNoReplace(outputPin, "destination");
+        }
+        Assert.Equal("original bytes", File.ReadAllText(destination));
+        Assert.Equal("replacement bytes", File.ReadAllText(Path.Combine(work, "undo-backup")));
+        Assert.Equal(original.Identity, outputPin.Find("destination"));
+    }
+
+    [Fact]
+    public void A_claim_after_displacement_preserves_both_the_claimant_and_original()
+    {
+        var (work, output) = MakeDirectories();
+        var destination = Path.Combine(output, "destination");
+        File.WriteAllText(destination, "original bytes");
+        File.WriteAllText(Path.Combine(work, "staged"), "replacement bytes");
+        using var workPin = Pin(work);
+        using var outputPin = Pin(output);
+        using (var occupied = outputPin.Open("destination"))
+            occupied.MoveNoReplace(workPin, "original");
+        File.WriteAllText(destination, "later claimant");
+
+        using (var staged = workPin.Open("staged"))
+            Assert.Throws<Win32Exception>(() => staged.MoveNoReplace(outputPin, "destination"));
+        using (var backup = workPin.Open("original"))
+            Assert.Throws<Win32Exception>(() => backup.MoveNoReplace(outputPin, "destination"));
+        Assert.Equal("later claimant", File.ReadAllText(destination));
+        Assert.Equal("original bytes", File.ReadAllText(Path.Combine(work, "original")));
+    }
+
+    [Fact]
+    public void An_approved_directory_ancestor_cannot_be_renamed_during_publication()
+    {
+        var parent = _scratch.CreateSubdirectory("parent");
+        var output = parent.CreateSubdirectory("output");
+        var moved = Path.Combine(_scratch.FullName, "moved");
+        using (var pinned = Pin(output.FullName))
+        {
+            Assert.ThrowsAny<IOException>(() => Directory.Move(parent.FullName, moved));
+            pinned.RequireCurrent();
+        }
+        Directory.Move(parent.FullName, moved);
+        Assert.True(Directory.Exists(Path.Combine(moved, "output")));
+    }
+
+    private (string Work, string Output) MakeDirectories() =>
+        (_scratch.CreateSubdirectory("work").FullName, _scratch.CreateSubdirectory("output").FullName);
+
+    private static OutputDirectory Pin(string path)
+    {
+        using var initial = PinOutputDirectory(path);
+        return OutputDirectory.Pin(path, OutputIdentity(initial));
+    }
+
+    public void Dispose() => _scratch.Delete(recursive: true);
+}

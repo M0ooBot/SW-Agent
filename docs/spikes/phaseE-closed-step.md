@@ -99,3 +99,13 @@ The Debug bridge exposes `closedStepProbe` only with the opt-in build and test j
    then `TopExp.MapShapes_s` with `TopAbs_SOLID`, `BRepCheck_Analyzer.IsValid`, and closed
    solid `BRepGProp.VolumeProperties_s`. Compare the SHA-256 and measured geometry to the
    Host result. No runtime geometry-verifier dependency is needed in the bridge.
+
+## First worker activation slice
+
+The scoped worker executes the compiled Kit.Docs.Export snippet through the private write runtime. It backs up the observed source and any prior destination under the change ID, stages the STEP inside that backup directory, and publishes with handle-relative no-replace renames. The worker verifies the final source observation, open model state, output identity and hash before recording a verified manifest. Neutral geometry import is part of the disposable acceptance experiment and is outside this worker verification.
+
+The first slice covers standalone closed parts on 2026 SP0 using the Default configuration, with no references, design table or equations, and a verified ownership scope. The output directory must initially be empty or contain precisely the chosen STEP file. The output and backup roots must be on the same fixed NTFS volume. Files with named NTFS data streams are refused before publication. Broader supported model configurations, sibling trees, additional SolidWorks revisions and cross-volume backup/publication remain Phase E work.
+
+An explicit restore backs up the current file shown during approval, even if it differs from the original exported file. Restoring that restore reinstates those backed-up bytes or absence. If a later process replaces the destination after approval, the worker preserves that file. Interrupted Acting can recover when the manifest and live file IDs establish ownership. A Verifying interruption retains the destination and backups for inspection.
+
+Native Windows tests cover publication to an unused name, replacement, restore and undo of restore, edits before and after restore approval, a later competing name, and recovery with an unrelated sibling. The product approval UI and normal installed-client writes still require attended end-to-end acceptance.

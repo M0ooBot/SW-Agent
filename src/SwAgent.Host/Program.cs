@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Host.Journal;
@@ -105,6 +106,7 @@ internal static class Program
         {
             Queries = queries,
             WorkerGeneration = options.PipeName,
+            WriteCapabilities = options.Slot == SlotId.User ? [WriteCapabilities.ClosedStep] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,

@@ -13,6 +13,14 @@ public readonly record struct FileObjectIdentity(ulong Volume, ulong Low, ulong 
     /// <summary>Read an ordinary directory's identity without following a reparse point.</summary>
     public static FileObjectIdentity ReadDirectory(string path) => Read(path, directory: true);
 
+    /// <summary>Reads the identity of a file held for a primary-data-only backup and rejects additional streams.</summary>
+    public static FileObjectIdentity ReadSingleStream(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        RequireSingleDataStream(handle);
+        return OutputIdentity(handle);
+    }
+
     private static unsafe FileObjectIdentity Read(string path, bool directory)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
