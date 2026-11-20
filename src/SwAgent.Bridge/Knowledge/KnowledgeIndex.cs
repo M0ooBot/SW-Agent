@@ -215,6 +215,10 @@ internal sealed class KnowledgeIndex : IDisposable
             // A missing table, a corrupt database, or a file that is not a database: rebuild it.
             return false;
         }
+        catch (SqliteException ex)
+        {
+            throw new IOException($"The knowledge index at {path} cannot be read: {ex.Message}", ex);
+        }
     }
 
     private static string? Text(SqliteConnection connection, string sql)
