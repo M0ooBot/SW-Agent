@@ -216,6 +216,30 @@ public sealed class JobSchedulerTests : IDisposable
         Assert.Null(scheduler.Find(job.Id));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Hidden_open_findings_survive_the_worker_wire_and_job_result(bool succeeds)
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request() with { Caller = CallerInfo.Wsl("Ubuntu") });
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "dispatch");
+        var message = (succeeds ? Rows(job.Id) : ResultMessage.Failure(job.Id,
+            new JobError(ErrorCode.Cancelled, "Cancelled."), JobTiming.Zero)) with
+        {
+            Findings = [new("madeWritable", @"C:\Work\part.SLDPRT", "Returned writable.")],
+        };
+        _port.Result(Assert.IsType<ResultMessage>(IpcSerializer.Deserialize(IpcSerializer.Serialize(message))));
+
+        var json = job.Result!.ToJson();
+        var findings = json["findings"]!.AsArray();
+        var finding = Assert.Single(findings);
+        Assert.Equal(succeeds, json["ok"]!.GetValue<bool>());
+        Assert.Equal("madeWritable", finding!["kind"]!.GetValue<string>());
+        Assert.Equal("/mnt/c/Work/part.SLDPRT", finding["path"]!.GetValue<string>());
+        Assert.Equal("Returned writable.", finding["detail"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task A_truncated_worker_result_names_its_file_for_the_caller()
     {

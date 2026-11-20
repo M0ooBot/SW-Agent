@@ -1,3 +1,5 @@
+using System.IO;
+using SwAgent.Core.Errors;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
@@ -1571,6 +1573,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (noticeCleared)
                     RaiseChanged(); // the tray drops the "past its deadline" notice
                 ResultReceived?.Invoke(result);
+                if (result.Findings is { Count: > 0 } findings)
+                    Tell(string.Join(Environment.NewLine, findings.Select(finding =>
+                        $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}")));
+                else if (result.Error is { Code: ErrorCode.UserBusy } busy)
+                    Tell(busy.Message);
                 if (recycleDue)
                     _commands.Writer.TryWrite(Command.Wake); // the recycle waited for this job
                 RefreshHold(); // no call, no hold

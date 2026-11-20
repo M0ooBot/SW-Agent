@@ -9,6 +9,12 @@ namespace SwAgent.Host.Documents;
 /// <summary>Run immediately before UI mutation on the worker STA. Passive in-place reads bypass it.</summary>
 internal static class InteractivePrecheck
 {
+    internal static string? FindOpenFailureDialog(int pid)
+    {
+        using var process = Process.GetProcessById(pid);
+        return InteractiveWindows.FindBusy(pid, process.MainWindowHandle, hiddenOpen: true, includeMeasure: false);
+    }
+
     internal static string? FindBusy(ISldWorks app, int pid, bool hiddenOpen = false)
     {
         using var process = Process.GetProcessById(pid);

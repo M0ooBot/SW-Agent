@@ -7,7 +7,7 @@ namespace SwAgent.Win32.Windows;
 public static class InteractiveWindows
 {
     /// <summary>Names a dialog or Measure window, and optionally a menu or in-place edit.</summary>
-    public static string? FindBusy(int pid, nint frame, bool hiddenOpen)
+    public static string? FindBusy(int pid, nint frame, bool hiddenOpen, bool includeMeasure = true)
     {
         var windows = WindowSnapshot.TopLevel();
         var root = windows.Find(window => window.Hwnd == frame && window.Pid == pid);
@@ -20,7 +20,7 @@ public static class InteractiveWindows
             var title = WindowSnapshot.Caption(window.Hwnd);
             if (title.Length == 0)
                 continue;
-            if (!root.Enabled || window.Pid == pid && (window.ClassName == "#32770" || IsMeasure(window)))
+            if (!root.Enabled || window.Pid == pid && (window.ClassName == "#32770" || includeMeasure && IsMeasure(window)))
                 return title;
         }
         if (!root.Enabled)

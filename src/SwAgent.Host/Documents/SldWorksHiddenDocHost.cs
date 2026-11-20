@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -17,9 +18,29 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
 {
     public (int Pid, DateTimeOffset Started)? SessionIdentity => (pid, started);
 
+    public string? FindOpenFailureDialog() => InteractivePrecheck.FindOpenFailureDialog(pid);
+
     public string? FindHiddenOpenBusy() => InteractivePrecheck.FindBusy(app, pid, hiddenOpen: true);
 
     public int? ExternalReferencesSetting() => app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swLoadExternalReferences);
+
+    public JobFinding? ReturnWritable(string path)
+    {
+        var candidate = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (candidate is not ModelDoc2 model || !string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase)
+                || !model.Visible && !ReferencedByVisibleDocuments().Any(reference => string.Equals(reference.Held, path, StringComparison.OrdinalIgnoreCase))
+                || !model.IsOpenedReadOnly())
+                return null;
+            var changed = model.SetReadOnlyState(false);
+            return model.IsOpenedReadOnly()
+                ? new("leftReadOnly", path, changed ? "SolidWorks still reports the document as read-only."
+                    : "SolidWorks refused to make the document writable.")
+                : new("madeWritable", path, "Returned the document writable in SolidWorks.");
+        }
+        finally { ComObjects.Release(candidate); }
+    }
 
     private const int OpenOptions = (int)swOpenDocOptions_e.swOpenDocOptions_Silent | (int)swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
 
@@ -40,22 +61,41 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     /// one document open, when it arrives as the bare document; missing that case leaks the last
     /// reference a read pulled in.
     /// </remarks>
-    public IReadOnlyList<OpenDocument> OpenDocuments()
+    public IReadOnlyList<OpenDocument> OpenDocuments() => ReadDocuments(null, out _);
+
+    public IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
+        out IHiddenOpenPresentation? presentation) => ReadDocuments(outside, out presentation);
+
+    private List<OpenDocument> ReadDocuments(Func<OpenDocument, bool>? outside, out IHiddenOpenPresentation? presentation)
     {
         var documents = new List<OpenDocument>();
-        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        HiddenOpenPresentation? observed = null;
+        try
         {
-            try
+            foreach (var item in ComObjects.AsArray(app.GetDocuments()))
             {
-                if (item is ModelDoc2 model)
-                    documents.Add(new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty, model.Visible));
+                try
+                {
+                    if (item is not ModelDoc2 model)
+                        continue;
+                    var snapshot = new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty, model.Visible);
+                    documents.Add(snapshot);
+                    if (outside?.Invoke(snapshot) == true)
+                    {
+                        observed ??= new HiddenOpenPresentation(app, pid);
+                        observed.Capture(snapshot.Path, model);
+                    }
+                }
+                finally { ComObjects.Release(item); }
             }
-            finally
-            {
-                ComObjects.Release(item);
-            }
+            presentation = observed;
+            return documents;
         }
-        return documents;
+        catch
+        {
+            observed?.Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc/>

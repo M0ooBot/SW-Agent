@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 namespace SwAgent.Host.Documents;
 
 /// <summary>An open document as <see cref="HiddenDoc{TDoc}"/> sees it.</summary>
@@ -19,7 +20,18 @@ internal interface IHiddenDocHost<TDoc>
 
     string? FindHiddenOpenBusy() => null;
 
+    string? FindOpenFailureDialog() => FindHiddenOpenBusy();
+
     int? ExternalReferencesSetting() => null;
+
+    IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
+        out IHiddenOpenPresentation? presentation)
+    {
+        presentation = null;
+        return OpenDocuments();
+    }
+
+    JobFinding? ReturnWritable(string path) => null;
 
     /// <summary><c>ISldWorks.GetDocumentVisible</c>.</summary>
     bool GetDocumentVisible(int type);

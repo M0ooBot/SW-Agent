@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 
 namespace SwAgent.Host.Tests.Support;
@@ -112,6 +113,18 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         events.Add($"setVisible {type} {visible}");
         Visible[type] = visible;
     }
+
+    public Func<IReadOnlyList<string>, IHiddenOpenPresentation?>? PreparePresentation { get; set; }
+    public Func<string, JobFinding?>? WritableHandoff { get; set; }
+
+    public IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside, out IHiddenOpenPresentation? presentation)
+    {
+        var inventory = OpenDocuments();
+        presentation = PreparePresentation?.Invoke([.. inventory.Where(outside).Select(doc => doc.Path)]);
+        return inventory;
+    }
+
+    public JobFinding? ReturnWritable(string path) => WritableHandoff?.Invoke(path);
 
     public IReadOnlyList<OpenDocument> OpenDocuments() => [.. _open.Select(d => new OpenDocument(d.Path, d.Title, d.Visible))];
 

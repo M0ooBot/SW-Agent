@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Tests.Support;
@@ -29,6 +30,71 @@ public sealed class HiddenDocTests
         _host = new FakeHiddenDocHost(_events);
         _journal = new RecordingJournal(_events);
         _host.AddUserDocument(new FakeDoc(User) { Dirty = true });
+    }
+
+    [Fact]
+    public void Immediate_outside_scope_documents_are_shown_after_cleanup_and_later_ones_are_reported_only()
+    {
+        const string immediate = @"C:\Work\immediate.SLDPRT";
+        const string late = @"C:\Work\late.SLDPRT";
+        _host.Drags[Assembly] = [new FakeDoc(immediate)];
+        _host.Deps[Assembly] = [];
+        var presentation = new FakePresentation(path =>
+        {
+            Assert.Equal(immediate, path);
+            Assert.DoesNotContain(_host.Documents, doc => doc.Path == Assembly);
+            return [new("shownForUser", path, "Shown.")];
+        });
+        _host.PreparePresentation = paths =>
+        {
+            Assert.Equal([immediate], paths);
+            return presentation;
+        };
+        var findings = new List<JobFinding>();
+
+        HiddenDoc(findings.Add).With(Assembly, _ =>
+        {
+            _host.AddDocument(new FakeDoc(late) { Visible = false });
+            return 0;
+        }, CancellationToken.None);
+
+        Assert.Equal(["lateOutsideScope", "shownForUser"], findings.Select(finding => finding.Kind));
+        Assert.Equal([late, immediate], findings.Select(finding => finding.Path));
+        Assert.True(presentation.Disposed);
+        Assert.DoesNotContain(_events, e => e == "quit " + immediate || e == "quit " + late);
+    }
+
+    [Theory]
+    [InlineData("madeWritable")]
+    [InlineData("leftReadOnly")]
+    public void A_taken_over_document_is_relinquished_even_if_it_is_hidden_again(string kind)
+    {
+        var findings = new List<JobFinding>();
+        _host.WritableHandoff = path =>
+        {
+            var record = Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries));
+            Assert.Empty(record.OwnedPaths!);
+            _host.Documents.Single(doc => doc.Path == path).Visible = false;
+            return new(kind, path, "Observed state after writable handoff.");
+        };
+
+        HiddenDoc(findings.Add).With(Assembly, document =>
+        {
+            document.Visible = true;
+            return 0;
+        }, CancellationToken.None);
+
+        Assert.Equal(kind, Assert.Single(findings).Kind);
+        Assert.Contains(_host.Documents, doc => doc.Path == Assembly);
+        Assert.DoesNotContain(_events, e => e.StartsWith("quit ", StringComparison.Ordinal));
+        Assert.Empty(_journal.Entries);
+    }
+
+    private sealed class FakePresentation(Func<string, IReadOnlyList<JobFinding>> show) : IHiddenOpenPresentation
+    {
+        public bool Disposed { get; private set; }
+        public IReadOnlyList<JobFinding> Show(string path) => show(path);
+        public void Dispose() => Disposed = true;
     }
 
     [Fact]
@@ -620,13 +686,13 @@ public sealed class HiddenDocTests
         Assert.Empty(_events);
     }
 
-    private HiddenDoc<FakeDoc> HiddenDoc() =>
+    private HiddenDoc<FakeDoc> HiddenDoc(Action<JobFinding>? onFinding = null) =>
         new(_host, _journal, _leftovers, _unrestored, _log, TimeProvider.System, new HiddenDocOptions(opening =>
         {
             _events.Add(opening ? "phase opening" : "phase running");
             if (opening)
                 _onOpening?.Invoke();
-        }));
+        }, OnFinding: onFinding));
 
     private void AssertSessionAsFound()
     {

@@ -42,6 +42,22 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
+        var result = FromWorkerValue(job, message, drives, notRunningReason);
+        if (message.Findings is not { Count: > 0 } findings)
+            return result;
+        var rows = new JsonArray();
+        foreach (var finding in findings)
+            rows.Add(new JsonObject
+            {
+                ["kind"] = finding.Kind,
+                ["path"] = finding.Path.Length == 0 ? null : PathTranslator.ToCaller(finding.Path, job.Request.Caller, drives),
+                ["detail"] = finding.Detail,
+            });
+        return result.WithField("findings", rows);
+    }
+
+    private static ToolResult FromWorkerValue(Job job, ResultMessage message, IPathSystem? drives, string? notRunningReason)
+    {
         if (!message.Ok)
         {
             var error = message.Error!;
@@ -64,7 +80,7 @@ internal static class JobResults
             summary = OneLine(toolSummary.GetString()!);
             foreach (var property in value.EnumerateObject())
             {
-                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath"))
+                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings"))
                     fields.Add((property.Name, JsonNode.Parse(property.Value.GetRawText())));
             }
         }
