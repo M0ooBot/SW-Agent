@@ -41,6 +41,10 @@ internal sealed class FakePort : IWorkerPort
 
     public event Action<ProgressMessage>? ProgressReceived;
 
+    public event Action<FindingMessage>? FindingReceived;
+
+    public void Finding(JobId id, JobFinding finding) => FindingReceived?.Invoke(new FindingMessage(id, finding));
+
     public HoldState HoldOf(JobId jobId) => Hold;
 
     public void Progress(JobId id, string line) => ProgressReceived?.Invoke(new ProgressMessage(id, line));

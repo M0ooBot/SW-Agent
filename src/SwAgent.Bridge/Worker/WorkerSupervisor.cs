@@ -302,6 +302,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <inheritdoc/>
     public event Action<ProgressMessage>? ProgressReceived;
 
+    /// <inheritdoc/>
+    public event Action<FindingMessage>? FindingReceived;
+
     /// <summary>Raised with a line for the user's tray balloon: a dialog holding a call, a kill waiting for a dialog (SPEC/02 §5.3, §6).</summary>
     public event Action<string>? Notice;
 
@@ -1600,6 +1603,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                         _heartbeat = new Heartbeat(heartbeat.JobId, _time.GetUtcNow(), heartbeat.InComCallSince);
                 }
                 RefreshHold();
+                break;
+
+            case FindingMessage finding:
+                Raise(FindingReceived, finding, "finding");
                 break;
 
             case ProgressMessage progress:

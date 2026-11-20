@@ -5,15 +5,15 @@ using Xunit;
 namespace SwAgent.Shim.Tests;
 
 /// <summary>
-/// The embedded tool list, src/Shared/mcp-tools.json (SPEC/01 §7, §11): the Phase A tools, each
+/// The embedded tool list, src/Shared/mcp-tools.json (SPEC/01 §7, §11): the public tools, each
 /// read-only, with a description under 2,048 characters and an object input schema.
 /// </summary>
 public sealed class ToolCatalogTests
 {
-    /// <summary>The Phase A tools of SPEC/01 §7.2.</summary>
-    private static readonly string[] PhaseATools =
+    /// <summary>Public tools from SPEC/01 and SPEC/04.</summary>
+    private static readonly string[] PublicTools =
     [
-        "sw_status", "sw_query", "sw_feature_tree", "sw_references", "kit_help", "sw_change", "sw_cancel",
+        "sw_status", "sw_query", "sw_run_snippet", "sw_feature_tree", "sw_references", "kit_help", "sw_change", "sw_cancel",
         "db_search", "db_entry", "api_status", "gotchas_for", "scripts_list",
     ];
 
@@ -22,8 +22,8 @@ public sealed class ToolCatalogTests
     private static IEnumerable<JsonElement> Tools => Catalog.ListResult.GetProperty("tools").EnumerateArray();
 
     [Fact]
-    public void Lists_exactly_the_phase_a_tools() =>
-        Assert.Equal(PhaseATools.Order(StringComparer.Ordinal), Catalog.Names.Order(StringComparer.Ordinal));
+    public void Lists_exactly_the_public_tools() =>
+        Assert.Equal(PublicTools.Order(StringComparer.Ordinal), Catalog.Names.Order(StringComparer.Ordinal));
 
     [Fact]
     public void Every_tool_is_read_only_and_described_within_the_limit()

@@ -26,6 +26,9 @@ internal enum JobStage
     /// <summary>Converting the value to JSON.</summary>
     Serialising,
 
+    /// <summary>The script body returned and its read is being verified.</summary>
+    Verifying,
+
     /// <summary>Its call is held by a SolidWorks dialog (SPEC/02 §5.3): its deadline is suspended until the dialog closes.</summary>
     WaitingForDialog,
 
@@ -71,11 +74,15 @@ internal sealed class Job
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _computeMs;
     private DateTimeOffset? _computeSince;
+    private const int VerificationDeadlineMs = 600_000;
     private DateTimeOffset? _openSince;
+    private DateTimeOffset? _verificationSince;
     private DateTimeOffset? _heldSince;
     private JobStage _stageBeforeHold;
     private SeenDialog? _heldDialog;
     private List<Action<string>> _observers = [];
+    private readonly List<JobFinding> _findings = [];
+    private string[] _recentProgress = [];
 
     public Job(JobId id, JobRequest request, DateTimeOffset createdAt)
     {
@@ -131,6 +138,8 @@ internal sealed class Job
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
+    public bool IsVerifying => Stage == JobStage.Verifying || (IsHeld && _stageBeforeHold == JobStage.Verifying);
+
     public bool IsDone => Stage == JobStage.Done;
 
     /// <summary>A task that completes at the next change of stage (or at once if done).</summary>
@@ -175,10 +184,21 @@ internal sealed class Job
             _openSince = null;
             _computeSince = now;
         }
+        if (phase == JobPhase.Verifying && _verificationSince is null)
+        {
+            StopCompute(now);
+            _verificationSince = now;
+        }
+        else if (phase != JobPhase.Verifying && _verificationSince is not null)
+        {
+            _verificationSince = null;
+            _computeSince = now;
+        }
         var stage = phase switch
         {
             JobPhase.Compiling => JobStage.Compiling,
             JobPhase.OpeningDocument => JobStage.OpeningDocument,
+            JobPhase.Verifying => JobStage.Verifying,
             JobPhase.Serialising => JobStage.Serialising,
             _ => JobStage.Running,
         };
@@ -247,7 +267,18 @@ internal sealed class Job
 
     /// <summary>A worker progress line for the job's caller (SPEC/02 §4.1, §10.6).</summary>
     /// <param name="line">The line.</param>
-    internal void AddProgressLine(string line) => Notify(line);
+    internal void AddProgressLine(string line)
+    {
+        if (Request.Kind == JobKind.Snippet)
+            Volatile.Write(ref _recentProgress, [.. _recentProgress.TakeLast(9), line]);
+        Notify(line);
+    }
+
+    internal IReadOnlyList<string> RecentProgress => Volatile.Read(ref _recentProgress);
+
+    internal void AddFinding(JobFinding finding) => _findings.Add(finding);
+
+    internal IReadOnlyList<JobFinding> Findings => _findings;
 
     /// <summary>What the job is doing, as progress says it: its stage, and the dialog's title while one holds its call.</summary>
     /// <returns>The text.</returns>
@@ -268,6 +299,11 @@ internal sealed class Job
         if (_openSince is { } open && now - open > TimeSpan.FromMilliseconds(Request.Deadlines.OpenMs))
         {
             what = $"opening a document took longer than its {Seconds(Request.Deadlines.OpenMs)} deadline";
+            return true;
+        }
+        if (_verificationSince is { } verifying && now - verifying > TimeSpan.FromMilliseconds(VerificationDeadlineMs))
+        {
+            what = $"verification took longer than its {Seconds(VerificationDeadlineMs)} deadline";
             return true;
         }
         var compute = _computeMs + (_computeSince is { } since ? (long)(now - since).TotalMilliseconds : 0);
@@ -302,6 +338,8 @@ internal sealed class Job
         var held = now - since;
         if (_openSince is { } open)
             _openSince = open + held;
+        if (_verificationSince is { } verifying)
+            _verificationSince = verifying + held;
         if (_computeSince is { } compute)
             _computeSince = compute + held;
         _heldSince = now;
@@ -350,6 +388,7 @@ internal static class JobStages
         JobStage.Compiling => "compiling",
         JobStage.OpeningDocument => "opening-document",
         JobStage.Running => "running",
+        JobStage.Verifying => "verifying",
         JobStage.Serialising => "serialising",
         JobStage.WaitingForDialog => "waiting-for-dialog",
         JobStage.Done => "done",

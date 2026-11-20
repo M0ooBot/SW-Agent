@@ -43,17 +43,30 @@ internal static class JobResults
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
         var result = FromWorkerValue(job, message, drives, notRunningReason);
-        if (message.Findings is not { Count: > 0 } findings)
+        return WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
+    }
+
+    internal static ToolResult WithFindings(ToolResult result, IReadOnlyList<JobFinding> findings, CallerInfo caller, IPathSystem? drives)
+    {
+        if (findings.Count == 0)
             return result;
         var rows = new JsonArray();
         foreach (var finding in findings)
             rows.Add(new JsonObject
             {
                 ["kind"] = finding.Kind,
-                ["path"] = finding.Path.Length == 0 ? null : PathTranslator.ToCaller(finding.Path, job.Request.Caller, drives),
+                ["path"] = FindingIdentity(finding.Path, caller, drives),
                 ["detail"] = finding.Detail,
             });
         return result.WithField("findings", rows);
+    }
+
+    private static string? FindingIdentity(string identity, CallerInfo caller, IPathSystem? drives)
+    {
+        if (identity.Length == 0)
+            return null;
+        try { return PathTranslator.ToCaller(identity, caller, drives); }
+        catch (PathFormatException) { return identity; }
     }
 
     private static ToolResult FromWorkerValue(Job job, ResultMessage message, IPathSystem? drives, string? notRunningReason)
@@ -86,7 +99,9 @@ internal static class JobResults
         }
         else
         {
-            summary = Describe(value, cut: message.FullResultPath is not null);
+            summary = job.Request.Kind == JobKind.Snippet
+                ? "The snippet finished and the read passed verification."
+                : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
         }
 
@@ -107,6 +122,11 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(end);
+        if (job.IsVerifying)
+        {
+            return ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
+        }
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {
             return ToolResult.Failure(ErrorCode.Timeout,

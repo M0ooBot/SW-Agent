@@ -38,6 +38,8 @@ public sealed class SwPath : IEquatable<SwPath>
     /// <summary>The absolute Windows path (normalised: backslashes, upper-case drive letter, no <c>.</c> or <c>..</c>).</summary>
     public string WindowsPath { get; }
 
+    internal bool IsDocumentIdentity => WindowsPath.StartsWith("doc:", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The file or folder name, with its extension: <c>bracket.SLDPRT</c>.</summary>
     public string Name => System.IO.Path.GetFileName(WindowsPath);
 
@@ -76,6 +78,8 @@ public sealed class SwPath : IEquatable<SwPath>
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(caller);
+        if (KitRuntime.Current is IScopedKitRuntime && path.StartsWith("doc:", StringComparison.OrdinalIgnoreCase))
+            return new SwPath(path);
         try
         {
             return new SwPath(PathTranslator.ToWindows(path, caller.ToCallerInfo()));
@@ -145,6 +149,8 @@ public sealed class SwPath : IEquatable<SwPath>
     public string ToString(CallerContext caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
+        if (IsDocumentIdentity)
+            return WindowsPath;
         return PathTranslator.ToCaller(WindowsPath, caller.ToCallerInfo(), Drives);
     }
 }

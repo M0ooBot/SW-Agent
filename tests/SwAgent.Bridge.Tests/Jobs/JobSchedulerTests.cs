@@ -30,6 +30,22 @@ public sealed class JobSchedulerTests : IDisposable
         ResultMessage.Success(id, JsonDocument.Parse("""{"summary":"2 features","columns":["name"],"rows":[["a"],["b"]],"total":2}""").RootElement.Clone(), new JobTiming(0, 10, 1, 12));
 
     [Fact]
+    public async Task A_worker_that_dies_while_verifying_preserves_findings_and_withholds_value()
+    {
+        using var scheduler = Scheduler();
+        var job = scheduler.Submit(Request(tool: SnippetRequest.Tool, kind: JobKind.Snippet));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "snippet dispatch");
+        _port.Phase(job.Id, JobPhase.Verifying);
+        _port.Finding(job.Id, new JobFinding("inputChanged", "doc:Part1", "The measured input changed."));
+        _port.End(new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "verification deadline"));
+        var result = job.Result!.ToJson();
+        Assert.Equal("verify_incomplete", result["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("doc:Part1", result["findings"]![0]!["path"]!.GetValue<string>());
+        Assert.False(result.ContainsKey("value"));
+        Assert.False(result.ContainsKey("fullResultPath"));
+    }
+
+    [Fact]
     public async Task Jobs_go_to_the_worker_one_at_a_time_in_order()
     {
         using var scheduler = Scheduler();

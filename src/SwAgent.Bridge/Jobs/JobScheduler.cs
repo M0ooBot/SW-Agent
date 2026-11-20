@@ -67,6 +67,7 @@ internal sealed class JobScheduler : IDisposable
         _port.ResultReceived += OnResult;
         _port.WorkerEnded += OnWorkerEnded;
         _port.ProgressReceived += OnProgress;
+        _port.FindingReceived += OnFinding;
         _deadlineTimer = _time.CreateTimer(_ => CheckDeadline(), null, _options.DeadlineCheck, _options.DeadlineCheck);
     }
 
@@ -198,6 +199,7 @@ internal sealed class JobScheduler : IDisposable
         _port.ResultReceived -= OnResult;
         _port.WorkerEnded -= OnWorkerEnded;
         _port.ProgressReceived -= OnProgress;
+        _port.FindingReceived -= OnFinding;
     }
 
     // What a call gets when the slot cannot take it: sw_modal_dialog while a dialog holds a call or recovery, else sw_busy.
@@ -343,6 +345,15 @@ internal sealed class JobScheduler : IDisposable
         }
     }
 
+    private void OnFinding(FindingMessage message)
+    {
+        lock (_gate)
+        {
+            if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+                job.AddFinding(message.Finding);
+        }
+    }
+
     private void OnResult(ResultMessage message)
     {
         Job job;
@@ -374,7 +385,8 @@ internal sealed class JobScheduler : IDisposable
             job = _running;
             _running = null;
             if (job is not null && !job.IsDone)
-                job.Complete(JobResults.FromWorkerEnd(job, end), null, _time.GetUtcNow());
+                job.Complete(JobResults.WithFindings(JobResults.FromWorkerEnd(job, end), job.Findings,
+                    job.Request.Caller, _drives), null, _time.GetUtcNow());
             else
                 job = null;
         }

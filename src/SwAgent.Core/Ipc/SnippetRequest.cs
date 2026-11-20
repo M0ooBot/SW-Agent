@@ -1,0 +1,86 @@
+using System.Text.Json;
+
+namespace SwAgent.Core.Ipc;
+
+/// <summary>Arguments for a trusted full-API read, validated by both the bridge and worker.</summary>
+public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<string> Targets, IReadOnlyDictionary<string, object?> Parameters)
+{
+    /// <summary>The public tool name.</summary>
+    public const string Tool = "sw_run_snippet";
+
+    /// <summary>Validate the read-only contract and bind primitive parameters.</summary>
+    public static SnippetRequest Parse(JsonElement payload)
+    {
+        var fields = Fields(payload);
+        var code = RequiredText("code", 65_536);
+        var purpose = RequiredText("purpose", 4096);
+        if (RequiredText("effects", 32) != "read-only")
+            throw Invalid("effects must be read-only.");
+        if (!fields.TryGetValue("targets", out var targets) || targets.ValueKind != JsonValueKind.Array ||
+            targets.GetArrayLength() == 0)
+            throw Invalid("targets must name at least one explicit model.");
+        var names = targets.EnumerateArray().Select(target => Text(target, "target", 32_767)).ToArray();
+
+        foreach (var field in fields.Keys)
+        {
+            if (field is "code" or "purpose" or "effects" or "targets" or "params")
+                continue;
+            if (field == "activeConfiguration" &&
+                (fields[field].ValueKind == JsonValueKind.Null || RequiredText(field, 7) == "restore"))
+                continue;
+            if (field is "outputFolder" or "newDocument" && fields[field].ValueKind == JsonValueKind.Null)
+                continue;
+            throw Invalid($"'{field}' is unsupported for a verified read.");
+        }
+
+        var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (fields.TryGetValue("params", out var supplied) && supplied.ValueKind != JsonValueKind.Null)
+        {
+            foreach (var (name, value) in Fields(supplied))
+            {
+                if (string.IsNullOrWhiteSpace(name) || name.Equals("targets", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("output", StringComparison.OrdinalIgnoreCase))
+                    throw Invalid($"'{name}' is not an available parameter name.");
+                parameters.Add(name, Bind(name, value));
+            }
+        }
+
+        return new(code, purpose, names, parameters);
+
+        string RequiredText(string name, int limit) => Text(fields.GetValueOrDefault(name), name, limit);
+    }
+
+    private static Dictionary<string, JsonElement> Fields(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+            throw Invalid("expected a JSON object.");
+        var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var field in element.EnumerateObject())
+            if (!values.TryAdd(field.Name, field.Value))
+                throw Invalid($"'{field.Name}' occurs more than once.");
+        return values;
+    }
+
+    private static string Text(JsonElement element, string name, int limit)
+    {
+        var value = element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+        if (string.IsNullOrWhiteSpace(value) || value.Length > limit)
+            throw Invalid($"'{name}' must be a nonblank string of at most {limit} characters.");
+        return value;
+    }
+
+    private static object? Bind(string name, JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null => null,
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number when value.TryGetInt32(out var integer) => integer,
+        JsonValueKind.Number when value.TryGetDouble(out var number) && double.IsFinite(number) => number,
+        JsonValueKind.Array when value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String) =>
+            Array.AsReadOnly(value.EnumerateArray().Select(item => item.GetString()!).ToArray()),
+        _ => throw Invalid($"'{name}' must be a string, boolean, finite number, string array, or null."),
+    };
+
+    private static ArgumentException Invalid(string message) => new($"{Tool}: {message}");
+}

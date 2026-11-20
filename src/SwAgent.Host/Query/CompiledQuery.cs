@@ -93,9 +93,9 @@ internal sealed class CompiledQuery
         Action<ScriptContext> run;
         lock (_gate)
             run = GetRun<Action<ScriptContext>>();
+        runtime.Cancel.ThrowIfCancellationRequested();
         using (KitRuntime.Install(runtime))
             run(scriptContext);
-        runtime.Cancel.ThrowIfCancellationRequested();
         scriptContext.ValidateResult();
     }
 

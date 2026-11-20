@@ -6,7 +6,7 @@ using SwAgent.Internal;
 namespace SwAgent.Host.Verification;
 
 internal sealed record ReadTarget(string Identity, string? File, Guid? OpenIdentity);
-internal sealed record ReadReference(string Source, string Name, string Recorded, string Resolved, string? RecordedFile = null);
+internal sealed record ReadReference(string Source, string Name, string Recorded, string Resolved, string? RecordedFile = null, bool Live = false);
 internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, ReadReference[] References, LiveOccurrence[] Occurrences)
 {
     internal static ReadScope Resolve(ISldWorks app, IReadOnlyList<string> targets, UiDocument[] inventory,
@@ -87,7 +87,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                     return;
                 var model = matches[0].Model;
                 RequireLoadedSource(DocTypes.FromSolidWorks(model.GetType()), file);
-                ResolvePairs(file, ReadLivePairs(model, file), []);
+                ResolvePairs(file, ReadLivePairs(model, file), [], live: true);
                 if (model is not AssemblyDoc)
                     return;
                 var tree = LiveReferenceInventory.Read(model, file, identities, cancel);
@@ -128,7 +128,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
             }
         }
 
-        void ResolvePairs(string source, (string Name, string Path)[] recorded, (string Name, string Path)[] searched)
+        void ResolvePairs(string source, (string Name, string Path)[] recorded, (string Name, string Path)[] searched, bool live = false)
         {
             foreach (var name in recorded.Select(row => row.Name).Concat(searched.Select(row => row.Name))
                          .Distinct(PathIdentity.Comparer))
@@ -147,7 +147,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
                     foreach (var file in resolvedSearch)
                         pending.Enqueue(file);
                     foreach (var resolvedFile in resolvedSearch.DefaultIfEmpty(recordedFile!))
-                        references.Add(new(source, name, original, resolvedFile, recordedFile));
+                        references.Add(new(source, name, original, resolvedFile, recordedFile, live));
                 }
             }
         }

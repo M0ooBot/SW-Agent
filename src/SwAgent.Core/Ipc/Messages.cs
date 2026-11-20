@@ -23,6 +23,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
 [JsonDerivedType(typeof(HeartbeatMessage), "heartbeat")]
 [JsonDerivedType(typeof(ProgressMessage), "progress")]
+[JsonDerivedType(typeof(FindingMessage), "finding")]
 [JsonDerivedType(typeof(InstancesMessage), "instances")]
 [JsonDerivedType(typeof(SelectionMessage), "selection")]
 [JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
@@ -320,6 +321,20 @@ public sealed record ProgressMessage(JobId JobId, string Line) : IpcMessage
     }
 }
 
+/// <summary>Worker → bridge: evidence available even if verification is interrupted.</summary>
+/// <param name="JobId">The running job.</param>
+/// <param name="Finding">One observed finding.</param>
+public sealed record FindingMessage(JobId JobId, JobFinding Finding) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "finding");
+        Wire.Require(Finding is { Path: not null } && !string.IsNullOrWhiteSpace(Finding.Kind) && Finding.Detail is not null,
+            "finding: evidence is missing or malformed.");
+    }
+}
+
 /// <summary>
 /// Worker → bridge: the SolidWorks processes the worker can see (SPEC/02 §9.1), read without any COM
 /// call to SolidWorks; sent when the list changes, at most every 2 s. With a Debug allow list, only the
@@ -543,6 +558,10 @@ public enum JobKind
     [JsonStringEnumMemberName("query")]
     Query,
 
+    /// <summary>A trusted verified read from a snippet.</summary>
+    [JsonStringEnumMemberName("snippet")]
+    Snippet,
+
     /// <summary>
     /// A Debug-only test job (SPEC/02 §7.3): the payload is <c>{what, args}</c>; a Release worker answers
     /// <c>invalid_argument</c>.
@@ -570,6 +589,10 @@ public enum JobPhase
     /// <summary>Converting the value to JSON.</summary>
     [JsonStringEnumMemberName("serialising")]
     Serialising,
+
+    /// <summary>The script returned and verification is in progress.</summary>
+    [JsonStringEnumMemberName("verifying")]
+    Verifying,
 }
 
 /// <summary>A SolidWorks document type, as the bridge sees it.</summary>
