@@ -1,3 +1,4 @@
+using SolidWorks.Interop.sldworks;
 using SwAgent.Internal;
 
 namespace SwAgent;
@@ -70,6 +71,8 @@ public static class Kit
         /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
         /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure the part.</exception>
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <entry id="reading-10-mass-properties-as-an-oracle" />
+        [Entry("reading-10-mass-properties-as-an-oracle")]
         public static MassPropertiesInfo MassProperties(SwPath path) => KitReader.MassProperties(path);
 
         /// <summary>Measures the approximate model-axis-aligned bounds of all solid bodies in the part's active configuration. Includes hidden bodies and ignores the user's selection.</summary>
@@ -79,6 +82,44 @@ public static class Kit
         /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
         /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure the part.</exception>
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <entry id="reading-09-bounding-box" />
+        [Entry("reading-09-bounding-box")]
         public static BoundingBoxInfo BoundingBox(SwPath path) => KitReader.BoundingBox(path);
     }
+
+    /// <summary>Open document lookups for full-API scripts and snippets.</summary>
+    public static class Docs
+    {
+        /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
+        /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
+        /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
+        /// <entry id="connect-07-find-open-document" />
+        [Entry("connect-07-find-open-document")]
+        public static ModelDoc2? FindOpenDocument(string titleSubstring)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(titleSubstring);
+            return ScopedRuntime().FindOpenDocument(titleSubstring);
+        }
+    }
+
+    /// <summary>Feature lookups for full-API scripts and snippets.</summary>
+    public static class Features
+    {
+        /// <summary>Finds a feature by exact, case-sensitive name, including sub-features in the bounded tree walk.</summary>
+        /// <param name="document">A currently open model in the verified scope.</param>
+        /// <param name="name">The feature's name as displayed by SolidWorks.</param>
+        /// <returns>The matching feature, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
+        /// <exception cref="InvalidOperationException">The document is outside the verified scope, or the feature walk exceeded its entry limit.</exception>
+        /// <entry id="connect-08-find-feature-by-name" />
+        [Entry("connect-08-find-feature-by-name")]
+        public static Feature? FindByName(ModelDoc2 document, string name)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return ScopedRuntime().FindFeature(document, name);
+        }
+    }
+
+    private static IScopedKitRuntime ScopedRuntime() => KitRuntime.Required as IScopedKitRuntime
+        ?? throw new InvalidOperationException("This Kit method requires a full-API job with verified targets.");
 }

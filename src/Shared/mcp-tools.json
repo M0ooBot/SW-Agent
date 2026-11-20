@@ -192,8 +192,8 @@
     },
     {
       "name": "kit_help",
-      "title": "Kit.Read reference",
-      "description": "The reference for Kit.Read, the read API that sw_query code calls, from its XML documentation. With no name: the list of types and members. With a name (a type such as FeatureInfo, or a member such as References or Kit.Read.FeatureTree): its signature and documentation.",
+      "title": "Kit reference",
+      "description": "The Kit reference with query and full-API availability and recipe status from the active knowledge package. Omit name for the index or give a type or member such as Kit.Read.FeatureTree or Kit.Docs.FindOpenDocument for its documentation.",
       "inputSchema": {
         "type": "object",
         "properties": {

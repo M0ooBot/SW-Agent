@@ -264,7 +264,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var context = new ScriptContext(app, new ScriptParams(parameters), false, null,
                     new ScriptJobReporter(run.JobId, services.Log, services.Send, scope, scope.ReportFinding),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                var runtime = new VerifiedScriptRuntime(app, caller, scope, scope.ReportFinding, cancel);
+                using var runtime = new VerifiedScriptRuntime(app, caller, scope, scope.ReportFinding, cancel);
                 script.ExecuteScript(runtime, context);
                 context.TryGetResult(out var value);
                 return value;

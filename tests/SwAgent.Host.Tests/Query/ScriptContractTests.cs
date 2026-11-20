@@ -31,6 +31,24 @@ public sealed class ScriptContractTests
         Assert.NotEqual(compiler.KeyFor(code), compiler.KeyFor(code, CompileContract.Script));
     }
 
+    [Theory]
+    [InlineData("""Kit.Docs.FindOpenDocument("Part");""")]
+    [InlineData("""Kit.Features.FindByName(null!, "Front Plane");""")]
+    public void Kit_handle_lookups_are_only_available_in_the_full_API_contract(string code)
+    {
+        using var compiler = new QueryCompiler();
+        using var cache = new QueryCache(compiler);
+        var cancel = TestContext.Current.CancellationToken;
+
+        using var script = cache.GetOrCompileScript(code, cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+
+        using var query = cache.GetOrCompile(code + " return 0;", cancel);
+        Assert.False(query.Succeeded);
+        Assert.Equal(ErrorCode.CompileError, query.Error.Code);
+        Assert.Contains("SolidWorks.Interop.sldworks", query.Error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Script_compiles_typed_interop_and_the_exported_wrapper_matches()
     {
