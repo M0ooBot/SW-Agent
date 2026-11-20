@@ -8,6 +8,48 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
+    public void Scoped_native_roles_round_trip_without_an_output_role_and_bind_exact_source()
+    {
+        var source = Path.GetFullPath("scoped.SLDPRT");
+        var parent = Path.GetDirectoryName(source)!;
+        var state = new WriteFileState(new(1, 2, 0), 256, new string('a', 64));
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var code = ClosedPartEdit.RenameCode + "\n// The source stays exactly as supplied.";
+        var edit = new ClosedPartEdit(Feature: new(ClosedPartFeatureEdit.Rename, "Boss-Extrude1", "New boss"));
+        var preflight = new WritePreflightRequest(instance, [source], parent, Path.GetFileName(source), edit,
+            ScriptRoles: new("targets", false));
+        Assert.Equal(preflight.ScriptRoles, WritePreflightRequest.Parse(preflight.ToPayload()).ScriptRoles);
+        var plan = new ClosedStepPlan(instance, code, source, state, parent, new(1, 1, 0), Path.GetFileName(source),
+            state, "Default", NativeEdit: edit, ScriptRoles: preflight.ScriptRoles);
+        var request = new WriteActRequest("c_00000000000000000000000001", "session", Guid.NewGuid().ToString("N"),
+            plan.ComputeHash(), plan);
+        var parsed = WriteActRequest.Parse(request.ToPayload());
+        Assert.Equal(code, parsed.Plan.Code);
+        Assert.Equal(plan.ScriptRoles, parsed.Plan.ScriptRoles);
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse(
+            (request with { Plan = plan with { Code = code + "\n// later edit" } }).ToPayload()));
+
+        var legacy = new StepRestorePlan(instance, request.ChangeId, parent, new(1, 1, 0),
+            Path.GetFileName(source), state, state, NativePart: true);
+        var restore = new WriteRestoreRequest("c_00000000000000000000000002", request.OwnerSessionId,
+            Guid.NewGuid().ToString("N"), legacy.ComputeHash(), legacy);
+        Assert.Equal(legacy.ComputeHash(), WriteRestoreRequest.Parse(restore.ToPayload()).PlanHash);
+    }
+
+    [Fact]
+    public void New_step_roles_do_not_infer_a_preference_from_source_text()
+    {
+        var parent = Path.GetFullPath("output");
+        var source = Path.GetFullPath("model.SLDPRT");
+        var state = new WriteFileState(new(1, 2, 0), 256, new string('a', 64));
+        var legacy = new ClosedStepPlan(new(123, DateTimeOffset.UnixEpoch), ClosedStepPlan.PreferenceCode,
+            source, state, parent, new(1, 1, 0), "model.step", null, "Default");
+        Assert.Equal(214, legacy.StepProtocol);
+        Assert.Null((legacy with { ScriptRoles = new("model", true, "deliverables") }).StepProtocol);
+        Assert.Equal(214, (legacy with { ScriptRoles = new("model", true, "deliverables", 214) }).StepProtocol);
+    }
+
+    [Fact]
     public void Neutral_import_allows_only_one_new_native_output_and_never_combines_with_a_native_closure()
     {
         const string metadata = """
