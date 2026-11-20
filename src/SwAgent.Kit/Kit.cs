@@ -93,6 +93,8 @@ public static partial class Kit
         /// <summary>Runs a synchronous edit of the approved closed standalone part on the worker's private copy.</summary>
         /// <param name="source">The approved disk path.</param>
         /// <param name="edit">The callback that borrows the editor until it returns.</param>
+        /// <entry id="curves-08-rebuild-once" />
+        [Entry("curves-08-rebuild-once")]
         public static void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -103,6 +105,8 @@ public static partial class Kit
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>
+        /// <entry id="curves-08-rebuild-once" />
+        [Entry("curves-08-rebuild-once")]
         public static void Save(ClosedPartEditor document)
         {
             ArgumentNullException.ThrowIfNull(document);
@@ -113,6 +117,8 @@ public static partial class Kit
         /// <param name="source">The approved native part path.</param>
         /// <param name="destination">The approved STEP file path.</param>
         /// <exception cref="InvalidOperationException">The current job does not have an export grant.</exception>
+        /// <entry id="files-04-export-a-body-to-step" />
+        [Entry("files-04-export-a-body-to-step")]
         public static void Export(SwPath source, SwPath destination)
         {
             ArgumentNullException.ThrowIfNull(source);
@@ -182,6 +188,8 @@ public static partial class Kit
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <param name="name">The fully qualified SolidWorks dimension name.</param>
         /// <param name="metres">The finite dimension value in metres.</param>
+        /// <entry id="features-04-read-a-features-dimensions" />
+        [Entry("features-04-read-a-features-dimensions")]
         public static void SetDrivingDimension(ClosedPartEditor document, string name, double metres)
         {
             ArgumentNullException.ThrowIfNull(document);
@@ -242,6 +250,8 @@ public static partial class Kit
         /// <param name="mark">The nonnegative selection mark.</param>
         /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
         /// <exception cref="InvalidOperationException">Activation or selection cannot be safely performed, or a temporary UI scope is already active.</exception>
+        /// <entry id="reading-04-read-the-selection" />
+        [Entry("reading-04-read-the-selection")]
         public static void WithFeature(ModelDoc2 document, Feature feature, int mark, Action read)
         {
             ArgumentNullException.ThrowIfNull(document);

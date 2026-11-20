@@ -86,7 +86,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             return null;
         try
         {
-            var document = XDocument.Load(path);
+            using var input = File.OpenRead(path);
+            var document = XDocument.Load(input);
             var members = document.Root?.Element("members")?.Elements("member") ?? [];
             var entries = members
                 .Select(m => (Id: (string?)m.Attribute("name") ?? "", Element: m))

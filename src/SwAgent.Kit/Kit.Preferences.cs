@@ -12,7 +12,9 @@ public static partial class Kit
         public static void With(swUserPreferenceToggle_e preference, bool value, Action action) =>
             WithPreference(PreferenceType.Toggle, (int)preference, value, action);
 
-        /// <summary>Runs the action under the approved integer value and restores the original setting.</summary>
+        /// <summary>Runs the action under the approved integer value and restores the original setting. The linked recipe uses the STEP protocol preference.</summary>
+        /// <entry id="files-04-export-a-body-to-step" />
+        [Entry("files-04-export-a-body-to-step")]
         public static void With(swUserPreferenceIntegerValue_e preference, int value, Action action) =>
             WithPreference(PreferenceType.IntegerValue, (int)preference, value, action);
 
