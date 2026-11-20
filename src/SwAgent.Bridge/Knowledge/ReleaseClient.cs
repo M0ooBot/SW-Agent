@@ -158,6 +158,7 @@ internal sealed class ReleaseClient : IDisposable
                 return new LatestAnswer(null, answerTag ?? etag);
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new KnowledgeTransientException($"{_source.LatestUrl} answered HTTP {(int)response.StatusCode}{RateLimit(response)}");
+            await response.Content.LoadIntoBufferAsync(1 << 20, limit.Token).ConfigureAwait(false);
             var bytes = await response.Content.ReadAsByteArrayAsync(limit.Token).ConfigureAwait(false);
             return new LatestAnswer(ParseRelease(bytes), answerTag);
         }

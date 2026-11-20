@@ -55,6 +55,57 @@ public sealed class KnowledgeLockTests : IDisposable
         Assert.Equal(KnowledgeOutcomeKind.Installed, (await install.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken)).Kind);
     }
 
+    [Fact]
+    public async Task A_running_bridge_reloads_two_cli_installs_and_owns_cleanup()
+    {
+#if !DEBUG
+        Assert.Skip("--install-knowledge-zip and --instance are Debug-only switches; this runs against a Debug build.");
+#endif
+        var instance = SwAgent.Bridge.Tests.Support.FakeWorkers.NewInstance();
+        var root = DataRoot.ForCurrentUser(instance);
+        var bridgePath = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            var old = TestPackageBuilder.Standard("2.0.0").WriteFolder(root.SkillsVersionDir("2.0.0"));
+            new CurrentState("2.0.0", null, []).Write(root.CurrentJsonPath);
+            using var service = new KnowledgeService(root, null);
+            var options = new KnowledgeUpdaterOptions(KnowledgePin.Compiled, SemanticVersion.Parse("0.1.0"), "test");
+            await using var bridge = new KnowledgeUpdater(root, options, service, new SwAgent.Bridge.Tests.Support.MemoryLog(), TimeProvider.System);
+            bridge.Start();
+            await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => service.PackageVersion == "2.0.0", TimeSpan.FromSeconds(20), "the running bridge to load knowledge");
+
+            foreach (var version in new[] { "2.1.0", "2.2.0" })
+            {
+                var zip = Path.Combine(_temp.Path, version + ".zip");
+                TestPackageBuilder.Standard(version).WriteZip(zip);
+                using var process = Process.Start(new ProcessStartInfo(bridgePath)
+                {
+                    ArgumentList = { "--install-knowledge-zip", zip, "--instance", instance },
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                })!;
+                var output = process.StandardOutput.ReadToEndAsync(ct);
+                var error = process.StandardError.ReadToEndAsync(ct);
+                await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(60), ct);
+                Assert.True(process.ExitCode == 0, $"exit {process.ExitCode}: {await output} {await error}");
+                Assert.True(service.DbEntry("reading-01-read-the-title", "full", SwAgent.Core.Paths.CallerInfo.Windows).Ok);
+            }
+
+            await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => service.PackageVersion == "2.2.0" && !Directory.Exists(old),
+                TimeSpan.FromSeconds(20), "watcher reload and bridge cleanup");
+            Assert.True(Directory.Exists(root.SkillsVersionDir("2.1.0")));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (Directory.Exists(root.Root))
+                Directory.Delete(root.Root, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Between two processes (SPEC/03 §18.1): the bridge's CLI mode <c>--install-knowledge-zip</c> for a test instance
     /// waits while this process holds that instance's lock, then installs. The test instance's data root is deleted after.

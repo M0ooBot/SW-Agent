@@ -33,7 +33,7 @@ internal static class KnowledgeCli
 
     private static async Task<KnowledgeOutcome> RunAsync(BridgeOptions options, DataRoot dataRoot, IBridgeLog log)
     {
-        var updaterOptions = KnowledgeUpdaterOptions.ForBridge(options) with { LockWait = KnowledgeLock.CliWait };
+        var updaterOptions = KnowledgeUpdaterOptions.ForBridge(options) with { LockWait = KnowledgeLock.CliWait, Cli = true };
         using var service = KnowledgeService.ForProduct(dataRoot);
         var updater = new KnowledgeUpdater(dataRoot, updaterOptions, service, log, TimeProvider.System);
         await using (updater.ConfigureAwait(false))

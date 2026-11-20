@@ -34,7 +34,10 @@ internal enum KnowledgeOutcomeKind
 /// <summary>How a knowledge operation ended, in words for the tray, the log and the Debug pipe commands.</summary>
 /// <param name="Kind">How.</param>
 /// <param name="Text">What happened.</param>
-internal sealed record KnowledgeOutcome(KnowledgeOutcomeKind Kind, string Text);
+internal sealed record KnowledgeOutcome(KnowledgeOutcomeKind Kind, string Text)
+{
+    public bool Announced { get; init; }
+}
 
 /// <summary>A balloon the knowledge side asks for (SPEC/03 §17), each once per version.</summary>
 internal enum KnowledgeNoticeKind
@@ -68,6 +71,9 @@ internal sealed record KnowledgeNotice(KnowledgeNoticeKind Kind, string Version,
 /// <param name="RollbackTo">The version Roll back would go to, or null when it is not offered.</param>
 internal sealed record KnowledgeStatus(string? Current, string? Previous, string? Pending, string? Installing, DateTimeOffset? LastCheck, string? LastOutcome, string? RollbackTo)
 {
+    /// <summary>Whether startup is still loading the initial package.</summary>
+    public bool Loading { get; init; }
+
     /// <summary>Nothing known yet.</summary>
     public static readonly KnowledgeStatus None = new(null, null, null, null, null, null, null);
 
@@ -77,7 +83,8 @@ internal sealed record KnowledgeStatus(string? Current, string? Previous, string
     /// </summary>
     public string StatusLine =>
         Current is null
-            ? Installing is not null ? $"Knowledge: installing {Installing}…" : "Knowledge: none installed"
+            ? Installing is not null ? $"Knowledge: installing {Installing}…"
+                : Loading ? "Knowledge: loading…" : "Knowledge: none installed"
             : "Knowledge " + Current
                 + (Installing is not null && Installing != Current ? $", installing {Installing}…"
                     : Pending is not null ? $", update {Pending} waiting for review" : "");
@@ -110,6 +117,12 @@ internal sealed record KnowledgeUpdaterOptions(KnowledgePin Pin, SemanticVersion
     /// <summary>How long an operation waits for the knowledge lock; null until stopped (the bridge), 5 minutes for a CLI mode.</summary>
     public TimeSpan? LockWait { get; init; }
 
+    /// <summary>CLI modes never remove an installed or pending package or its index.</summary>
+    public bool Cli { get; init; }
+
+    /// <summary>A Debug Kit override changes refusal identity while preserving the HTTP User-Agent.</summary>
+    public string RefusalKey { get; init; } = BridgeVersion;
+
     /// <summary>The options of a bridge or CLI mode started with these options.</summary>
     /// <param name="options">The command line.</param>
     /// <returns>The options.</returns>
@@ -123,8 +136,9 @@ internal sealed record KnowledgeUpdaterOptions(KnowledgePin Pin, SemanticVersion
         return new KnowledgeUpdaterOptions(
             pin,
             options.TestKitVersion is { } kit ? SemanticVersion.Parse(kit) : BuiltKit.Version,
-            options.TestKitVersion is { } testKit ? $"{bridge} (Kit {testKit})" : bridge)
+            bridge)
         {
+            RefusalKey = options.TestKitVersion is { } testKit ? $"{bridge} (Kit {testKit})" : bridge,
             Source = KnowledgeSource.For(options.Instance, options.TestKnowledgeFeed is { } feed ? new Uri(feed) : null, pin),
         };
     }
@@ -151,10 +165,14 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly HashSet<(KnowledgeNoticeKind, string)> _announced = [];
     private readonly ITimer _timer;
-    private KnowledgeStatus _status = KnowledgeStatus.None;
+    private readonly ITimer _reloadTimer;
+    private FileSystemWatcher? _watcher;
+    private RefusedRelease? _repairRefusal;
+    private KnowledgeStatus _status = KnowledgeStatus.None with { Loading = true };
     private CurrentState _state = CurrentState.Empty;
     private string? _installing;
     private string? _pinnedFailure;
+    private DateTimeOffset? _retryAt;
     private DateTimeOffset _startedAt;
     private bool _started;
     private int _stopped;
@@ -172,8 +190,9 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         _service = service ?? throw new ArgumentNullException(nameof(service));
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _time = time ?? throw new ArgumentNullException(nameof(time));
-        _store = new KnowledgeStore(root, options.Pin, options.Kit, log);
+        _store = new KnowledgeStore(root, options.Pin, options.Kit, log, deletePackages: !options.Cli);
         _timer = time.CreateTimer(_ => OnTimer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _reloadTimer = time.CreateTimer(_ => Reload(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>Raised, on any thread, when <see cref="Status"/> may have changed.</summary>
@@ -214,6 +233,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         {
             try
             {
+                StartWatcher();
                 var outcome = await RunAsync("start", async (repair, cancel) =>
                     _options.Source is not null && NeedsPinned(repair)
                         ? await PinnedCoreAsync(cancel).ConfigureAwait(false)
@@ -225,6 +245,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
 #pragma warning restore CA1031
             {
                 _log.Event("knowledge.startError", ex.ToString());
+                RecordFailure($"start failed: {ex.Message}");
             }
             Reschedule(atStart: true);
         });
@@ -236,7 +257,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     /// <returns>How it ended.</returns>
     public async Task<KnowledgeOutcome> CheckAsync(bool fromTray, CancellationToken cancellationToken = default)
     {
-        var outcome = await RunAsync("check", (repair, cancel) => CheckCoreAsync(repair, cancel), cancellationToken).ConfigureAwait(false);
+        var outcome = await RunAsync("check", CheckCoreAsync, cancellationToken, scheduled: !fromTray).ConfigureAwait(false);
         _log.Event("knowledge.checked", $"{(fromTray ? "asked" : "scheduled")}: {outcome.Text}");
         Reschedule(atStart: false);
         return outcome;
@@ -283,6 +304,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgeTransientException)
             {
                 _store.EmptyStaging();
+                RecordFailure($"{zipPath} was not installed: {ex.Message}");
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"{zipPath} was not installed: {ex.Message}"));
             }
             finally
@@ -315,6 +337,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgeTransientException)
             {
+                RecordFailure($"{version} was not installed: {ex.Message}");
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"{version} was not installed: {ex.Message}"));
             }
             finally
@@ -370,6 +393,12 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         if (Interlocked.Exchange(ref _stopped, 1) != 0)
             return;
         _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _reloadTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        lock (_gate)
+        {
+            _watcher?.Dispose();
+            _watcher = null;
+        }
         await _stop.CancelAsync().ConfigureAwait(false);
         if (await _queue.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false))
             _queue.Release();
@@ -382,6 +411,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     {
         await StopAsync().ConfigureAwait(false);
         await _timer.DisposeAsync().ConfigureAwait(false);
+        await _reloadTimer.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>
@@ -462,7 +492,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     }
 
     // The queue: one operation at a time, each under the knowledge lock, after the repair (SPEC/03 §13.1, §13.4).
-    private async Task<KnowledgeOutcome> RunAsync(string what, Func<RepairOutcome, CancellationToken, Task<KnowledgeOutcome>> operation, CancellationToken cancellationToken)
+    private async Task<KnowledgeOutcome> RunAsync(string what, Func<RepairOutcome, CancellationToken, Task<KnowledgeOutcome>> operation, CancellationToken cancellationToken, bool scheduled = false)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         var cancel = linked.Token;
@@ -476,6 +506,11 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
         try
         {
+            lock (_gate)
+            {
+                if (scheduled && _retryAt is { } retry && retry > _time.GetUtcNow())
+                    return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, $"the scheduled retry is due at {Clock(retry)}");
+            }
             using var held = await KnowledgeLock.AcquireAsync(_root.KnowledgeLockPath, _options.LockWait, cancel).ConfigureAwait(false);
             try
             {
@@ -489,22 +524,30 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
         catch (TimeoutException ex)
         {
+            RecordFailure(ex.Message);
             return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, ex.Message);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
             return Stopping();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgePackageException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgePackageException or KnowledgeTransientException or Microsoft.Data.Sqlite.SqliteException)
         {
             // The disk, or a package verified moments ago that no longer opens: nothing is recorded; the next operation repairs.
             _log.Event("knowledge.failed", $"{what}: {ex.Message}");
+            RecordFailure($"{what} failed: {ex.Message}");
             return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"{what} failed: {ex.Message}");
         }
         finally
         {
-            RefreshStatus(); // before the next operation can change the folders
-            _queue.Release();
+            try
+            {
+                RefreshStatus(); // before the next operation can change the folders
+            }
+            finally
+            {
+                _queue.Release();
+            }
         }
     }
 
@@ -517,6 +560,11 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         SetState(repair.State);
         if (repair.Unusable is { } unusable)
         {
+            if (repair.NeedsNewerKit)
+            {
+                _repairRefusal = new RefusedRelease(unusable.Version, unusable.Reason, _options.RefusalKey);
+                WriteCache(c => c with { Refused = _repairRefusal });
+            }
             var then = repair.Current is not null ? $"SW-Agent went back to {repair.Current.Version}"
                 : _options.Source is not null ? $"SW-Agent installs {_options.Pin.Version.Text}"
                 : "no other package is installed";
@@ -526,22 +574,15 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         {
             if (!ReferenceEquals(current, _service.Package))
             {
-                try
-                {
-                    _service.Switch(current);
-                    _log.Event("knowledge.loaded", current.Version);
-                }
-                catch (Exception ex) when (ex is KnowledgePackageException or Microsoft.Data.Sqlite.SqliteException)
-                {
-                    _log.Event("knowledge.notLoaded", $"{current.Version}: {ex.Message}");
-                    _service.Unavailable($"The knowledge package {current.Version} cannot be used: {ex.Message}");
-                }
+                _service.Switch(current);
+                _log.Event("knowledge.loaded", current.Version);
             }
         }
         else
         {
             _service.Unavailable(NoPackageProblem());
         }
+        _store.Cleanup(repair.State, _service.ProtectedVersions(), repair.HasKnownState);
         return repair;
     }
 
@@ -585,11 +626,12 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             CurrentState state;
             lock (_gate)
                 state = _state;
-            await Task.Run(() => Install(verified.Folder, pin.Version.Text, state, $"Knowledge {pin.Version.Text} installed"), cancel).ConfigureAwait(false);
+            var announced = await Task.Run(() => Install(verified.Folder, pin.Version.Text, state, $"Knowledge {pin.Version.Text} installed"), cancel).ConfigureAwait(false);
             lock (_gate)
                 _pinnedFailure = null;
+            ClearRetry();
             WriteCache(c => c with { LastOutcome = $"installed the pinned {pin.Version.Text}", RetryAfter = null });
-            return new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed the pinned knowledge {pin.Version.Text}");
+            return new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed the pinned knowledge {pin.Version.Text}") { Announced = announced };
         }
         catch (Exception ex) when (ex is KnowledgeRefusedException or KnowledgeTransientException or IOException or UnauthorizedAccessException)
         {
@@ -599,8 +641,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             _log.Event("knowledge.pinnedFailed", why);
             if (!_service.IsLoaded)
                 _service.Unavailable(NoPackageProblem());
-            var retry = _time.GetUtcNow() + _options.RetryDelay;
-            WriteCache(c => c with { LastOutcome = $"the pinned install failed: {why}", RetryAfter = retry });
+            var retry = RecordFailure($"the pinned install failed: {why}");
             return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"the pinned knowledge {pin.Version.Text} was not installed: {why}; tried again at {Clock(retry)}");
         }
         finally
@@ -622,22 +663,24 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         LatestAnswer answer;
         try
         {
-            answer = await client.LatestAsync(cache.ETag, cancel).ConfigureAwait(false);
+            answer = await client.LatestAsync(cache.Release is null ? null : cache.ETag, cancel).ConfigureAwait(false);
         }
         catch (KnowledgeTransientException ex)
         {
             return Transient(ex.Message);
         }
-        if (answer.Release is not { } release)
-            return End(answer.ETag, $"no new release (knowledge {repair.Current!.Version} is current)", KnowledgeOutcomeKind.UpToDate);
+        var release = answer.Release ?? (cache.ETag is null ? null : cache.Release);
+        if (release is null)
+            return Transient("the release server returned 304 without a cached release");
 
         if (!KnowledgePin.TryParseTag(release.Tag, out var version))
         {
             _log.Event("knowledge.tagIgnored", $"the latest release's tag '{release.Tag}' is not v<SemVer>; ignored");
-            return End(answer.ETag, $"the latest release ({release.Tag}) is not a version; ignored", KnowledgeOutcomeKind.UpToDate);
+            return End(answer.ETag, release, $"the latest release ({release.Tag}) is not a version; ignored", KnowledgeOutcomeKind.UpToDate);
         }
-        if (WhyNotOffered(version!, repair.State, _store.PendingVersion(), cache.Refused, _options.BridgeVersion) is { } notOffered)
-            return End(answer.ETag, $"{release.Tag} not offered: {notOffered}", KnowledgeOutcomeKind.UpToDate);
+        var refused = _repairRefusal?.Version == version!.Text ? _repairRefusal : cache.Refused;
+        if (WhyNotOffered(version, repair.State, _store.PendingVersion(), refused, _options.RefusalKey) is { } notOffered)
+            return End(answer.ETag, release, $"{release.Tag} not offered: {notOffered}", KnowledgeOutcomeKind.UpToDate);
         var (asset, sha256, problem) = CheckAsset(release, version!, _options.Limits.MaxAssetBytes);
         if (problem is not null)
             return Transient($"{release.Tag}: {problem}");
@@ -654,18 +697,18 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             {
                 var record = new PendingRelease(version!.Text, release, asset, verified.Package.PackageJsonSha256);
                 await Task.Run(() => _store.MakePending(verified, record), cancel).ConfigureAwait(false);
-                Announce(KnowledgeNoticeKind.WaitingForReview, version.Text, $"Knowledge update {version.Text} changes scripts: review it.");
-                return End(answer.ETag, $"{version.Text} waits for review ({string.Join(", ", changes.Select(c => $"{c.Id} {c.Kind.ToString().ToLowerInvariant()}"))})", KnowledgeOutcomeKind.Pending);
+                var announced = Announce(KnowledgeNoticeKind.WaitingForReview, version.Text, $"Knowledge update {version.Text} changes scripts: review it.");
+                return End(answer.ETag, release, $"{version.Text} waits for review ({string.Join(", ", changes.Select(c => $"{c.Id} {c.Kind.ToString().ToLowerInvariant()}"))})", KnowledgeOutcomeKind.Pending) with { Announced = announced };
             }
             SetInstalling(version!.Text);
-            await Task.Run(() => Install(verified.Folder, version.Text, repair.State, $"Knowledge updated to {version.Text}"), cancel).ConfigureAwait(false);
-            return End(answer.ETag, $"installed {version.Text}", KnowledgeOutcomeKind.Installed);
+            var announcedInstall = await Task.Run(() => Install(verified.Folder, version.Text, repair.State, $"Knowledge updated to {version.Text}"), cancel).ConfigureAwait(false);
+            return End(answer.ETag, release, $"installed {version.Text}", KnowledgeOutcomeKind.Installed) with { Announced = announcedInstall };
         }
         catch (KnowledgeRefusedException ex)
         {
             _log.Event("knowledge.refused", $"{version!.Text}: {ex.Message}");
-            Announce(KnowledgeNoticeKind.Refused, version.Text, $"Knowledge update {version.Text} was refused: {ex.Message}.");
-            return End(answer.ETag, $"refused {version.Text}: {ex.Message}", KnowledgeOutcomeKind.Refused, new RefusedRelease(version.Text, ex.Message, _options.BridgeVersion));
+            var announced = Announce(KnowledgeNoticeKind.Refused, version.Text, $"Knowledge update {version.Text} was refused: {ex.Message}.");
+            return End(answer.ETag, release, $"refused {version.Text}: {ex.Message}", KnowledgeOutcomeKind.Refused, new RefusedRelease(version.Text, ex.Message, _options.RefusalKey)) with { Announced = announced };
         }
         catch (Exception ex) when (ex is KnowledgeTransientException or IOException or UnauthorizedAccessException)
         {
@@ -678,29 +721,44 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     }
 
     // An install (SPEC/03 §13.4), with its balloon.
-    private void Install(string folder, string version, CurrentState state, string balloon)
+    private bool Install(string folder, string version, CurrentState state, string balloon)
     {
         var (next, _) = _store.Install(folder, version, state, _service);
         SetState(next);
-        Announce(KnowledgeNoticeKind.Installed, version, balloon + ".");
+        return Announce(KnowledgeNoticeKind.Installed, version, balloon + ".");
     }
 
     // The release reached an end state (installed, pending, refused, not offered): the ETag is stored (SPEC/03 §13.2).
-    private KnowledgeOutcome End(string? etag, string outcome, KnowledgeOutcomeKind kind, RefusedRelease? refused = null)
+    private KnowledgeOutcome End(string? etag, ReleaseInfo release, string outcome, KnowledgeOutcomeKind kind, RefusedRelease? refused = null)
     {
         var now = _time.GetUtcNow();
-        WriteCache(c => new UpdateCache(etag, now, outcome, null, refused ?? c.Refused));
+        ClearRetry();
+        WriteCache(c => new UpdateCache(etag, now, outcome, null, refused ?? c.Refused) { Release = release });
         return new KnowledgeOutcome(kind, outcome);
     }
 
     // SPEC/03 §13.2: nothing refused, the ETag not stored, retryAfter in an hour, logged; the tray says it only when asked.
     private KnowledgeOutcome Transient(string why)
     {
+        var retry = RecordFailure($"failed: {why}", checkedForRelease: true);
+        _log.Event("knowledge.checkFailed", $"{why}; tried again at {retry:O}");
+        return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"the knowledge check failed: {why}; tried again at {Clock(retry)}");
+    }
+
+    private DateTimeOffset RecordFailure(string outcome, bool checkedForRelease = false)
+    {
         var now = _time.GetUtcNow();
         var retry = now + _options.RetryDelay;
-        _log.Event("knowledge.checkFailed", $"{why}; tried again at {retry:O}");
-        WriteCache(c => c with { LastCheck = now, LastOutcome = $"failed: {why}", RetryAfter = retry });
-        return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, $"the knowledge check failed: {why}; tried again at {Clock(retry)}");
+        lock (_gate)
+            _retryAt = retry;
+        WriteCache(c => c with { LastCheck = checkedForRelease ? now : c.LastCheck, LastOutcome = outcome, RetryAfter = retry });
+        return retry;
+    }
+
+    private void ClearRetry()
+    {
+        lock (_gate)
+            _retryAt = null;
     }
 
     private static string Clock(DateTimeOffset time) => time.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
@@ -717,15 +775,17 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
     }
 
-    private void Announce(KnowledgeNoticeKind kind, string version, string text)
+    private bool Announce(KnowledgeNoticeKind kind, string version, string text)
     {
         lock (_gate)
         {
             if (!_announced.Add((kind, version)))
-                return;
+                return false;
         }
         _log.Event("knowledge.notice", text);
-        Notice?.Invoke(new KnowledgeNotice(kind, version, text));
+        var listener = Notice;
+        listener?.Invoke(new KnowledgeNotice(kind, version, text));
+        return listener is not null;
     }
 
     private void SetState(CurrentState state)
@@ -772,6 +832,77 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         Changed?.Invoke();
     }
 
+    private void StartWatcher()
+    {
+        if (_options.Cli)
+            return;
+        try
+        {
+            Directory.CreateDirectory(_root.SkillsDir);
+            lock (_gate)
+            {
+                if (_watcher is not null || Volatile.Read(ref _stopped) != 0)
+                    return;
+                var watcher = new FileSystemWatcher(_root.SkillsDir, Path.GetFileName(_root.CurrentJsonPath))
+                {
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite,
+                };
+                watcher.Changed += (_, _) => ScheduleReload(TimeSpan.FromMilliseconds(100));
+                watcher.Created += (_, _) => ScheduleReload(TimeSpan.FromMilliseconds(100));
+                watcher.Deleted += (_, _) => ScheduleReload(TimeSpan.FromMilliseconds(100));
+                watcher.Renamed += (_, _) => ScheduleReload(TimeSpan.FromMilliseconds(100));
+                watcher.Error += (_, _) => ScheduleReload(TimeSpan.FromMilliseconds(100));
+                try
+                {
+                    watcher.EnableRaisingEvents = true;
+                    _watcher = watcher;
+                }
+                catch
+                {
+                    watcher.Dispose();
+                    throw;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Event("knowledge.watchFailed", ex.Message);
+            ScheduleReload(_options.RetryDelay);
+        }
+    }
+
+    private void ScheduleReload(TimeSpan delay)
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _stopped) == 0)
+                _reloadTimer.Change(delay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    // An external installer may commit more than once while the bridge is busy. The queued reload
+    // reads the latest committed state under the same lock used by those installers.
+    private void Reload() => _ = Task.Run(async () =>
+    {
+        try
+        {
+            StartWatcher();
+            var outcome = await RunAsync("reload", (_, _) => Task.FromResult(
+                new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, StatusLine)), CancellationToken.None).ConfigureAwait(false);
+            if (outcome.Kind == KnowledgeOutcomeKind.Failed)
+                ScheduleReload(_options.RetryDelay);
+            Reschedule(atStart: false);
+        }
+#pragma warning disable CA1031 // Background reloads must leave the bridge running.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("knowledge.reloadError", ex.ToString());
+            RecordFailure($"reload failed: {ex.Message}");
+            ScheduleReload(_options.RetryDelay);
+        }
+    });
+
     private void Reschedule(bool atStart)
     {
         if (_options.Source is null || !Volatile.Read(ref _started) || Volatile.Read(ref _stopped) != 0)
@@ -779,11 +910,16 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         var now = _time.GetUtcNow();
         var needsPinned = Status.Current is not { } current || !SemanticVersion.TryParse(current, out var installed) || _options.Pin.Version.IsNewerThan(installed!);
         var due = NextCheck(UpdateCache.Read(_root.KnowledgeUpdatePath, _log), needsPinned, now, atStart, _options);
-        if (atStart && due < _startedAt + _options.StartDelay && !needsPinned)
+        if (due < _startedAt + _options.StartDelay && !needsPinned)
             due = _startedAt + _options.StartDelay;
         try
         {
-            _timer.Change(due <= now ? TimeSpan.Zero : due - now, Timeout.InfiniteTimeSpan);
+            lock (_gate)
+            {
+                if (_retryAt is { } retry && retry > due)
+                    due = retry;
+                _timer.Change(due <= now ? TimeSpan.Zero : due - now, Timeout.InfiniteTimeSpan);
+            }
             _log.Event("knowledge.scheduled", due.ToString("O", CultureInfo.InvariantCulture));
         }
         catch (ObjectDisposedException)
@@ -804,6 +940,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
 #pragma warning restore CA1031
         {
             _log.Event("knowledge.checkError", ex.ToString());
+            RecordFailure($"check failed: {ex.Message}");
             Reschedule(atStart: false);
         }
     });

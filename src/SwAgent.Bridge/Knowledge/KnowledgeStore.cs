@@ -1,5 +1,4 @@
 using System.IO;
-using Microsoft.Data.Sqlite;
 using SwAgent.Core;
 
 namespace SwAgent.Bridge.Knowledge;
@@ -8,7 +7,12 @@ namespace SwAgent.Bridge.Knowledge;
 /// <param name="State">current.json after the repair (rewritten when the current package was unusable).</param>
 /// <param name="Current">The current package, loaded and its index ready; null when there is none usable.</param>
 /// <param name="Unusable">The version found unusable and why, or null.</param>
-internal sealed record RepairOutcome(CurrentState State, KnowledgePackage? Current, (string Version, string Reason)? Unusable);
+internal sealed record RepairOutcome(CurrentState State, KnowledgePackage? Current, (string Version, string Reason)? Unusable)
+{
+    public bool NeedsNewerKit { get; init; }
+
+    public bool HasKnownState { get; init; } = true;
+}
 
 /// <summary>
 /// The knowledge folders (SPEC/03 §13.1, §13.4), each method called by the holder of the knowledge lock: the start-up
@@ -29,18 +33,21 @@ internal sealed class KnowledgeStore
     private readonly KnowledgePin _pin;
     private readonly SemanticVersion _kit;
     private readonly IBridgeLog _log;
+    private readonly bool _deletePackages;
 
     /// <summary>The folders of a data root.</summary>
     /// <param name="root">The data root.</param>
     /// <param name="pin">The pin (rollback's floor).</param>
     /// <param name="kit">The running Kit version.</param>
     /// <param name="log">The bridge log.</param>
-    public KnowledgeStore(DataRoot root, KnowledgePin pin, SemanticVersion kit, IBridgeLog log)
+    /// <param name="deletePackages">Whether this is the running bridge, which owns package cleanup.</param>
+    public KnowledgeStore(DataRoot root, KnowledgePin pin, SemanticVersion kit, IBridgeLog log, bool deletePackages = true)
     {
         _root = root ?? throw new ArgumentNullException(nameof(root));
         _pin = pin ?? throw new ArgumentNullException(nameof(pin));
         _kit = kit ?? throw new ArgumentNullException(nameof(kit));
         _log = log ?? throw new ArgumentNullException(nameof(log));
+        _deletePackages = deletePackages;
     }
 
     /// <summary>The data root.</summary>
@@ -53,12 +60,12 @@ internal sealed class KnowledgeStore
     internal Action<string, string> Move { get; init; } = Directory.Move;
 
     /// <summary>
-    /// The start-up repair (SPEC/03 §13.4): empties <c>skills.staging\</c>; deletes a pending folder without its release
-    /// file, a release file without its folder and a pending version at or below <c>current</c>; trusts current.json
-    /// and deletes a <c>skills\&lt;version&gt;\</c> it does not name; checks the current package and, when it is unusable
+    /// The start-up repair (SPEC/03 §13.4): empties <c>skills.staging\</c> and
+    /// checks the current package and, when it is unusable
     /// (no current.json, unreadable JSON, a missing folder, a <c>Load</c> failure, a <c>minKit</c> above the running Kit),
     /// falls back to <c>previous</c> if usable, else to none (the pinned install follows), writing current.json with the
-    /// unusable version in <c>skipped</c>; and sweeps index files of other packages.
+    /// unusable version in <c>skipped</c> unless only the Kit version is incompatible.
+    /// The bridge cleans up unreferenced paths after switching lookups.
     /// </summary>
     /// <param name="loaded">The package the bridge has loaded, or null: when it is the current one (same <c>package.json</c>), it is not loaded again.</param>
     /// <returns>What it found.</returns>
@@ -77,9 +84,6 @@ internal sealed class KnowledgeStore
             unreadable = ex.Message;
         }
 
-        if (state is not null)
-            DeleteUnnamedPackages(state);
-        RepairPending(state?.Current);
 
         if (state is null)
         {
@@ -89,37 +93,28 @@ internal sealed class KnowledgeStore
                 _log.Event("knowledge.unusable", $"{unreadable}; written again empty");
                 CurrentState.Empty.Write(_root.CurrentJsonPath);
             }
-            SweepIndexes(CurrentState.Empty);
-            return new RepairOutcome(CurrentState.Empty, null, unreadable is null ? null : ("current.json", unreadable));
+            return new RepairOutcome(CurrentState.Empty, null, unreadable is null ? null : ("current.json", unreadable)) { HasKnownState = false };
         }
         if (state.Current is null)
-        {
-            SweepIndexes(state);
             return new RepairOutcome(state, null, null);
-        }
 
-        var (current, why) = Usable(state.Current, loaded);
+        var (current, why, needsNewerKit) = Usable(state.Current, loaded);
         if (current is not null)
-        {
-            SweepIndexes(state);
             return new RepairOutcome(state, current, null);
-        }
 
         _log.Event("knowledge.unusable", $"{state.Current}: {why}");
-        var skipped = state.Skipped.Contains(state.Current, StringComparer.Ordinal) ? state.Skipped : [.. state.Skipped, state.Current];
+        var skipped = needsNewerKit || state.Skipped.Contains(state.Current, StringComparer.Ordinal) ? state.Skipped : [.. state.Skipped, state.Current];
         KnowledgePackage? fallback = null;
         if (state.Previous is not null)
         {
-            (fallback, var previousWhy) = Usable(state.Previous, null);
+            (fallback, var previousWhy, _) = Usable(state.Previous, null);
             if (fallback is null)
                 _log.Event("knowledge.unusable", $"{state.Previous} (previous): {previousWhy}");
         }
         var repaired = fallback is not null ? new CurrentState(state.Previous, null, skipped) : new CurrentState(null, null, skipped);
         repaired.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.repaired", fallback is not null ? $"back to {state.Previous}" : "no usable package; the pinned install follows");
-        DeleteUnnamedPackages(repaired);
-        SweepIndexes(repaired);
-        return new RepairOutcome(repaired, fallback, (state.Current, why!));
+        return new RepairOutcome(repaired, fallback, (state.Current, why!)) { NeedsNewerKit = needsNewerKit };
     }
 
     /// <summary>The version waiting for review, or null (after the repair there is at most one).</summary>
@@ -181,16 +176,30 @@ internal sealed class KnowledgeStore
     {
         ArgumentNullException.ThrowIfNull(state);
         var target = _root.SkillsVersionDir(version);
-        // Only the current package is kept in the way: the old previous is not needed once this one is current.
-        Rename(folder, target, state.Current is { } current ? [current] : []);
-        var installed = Load(target);
+        var keep = service?.ProtectedVersions() ?? [];
+        if (state.Current is { } current)
+            keep.Add(current);
+        if (state.Previous is { } previous)
+            keep.Add(previous);
+
+        KnowledgePackage installed;
+        if (Directory.Exists(target) && (!_deletePackages || keep.Contains(version)))
+        {
+            installed = Load(target);
+            if (installed.PackageJsonSha256 != PackageVerifier.Sha256File(Path.Combine(folder, "package.json")))
+                throw new IOException($"{target} is in use by this or another bridge process; its content differs from the verified package");
+            PackageVerifier.CheckFolder(_root, target, SemanticVersion.Parse(version), _kit, installed.PackageJsonSha256);
+        }
+        else
+        {
+            Rename(folder, target, keep);
+            installed = Load(target);
+        }
         var next = new CurrentState(version, state.Current is { } old && old != version ? old : state.Previous, [.. state.Skipped.Where(s => s != version)]);
         next.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.installed", $"{version} (previous {next.Previous ?? "none"})");
         service?.Switch(installed);
-        RepairPending(version); // pending versions at or below the new current (an installed pending one's release file too)
-        DeleteUnnamedPackages(next);
-        SweepIndexes(next);
+        Cleanup(next, service?.ProtectedVersions() ?? []);
         return (next, installed);
     }
 
@@ -252,7 +261,7 @@ internal sealed class KnowledgeStore
         ArgumentNullException.ThrowIfNull(state);
         if (RollbackTarget(state) is not { } target || state.Current is not { } current)
             throw new KnowledgePackageException("there is no installed package to roll back to (the previous one is missing or older than the pinned one)");
-        var (package, why) = Usable(target, null);
+        var (package, why, _) = Usable(target, null);
         if (package is null)
             throw new KnowledgePackageException($"{target} cannot be used: {why}");
         var skipped = state.Skipped.Where(s => s != target).ToList();
@@ -262,7 +271,7 @@ internal sealed class KnowledgeStore
         next.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.rolledBack", $"{current} -> {target} (skipped: {string.Join(", ", skipped)})");
         service?.Switch(package);
-        SweepIndexes(next);
+        Cleanup(next, service?.ProtectedVersions() ?? []);
         return (next, package);
     }
 
@@ -274,7 +283,7 @@ internal sealed class KnowledgeStore
     /// <param name="version">The version.</param>
     /// <param name="loaded">A package already loaded, or null.</param>
     /// <returns>The package, or null and why not.</returns>
-    public (KnowledgePackage? Package, string? Why) Usable(string version, KnowledgePackage? loaded)
+    public (KnowledgePackage? Package, string? Why, bool NeedsNewerKit) Usable(string version, KnowledgePackage? loaded)
     {
         string folder;
         try
@@ -283,29 +292,27 @@ internal sealed class KnowledgeStore
         }
         catch (ArgumentException ex)
         {
-            return (null, ex.Message);
+            return (null, ex.Message, false);
         }
         var packageJson = Path.Combine(folder, "package.json");
-        if (!File.Exists(packageJson))
-            return (null, $"{folder} is not an installed package (no package.json)");
         try
         {
             if (loaded is not null && loaded.Version == version && PackageVerifier.Sha256File(packageJson) == loaded.PackageJsonSha256
                 && string.Equals(Path.GetFullPath(loaded.Root), Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
-                return (loaded, null);
+                return (loaded, null, false);
             var package = KnowledgePackage.Load(folder);
             if (package.Version != version)
-                return (null, $"its package.json says version {package.Version}");
+                return (null, $"its package.json says version {package.Version}", false);
             if (PackageVerifier.KitProblem(package.MinKit, _kit) is { } kitProblem)
-                return (null, kitProblem);
+                return (null, kitProblem, SemanticVersion.TryParse(package.MinKit, out _));
             using (KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_root, package), package))
             {
             }
-            return (package, null);
+            return (package, null, false);
         }
-        catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is KnowledgePackageException or FileNotFoundException or DirectoryNotFoundException)
         {
-            return (null, ex.Message);
+            return (null, ex.Message, false);
         }
     }
 
@@ -334,43 +341,46 @@ internal sealed class KnowledgeStore
         }
     }
 
-    // The pending versions on disk (folder and release file both), oldest first.
+    // A single directory listing sees whether a release record exists without File.Exists
+    // masking an access error on its path as a missing record.
+    private (List<string> Folders, List<string> Files) PendingEntries()
+    {
+        try
+        {
+            return (Directory.EnumerateDirectories(_root.SkillsPendingDir).Select(Path.GetFileName).OfType<string>().ToList(),
+                Directory.EnumerateFiles(_root.SkillsPendingDir).Select(Path.GetFileName).OfType<string>().ToList());
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return ([], []);
+        }
+    }
+
     private List<string> PendingVersions()
     {
-        if (!Directory.Exists(_root.SkillsPendingDir))
-            return [];
-        return [.. Directory.EnumerateDirectories(_root.SkillsPendingDir)
-            .Select(Path.GetFileName)
-            .OfType<string>()
-            .Where(v => SemanticVersion.TryParse(v, out _) && File.Exists(_root.PendingReleasePath(v)))
+        var (folders, files) = PendingEntries();
+        return PendingVersions(folders, files);
+    }
+
+    private static List<string> PendingVersions(IEnumerable<string> folders, IEnumerable<string> files)
+    {
+        var records = files.ToHashSet(StringComparer.Ordinal);
+        return [.. folders.Where(v => SemanticVersion.TryParse(v, out _) && records.Contains(v + ".release.json"))
             .Order(Comparer<string>.Create((a, b) => SemanticVersion.Parse(a).ComparePrecedence(SemanticVersion.Parse(b))))];
     }
 
-    // SPEC/03 §13.4: a folder without its release file, a release file without its folder, a version at or below current;
-    // and of several (an interrupted replace), all but the newest.
+    // SPEC/03 §13.4: remove orphaned entries and keep at most the newest pending version.
     private void RepairPending(string? current)
     {
-        var pending = _root.SkillsPendingDir;
-        if (!Directory.Exists(pending))
-            return;
-        foreach (var dir in Directory.EnumerateDirectories(pending))
-        {
-            var name = Path.GetFileName(dir);
-            if (!SemanticVersion.TryParse(name, out _) || !File.Exists(Path.Combine(pending, name + ".release.json")))
-                TryDelete(dir, isFolder: true);
-        }
-        foreach (var file in Directory.EnumerateFiles(pending))
-        {
-            var name = Path.GetFileName(file);
-            var version = name.EndsWith(".release.json", StringComparison.Ordinal) ? name[..^".release.json".Length] : null;
-            if (version is null || !SemanticVersion.TryParse(version, out _) || !Directory.Exists(Path.Combine(pending, version)))
-                TryDelete(file, isFolder: false);
-        }
-        var versions = PendingVersions();
-        foreach (var version in versions.Take(versions.Count - 1))
-            DeletePending(version);
-        if (versions.LastOrDefault() is { } last && current is not null && !IsNewer(last, current))
-            DeletePending(last);
+        var (folders, files) = PendingEntries();
+        var versions = PendingVersions(folders, files);
+        var keep = versions.LastOrDefault();
+        if (keep is not null && current is not null && !IsNewer(keep, current))
+            keep = null;
+        foreach (var folder in folders.Where(name => name != keep))
+            TryDelete(Path.Combine(_root.SkillsPendingDir, folder), isFolder: true);
+        foreach (var file in files.Where(name => keep is null || name != keep + ".release.json"))
+            TryDelete(Path.Combine(_root.SkillsPendingDir, file), isFolder: false);
     }
 
     private void DeletePending(string version)
@@ -379,15 +389,26 @@ internal sealed class KnowledgeStore
         TryDelete(_root.PendingReleasePath(version), isFolder: false);
     }
 
+    /// <summary>Cleans up after the bridge switches its lookups. The CLI leaves cleanup to the bridge.</summary>
+    public void Cleanup(CurrentState state, IReadOnlySet<string> protectedVersions, bool knownState = true)
+    {
+        if (!_deletePackages)
+            return;
+        RepairPending(state.Current);
+        if (knownState)
+            DeleteUnnamedPackages(state, protectedVersions);
+        SweepIndexes(state, protectedVersions);
+    }
+
     // Installed packages other than current and previous (a schema-1 folder from Phases A-B included).
-    private void DeleteUnnamedPackages(CurrentState state)
+    private void DeleteUnnamedPackages(CurrentState state, IReadOnlySet<string> protectedVersions)
     {
         if (!Directory.Exists(_root.SkillsDir))
             return;
         foreach (var dir in Directory.EnumerateDirectories(_root.SkillsDir))
         {
             var name = Path.GetFileName(dir);
-            if (name != state.Current && name != state.Previous)
+            if (name != state.Current && name != state.Previous && !protectedVersions.Contains(name))
                 TryDelete(dir, isFolder: true);
         }
     }
@@ -398,7 +419,8 @@ internal sealed class KnowledgeStore
     /// deleted (open) is skipped and tried again next time.
     /// </summary>
     /// <param name="state">current.json.</param>
-    public void SweepIndexes(CurrentState state)
+    /// <param name="protectedVersions">Versions still serving lookups.</param>
+    public void SweepIndexes(CurrentState state, IReadOnlySet<string>? protectedVersions = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (!Directory.Exists(_root.IndexDir))
@@ -417,11 +439,13 @@ internal sealed class KnowledgeStore
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 _log.Event("knowledge.sweepSkipped", $"{packageJson}: {ex.Message}");
+                return; // a failed read does not prove the index isn't needed
             }
         }
         foreach (var file in Directory.EnumerateFiles(_root.IndexDir))
         {
-            if (!keep.Contains(Path.GetFileName(file)))
+            var name = Path.GetFileName(file);
+            if (!keep.Contains(name) && !(protectedVersions?.Any(v => name.StartsWith(v + "-", StringComparison.OrdinalIgnoreCase)) ?? false))
                 TryDelete(file, isFolder: false);
         }
     }

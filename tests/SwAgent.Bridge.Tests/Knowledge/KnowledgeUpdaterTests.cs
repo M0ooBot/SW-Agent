@@ -100,6 +100,8 @@ public sealed class KnowledgeUpdaterTests
         Assert.Equal("the pending update changed; open the review again", await rig.Updater.InstallPendingAsync("2.1.0", sha, Ct));
         Assert.Equal("2.0.0", rig.Service.PackageVersion);
         Assert.Empty(rig.Folders().Pending);
+        Assert.Equal(KnowledgeOutcomeKind.Pending, (await rig.CheckAsync()).Kind);
+        Assert.Contains(rig.Feed.Requests, r => r.Path == "/releases/latest" && r.Status == 304);
     }
 
     [Fact]
@@ -179,6 +181,10 @@ public sealed class KnowledgeUpdaterTests
     [InlineData(nameof(PackageFault.BadHash), "'skills/sw-macro-database/SKILL.md' does not have the SHA-256 package.json lists")]
     [InlineData(nameof(PackageFault.PathRuleName), "the zip entry 'skills/sw-macro-database/entries/bad name.md' breaks the path rule")]
     [InlineData(nameof(PackageFault.DuplicateNameInTwoCases), "two entries named 'SKILLS/sw-macro-database/SKILL.md' (ignoring case)")]
+    [InlineData(nameof(PackageFault.ConflictingDirectoryCase), "names the folder 'skills' as 'SKILLS' too")]
+    [InlineData(nameof(PackageFault.FileAndDirectoryClash), "the zip entry 'skills' is a file and a folder")]
+    [InlineData(nameof(PackageFault.ListedPathCaseMismatch), "'skills/sw-macro-database/skill.md' is in the package but not in package.json's files")]
+    [InlineData(nameof(PackageFault.BackupSkillOnly), "the package has no skills/sw-macro-contribute/ (its SKILL.md is missing)")]
     [InlineData(nameof(PackageFault.SymlinkEntry), "'skills/sw-macro-database/link' is a symbolic link")]
     [InlineData(nameof(PackageFault.OversizedEntry), "the zip extracts to more than 1 MiB")]
     [InlineData(nameof(PackageFault.TooNewMinKit), "needs SW-Agent with Kit 99.0.0 or later")]
@@ -232,25 +238,28 @@ public sealed class KnowledgeUpdaterTests
         rig.Feed.Latest = FeedRelease.Of(release);
         Assert.Equal(KnowledgeOutcomeKind.Refused, (await rig.CheckAsync()).Kind);
 
-        rig.NewUpdater(o => o with { Kit = SemanticVersion.Parse("0.2.0"), BridgeVersion = KnowledgeRig.BridgeVersion + " (Kit 0.2.0)" });
-        rig.Feed.Latest = rig.Feed.Latest! with { Notes = "another ETag" };
+        rig.NewUpdater(o => o with { Kit = SemanticVersion.Parse("0.2.0"), RefusalKey = KnowledgeRig.BridgeVersion + " (Kit 0.2.0)" });
 
         Assert.Equal(KnowledgeOutcomeKind.Installed, (await rig.CheckAsync()).Kind);
         Assert.Equal("2.1.0", rig.Service.PackageVersion);
+        Assert.Contains(rig.Feed.Requests, r => r.Path == "/releases/latest" && r.Status == 304);
     }
 
-    [Fact]
-    public async Task A_short_download_is_transient_not_refused_and_is_retried()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_short_download_is_transient_not_refused_and_is_retried(bool cutConnection)
     {
         await using var rig = await KnowledgeRig.StartAsync();
         var release = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
-        rig.Feed.Latest = release with { Assets = [release.Assets[0] with { ServeBytes = release.Assets[0].Bytes.Length / 2 }] };
+        rig.Feed.Latest = release with { Assets = [release.Assets[0] with { ServeBytes = release.Assets[0].Bytes.Length / 2, CutConnection = cutConnection }] };
 
         var before = DateTimeOffset.UtcNow;
         var outcome = await rig.CheckAsync();
 
         Assert.Equal(KnowledgeOutcomeKind.Failed, outcome.Kind);
-        Assert.Contains("the download ended after", outcome.Text, StringComparison.Ordinal);
+        if (!cutConnection)
+            Assert.Contains("the download ended after", outcome.Text, StringComparison.Ordinal);
         AssertTransient(rig, before);
 
         rig.Feed.Latest = release;
@@ -464,7 +473,8 @@ public sealed class KnowledgeUpdaterTests
 
         await rig.Updater.InstallPinnedAsync(Ct);
 
-        Assert.Equal(new CurrentState("2.0.0", null, ["2.1.0"]).ToString(), rig.Current!.ToString());
+        Assert.Equal(new CurrentState("2.0.0", null, []).ToString(), rig.Current!.ToString());
+        Assert.Equal("2.1.0", rig.Cache.Refused?.Version);
         Assert.Contains(rig.Notices, n => n.Kind == KnowledgeNoticeKind.CurrentUnusable && n.Text.Contains("needs SW-Agent with Kit 0.2.0 or later", StringComparison.Ordinal));
         Assert.Equal("2.0.0", rig.Service.PackageVersion);
     }
@@ -529,6 +539,116 @@ public sealed class KnowledgeUpdaterTests
 
         await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Service.PackageVersion == "2.0.0", TimeSpan.FromSeconds(30), "the pinned install to be tried again");
         Assert.True(rig.Feed.Requests.Count(r => r.Path == "/releases/download/v2.0.0/sw-macro-database-2.0.0.zip") >= 2);
+    }
+
+    [Fact]
+    public async Task An_unwritable_retry_cache_does_not_cause_a_rapid_retry_loop()
+    {
+        await using var rig = await KnowledgeRig.StartAsync(installPinned: false);
+        Directory.CreateDirectory(rig.Root.KnowledgeUpdatePath);
+        rig.Feed.FailWith500 = true;
+
+        rig.Updater.Start();
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Log.Has("knowledge.cacheNotWritten"),
+            TimeSpan.FromSeconds(30), "the scheduled install to fail without writing the cache");
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+
+        Assert.Single(rig.Feed.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_locked_current_file_or_index_does_not_remove_the_installed_package(bool lockIndex)
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
+        Assert.Equal(KnowledgeOutcomeKind.Installed, (await rig.CheckAsync()).Kind);
+        rig.NewUpdater(newProcess: true);
+        var path = lockIndex
+            ? KnowledgeIndex.PathFor(rig.Root, KnowledgePackage.Load(rig.Root.SkillsVersionDir("2.1.0")))
+            : rig.Root.CurrentJsonPath;
+
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Equal(KnowledgeOutcomeKind.Failed, (await rig.Updater.InstallPinnedAsync(Ct)).Kind);
+            Assert.Equal(["2.0.0", "2.1.0"], rig.Folders().Skills);
+            Assert.Null(rig.Cache.Refused);
+            Assert.NotNull(rig.Cache.RetryAfter);
+        }
+
+        Assert.Equal("2.1.0", rig.Current?.Current);
+        Assert.Empty(rig.Current!.Skipped);
+        Assert.Equal(KnowledgeOutcomeKind.NothingToDo, (await rig.Updater.InstallPinnedAsync(Ct)).Kind);
+        Assert.Equal("2.1.0", rig.Service.PackageVersion);
+    }
+
+    [Fact]
+    public async Task A_locked_pending_release_is_kept_until_review_can_continue()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0", changeScript: true));
+        Assert.Equal(KnowledgeOutcomeKind.Pending, (await rig.CheckAsync()).Kind);
+        var releasePath = rig.Root.PendingReleasePath("2.1.0");
+        var sha = PendingRelease.Read(releasePath).PackageSha256;
+        using (File.Open(releasePath, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.NotNull(await rig.Updater.InstallPendingAsync("2.1.0", sha, Ct));
+            Assert.Equal(["2.1.0", "2.1.0.release.json"], rig.Folders().Pending);
+        }
+
+        Assert.Null(await rig.Updater.InstallPendingAsync("2.1.0", sha, Ct));
+    }
+
+    [Theory]
+    [InlineData("same-origin", true)]
+    [InlineData("http", false)]
+    [InlineData("loop", false)]
+    public async Task Asset_redirects_follow_only_allowed_locations(string scenario, bool installs)
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        var release = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
+        rig.Feed.Latest = release;
+        var asset = release.Assets[0];
+        var path = "/releases/download/v2.1.0/" + asset.Name;
+        rig.Feed.AddDownload("redirected", asset);
+        var location = scenario == "same-origin" ? "/releases/download/redirected/" + asset.Name
+            : scenario == "http" ? "http://example.invalid/test" : path;
+        rig.Feed.Redirect(path, location);
+
+        var result = await rig.CheckAsync();
+
+        Assert.Equal(installs ? KnowledgeOutcomeKind.Installed : KnowledgeOutcomeKind.Failed, result.Kind);
+        Assert.Contains(rig.Feed.Requests, request => request.Path == path && request.Status == 302);
+        if (scenario == "http")
+            Assert.Contains("not HTTPS", result.Text, StringComparison.Ordinal);
+        if (scenario == "loop")
+            Assert.Contains("too many redirects", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_latest_release_response_is_bounded()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"), new string('a', 1 << 20));
+
+        Assert.Equal(KnowledgeOutcomeKind.Failed, (await rig.CheckAsync()).Kind);
+        Assert.Null(rig.Cache.Refused);
+        Assert.NotNull(rig.Cache.RetryAfter);
+    }
+
+    [Fact]
+    public async Task A_release_above_the_zip_entry_limit_is_refused_before_install()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        rig.NewUpdater(o => o with { Limits = VerifierLimits.Default with { MaxEntries = 1 } });
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0"));
+
+        var outcome = await rig.CheckAsync();
+
+        Assert.Equal(KnowledgeOutcomeKind.Refused, outcome.Kind);
+        Assert.Contains("entries, more than 1", outcome.Text, StringComparison.Ordinal);
+        AssertNothingInstalled(rig);
     }
 
     private static void AssertNothingInstalled(KnowledgeRig rig)

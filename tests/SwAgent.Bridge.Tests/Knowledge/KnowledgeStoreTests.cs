@@ -74,6 +74,13 @@ public sealed class KnowledgeStoreTests : IDisposable
         Assert.True(_log.Has("knowledge.cacheUnreadable"));
     }
 
+    private RepairOutcome Repair()
+    {
+        var repair = _store.Repair(null);
+        _store.Cleanup(repair.State, new HashSet<string>(), repair.HasKnownState);
+        return repair;
+    }
+
     [Fact]
     public void The_repair_empties_staging_and_clears_broken_pending_entries()
     {
@@ -86,7 +93,7 @@ public sealed class KnowledgeStoreTests : IDisposable
         Pending("1.9.0");                   // at or below current
         File.WriteAllText(Path.Combine(_root.SkillsPendingDir, "stray.txt"), "?");
 
-        var repair = _store.Repair(null);
+        var repair = Repair();
 
         Assert.Equal("2.0.0", repair.Current?.Version);
         Assert.Null(repair.Unusable);
@@ -102,7 +109,7 @@ public sealed class KnowledgeStoreTests : IDisposable
         Pending("2.1.0");
         Pending("2.2.0");
 
-        _store.Repair(null);
+        Repair();
 
         Assert.Equal(["2.2.0", "2.2.0.release.json"], Entries(_root.SkillsPendingDir));
         Assert.Equal("2.2.0", _store.PendingVersion());
@@ -117,7 +124,7 @@ public sealed class KnowledgeStoreTests : IDisposable
         Directory.CreateDirectory(_root.SkillsVersionDir("0.0.0+ddb14e8")); // Phase B's schema-1 folder
         new CurrentState("2.1.0", "2.0.0", []).Write(_root.CurrentJsonPath);
 
-        var repair = _store.Repair(null);
+        var repair = Repair();
 
         Assert.Equal("2.1.0", repair.Current?.Version);
         Assert.Equal(["2.0.0", "2.1.0", "current.json"], Entries(_root.SkillsDir));
@@ -129,7 +136,7 @@ public sealed class KnowledgeStoreTests : IDisposable
         Installed("2.0.0");
         Directory.CreateDirectory(_root.SkillsVersionDir("0.0.0+ddb14e8"));
 
-        var repair = _store.Repair(null);
+        var repair = Repair();
 
         Assert.Null(repair.Current);
         Assert.Null(repair.Unusable);
@@ -143,7 +150,7 @@ public sealed class KnowledgeStoreTests : IDisposable
         Directory.CreateDirectory(_root.SkillsDir);
         File.WriteAllText(_root.CurrentJsonPath, "{ broken");
 
-        var repair = _store.Repair(null);
+        var repair = Repair();
 
         Assert.Null(repair.Current);
         Assert.Equal("current.json", repair.Unusable?.Version);
@@ -167,11 +174,11 @@ public sealed class KnowledgeStoreTests : IDisposable
             File.WriteAllText(Path.Combine(_root.SkillsVersionDir("2.1.0"), "skills", "sw-macro-database", "gotchas.json"), "{}");
         new CurrentState("2.1.0", "2.0.0", ["1.5.0"]).Write(_root.CurrentJsonPath);
 
-        var repair = _store.Repair(null);
+        var repair = Repair();
 
         Assert.Equal("2.0.0", repair.Current?.Version);
         Assert.Equal("2.1.0", repair.Unusable?.Version);
-        Assert.Equal(new CurrentState("2.0.0", null, ["1.5.0", "2.1.0"]).ToString(), CurrentState.Read(_root.CurrentJsonPath)!.ToString());
+        Assert.Equal(new CurrentState("2.0.0", null, how == "minKit above the kit" ? ["1.5.0"] : ["1.5.0", "2.1.0"]).ToString(), CurrentState.Read(_root.CurrentJsonPath)!.ToString());
         Assert.Equal(["2.0.0", "current.json"], Entries(_root.SkillsDir));
         Assert.True(_log.Has("knowledge.unusable"));
     }
@@ -184,11 +191,11 @@ public sealed class KnowledgeStoreTests : IDisposable
         Installed("2.1.0", builder);
         new CurrentState("2.1.0", "2.0.0", []).Write(_root.CurrentJsonPath); // previous's folder is gone
 
-        var repair = _store.Repair(null);
+        var repair = Repair();
 
         Assert.Null(repair.Current);
         Assert.Contains("needs SW-Agent with Kit 9.0.0 or later", repair.Unusable?.Reason, StringComparison.Ordinal);
-        Assert.Equal(new CurrentState(null, null, ["2.1.0"]).ToString(), CurrentState.Read(_root.CurrentJsonPath)!.ToString());
+        Assert.Equal(new CurrentState(null, null, []).ToString(), CurrentState.Read(_root.CurrentJsonPath)!.ToString());
     }
 
     [Fact]
@@ -264,6 +271,56 @@ public sealed class KnowledgeStoreTests : IDisposable
 
         _store.Rename(from, target, ["2.1.0"]);
         Assert.False(File.Exists(Path.Combine(target, "old.txt")));
+    }
+
+    [Fact]
+    public void An_install_never_overwrites_a_different_previous_package()
+    {
+        Installed("2.0.0");
+        Installed("2.1.0");
+        var state = new CurrentState("2.1.0", "2.0.0", []);
+        state.Write(_root.CurrentJsonPath);
+        var builder = TestPackageBuilder.Standard("2.0.0");
+        builder.BuiltFrom = new string('9', 40);
+        var staged = builder.WriteFolder(Path.Combine(_root.SkillsStagingDir, "2.0.0"));
+        var installed = Path.Combine(_root.SkillsVersionDir("2.0.0"), "package.json");
+        var before = PackageVerifier.Sha256File(installed);
+
+        Assert.Throws<IOException>(() => _store.Install(staged, "2.0.0", state, service: null));
+
+        Assert.Equal(state.ToString(), CurrentState.Read(_root.CurrentJsonPath)!.ToString());
+        Assert.Equal(before, PackageVerifier.Sha256File(installed));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_crash_after_package_rename_leaves_the_current_intact(bool fromPending)
+    {
+        Installed("2.0.0");
+        var state = new CurrentState("2.0.0", null, []);
+        state.Write(_root.CurrentJsonPath);
+        var source = fromPending ? _root.PendingVersionDir("2.1.0") : Path.Combine(_root.SkillsStagingDir, "2.1.0");
+        if (fromPending)
+            Pending("2.1.0");
+        else
+            TestPackageBuilder.Standard("2.1.0").WriteFolder(source);
+        var interrupted = new KnowledgeStore(_root, Pin, Kit, _log)
+        {
+            Move = (from, to) =>
+            {
+                Directory.Move(from, to);
+                throw new InvalidOperationException("simulated process stop");
+            },
+        };
+
+        Assert.Throws<InvalidOperationException>(() => interrupted.Install(source, "2.1.0", state, service: null));
+        Assert.True(Directory.Exists(_root.SkillsVersionDir("2.1.0")));
+
+        var repair = Repair();
+        Assert.Equal("2.0.0", repair.Current?.Version);
+        Assert.False(Directory.Exists(_root.SkillsVersionDir("2.1.0")));
+        Assert.Empty(Entries(_root.SkillsPendingDir));
     }
 
     [Theory]

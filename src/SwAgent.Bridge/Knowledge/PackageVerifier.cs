@@ -140,10 +140,13 @@ internal static class PackageVerifier
         ArgumentNullException.ThrowIfNull(dataRoot);
         ArgumentNullException.ThrowIfNull(kit);
         ArgumentNullException.ThrowIfNull(limits);
+        using var zipFile = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (zipFile.Length > limits.MaxAssetBytes)
+            throw new KnowledgeRefusedException($"the zip is {zipFile.Length} bytes, more than {limits.MaxAssetBytes}");
         ZipArchive zip;
         try
         {
-            zip = ZipFile.OpenRead(zipPath);
+            zip = new ZipArchive(zipFile, ZipArchiveMode.Read, leaveOpen: true);
         }
         catch (InvalidDataException ex)
         {
@@ -153,11 +156,18 @@ internal static class PackageVerifier
         SemanticVersion version;
         using (zip)
         {
-            version = tagVersion ?? VersionInZip(zip);
-            folder = Path.Combine(dataRoot.SkillsStagingDir, version.Text);
-            if (Directory.Exists(folder))
-                Directory.Delete(folder, recursive: true);
-            Extract(zip, folder, limits);
+            try
+            {
+                version = tagVersion ?? VersionInZip(zip);
+                folder = Path.Combine(dataRoot.SkillsStagingDir, version.Text);
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, recursive: true);
+                Extract(zip, folder, limits);
+            }
+            catch (InvalidDataException ex)
+            {
+                throw new KnowledgeRefusedException($"the zip cannot be read ({ex.Message})", ex);
+            }
         }
         return new VerifiedPackage(folder, CheckFolder(dataRoot, folder, version, kit, expectedPackageSha256: null));
     }
@@ -246,8 +256,13 @@ internal static class PackageVerifier
             files.Add(entry);
         }
         // A file named as another's folder ("a" and "a/b") could not be written: the content is wrong.
-        var folders = new HashSet<string>(files.SelectMany(f => Parents(f.FullName)), StringComparer.OrdinalIgnoreCase);
-        if (files.FirstOrDefault(f => folders.Contains(f.FullName)) is { } clash)
+        var folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var folderPath in files.SelectMany(f => Parents(f.FullName)))
+        {
+            if (!folders.TryAdd(folderPath, folderPath) && folders[folderPath] != folderPath)
+                throw new KnowledgeRefusedException($"the zip names the folder '{folders[folderPath]}' as '{folderPath}' too");
+        }
+        if (files.FirstOrDefault(f => folders.ContainsKey(f.FullName)) is { } clash)
             throw new KnowledgeRefusedException($"the zip entry '{clash.FullName}' is a file and a folder");
 
         Directory.CreateDirectory(folder);
@@ -286,9 +301,14 @@ internal static class PackageVerifier
     private static byte[] ReadPackageJson(string folder)
     {
         var path = Path.Combine(folder, PackageJson);
-        if (!File.Exists(path))
-            throw new KnowledgeRefusedException("the package has no package.json");
-        return File.ReadAllBytes(path);
+        try
+        {
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new KnowledgeRefusedException("the package has no package.json", ex);
+        }
     }
 
     // Step 4: schema 2, the version the tag names, a minKit the running Kit satisfies.
@@ -312,7 +332,7 @@ internal static class PackageVerifier
     {
         if (packageJson["files"] is not JsonArray files)
             throw new KnowledgeRefusedException("package.json: 'files' must be an array");
-        var listed = new Dictionary<string, (string Sha256, long Size)>(StringComparer.OrdinalIgnoreCase);
+        var listed = new Dictionary<string, (string Sha256, long Size)>(StringComparer.Ordinal);
         foreach (var item in files)
         {
             if (item is not JsonObject file)
@@ -330,7 +350,7 @@ internal static class PackageVerifier
         var extracted = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
             .Select(f => Path.GetRelativePath(folder, f).Replace(Path.DirectorySeparatorChar, '/'))
             .Where(p => p != PackageJson)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(StringComparer.Ordinal);
         if (extracted.Where(p => !listed.ContainsKey(p)).Order(StringComparer.Ordinal).FirstOrDefault() is { } unlisted)
             throw new KnowledgeRefusedException($"'{unlisted}' is in the package but not in package.json's files");
         if (listed.Keys.Where(p => !extracted.Contains(p)).Order(StringComparer.Ordinal).FirstOrDefault() is { } missing)
@@ -338,7 +358,7 @@ internal static class PackageVerifier
         // The plugin copies both skill folders (SPEC/03 §8.1, §15): a package without either is not one.
         foreach (var skill in RequiredSkills)
         {
-            if (!listed.Keys.Any(p => p.StartsWith(skill + "/SKILL.md", StringComparison.Ordinal)))
+            if (!listed.ContainsKey(skill + "/SKILL.md"))
                 throw new KnowledgeRefusedException($"the package has no {skill}/ (its SKILL.md is missing)");
         }
         foreach (var (path, (sha256, size)) in listed.OrderBy(f => f.Key, StringComparer.Ordinal))

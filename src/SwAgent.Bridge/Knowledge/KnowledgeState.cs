@@ -63,19 +63,19 @@ internal sealed record CurrentState(string? Current, string? Previous, IReadOnly
     /// <summary>Reads the file.</summary>
     /// <param name="path">The file.</param>
     /// <returns>The state, or null when the file does not exist.</returns>
-    /// <exception cref="KnowledgePackageException">It exists but cannot be read or is not the format.</exception>
+    /// <exception cref="KnowledgePackageException">It was read whole and is not the format (malformed: rewritten by the repair).</exception>
+    /// <exception cref="IOException">It cannot be read now (locked, a disk error): transient, never a verdict (SPEC/03 §13.4).</exception>
+    /// <exception cref="UnauthorizedAccessException">It cannot be read now.</exception>
     public static CurrentState? Read(string path)
     {
         byte[] bytes;
         try
         {
-            if (!File.Exists(path))
-                return null;
             bytes = File.ReadAllBytes(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new KnowledgePackageException($"current.json cannot be read ({ex.Message}).", ex);
+            return null;
         }
         try
         {
@@ -140,6 +140,12 @@ internal sealed record UpdateCache(string? ETag, DateTimeOffset? LastCheck, stri
     /// <summary>Nothing remembered.</summary>
     public static readonly UpdateCache Empty = new(null, null, null, null, null);
 
+    /// <summary>
+    /// The <c>releases/latest</c> answer the <see cref="ETag"/> belongs to, or null. A <c>304</c> means "this one again", and the
+    /// order of decisions is run on it again (SPEC/03 §13.2, C2 review R3): what is offered depends on local state too.
+    /// </summary>
+    public ReleaseInfo? Release { get; init; }
+
     /// <summary>Reads the file; missing or unreadable is <see cref="Empty"/>.</summary>
     /// <param name="path">The file.</param>
     /// <param name="log">Where an unreadable file is logged.</param>
@@ -160,7 +166,10 @@ internal sealed record UpdateCache(string? ETag, DateTimeOffset? LastCheck, stri
                 Time(json, "retryAfter"),
                 refused is null || Text(refused, "version") is not { } version
                     ? null
-                    : new RefusedRelease(version, Text(refused, "reason") ?? "", Text(refused, "bridgeVersion") ?? ""));
+                    : new RefusedRelease(version, Text(refused, "reason") ?? "", Text(refused, "bridgeVersion") ?? ""))
+            {
+                Release = json["release"] is JsonObject release ? ReleaseFrom(release) : null,
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
         {
@@ -180,11 +189,39 @@ internal sealed record UpdateCache(string? ETag, DateTimeOffset? LastCheck, stri
             ["lastOutcome"] = LastOutcome,
             ["retryAfter"] = RetryAfter?.ToString("O", CultureInfo.InvariantCulture),
             ["refused"] = Refused is { } r ? new JsonObject { ["version"] = r.Version, ["reason"] = r.Reason, ["bridgeVersion"] = r.BridgeVersion } : null,
+            ["release"] = Release is { } release ? ReleaseTo(release) : null,
         };
         AtomicFile.Write(path, Encoding.UTF8.GetBytes(json.ToJsonString() + "\n"));
     }
 
     private static string? Text(JsonObject json, string name) => json[name] is JsonValue v && v.TryGetValue<string>(out var text) ? text : null;
+
+    private static JsonObject ReleaseTo(ReleaseInfo release) => new()
+    {
+        ["tag"] = release.Tag,
+        ["notes"] = release.Notes,
+        ["publishedAt"] = release.PublishedAt,
+        ["assets"] = new JsonArray([.. release.Assets.Select(a => (JsonNode?)new JsonObject
+        {
+            ["name"] = a.Name,
+            ["state"] = a.State,
+            ["size"] = a.Size,
+            ["digest"] = a.Digest,
+            ["url"] = a.Url,
+        })]),
+    };
+
+    private static ReleaseInfo? ReleaseFrom(JsonObject json)
+    {
+        if (Text(json, "tag") is not { } tag || json["assets"] is not JsonArray assets)
+            return null;
+        return new ReleaseInfo(tag, Text(json, "notes"), Text(json, "publishedAt"), [.. assets.OfType<JsonObject>().Select(a => new ReleaseAsset(
+            Text(a, "name") ?? "",
+            Text(a, "state") ?? "",
+            a["size"] is JsonValue s && s.TryGetValue<long>(out var size) ? size : -1,
+            Text(a, "digest"),
+            Text(a, "url") ?? ""))]);
+    }
 
     private static DateTimeOffset? Time(JsonObject json, string name) =>
         Text(json, name) is { } text ? DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind) : null;
@@ -221,22 +258,33 @@ internal sealed record PendingRelease(string Version, ReleaseInfo Release, Relea
     /// <summary>Reads the file.</summary>
     /// <param name="path">The file.</param>
     /// <returns>The record.</returns>
-    /// <exception cref="KnowledgePackageException">It cannot be read.</exception>
+    /// <exception cref="KnowledgePackageException">It is missing, or was read whole and is not the format.</exception>
+    /// <exception cref="IOException">It cannot be read now: transient (SPEC/03 §13.4).</exception>
+    /// <exception cref="UnauthorizedAccessException">It cannot be read now.</exception>
     public static PendingRelease Read(string path)
     {
+        byte[] bytes;
         try
         {
-            var json = JsonNode.Parse(File.ReadAllBytes(path)) as JsonObject ?? throw new JsonException("not an object");
+            bytes = File.ReadAllBytes(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new KnowledgePackageException($"{Path.GetFileName(path)} is missing.", ex);
+        }
+        try
+        {
+            var json = JsonNode.Parse(bytes) as JsonObject ?? throw new JsonException("not an object");
             var asset = json["asset"] as JsonObject ?? throw new JsonException("'asset' is missing");
             var release = new ReleaseInfo(Required(json, "tag"), (string?)json["notes"], (string?)json["publishedAt"], []);
-            var size = asset["size"] is JsonValue s && s.TryGetValue<long>(out var bytes) ? bytes : throw new JsonException("'asset.size' is missing");
+            var size = asset["size"] is JsonValue s && s.TryGetValue<long>(out var value) ? value : throw new JsonException("'asset.size' is missing");
             return new PendingRelease(
                 Required(json, "version"),
                 release,
                 new ReleaseAsset(Required(asset, "name"), Required(asset, "state"), size, (string?)asset["digest"], Required(asset, "url")),
                 Required(json, "packageSha256"));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
         {
             throw new KnowledgePackageException($"{Path.GetFileName(path)} cannot be read ({ex.Message}).", ex);
         }

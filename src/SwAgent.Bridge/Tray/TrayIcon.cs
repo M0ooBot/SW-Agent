@@ -201,23 +201,25 @@ internal sealed class TrayIcon : IDisposable
         _knowledgeReview.Visible = status.Pending is not null;
         _knowledgeReview.Text = status.Pending is { } pending ? $"Review knowledge update {pending}…" : "Review knowledge update…";
         _knowledgeCheck.Visible = _host.Knowledge.HasSource;
-        _knowledgeCheck.Enabled = status.Installing is null;
         _knowledgeRollback.Visible = status.RollbackTo is not null;
         _knowledgeRollback.Text = status.RollbackTo is { } previous ? $"Roll back knowledge to {previous}" : "Roll back knowledge";
     }
 
     private void CheckKnowledge() => _ = CheckKnowledgeAsync();
 
-    // A check the user asked for: what has its own balloon (installed, waiting, refused) says so; the rest is said here.
+    // A manual check always reports its actual outcome, including repeated pending/refused versions.
     private async Task CheckKnowledgeAsync()
     {
         try
         {
             var outcome = await _host.Knowledge.CheckAsync(fromTray: true).ConfigureAwait(true);
-            if (outcome.Kind is Knowledge.KnowledgeOutcomeKind.UpToDate or Knowledge.KnowledgeOutcomeKind.NothingToDo)
-                Balloon(Fit(_host.Knowledge.StatusLine + ": up to date.", 250), ToolTipIcon.Info);
-            else if (outcome.Kind is Knowledge.KnowledgeOutcomeKind.Failed or Knowledge.KnowledgeOutcomeKind.NoSource)
-                Balloon(Fit(Capitalised(outcome.Text) + ".", 250), ToolTipIcon.Warning);
+            if (outcome.Announced)
+                return;
+            var status = _host.Knowledge.Status;
+            var warning = outcome.Kind is Knowledge.KnowledgeOutcomeKind.Failed or Knowledge.KnowledgeOutcomeKind.Refused
+                or Knowledge.KnowledgeOutcomeKind.NoSource;
+            Balloon(Fit(Capitalised(outcome.Text).TrimEnd('.') + ".", 250), warning ? ToolTipIcon.Warning : ToolTipIcon.Info,
+                status.Pending is not null ? _host.Knowledge.RequestReview : null);
         }
 #pragma warning disable CA1031 // A menu click must not bring the tray down.
         catch (Exception ex)

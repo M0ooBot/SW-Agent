@@ -100,12 +100,12 @@ internal static class Program
                 await app.Dispatcher.BeginInvoke(() => app.Shutdown());
             }
         });
-        var pipe = host.Start();
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));
         using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser, log))
         using (CrashLater(options, log))
         {
+            var pipe = host.Start();
             _ = pipe.ContinueWith(
                 t => app.Dispatcher.BeginInvoke(() =>
                 {

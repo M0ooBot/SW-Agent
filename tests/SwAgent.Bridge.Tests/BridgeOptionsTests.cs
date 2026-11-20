@@ -216,7 +216,7 @@ public sealed class BridgeOptionsTests
         Assert.Equal("http://localhost:4242/releases/latest", updates.Source.LatestUrl.ToString());
         Assert.Equal("v2.0.0", updates.Pin.Tag);
         Assert.Equal("0.2.0", updates.Kit.Text);
-        Assert.EndsWith(" (Kit 0.2.0)", updates.BridgeVersion, StringComparison.Ordinal); // a refusal by the built Kit is offered again
+        Assert.EndsWith(" (Kit 0.2.0)", updates.RefusalKey, StringComparison.Ordinal); // a refusal by the built Kit is offered again
 
         Assert.Equal(@"C:\p.zip", BridgeOptions.Parse(["--install-knowledge-zip", @"C:\p.zip", "--instance", "smoke"], testSwitchesAllowed: true).InstallKnowledgeZipPath);
     }

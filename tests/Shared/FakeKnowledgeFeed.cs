@@ -19,6 +19,9 @@ internal sealed record FeedAsset(string Name, byte[] Bytes)
     /// <summary>A short download: only this many bytes are sent (the release states the whole size); null sends all.</summary>
     public int? ServeBytes { get; init; }
 
+    /// <summary>Lie about the HTTP Content-Length so the client sees a connection cut off mid-body.</summary>
+    public bool CutConnection { get; init; }
+
     /// <summary>The digest the release states.</summary>
     public string StatedDigest => Digest ?? "sha256:" + TestPackageBuilder.Sha256(Bytes);
 }
@@ -66,6 +69,8 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly List<FeedRequest> _requests = [];
     private readonly Dictionary<string, FeedAsset> _downloads = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _redirects = new(StringComparer.Ordinal);
+    private volatile bool _failWith500;
     private FeedRelease? _latest;
 
     private FakeKnowledgeFeed()
@@ -83,15 +88,21 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
         {
             var v4 = new TcpListener(IPAddress.Loopback, 0);
             v4.Start();
-            var v6 = new TcpListener(IPAddress.IPv6Loopback, ((IPEndPoint)v4.LocalEndpoint).Port);
+            TcpListener? v6 = null;
             try
             {
+                v6 = new TcpListener(IPAddress.IPv6Loopback, ((IPEndPoint)v4.LocalEndpoint).Port);
                 v6.Start();
                 return [v4, v6];
             }
-            catch (SocketException) when (attempt < 20)
+            catch (SocketException ex)
             {
-                v4.Stop(); // that port is taken on ::1: another pair
+                v6?.Stop();
+                if (ex.SocketErrorCode != SocketError.AddressAlreadyInUse)
+                    return [v4];
+                v4.Stop();
+                if (attempt == 20)
+                    throw;
             }
         }
     }
@@ -126,7 +137,11 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
     }
 
     /// <summary>While set, every request is answered <c>500</c>.</summary>
-    public bool FailWith500 { get; set; }
+    public bool FailWith500
+    {
+        get => _failWith500;
+        set => _failWith500 = value;
+    }
 
     /// <summary>The requests answered, in order.</summary>
     public IReadOnlyList<FeedRequest> Requests
@@ -146,6 +161,13 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(asset);
         lock (_gate)
             _downloads[DownloadPath(tag, asset.Name)] = asset;
+    }
+
+    /// <summary>Makes a request to the path return a redirect.</summary>
+    public void Redirect(string path, string location)
+    {
+        lock (_gate)
+            _redirects[path] = location;
     }
 
     /// <summary>The <c>releases/latest</c> ETag of the current <see cref="Latest"/>.</summary>
@@ -200,12 +222,12 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
             {
                 var stream = client.GetStream();
                 var (path, headers) = await ReadHeadAsync(stream);
-                var (status, body, extra) = Answer(path, headers);
+                var (status, body, extra, length) = Answer(path, headers);
                 lock (_gate)
                     _requests.Add(new FeedRequest(path, headers.GetValueOrDefault("if-none-match"), headers.GetValueOrDefault("user-agent"), headers.GetValueOrDefault("accept"), status));
                 var head = new StringBuilder();
                 head.Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {status} {Reason(status)}\r\n");
-                head.Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Length: {body.Length}\r\n");
+                head.Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Length: {length ?? body.Length}\r\n");
                 head.Append("Connection: close\r\n");
                 foreach (var (name, value) in extra)
                     head.Append(System.Globalization.CultureInfo.InvariantCulture, $"{name}: {value}\r\n");
@@ -221,27 +243,32 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
         }
     }
 
-    private (int Status, byte[] Body, List<(string, string)> Headers) Answer(string path, Dictionary<string, string> headers)
+    private (int Status, byte[] Body, List<(string, string)> Headers, int? Length) Answer(string path, Dictionary<string, string> headers)
     {
         if (FailWith500)
-            return (500, "{\"message\":\"Server Error\"}"u8.ToArray(), []);
+            return (500, "{\"message\":\"Server Error\"}"u8.ToArray(), [], null);
+        lock (_gate)
+        {
+            if (_redirects.TryGetValue(path, out var location))
+                return (302, [], [("Location", location)], null);
+        }
         if (path == "/releases/latest")
         {
             if (Latest is not { } latest)
-                return (404, "{\"message\":\"Not Found\"}"u8.ToArray(), []);
+                return (404, "{\"message\":\"Not Found\"}"u8.ToArray(), [], null);
             var json = LatestJson(latest);
             var etag = ETag(json);
             if (headers.GetValueOrDefault("if-none-match") == etag)
-                return (304, [], [("ETag", etag)]);
-            return (200, json, [("ETag", etag), ("Content-Type", "application/json; charset=utf-8")]);
+                return (304, [], [("ETag", etag)], null);
+            return (200, json, [("ETag", etag), ("Content-Type", "application/json; charset=utf-8")], null);
         }
         FeedAsset? asset;
         lock (_gate)
             asset = _downloads.GetValueOrDefault(path);
         if (asset is null)
-            return (404, "Not Found"u8.ToArray(), []);
+            return (404, "Not Found"u8.ToArray(), [], null);
         var bytes = asset.ServeBytes is { } n ? asset.Bytes[..n] : asset.Bytes;
-        return (200, bytes, [("Content-Type", "application/octet-stream")]);
+        return (200, bytes, [("Content-Type", "application/octet-stream")], asset.CutConnection ? asset.Bytes.Length : null);
     }
 
     private byte[] LatestJson(FeedRelease release) => Encoding.UTF8.GetBytes(new JsonObject
@@ -289,6 +316,7 @@ internal sealed class FakeKnowledgeFeed : IAsyncDisposable
     private static string Reason(int status) => status switch
     {
         200 => "OK",
+        302 => "Found",
         304 => "Not Modified",
         404 => "Not Found",
         _ => "Server Error",

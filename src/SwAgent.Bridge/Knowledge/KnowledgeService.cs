@@ -23,6 +23,7 @@ internal sealed class KnowledgeService : IDisposable
     private readonly DataRoot _dataRoot;
     private readonly IPathSystem? _drives;
     private Loaded? _loaded;
+    private readonly List<Loaded> _retired = [];
     private string _problem = LoadingProblem;
     private bool _disposed;
 
@@ -57,6 +58,19 @@ internal sealed class KnowledgeService : IDisposable
         {
             lock (_gate)
                 return _loaded?.Package;
+        }
+    }
+
+    /// <summary>Versions that still have open lookups, plus the loaded version for new lookups.</summary>
+    public HashSet<string> ProtectedVersions()
+    {
+        lock (_gate)
+        {
+            _retired.RemoveAll(loaded => !loaded.InUse);
+            var versions = _retired.Select(loaded => loaded.Package.Version).ToHashSet(StringComparer.Ordinal);
+            if (_loaded is { } loaded)
+                versions.Add(loaded.Package.Version);
+            return versions;
         }
     }
 
@@ -103,6 +117,8 @@ internal sealed class KnowledgeService : IDisposable
             }
             old = _loaded;
             _loaded = next;
+            if (old is not null)
+                _retired.Add(old);
         }
         old?.Retire();
     }
@@ -118,6 +134,8 @@ internal sealed class KnowledgeService : IDisposable
             old = _loaded;
             _loaded = null;
             _problem = problem;
+            if (old is not null)
+                _retired.Add(old);
         }
         old?.Retire();
     }
@@ -194,6 +212,15 @@ internal sealed class KnowledgeService : IDisposable
         public KnowledgePackage Package => package;
 
         public KnowledgeTools Tools => tools;
+
+        public bool InUse
+        {
+            get
+            {
+                lock (_gate)
+                    return _users > 0;
+            }
+        }
 
         public void Enter()
         {

@@ -23,6 +23,18 @@ internal enum PackageFault
     /// <summary>Two zip entries whose names differ only in case.</summary>
     DuplicateNameInTwoCases,
 
+    /// <summary>Two files with differently cased spellings of their shared directory.</summary>
+    ConflictingDirectoryCase,
+
+    /// <summary>A file and a directory with the same path.</summary>
+    FileAndDirectoryClash,
+
+    /// <summary>The zip path casing differs from the exact spelling listed in package.json.</summary>
+    ListedPathCaseMismatch,
+
+    /// <summary>A backup of the contribution skill is present in place of its actual SKILL.md.</summary>
+    BackupSkillOnly,
+
     /// <summary>A zip entry marked as a symbolic link (Unix <c>S_IFLNK</c>).</summary>
     SymlinkEntry,
 
@@ -69,6 +81,9 @@ internal sealed partial class TestPackageBuilder
 
     partial void AdjustFiles(SortedDictionary<string, byte[]> files)
     {
+        const string contributionSkill = "skills/sw-macro-contribute/SKILL.md";
+        if (Fault == PackageFault.BackupSkillOnly)
+            files.Add(contributionSkill + ".bak", files.Remove(contributionSkill, out var bytes) ? bytes : throw new InvalidOperationException("missing test skill"));
         var folder = Fault switch
         {
             PackageFault.NoContributeSkill => "skills/sw-macro-contribute/",
@@ -117,6 +132,16 @@ internal sealed partial class TestPackageBuilder
                 break;
             case PackageFault.DuplicateNameInTwoCases:
                 entries.Add(new TestZipEntry("SKILLS/sw-macro-database/SKILL.md", entries.Single(e => e.Name == skill).Bytes));
+                break;
+            case PackageFault.ConflictingDirectoryCase:
+                entries.Add(new TestZipEntry("SKILLS/extra.md", "extra"u8.ToArray()));
+                break;
+            case PackageFault.FileAndDirectoryClash:
+                entries.Add(new TestZipEntry("skills", "file"u8.ToArray()));
+                break;
+            case PackageFault.ListedPathCaseMismatch:
+                var caseIndex = entries.FindIndex(e => e.Name == skill);
+                entries[caseIndex] = entries[caseIndex] with { Name = SkillFolder + "/skill.md" };
                 break;
             case PackageFault.SymlinkEntry:
                 entries.Add(new TestZipEntry(SkillFolder + "/link", "../../../Windows"u8.ToArray()) { ExternalAttributes = unchecked((int)0xA1FF0000) });
