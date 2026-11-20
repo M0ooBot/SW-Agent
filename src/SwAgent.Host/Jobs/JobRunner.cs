@@ -119,6 +119,11 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
 #if DEBUG
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var probe) && probe.ValueKind == JsonValueKind.String && probe.GetString() == "uiOwnershipProbe")
+            {
+                var sample = UiOwnershipProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {

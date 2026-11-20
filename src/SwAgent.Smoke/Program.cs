@@ -49,6 +49,8 @@ internal static class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         try
         {
+            if (args.Length > 0 && args[0] == "ui-ownership-probe")
+                return UiOwnershipProbe.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (args.Length > 0 && args[0] == "undo-probe")
                 return UndoProbe.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (Parse(args) is not { } options)
