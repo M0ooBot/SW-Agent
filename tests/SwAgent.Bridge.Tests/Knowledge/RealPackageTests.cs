@@ -1,133 +1,160 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tools;
+using SwAgent.Core;
 using SwAgent.Core.Paths;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Knowledge;
 
 /// <summary>
-/// The package built from knowledge.pin (SPEC/01 §9), found in the first of: the folder named by
-/// SWAGENT_KNOWLEDGE_SKILLS, the dev install's data root (%LOCALAPPDATA%\SwAgentData\skills), or
-/// the repository's artifacts/knowledge. Read-only; its index is built in a temporary folder.
+/// The real pinned SW-Macro-Database package (SPEC/03 §18.1): the release asset knowledge.pin names, downloaded by its
+/// direct URL (no API, SPEC/03 §13.5) into <c>artifacts/knowledge/</c> once and reused while its SHA-256 is the pin's, then
+/// verified and extracted with the bridge's own verifier (SPEC/03 §13.3 steps 3–6) and its index built. CI runs these;
+/// a download that fails, or a file whose digest is not the pin's, fails them (it never skips them).
 /// </summary>
 public sealed class RealPackageFixture : IDisposable
 {
-    /// <summary>The environment variable naming a skills folder that holds the pinned package.</summary>
-    public const string SkillsVariable = "SWAGENT_KNOWLEDGE_SKILLS";
-
     private readonly TempFolder _temp = new();
-    private readonly KnowledgeIndex? _index;
+    private readonly KnowledgeIndex _index;
 
     public RealPackageFixture()
     {
-        var candidates = new List<string>();
-        if (Environment.GetEnvironmentVariable(SkillsVariable) is { Length: > 0 } fromEnvironment)
-            candidates.Add(fromEnvironment);
-        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SwAgentData", "skills"));
-        candidates.Add(Path.Combine(TestPaths.RepoRoot, "artifacts", "knowledge"));
-
-        var version = KnowledgePin.PackageVersion;
-        var dir = candidates.Select(c => Path.Combine(c, version)).FirstOrDefault(d => File.Exists(Path.Combine(d, "package.json")));
-        if (dir is null)
-        {
-            Missing = $"The knowledge package {version} (knowledge.pin) is not built; looked in: {string.Join("; ", candidates)}. "
-                + "Build it on Windows with tools\\build-knowledge-package.ps1 -Clone <a clone folder> -SkillsDir <one of those folders>, "
-                + $"or point {SkillsVariable} at the skills folder that holds it.";
-            return;
-        }
-
-        Package = KnowledgePackage.Load(dir);
-        _index = KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, version + ".db"), Package);
+        var pin = KnowledgePin.Compiled;
+        var zip = PinnedZip(pin);
+        var dataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
+        var verified = PackageVerifier.Verify(dataRoot, zip, pin.Version, BuiltKit.Version, VerifierLimits.Default);
+        Folder = verified.Folder;
+        Package = verified.Package;
+        _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(dataRoot, Package), Package);
         Tools = new KnowledgeTools(Package, _index);
     }
 
-    internal KnowledgePackage? Package { get; }
+    internal string Folder { get; }
 
-    internal KnowledgeTools? Tools { get; }
+    internal KnowledgePackage Package { get; }
 
-    public string? Missing { get; }
+    internal KnowledgeTools Tools { get; }
 
     public void Dispose()
     {
-        _index?.Dispose();
+        _index.Dispose();
         _temp.Dispose();
     }
 
-    /// <summary>The package and its tools, or the test is skipped saying how to build the package.</summary>
-    internal (KnowledgePackage Package, KnowledgeTools Tools) RequirePackage()
+    /// <summary>The package and its tools.</summary>
+    internal (KnowledgePackage Package, KnowledgeTools Tools) RequirePackage() => (Package, Tools);
+
+    /// <summary>
+    /// The pinned asset in <c>artifacts/knowledge/</c>: the file there when its SHA-256 is the pin's, else downloaded from
+    /// the release's direct URL and checked.
+    /// </summary>
+    internal static string PinnedZip(KnowledgePin pin)
     {
-        if (Missing is not null)
-            Assert.Skip(Missing);
-        return (Package!, Tools!);
+        var folder = Path.Combine(TestPaths.RepoRoot, "artifacts", "knowledge");
+        var path = Path.Combine(folder, pin.AssetName);
+        if (File.Exists(path) && PackageVerifier.Sha256File(path) == pin.Sha256)
+            return path;
+        Directory.CreateDirectory(folder);
+        var url = KnowledgeSource.GitHub(pin).PinnedUrl;
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".download";
+        try
+        {
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("SW-Agent-tests/1.0");
+                using var response = http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException($"The pinned package {pin} could not be downloaded from {url}: HTTP {(int)response.StatusCode}. Is {pin.Tag} released?");
+                using var input = response.Content.ReadAsStream();
+                using var output = File.Create(temp);
+                input.CopyTo(output);
+            }
+            var sha256 = PackageVerifier.Sha256File(temp);
+            if (sha256 != pin.Sha256)
+                throw new InvalidOperationException($"{url} has SHA-256 {sha256}, not the pin's {pin.Sha256}.");
+            File.Move(temp, path, overwrite: true);
+            return path;
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
     }
 }
 
-/// <summary>Parsing and the tools against the real pinned package (SPEC/01 §13).</summary>
+/// <summary>The database contract against a real package (SPEC/03 §18.1).</summary>
 public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture<RealPackageFixture>
 {
     [Fact]
-    public void The_package_is_the_pinned_one_and_reads_whole()
+    public void Every_entry_gotcha_ledger_row_and_script_loads()
     {
-        var (package, _) = fixture.RequirePackage();
-        Assert.Equal(KnowledgePin.PackageVersion, package.Version);
+        var (package, tools) = fixture.RequirePackage();
         Assert.True(package.Entries.Count >= 90, $"{package.Entries.Count} entries");
-        Assert.All(package.Entries, e => Assert.StartsWith("---", e.Markdown, StringComparison.Ordinal));
+        Assert.True(package.Gotchas.Count >= 100, $"{package.Gotchas.Count} gotchas");
+        Assert.True(package.Ledger.Count >= 400, $"{package.Ledger.Count} ledger rows");
         Assert.Equal(["convert-step", "split-configurations", "upgrade-file-version"], package.Scripts.Select(s => s.Id));
-    }
-
-    [Fact]
-    public void Gotchas_are_numbered_without_gaps()
-    {
-        var (package, _) = fixture.RequirePackage();
-        Assert.True(package.Gotchas.Count >= 116, $"{package.Gotchas.Count} gotchas");
-        Assert.Equal(Enumerable.Range(1, package.Gotchas.Count), package.Gotchas.Select(g => g.Number));
-        Assert.All(package.Gotchas, g => Assert.False(string.IsNullOrWhiteSpace(g.Text), $"gotcha {g.Number} is empty"));
-    }
-
-    [Fact]
-    public void The_ledger_parses_every_edge()
-    {
-        var (package, _) = fixture.RequirePackage();
-        var ledger = package.Ledger;
-        Assert.True(ledger.Rows.Count >= 300, $"{ledger.Rows.Count} ledger rows");
-        Assert.All(ledger.Rows, r => Assert.False(string.IsNullOrWhiteSpace(r.Status), r.Member));
-        // A Member cell with no backticked identifier (one prose row today) cannot be looked up.
-        var unreachable = ledger.Rows.Count(r => r.Members.Count == 0);
-        Assert.True(unreachable * 100 < ledger.Rows.Count, $"{unreachable} of {ledger.Rows.Count} ledger rows name no backticked member");
-
-        // Escaped pipes stay in their cell.
-        var history = Assert.Single(ledger.Find("VersionHistory"));
-        Assert.Contains("11000[2018/134] | 14000[2021/85]", history.Purpose, StringComparison.Ordinal);
-        Assert.StartsWith("Verified", history.Status, StringComparison.Ordinal);
-
-        // Multi-member cells index every member; sections are not always interfaces; the On column.
-        Assert.Contains(ledger.Find("QuitDoc"), r => r.Member.Contains("`CloseDoc(title)` / `QuitDoc(title)`", StringComparison.Ordinal));
-        var point = Assert.Single(ledger.Find("GetPoint"));
-        Assert.Equal("Geometry interrogation", point.Section);
-        Assert.Equal("IVertex, IRefPoint", point.On);
-        Assert.Contains(ledger.Rows, r => r.Section == "INote, IAnnotation and ICenterMark (drawing annotations)");
-        Assert.Contains(ledger.Find("GetBox"), r => r.Member == "`IFace2.GetBox`");
-
-        // CRLF, as a clone with core.autocrlf=true has it, parses the same.
-        var text = File.ReadAllText(Path.Combine(package.Root, "skills", "sw-macro-database", "API-LEDGER.md"));
-        var crlf = ApiLedger.Parse(text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal));
-        Assert.Equal(ledger.Rows.Select(r => (r.Section, r.Member, r.Status, r.Purpose, r.On)), crlf.Rows.Select(r => (r.Section, r.Member, r.Status, r.Purpose, r.On)));
-    }
-
-    [Fact]
-    public void Tools_answer_from_the_real_package()
-    {
-        var (_, tools) = fixture.RequirePackage();
-        Assert.True(tools.ApiStatus("ISldWorks.RevisionNumber").Ok);
-        Assert.True(tools.DbEntry("reading-01-dependencies-closed-file", CallerInfo.Windows).Ok);
+        Assert.All(package.Entries, e => Assert.StartsWith("---", e.Markdown, StringComparison.Ordinal));
+        Assert.All(package.Gotchas, g => Assert.False(string.IsNullOrWhiteSpace(g.Body), $"gotcha {g.Number} is empty"));
         Assert.Equal(3, tools.ScriptsList().ToJson()["rows"]!.AsArray().Count);
 
-        var openDoc = tools.GotchasFor(["OpenDoc6"], null).ToJson()["rows"]!.AsArray();
-        Assert.NotEmpty(openDoc);
-        // A whole-identifier match: "Name" is not in every gotcha that says "name".
-        var name = tools.GotchasFor(["Name"], null).ToJson()["rows"]!.AsArray();
-        Assert.InRange(name.Count, 1, 15);
+        foreach (var entry in package.Entries)
+        {
+            Assert.True(tools.DbEntry(entry.Id, "recipe", CallerInfo.Windows).Ok, entry.Id);
+            Assert.True(tools.DbEntry(entry.Id, "full", CallerInfo.Windows).Ok, entry.Id);
+        }
+    }
+
+    [Fact]
+    public void The_always_list_is_short_and_ignores_the_language()
+    {
+        var (package, tools) = fixture.RequirePackage();
+        var always = package.Gotchas.Where(g => g.Always).Select(g => g.Number).ToList();
+        Assert.InRange(always.Count, 1, 20);
+        foreach (var language in new[] { "csharp", "pywin32", "late-bound", "any" })
+            Assert.Equal(always, KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.GotchasFor(null, "always", language))).Select(r => (int)r[0]!));
+    }
+
+    [Fact]
+    public void Api_status_follows_the_interface_rule_on_real_rows()
+    {
+        var (package, tools) = fixture.RequirePackage();
+
+        // A member named by a row that carries an interface: with that interface, only rows carrying it.
+        var (row, name) = package.Ledger
+            .SelectMany(r => r.Names.Select(n => (Row: r, Name: n)))
+            .First(x => x.Row.Interface is not null && x.Name.Interface is null);
+        var bare = KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.ApiStatus(name.Member)));
+        var narrowed = KnowledgeToolsTests.Ok(tools.ApiStatus(row.Interface + "." + name.Member));
+        Assert.False(narrowed.ContainsKey("note"));
+        var narrowedRows = KnowledgeToolsTests.Rows(narrowed);
+        Assert.InRange(narrowedRows.Count, 1, bare.Count);
+        Assert.Contains(narrowedRows, r => (string?)r[1] == row.Interface);
+
+        // An interface no row names: every member-part match, with the note.
+        var other = KnowledgeToolsTests.Ok(tools.ApiStatus("INoSuchInterface." + name.Member));
+        Assert.Equal(bare.Count, KnowledgeToolsTests.Rows(other).Count);
+        Assert.Equal($"no row names INoSuchInterface; rows for {name.Member} on other or unnamed interfaces", (string?)other["note"]);
+
+        // SPEC/03 §6's example row.
+        Assert.True(tools.ApiStatus("IModelDocExtension.SelectByID2").Ok);
+    }
+
+    [Fact]
+    public void Gotchas_for_real_members_with_and_without_the_interface()
+    {
+        var (package, tools) = fixture.RequirePackage();
+        var tagged = package.Gotchas.SelectMany(g => g.Members.Select(m => (Gotcha: g, Name: m))).First(x => x.Name.Interface is not null);
+
+        var bare = KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.GotchasFor([tagged.Name.Member], null, "any")));
+        var qualified = KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.GotchasFor([tagged.Name.ToString()], null, "any")));
+        Assert.Contains(bare, r => (int)r[0]! == tagged.Gotcha.Number);
+        Assert.Contains(qualified, r => (int)r[0]! == tagged.Gotcha.Number);
+        Assert.InRange(qualified.Count, 1, bare.Count);
+
+        Assert.NotEmpty(KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.GotchasFor(["OpenDoc6"], null, "any"))));
     }
 
     [Fact]
@@ -137,7 +164,7 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
         var longest = package.Entries.MaxBy(e => e.Markdown.Length)!;
         Assert.True(longest.Markdown.Length > ResultText.MaxResultChars, $"{longest.Id} has {longest.Markdown.Length} characters");
 
-        var result = tools.DbEntry(longest.Id, CallerInfo.Windows);
+        var result = tools.DbEntry(longest.Id, "full", CallerInfo.Windows);
         var json = result.ToJson();
 
         Assert.True(result.ToJsonString().Length <= ResultText.MaxResultChars);
@@ -146,25 +173,23 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
         Assert.Equal(longest.Markdown, File.ReadAllText(path));
         Assert.StartsWith((string)json["markdown"]!, longest.Markdown, StringComparison.Ordinal);
     }
-}
-
-/// <summary>tests/knowledge-questions.json against the real index: each expected entry in the top 5 (SPEC/01 §13, §14 item 9).</summary>
-public sealed class KnowledgeQuestionsTests(RealPackageFixture fixture) : IClassFixture<RealPackageFixture>
-{
-    private static readonly JsonArray Questions = ReadQuestions("knowledge-questions.json");
-
-    /// <summary>Natural questions the ranking misses today (keyword gaps in SW-Macro-Database): a metric, not a gate.</summary>
-    private static readonly JsonArray HardQuestions = ReadQuestions("knowledge-questions-hard.json");
 
     [Fact]
-    public void The_file_has_at_least_20_distinct_questions() =>
-        Assert.True(Questions.Select(q => (string?)q!["question"]).Distinct().Count() >= 20);
+    public void Every_match_vector_of_search_tests_json_is_reproduced()
+    {
+        var (package, _) = fixture.RequirePackage();
+        var tests = SearchTestsFile.Read(package);
+        Assert.True(tests.Match.Count >= 25, $"{tests.Match.Count} match vectors");
+        Assert.Empty(SearchTestsFile.MatchMisses(tests));
+    }
 
     [Fact]
-    public void Every_expected_entry_is_in_the_top_5()
+    public void Every_question_of_search_tests_json_finds_its_entry_in_the_top_5()
     {
         var (package, tools) = fixture.RequirePackage();
-        var misses = Misses(package, tools, Questions);
+        var tests = SearchTestsFile.Read(package);
+        Assert.True(tests.Questions.Count >= 20, $"{tests.Questions.Count} questions");
+        var misses = SearchTestsFile.QuestionMisses(package, tools, tests.Questions);
         Assert.True(misses.Count == 0, string.Join("\n", misses));
     }
 
@@ -172,25 +197,112 @@ public sealed class KnowledgeQuestionsTests(RealPackageFixture fixture) : IClass
     public void Hard_questions_are_reported_as_a_metric()
     {
         var (package, tools) = fixture.RequirePackage();
-        Assert.All(HardQuestions, q => Assert.NotNull(package.FindEntry((string)q!["expect"]!)));
+        var hard = JsonNode.Parse(File.ReadAllText(Path.Combine(TestPaths.RepoRoot, "tests", "knowledge-questions-hard.json")))!["questions"]!.AsArray()
+            .Select(q => ((string)q!["question"]!, (string)q["expect"]!))
+            .ToList();
 
-        var misses = Misses(package, tools, HardQuestions);
+        var misses = SearchTestsFile.QuestionMisses(package, tools, hard);
         var output = TestContext.Current.TestOutputHelper!;
-        output.WriteLine($"Hard questions: {HardQuestions.Count - misses.Count} of {HardQuestions.Count} in the top 5.");
+        output.WriteLine($"Hard questions: {hard.Count - misses.Count} of {hard.Count} in the top 5.");
         foreach (var miss in misses)
             output.WriteLine(miss);
     }
 
-    private static JsonArray ReadQuestions(string fileName) =>
-        JsonNode.Parse(File.ReadAllText(Path.Combine(TestPaths.RepoRoot, "tests", fileName)))!["questions"]!.AsArray();
+    /// <summary>
+    /// <c>lookup.py --json</c> and <c>db_search</c> rank the same ids in the same order (SPEC/03 §18.1),
+    /// for every question and 30 more queries. Needs a Python with FTS5; skipped, saying so, without one.
+    /// </summary>
+    [Fact]
+    public void Lookup_py_ranks_as_db_search_does()
+    {
+        var (package, tools) = fixture.RequirePackage();
+        if (LookupPy.FindPython() is not { } python)
+        {
+            Assert.Skip("No Python with SQLite FTS5 was found (tried py -3, python, python3).");
+            return;
+        }
+        var lookup = Path.Combine(fixture.Folder!, "skills", "sw-macro-database", "lookup.py");
 
-    private static List<string> Misses(KnowledgePackage package, KnowledgeTools tools, JsonArray questions)
+        var queries = SearchTestsFile.Read(package).Questions.Select(q => q.Question)
+            .Concat(package.Entries.Take(15).Select(e => e.Title))
+            .Concat(package.Ledger.SelectMany(r => r.Names).Select(n => n.Member).Distinct(StringComparer.Ordinal).Take(15))
+            .ToList();
+        var differences = new List<string>();
+        foreach (var query in queries)
+        {
+            var ours = KnowledgeToolsTests.Rows(KnowledgeToolsTests.Ok(tools.DbSearch(query, 5))).Select(r => (string)r[0]!).ToList();
+            var theirs = LookupPy.Search(python, lookup, query, 5);
+            if (!ours.SequenceEqual(theirs))
+                differences.Add($"'{query}': db_search {string.Join(", ", ours)}; lookup.py {string.Join(", ", theirs)}");
+        }
+        Assert.True(differences.Count == 0, string.Join("\n", differences));
+    }
+}
+
+/// <summary>The standard test package's own <c>search-tests.json</c>, through the same checks as a real package's.</summary>
+public sealed class SearchTestsFileTests : IDisposable
+{
+    private readonly TempFolder _temp = new();
+
+    public void Dispose() => _temp.Dispose();
+
+    [Fact]
+    public void The_test_packages_vectors_and_questions_pass()
+    {
+        var package = KnowledgePackage.Load(TestPackageBuilder.Standard().WriteFolder(Path.Combine(_temp.Path, "package")));
+        using var index = KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, "index.db"), package);
+        var tools = new KnowledgeTools(package, index);
+        var tests = SearchTestsFile.Read(package);
+
+        Assert.Equal(4, tests.Match.Count);
+        Assert.Empty(SearchTestsFile.MatchMisses(tests));
+        Assert.Empty(SearchTestsFile.QuestionMisses(package, tools, tests.Questions));
+    }
+
+    [Fact]
+    public void A_wrong_vector_and_a_missed_question_are_reported()
+    {
+        var builder = TestPackageBuilder.Standard();
+        builder.SearchTests["match"]!.AsArray().Add(new JsonObject { ["query"] = "a b", ["text"] = "\"a\"* AND \"b\"*" });
+        builder.SearchTests["match"]!.AsArray().Add(new JsonObject { ["query"] = "?!", ["text"] = "" });
+        builder.SearchTests["questions"]!.AsArray().Add(new JsonObject { ["question"] = "fillet", ["expect"] = "connect-01-attach" });
+        var package = KnowledgePackage.Load(builder.WriteFolder(Path.Combine(_temp.Path, "package")));
+        using var index = KnowledgeIndex.OpenOrBuild(Path.Combine(_temp.Path, "index.db"), package);
+        var tests = SearchTestsFile.Read(package);
+
+        Assert.Equal(["'a b': expected '\"a\"* AND \"b\"*', built '\"a\"* OR \"b\"*'", "'?!': expected '', built no query"], SearchTestsFile.MatchMisses(tests));
+        Assert.Equal(["'fillet': expected connect-01-attach, got features-01-fillet"], SearchTestsFile.QuestionMisses(package, new KnowledgeTools(package, index), tests.Questions));
+    }
+}
+
+/// <summary>A package's <c>search-tests.json</c> (SPEC/03 §8.5) and the checks SW-Agent runs on it.</summary>
+internal static class SearchTestsFile
+{
+    /// <summary>Reads the file from the package's skill folder.</summary>
+    public static (IReadOnlyList<(string Query, string? Text)> Match, IReadOnlyList<(string Question, string Expect)> Questions) Read(KnowledgePackage package)
+    {
+        var json = JsonNode.Parse(File.ReadAllText(package.SkillFilePath("search-tests.json")))!;
+        Assert.Equal(1, (int)json["format"]!);
+        var match = json["match"]!.AsArray().Select(v => ((string)v!["query"]!, (string?)v["text"])).ToList();
+        var questions = json["questions"]!.AsArray().Select(q => ((string)q!["question"]!, (string)q["expect"]!)).ToList();
+        return (match, questions);
+    }
+
+    /// <summary>The vectors <see cref="FtsQuery.Build"/> does not reproduce (a null text means no query, as <c>lookup.py</c> reads it).</summary>
+    public static List<string> MatchMisses((IReadOnlyList<(string Query, string? Text)> Match, IReadOnlyList<(string Question, string Expect)> Questions) tests) =>
+        [.. tests.Match
+            .Select(v => (v.Query, Expected: v.Text, Built: FtsQuery.Build(v.Query)))
+            .Where(v => v.Expected != v.Built)
+            .Select(v => $"'{v.Query}': expected {Show(v.Expected)}, built {Show(v.Built)}")];
+
+    private static string Show(string? text) => text is null ? "no query" : $"'{text}'";
+
+    /// <summary>The questions whose expected entry is not in <c>db_search</c>'s top 5.</summary>
+    public static List<string> QuestionMisses(KnowledgePackage package, KnowledgeTools tools, IEnumerable<(string Question, string Expect)> questions)
     {
         var misses = new List<string>();
-        foreach (var item in questions)
+        foreach (var (question, expected) in questions)
         {
-            var question = (string)item!["question"]!;
-            var expected = (string)item["expect"]!;
             if (package.FindEntry(expected) is null)
             {
                 misses.Add($"'{question}': expected entry {expected} is not in the package");
@@ -201,5 +313,63 @@ public sealed class KnowledgeQuestionsTests(RealPackageFixture fixture) : IClass
                 misses.Add($"'{question}': expected {expected}, got {string.Join(", ", ids)}");
         }
         return misses;
+    }
+}
+
+/// <summary>Runs the package's <c>lookup.py</c> (SPEC/03 §8.6) with a Windows Python.</summary>
+internal static class LookupPy
+{
+    /// <summary>The first of <c>py -3</c>, <c>python</c>, <c>python3</c> whose SQLite has FTS5, as (file, leading arguments); null when none.</summary>
+    public static (string File, string[] Args)? FindPython()
+    {
+        foreach (var candidate in new (string, string[])[] { ("py", ["-3"]), ("python", []), ("python3", []) })
+        {
+            try
+            {
+                var (exit, _) = Run(candidate, ["-I", "-c", "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE t USING fts5(x)')"]);
+                if (exit == 0)
+                    return candidate;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // Not installed.
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The ids <c>lookup.py --json -k &lt;k&gt;</c> ranks for a query.</summary>
+    public static List<string> Search((string File, string[] Args) python, string lookup, string query, int k)
+    {
+        var (exit, output) = Run(python, ["-I", lookup, query, "-k", k.ToString(System.Globalization.CultureInfo.InvariantCulture), "--json"]);
+        Assert.True(exit == 0, $"lookup.py exited {exit} for '{query}': {output}");
+        var json = JsonNode.Parse(output)!;
+        Assert.Equal(1, (int)json["format"]!);
+        return [.. json["results"]!.AsArray().Select(r => (string)r!["id"]!)];
+    }
+
+    private static (int Exit, string Output) Run((string File, string[] Args) python, IEnumerable<string> args)
+    {
+        var start = new ProcessStartInfo(python.File)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+        };
+        start.Environment["PYTHONIOENCODING"] = "utf-8";
+        start.Environment["PYTHONUTF8"] = "1";
+        foreach (var arg in python.Args.Concat(args))
+            start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        var stderr = process.StandardError.ReadToEndAsync();
+        var stdout = process.StandardOutput.ReadToEnd();
+        if (!process.WaitForExit(60_000))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new TimeoutException($"{python.File} did not finish in 60 s.");
+        }
+        return (process.ExitCode, process.ExitCode == 0 ? stdout : stdout + stderr.Result);
     }
 }

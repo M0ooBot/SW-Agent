@@ -18,7 +18,8 @@ namespace SwAgent.Bridge;
 
 /// <summary>
 /// The bridge without its tray (DESIGN.md §4, SPEC/01 §5, SPEC/02 §3): the agent pipe and its MCP sessions, the
-/// instance slots (each with its worker supervisor and job queue), the knowledge tools, <c>kit_help</c>, the result
+/// instance slots (each with its worker supervisor and job queue), the knowledge tools and their updater (SPEC/03 §13,
+/// §17: <see cref="Knowledge"/>, whose actions the tray and the Debug pipe commands both call), <c>kit_help</c>, the result
 /// cap, the timing log and <c>status.json</c>, wired together. UI-free: the tray shows the <c>user</c> slot's state
 /// and calls <see cref="Retry"/>, <see cref="StopNowAsync"/>, <see cref="RestartWorkerAsync"/>, <see cref="PinAsync"/>,
 /// <see cref="QuitByUser"/> and <see cref="StopAsync"/>, the handlers the Debug pipe commands call too; tests build it with a fake worker and
@@ -43,7 +44,6 @@ internal sealed class BridgeHost : IAsyncDisposable
     private readonly DataRoot _dataRoot;
     private readonly TimeProvider _time;
     private Task? _pipeTask;
-    private Task? _knowledgeLoad;
     private readonly Lock _stopGate = new();
     private Task? _stopTask; // guarded by _stopGate: every caller awaits the one stop
     private int _quitRequested;
@@ -67,7 +67,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         foreach (var slot in Slots.All)
             slot.Notice += line => Notice?.Invoke(line);
         _knowledge = config.Knowledge;
-        var versions = BridgeVersions.Current(_knowledge.PackageVersion);
+        Knowledge = new KnowledgeUpdater(_dataRoot, config.KnowledgeUpdates, _knowledge, _log, config.Time);
+        var versions = BridgeVersions.Current();
         Versions = versions;
         Sessions = new SessionRegistry(_log, config.Time);
         var dispatcher = new ToolDispatcher(new DispatcherServices(
@@ -85,6 +86,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
             Called = OnCall,
+            KnowledgeState = () => Knowledge.Status,
         });
         var mcp = new McpSessionHost(config.Catalog, dispatcher, versions.Bridge);
 
@@ -93,6 +95,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Supervisor.Changed += _status.Changed;
         UserSlot.Scheduler.Changed += _status.Changed;
         Sessions.Changed += _status.Changed;
+        Knowledge.Changed += _status.Changed;
 #if DEBUG
         TestCommands = config.TestCommands ? NewTestCommands() : null;
         _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { TestCommands = TestCommands };
@@ -133,6 +136,9 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>The versions <c>sw_status</c> reports.</summary>
     public BridgeVersions Versions { get; }
 
+    /// <summary>The knowledge updater (SPEC/03 §13, §17): its status line and the actions the tray and the Debug pipe commands call.</summary>
+    public KnowledgeUpdater Knowledge { get; }
+
     /// <summary>The data root.</summary>
     public string DataRootPath => _dataRoot.Root;
 
@@ -157,13 +163,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         WriteToolsJson();
         QuitReportAtStart = QuitReport.Take(_dataRoot, _log);
         PruneResults();
-        _knowledgeLoad = Task.Run(() =>
-        {
-            if (!_knowledge.TryLoad(out var problem))
-                _log.Event("knowledge.notLoaded", problem ?? "");
-            else
-                _log.Event("knowledge.loaded", _knowledge.PackageVersion);
-        });
+        Knowledge.Start(); // in the background: the repair, the current package loaded, the pinned install when due, the schedule
         Slots.Start();
         _status.Changed();
         _pipeTask = Task.Run(() => _pipeServer.RunAsync(_stop.Token));
@@ -258,18 +258,8 @@ internal sealed class BridgeHost : IAsyncDisposable
         await Task.WhenAll(Slots.All.Select(slot => slot.Supervisor.StopAsync())).ConfigureAwait(false);
         if (Slots.All.Any(slot => slot.Supervisor.KilledAtStop))
             QuitReport.WriteIfNeeded(_dataRoot, _log, _time);
+        await Knowledge.StopAsync().ConfigureAwait(false); // its operation under way is cancelled and waited for (10 s)
         _status.WriteStopped(); // the last state (SPEC/02 §12.2)
-        if (_knowledgeLoad is { } load)
-        {
-            try
-            {
-                await load.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                _log.Event("bridge.knowledgeStillLoading");
-            }
-        }
     }
 
     /// <inheritdoc/>
@@ -279,7 +269,9 @@ internal sealed class BridgeHost : IAsyncDisposable
         Supervisor.Changed -= _status.Changed;
         UserSlot.Scheduler.Changed -= _status.Changed;
         Sessions.Changed -= _status.Changed;
+        Knowledge.Changed -= _status.Changed;
         _status.Dispose();
+        await Knowledge.DisposeAsync().ConfigureAwait(false);
         await Slots.DisposeAsync().ConfigureAwait(false);
         _dialogReader.Dispose();
         _knowledge.Dispose();
@@ -344,7 +336,55 @@ internal sealed class BridgeHost : IAsyncDisposable
         commands.Add("allow-none", async (args, cancel) => args.Count != 0
             ? TestCommandOutcome.Fail("allow-none takes no arguments")
             : await AllowAsync([], cancel).ConfigureAwait(false));
+        AddKnowledgeCommands(commands);
         return commands;
+    }
+
+    // SPEC/03 §17: each calls the KnowledgeUpdater action the tray calls, and answers when it has ended.
+    private void AddKnowledgeCommands(TestCommands commands)
+    {
+        commands.Add("knowledge-check", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("knowledge-check takes no arguments");
+            var outcome = await Knowledge.CheckAsync(fromTray: true, cancel).ConfigureAwait(false);
+            return TestCommandOutcome.Answer($"{outcome.Kind.ToString().ToLowerInvariant()}: {outcome.Text}");
+        });
+        commands.Add("knowledge-review", async (args, _) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("knowledge-review takes no arguments");
+            return await Knowledge.RequestReviewAsync().ConfigureAwait(false)
+                ? TestCommandOutcome.Answer(Knowledge.StatusLine)
+                : TestCommandOutcome.Fail("no knowledge review window is available");
+        });
+        commands.Add("knowledge-install-pending", async (args, cancel) =>
+        {
+            if (args.Count != 2)
+                return TestCommandOutcome.Fail("knowledge-install-pending takes <version> <sha256> (the package.json SHA-256 the review shows)");
+            var why = await Knowledge.InstallPendingAsync(args[0], args[1], cancel).ConfigureAwait(false);
+            return why is null ? TestCommandOutcome.Answer(Knowledge.StatusLine) : TestCommandOutcome.Fail(why);
+        });
+        commands.Add("knowledge-later", (args, _) => Task.FromResult(args.Count != 0
+            ? TestCommandOutcome.Fail("knowledge-later takes no arguments")
+            : TestCommandOutcome.Answer(Knowledge.Later())));
+        commands.Add("knowledge-rollback", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("knowledge-rollback takes no arguments");
+            var why = await Knowledge.RollbackAsync(cancel).ConfigureAwait(false);
+            return why is null ? TestCommandOutcome.Answer(Knowledge.StatusLine) : TestCommandOutcome.Fail("not rolled back: " + why);
+        });
+        commands.Add("generate-plugin", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("generate-plugin takes no arguments");
+            var outcome = await Knowledge.GeneratePluginAsync(cancel).ConfigureAwait(false);
+            return outcome.Kind == KnowledgeOutcomeKind.Failed ? TestCommandOutcome.Fail(outcome.Text) : TestCommandOutcome.Answer(outcome.Text);
+        });
+        commands.Add("knowledge-status", (args, _) => Task.FromResult(args.Count != 0
+            ? TestCommandOutcome.Fail("knowledge-status takes no arguments")
+            : TestCommandOutcome.Answer(Knowledge.StatusLine)));
     }
 
     // The Debug allow list goes to every slot (SPEC/02 §2): answered once each worker has the new list.
@@ -410,8 +450,13 @@ internal sealed class BridgeHost : IAsyncDisposable
     private StatusView StatusView()
     {
         var last = Interlocked.Read(ref _lastCallTicks);
+        var knowledge = Knowledge.Status;
         return new StatusView(Versions.Bridge, _pid, _processStart, Supervisor.Snapshot(), UserSlot.Scheduler.Running, Sessions.ConnectedAgents,
-            last == 0 ? null : new DateTimeOffset(last, TimeSpan.Zero));
+            last == 0 ? null : new DateTimeOffset(last, TimeSpan.Zero))
+        {
+            KnowledgeVersion = _knowledge.PackageVersion,
+            KnowledgePending = knowledge.Pending,
+        };
     }
 
     private static DateTimeOffset ProcessStart()
@@ -492,6 +537,9 @@ internal sealed record BridgeConfig(
     /// <summary>The worker's file name.</summary>
     public const string WorkerFileName = "SwAgent.Host.exe";
 
+    /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
+    public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);
+
     /// <summary>Debug <c>--test-slots</c>: the test slots beside <c>user</c> (SPEC/02 §3.4).</summary>
     public IReadOnlyList<SlotConfig> TestSlots { get; init; } = [];
 
@@ -540,7 +588,7 @@ internal sealed record BridgeConfig(
             Endpoints.AgentPipeName(CurrentUser.Sid(), options.Instance),
             ToolCatalog.ForBridge(options.TestSleepJob, options.TestJobs, options.TestSlots > 0),
             Supervising(SlotId.User),
-            KnowledgeService.ForPinnedPackage(dataRoot),
+            KnowledgeService.ForProduct(dataRoot),
             KitHelp.NextToBridge(drives),
             log,
             drives,
@@ -553,6 +601,7 @@ internal sealed record BridgeConfig(
             AllowedOnly = options.AllowedOnly,
             PinRefused = options.SwPid is not null ? "--sw-pid names the only SolidWorks this test bridge's worker may attach to; it wins over a pin" : null,
             BridgeElevated = Win32.Processes.ProcessScan.SelfElevated(),
+            KnowledgeUpdates = KnowledgeUpdaterOptions.ForBridge(options),
         };
     }
 }

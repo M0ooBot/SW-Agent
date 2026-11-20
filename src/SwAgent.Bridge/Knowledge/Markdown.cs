@@ -81,8 +81,14 @@ internal static class Markdown
         return outside;
     }
 
-    /// <summary>The text after an entry's front matter block (<c>---</c> … <c>---</c>), or the whole text.</summary>
-    /// <param name="markdown">An entry file.</param>
+    /// <summary>
+    /// The body of an entry or gotcha file as the index takes it (SPEC/03 §8.3, the contract
+    /// <c>lookup.py</c> follows too): CRLF and lone CR become LF; when the text starts with a
+    /// <c>---</c> line, everything up to and including the next <c>---</c> line is removed (a closing
+    /// <c>---</c> at the end of the file counts); the rest is kept as it is. Without a closing line,
+    /// the whole text.
+    /// </summary>
+    /// <param name="markdown">An entry or gotcha file.</param>
     /// <returns>The body.</returns>
     public static string WithoutFrontMatter(string markdown)
     {
@@ -90,6 +96,8 @@ internal static class Markdown
         if (!text.StartsWith("---\n", StringComparison.Ordinal))
             return text;
         var end = text.IndexOf("\n---\n", 3, StringComparison.Ordinal);
-        return end < 0 ? text : text[(end + 5)..];
+        if (end >= 0)
+            return text[(end + 5)..];
+        return text.Length >= 7 && text.EndsWith("\n---", StringComparison.Ordinal) ? "" : text;
     }
 }

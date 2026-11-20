@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Tray;
@@ -14,7 +15,8 @@ namespace SwAgent.Bridge;
 
 /// <summary>
 /// The bridge's entry point (SPEC/01 §5.1, §11; SPEC/02 §11): <c>--dump-tools &lt;file&gt;</c> and
-/// <c>--write-tools-json &lt;file&gt;</c> write their file and exit before the mutex, the tray or the worker;
+/// <c>--write-tools-json &lt;file&gt;</c> write their file and exit before the mutex, the tray or the worker, as the
+/// knowledge CLI modes (<c>--install-pinned-knowledge</c>, Debug <c>--install-knowledge-zip</c>, SPEC/03 §13.5) do their work;
 /// otherwise the bridge takes its single-instance mutex (a second bridge exits at once), creates its quit
 /// event, registers for a restart after a crash, starts the worker and the agent pipe, listens on the quit
 /// event, and shows the tray icon until Quit.
@@ -42,7 +44,10 @@ internal static class Program
         if (options.DumpToolsPath is { } dump)
             return WriteFile("--dump-tools", () => ToolCatalog.Dump(dump));
         if (options.WriteToolsJsonPath is { } toolsJson)
-            return WriteFile("--write-tools-json", () => ToolsJson.Write(toolsJson, BridgeVersions.Current(string.Empty).Bridge, DateTimeOffset.UtcNow));
+            return WriteFile("--write-tools-json", () => ToolsJson.Write(toolsJson, BridgeVersions.Current().Bridge, DateTimeOffset.UtcNow));
+        // SPEC/03 §13.5: before the mutex, so they work beside a running bridge; the knowledge lock orders them with it.
+        if (options.InstallPinnedKnowledge || options.InstallKnowledgeZipPath is not null || options.GeneratePlugin)
+            return KnowledgeCli.Run(options);
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var log = new FileBridgeLog(dataRoot.LogsDir);
@@ -95,12 +100,13 @@ internal static class Program
                 await app.Dispatcher.BeginInvoke(() => app.Shutdown());
             }
         });
-        var pipe = host.Start();
+        using var review = new KnowledgeReviewController(host.Knowledge, app.Dispatcher, !options.TestDialogNoActivate, log);
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));
         using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser, log))
         using (CrashLater(options, log))
         {
+            var pipe = host.Start();
             _ = pipe.ContinueWith(
                 t => app.Dispatcher.BeginInvoke(() =>
                 {

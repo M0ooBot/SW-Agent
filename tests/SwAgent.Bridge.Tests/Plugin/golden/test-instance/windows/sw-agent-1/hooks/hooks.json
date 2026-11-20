@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Edit|MultiEdit|Write|NotebookEdit|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<DATA_ROOT>\\bin\\SwAgent.Shim.exe",
+            "args": ["--deny-check"],
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

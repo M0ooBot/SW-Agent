@@ -3,15 +3,22 @@
 # for each /etc/wsl.conf below it must pass the right --automount root, and a data root with a
 # space and a single quote must survive the documented escaping. The template is instantiated in
 # a scratch folder with the config path pointed at a fixture and the shim replaced by a stand-in
-# that prints its arguments. Run from anywhere: sh tools/test-wsl-launcher.sh
+# that prints its arguments. Pass a generated deny-check.sh to run the same guard checks on it.
+# Run from anywhere: sh tools/test-wsl-launcher.sh [generated-deny-check.sh]
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 template="$here/../src/SwAgent.Shim/wsl/sw-agent-shim.sh"
+if [ "$#" -gt 1 ]; then
+  echo 'usage: test-wsl-launcher.sh [generated-deny-check.sh]' >&2
+  exit 2
+fi
+hook_template=${1:-"$here/../src/SwAgent.Shim/wsl/sw-agent-deny-check.sh"}
+[ -f "$hook_template" ] || { echo "No deny-check.sh at $hook_template" >&2; exit 2; }
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT INT TERM
 
-for t in "$template" "$here/../src/SwAgent.Shim/wsl/sw-agent-deny-check.sh"; do
+for t in "$template" "$hook_template"; do
   if grep -q "$(printf '\r')" "$t"; then
     echo "FAIL: $t has CR line endings" >&2
     exit 1
@@ -38,7 +45,6 @@ esac
 EOF
 chmod +x "$data_root/bin/SwAgent.Shim.exe"
 escaped=$(printf '%s' "$data_root" | sed "s/'/'\\\\''/g")
-hook_template="$here/../src/SwAgent.Shim/wsl/sw-agent-deny-check.sh"
 # The same, made literal for a sed replacement (\, & and the | delimiter escaped).
 sed_escaped=$(printf '%s' "$escaped" | sed 's/[\\&|]/\\&/g')
 
@@ -72,6 +78,12 @@ check "CRLF config"                  "[automount]\r\nroot=/crlf/\r\n"           
 check "last root wins"               "[automount]\nroot=/a\nroot=/b\n"                 /b
 check "root is /"                    "[automount]\nroot = /\n"                         /
 check "launcher arguments follow"    "-"                                              /mnt "--instance smoke"
+if [ "$(sh "$launcher" --codex-deny-check)" = '--codex-deny-check' ]; then
+  echo 'ok   Codex guard switch goes straight to the shim'
+else
+  echo 'FAIL Codex guard switch did not reach the shim on its own' >&2
+  failures=$((failures + 1))
+fi
 
 # The distro when the client gives no WSL_DISTRO_NAME: from wslpath -w /, stubbed here.
 stubs="$scratch/stubs"
@@ -102,7 +114,7 @@ check_hook() { # name, stub mode ("missing": no shim at all), hook input, expect
   root_for_hook=$sed_escaped
   [ "$2" = "missing" ] && root_for_hook="$scratch/no such data root"
   hook="$scratch/deny-check.sh"
-  sed -e "s|@DATA_ROOT_WSL@|$root_for_hook|" "$hook_template" > "$hook"
+  sed -e "s|^shim=.*|shim='$root_for_hook/bin/SwAgent.Shim.exe'|" "$hook_template" > "$hook"
   rm -f "$scratch/seen" "$scratch/args"
   out=$(printf '%s' "$3" | STUB_MODE="$2" STUB_SEEN="$scratch/seen" STUB_ARGS="$scratch/args" sh "$hook" 2> "$scratch/err") && code=0 || code=$?
   ok=1

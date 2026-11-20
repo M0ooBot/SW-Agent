@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     Runs each hook the way Claude Code runs it, from the plugin the dev install generated: the
-    PreToolUse entry of <data root>\plugin\windows\sw-agent\hooks\hooks.json and of
-    <data root>\plugin\wsl\sw-agent\hooks\hooks.json whose matcher names the tool, with its command
+    PreToolUse entry in hooks\hooks.json under each Claude marketplace's current source. It
+    matches the tool name and runs that hook with its command
     and arguments (exec form; ${CLAUDE_PLUGIN_ROOT} filled in; the WSL one inside the distro), and
     the hook's JSON on stdin. A denial is exit 0 with permissionDecision "deny" on stdout. Two
     control cases (other extensions) must be allowed: exit 0 and no output.
@@ -36,6 +36,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\process.ps1')
+. (Join-Path $PSScriptRoot 'lib\install.ps1')
 
 # Case-sensitive, as SwAgent.Core's InstanceName (ValidatePattern ignores case).
 if ($Instance -and $Instance -cnotmatch '^[a-z0-9][a-z0-9-]{0,31}$') {
@@ -44,14 +45,37 @@ if ($Instance -and $Instance -cnotmatch '^[a-z0-9][a-z0-9-]{0,31}$') {
 
 $suffix = if ($Instance) { "-$Instance" } else { '' }
 $dataRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "SwAgentData$suffix"
-$utf8 = New-Object System.Text.UTF8Encoding($false)
+$marketplaces = Join-Path $dataRoot 'plugin'
+
+function Assert-PlainPluginPath([string] $Path, [bool] $Directory) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -ne $Directory) {
+        throw "No installed plugin path at ${Path}: run tools\dev-install.ps1$(if ($Instance) { " -Instance $Instance" }) first."
+    }
+    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing redirected plugin path: $Path"
+    }
+}
+
+# Follow the same validated generation name used for Claude registration. Capture the path
+# once so the hooks file and WSL's CLAUDE_PLUGIN_ROOT always refer to the same generation.
+function Get-PluginRoot([string] $Side) {
+    $marketplace = Join-Path $marketplaces $Side
+    Assert-PlainPluginPath $marketplaces $true
+    Assert-PlainPluginPath $marketplace $true
+    Assert-PlainPluginPath (Join-Path $marketplace '.claude-plugin') $true
+    Assert-PlainPluginPath (Join-Path $marketplace '.claude-plugin\marketplace.json') $false
+    $plugin = Join-Path $marketplace (Get-ClaudeGenerationName $marketplace)
+    Assert-PlainPluginPath $plugin $true
+    Assert-PlainPluginPath (Join-Path $plugin 'hooks') $true
+    Assert-PlainPluginPath (Join-Path $plugin 'hooks\hooks.json') $false
+    $plugin
+}
 
 # The hook (command and arguments) a side's plugin runs for a tool, by its PreToolUse matchers. A
 # matcher of letters, digits and '|' is a list of exact tool names (Claude Code's hooks reference).
-function Get-Hook([string] $Side, [string] $Tool) {
-    $path = Join-Path $dataRoot "plugin\$Side\sw-agent\hooks\hooks.json"
-    if (-not (Test-Path -LiteralPath $path)) { throw "No ${path}: run tools\dev-install.ps1$(if ($Instance) { " -Instance $Instance" }) first." }
-    $config = [System.IO.File]::ReadAllText($path, $utf8) | ConvertFrom-Json
+function Get-Hook([string] $Side, [string] $PluginRoot, [string] $Tool) {
+    $config = Read-JsonFile (Join-Path $PluginRoot 'hooks\hooks.json')
     foreach ($group in @($config.hooks.PreToolUse)) {
         if ($group.matcher -cnotmatch '^[A-Za-z0-9_|]+$') { throw "${Side}: matcher '$($group.matcher)' is not a plain list of tool names." }
         if (($group.matcher -split '\|') -ccontains $Tool) {
@@ -94,20 +118,21 @@ $cases += [pscustomobject]@{ Tool = 'Read'; File = 'part.txt'; Expected = 'allow
 $cases += [pscustomobject]@{ Tool = 'Write'; File = 'PART.SLDPRT.md'; Expected = 'allow' }
 
 # Each side: where its paths are made, and for WSL the distro and the plugin's path there.
-$sides = @([pscustomobject]@{ Name = 'Windows'; Side = 'windows'; Folders = @('C:\SwAgentDenyTest'); Distro = $null; PluginRoot = $null })
+$sides = @([pscustomobject]@{ Name = 'Windows'; Side = 'windows'; Folders = @('C:\SwAgentDenyTest'); Distro = $null; WindowsRoot = (Get-PluginRoot 'windows'); WslRoot = $null })
 if (-not $SkipWsl) {
-    $distros = if ($WslDistro) { $WslDistro } else { @((Get-WslDistros).Default | Where-Object { $_ }) }
+    $distros = @(if ($WslDistro) { $WslDistro } else { (Get-WslDistros).Default | Where-Object { $_ } })
+    if ($distros.Count -gt 0) { $plugin = Get-PluginRoot 'wsl' }
     foreach ($distro in $distros) {
-        $result = Invoke-Wsl $distro @('wslpath', '-u', (Join-Path $dataRoot 'plugin\wsl\sw-agent'))
+        $result = Invoke-Wsl $distro @('wslpath', '-u', $plugin)
         if ($result.ExitCode -ne 0) { throw "wslpath in ${distro} failed: $(Format-ProcessOutput $result)" }
-        $sides += [pscustomobject]@{ Name = "WSL $distro"; Side = 'wsl'; Folders = @('/tmp/sw-agent-deny-test', '/mnt/c/SwAgentDenyTest'); Distro = $distro; PluginRoot = $result.StdOut.Trim() }
+        $sides += [pscustomobject]@{ Name = "WSL $distro"; Side = 'wsl'; Folders = @('/tmp/sw-agent-deny-test', '/mnt/c/SwAgentDenyTest'); Distro = $distro; WindowsRoot = $plugin; WslRoot = $result.StdOut.Trim() }
     }
 }
 
 $failures = 0
 foreach ($side in $sides) {
     foreach ($case in $cases) {
-        $hook = Get-Hook $side.Side $case.Tool
+        $hook = Get-Hook $side.Side $side.WindowsRoot $case.Tool
         foreach ($folder in $side.Folders) {
             $path = if ($side.Side -eq 'windows') { "$folder\$($case.File)" } else { "$folder/$($case.File)" }
             $hookInput = New-HookInput $case.Tool $path $folder
@@ -115,7 +140,7 @@ foreach ($side in $sides) {
                 $result = Invoke-Process -FilePath $hook.Command -Arguments $hook.Args -InputText $hookInput
             }
             else {
-                $command = @($hook.Command) + @($hook.Args | ForEach-Object { $_.Replace('${CLAUDE_PLUGIN_ROOT}', $side.PluginRoot) })
+                $command = @($hook.Command) + @($hook.Args | ForEach-Object { $_.Replace('${CLAUDE_PLUGIN_ROOT}', $side.WslRoot) })
                 $result = Invoke-Wsl -Distro $side.Distro -Command $command -InputText $hookInput
             }
             $got = Get-Decision $result

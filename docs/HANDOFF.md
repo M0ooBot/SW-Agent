@@ -2,10 +2,10 @@
 
 ## Current work
 
-Claude Code and Codex are both supported-client targets. Finish and review the dual-client setup
-first, then continue Phase C on its integration branch. The database release (C0), reader (C1)
-and plugin generator library (C3a) are complete. The updater (C2) has review fixes in progress in
-the `phaseC-c2` worktree. After C2, follow SPEC/03 §21 for C3b and C4.
+Claude Code and Codex are both supported clients. The database release (C0), reader (C1)
+and plugin generator library (C3a) are complete. Both clients passed isolated Windows and WSL
+verification. The updater (C2) is merged into `phaseC`. C3b is in progress. Run the C4
+SolidWorks acceptance before installing the four live client profiles, as authorized by the user.
 
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.

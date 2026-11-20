@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "swagent": {
+      "command": "sh",
+      "args": ["-c", "exec \"$HOME/.local/bin/sw-agent-shim\""]
+    }
+  }
+}

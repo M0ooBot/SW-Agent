@@ -1,3 +1,4 @@
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Watchdog;
@@ -11,7 +12,9 @@ namespace SwAgent.Bridge.Tests.Tools;
 /// <summary><c>sw_status</c> from the bridge's cache (SPEC/01 §7.2).</summary>
 public sealed class StatusToolTests
 {
-    private static readonly BridgeVersions Versions = new("0.1.0", HelloLine.ProtocolVersion, "0.0.0+abcdef0");
+    private static readonly BridgeVersions Versions = new("0.1.0", HelloLine.ProtocolVersion);
+    private static readonly KnowledgeStatus Knowledge = KnowledgeStatus.None with { Current = "2.0.0" };
+    private static readonly KnowledgeStatus NoKnowledge = KnowledgeStatus.None;
     private static readonly DateTimeOffset When = new(2026, 11, 18, 9, 0, 0, TimeSpan.Zero);
 
     private static SupervisorSnapshot Snapshot(BridgeState state, ConnectionState? connection = null, StateMessage? instance = null, StatusMessage? status = null,
@@ -28,7 +31,7 @@ public sealed class StatusToolTests
             ConnectionState.Attached,
             new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"),
             new StatusMessage(2, When, new ActiveDocumentInfo(@"D:\Jobs\frame.SLDASM", DocumentKind.Assembly, "Default")));
-        var json = StatusTool.Answer(snapshot, null, CallerInfo.Wsl("Ubuntu"), Versions, packageLoaded: true, null).ToJson();
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Wsl("Ubuntu"), Versions, Knowledge, null).ToJson();
 
         Assert.Equal("SolidWorks 34.0.0 (PID 4242) attached; 2 documents open, active: /mnt/d/Jobs/frame.SLDASM.", json["summary"]!.GetValue<string>());
         Assert.Equal("assembly", json["activeDocument"]!["type"]!.GetValue<string>());
@@ -49,7 +52,7 @@ public sealed class StatusToolTests
         var instances = new InstancesMessage([new InstanceInfo(5151, InRot: true, Usable: false, When, "34.1.0.53", Reason: "still starting")], When);
         var snapshot = Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks, selection: new SelectionMessage([], pin), instances: instances, pinWait: pin);
 
-        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, packageLoaded: true, null).ToJson();
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
 
         Assert.True(json["pinned"]!.GetValue<bool>());
         Assert.Equal(5151, json["waitingFor"]!["pid"]!.GetValue<int>());
@@ -71,7 +74,7 @@ public sealed class StatusToolTests
         instances.Validate();
         var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"), instances: instances);
 
-        var summary = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null, new StatusExtras(1, BridgeElevated: false, Full: false)).ToJson()["summary"]!.GetValue<string>();
+        var summary = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null, new StatusExtras(1, BridgeElevated: false, Full: false)).ToJson()["summary"]!.GetValue<string>();
 
         Assert.Contains(" SolidWorks PID 7171 runs but never registered for automation (still starting, or broken).", summary, StringComparison.Ordinal);
         Assert.Contains(" SolidWorks PID 8181 runs but is no longer registered for automation", summary, StringComparison.Ordinal);
@@ -89,8 +92,8 @@ public sealed class StatusToolTests
         ], When);
         var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"), instances: instances);
 
-        var summary = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null, new StatusExtras(2, BridgeElevated: false, Full: false)).ToJson();
-        var full = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null, new StatusExtras(2, BridgeElevated: true, Full: true)).ToJson();
+        var summary = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null, new StatusExtras(2, BridgeElevated: false, Full: false)).ToJson();
+        var full = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null, new StatusExtras(2, BridgeElevated: true, Full: true)).ToJson();
 
         Assert.Equal(2, summary["sessions"]!.GetValue<int>());
         var unreachable = Assert.Single(summary["elevation"]!["unreachable"]!.AsArray())!;
@@ -105,7 +108,7 @@ public sealed class StatusToolTests
     [Fact]
     public void Recycling_is_a_state_of_its_own()
     {
-        var json = StatusTool.Answer(Snapshot(BridgeState.Recycling, ConnectionState.Attached), null, CallerInfo.Windows, Versions, true, null).ToJson();
+        var json = StatusTool.Answer(Snapshot(BridgeState.Recycling, ConnectionState.Attached), null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
         Assert.Equal("recycling", json["state"]!.GetValue<string>());
         Assert.StartsWith("recycling: the SolidWorks worker is restarting", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal("attached", json["connection"]!.GetValue<string>()); // as last known
@@ -120,7 +123,7 @@ public sealed class StatusToolTests
     public void A_worker_that_is_not_ready_is_reported_by_its_state(string stateName, string summary)
     {
         var state = Enum.Parse<BridgeState>(stateName);
-        var json = StatusTool.Answer(Snapshot(state), null, CallerInfo.Windows, Versions, packageLoaded: false, null).ToJson();
+        var json = StatusTool.Answer(Snapshot(state), null, CallerInfo.Windows, Versions, NoKnowledge, null).ToJson();
         Assert.StartsWith(summary, json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal(state.ToWire(), json["state"]!.GetValue<string>());
         Assert.Equal("the worker exited with code 70", json["problem"]!.GetValue<string>());
@@ -131,7 +134,7 @@ public sealed class StatusToolTests
     public void A_dialog_replay_holds_for_is_named()
     {
         var snapshot = Snapshot(BridgeState.WaitingForSolidWorks, dialog: "SOLIDWORKS");
-        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, packageLoaded: false, null).ToJson();
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, NoKnowledge, null).ToJson();
         Assert.StartsWith("waiting_for_solidworks: a SolidWorks dialog is waiting: “SOLIDWORKS” (since ", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Equal("modal_dialog", json["connection"]!.GetValue<string>());
         Assert.Equal("SOLIDWORKS", json["dialog"]!["title"]!.GetValue<string>());
@@ -143,7 +146,7 @@ public sealed class StatusToolTests
         var held = new SeenDialog(0x1234, "SOLIDWORKS", "Rebuild errors occurred.", When.AddSeconds(-7));
         var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0"), held: held);
 
-        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null).ToJson();
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
 
         Assert.Equal("modal_dialog", json["connection"]!.GetValue<string>());
         Assert.Equal(("SOLIDWORKS", "Rebuild errors occurred."), (json["dialog"]!["title"]!.GetValue<string>(), json["dialog"]!["text"]!.GetValue<string>()));
@@ -157,7 +160,7 @@ public sealed class StatusToolTests
     {
         var snapshot = Snapshot(BridgeState.Ready, ConnectionState.Attached, new StateMessage(ConnectionState.Attached, 4242, When, "34.0.0")) with { UserDialog = "System Options - General", NotResponding = true };
 
-        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, true, null).ToJson();
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
 
         Assert.Equal("attached", json["connection"]!.GetValue<string>());
         Assert.Null(json["dialog"]);
@@ -171,8 +174,33 @@ public sealed class StatusToolTests
     [Fact]
     public void No_solidworks_says_to_start_it()
     {
-        var json = StatusTool.Answer(Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks), null, CallerInfo.Windows, Versions, packageLoaded: true, null).ToJson();
+        var json = StatusTool.Answer(Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks), null, CallerInfo.Windows, Versions, Knowledge, null).ToJson();
         Assert.Contains("ask the user to start it", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
         Assert.Null(json["solidWorks"]);
+    }
+
+    [Fact]
+    public void The_package_version_is_the_live_one_and_a_pending_update_is_said()
+    {
+        var snapshot = Snapshot(BridgeState.Ready, ConnectionState.NoSolidWorks);
+        var when = new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero);
+        var knowledge = new KnowledgeStatus("2.0.0", "1.9.0", "2.1.0", null, when, "2.1.0 waits for review", "1.9.0");
+
+        var json = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, knowledge, null).ToJson();
+        var full = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, knowledge, null, new StatusExtras(0, false, Full: true)).ToJson();
+
+        Assert.Equal("2.0.0", json["versions"]!["package"]!.GetValue<string>());
+        Assert.True(json["versions"]!["packageInstalled"]!.GetValue<bool>());
+        Assert.Contains("Knowledge update 2.1.0 waiting for review", json["summary"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(json["knowledge"]); // only with detail "full"
+        var state = full["knowledge"]!;
+        Assert.Equal(("2.0.0", "1.9.0", "2.1.0", "2.1.0 waits for review"), (state["current"]!.GetValue<string>(), state["previous"]!.GetValue<string>(),
+            state["pending"]!.GetValue<string>(), state["lastOutcome"]!.GetValue<string>()));
+        Assert.Equal(when, DateTimeOffset.Parse(state["lastCheck"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture));
+
+        var none = StatusTool.Answer(snapshot, null, CallerInfo.Windows, Versions, NoKnowledge, null).ToJson();
+        Assert.Null(none["versions"]!["package"]);
+        Assert.False(none["versions"]!["packageInstalled"]!.GetValue<bool>());
+        Assert.DoesNotContain("Knowledge update", none["summary"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 }

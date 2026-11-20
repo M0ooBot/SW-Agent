@@ -46,8 +46,9 @@ jobs:
       - name: Win32 unit tests
         run: dotnet test --project tests/SwAgent.Win32.Tests/SwAgent.Win32.Tests.csproj -c Release --no-build
 
-      # The real-package knowledge tests skip here: CI does not build the pinned package. The live tray
-      # icon test is opt-in (it leaves a record per build folder on a developer's machine); it runs here.
+      # The real-package knowledge tests download the pinned release asset (knowledge.pin) by its direct URL into
+      # artifacts/knowledge/ and check its digest (SPEC/03 §18.1); a download that fails fails them.
+      # The live tray icon test is opt-in (it leaves a record per build folder on a developer's machine); it runs here.
       - name: Bridge unit tests
         run: dotnet test --project tests/SwAgent.Bridge.Tests/SwAgent.Bridge.Tests.csproj -c Release --no-build
         env:

@@ -409,7 +409,10 @@ public sealed class HeldCallTests
         Assert.NotEqual(true, result.IsError);
         await Until(() => progress.Messages.Contains("fake worker: running"), "the worker's progress line");
         Assert.Contains("running", progress.Messages);
-        Assert.Equal(progress.Values.Order(), progress.Values); // a rising counter
+        // A counter 1, 2, 3, … with none missing or repeated. Not checked in arrival order: the MCP C# client
+        // runs each incoming notification's handler as its own task, so under load they reach Report out of
+        // order although the bridge sent them in order (the bridge's order is JobProgressTests').
+        await Until(() => progress.Values.Order().SequenceEqual(Enumerable.Range(1, progress.Values.Count).Select(i => (float)i)), "progress counters 1 to n");
 
         var stray = 0;
         await using (client.Mcp.RegisterNotificationHandler(ModelContextProtocol.Protocol.NotificationMethods.ProgressNotification, (_, _) =>

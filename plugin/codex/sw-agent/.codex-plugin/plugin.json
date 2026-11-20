@@ -1,0 +1,16 @@
+{
+  "name": "sw-agent",
+  "version": "0.0.0",
+  "description": "Work with SolidWorks through the local SW-Agent bridge.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "SW-Agent",
+    "shortDescription": "SolidWorks tools",
+    "longDescription": "Use SW-Agent to inspect SolidWorks and look up SolidWorks API guidance.",
+    "developerName": "SW-Agent",
+    "category": "Developer Tools",
+    "capabilities": []
+  }
+}

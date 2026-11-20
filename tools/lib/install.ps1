@@ -20,6 +20,81 @@ function Assert-OwnedOrMissing([string] $Path) {
     }
 }
 
+# The generator accepts an empty side and otherwise requires the install ownership marker.
+function Assert-OwnedPluginSide([string] $Path) {
+    if ((Test-Path -LiteralPath $Path -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $Path -Force).Count -eq 0) { return }
+    Assert-OwnedOrMissing $Path
+}
+
+# Claude must validate the current generation, using the Windows view to read its marketplace.
+function Get-ClaudeGenerationName([string] $MarketplaceDir) {
+    $path = Join-Path $MarketplaceDir '.claude-plugin\marketplace.json'
+    $market = Read-JsonFile $path
+    $plugins = @($market.plugins)
+    if ($plugins.Count -ne 1 -or $plugins[0].source -isnot [string] -or
+        $plugins[0].source -cnotmatch '^\./(sw-agent(?:-[1-9][0-9]{0,8})?)\z') {
+        throw "$path does not name one SW-Agent generation in its source."
+    }
+    $Matches[1]
+}
+
+# Determine the bridge command before stopping an existing install.
+function Get-DevKnowledgeArguments([string] $Instance, [string] $KnowledgeZip) {
+    if (-not $Instance) {
+        if ($KnowledgeZip) { throw '-KnowledgeZip is available only with -Instance.' }
+        return '--install-pinned-knowledge'
+    }
+    if (-not $KnowledgeZip) { return }
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KnowledgeZip)
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Knowledge ZIP '$path' does not exist." }
+    @('--install-knowledge-zip', $path, '--instance', $Instance)
+}
+
+# Atomically replace the bridge's generation configuration while the bridge is stopped.
+function Write-PluginGenerationConfig([string] $Path, $Configuration) {
+    $temporary = "$Path.new-" + [Guid]::NewGuid().ToString('N')
+    try {
+        Write-JsonFile $temporary $Configuration
+        if ([System.IO.File]::Exists($Path)) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+        else { [System.IO.File]::Move($temporary, $Path) }
+    }
+    finally {
+        if ([System.IO.File]::Exists($temporary)) { [System.IO.File]::Delete($temporary) }
+    }
+}
+
+# Phase B used --no-checkout at this exact origin. Keep any worktree entries or local-only history.
+function Remove-LegacyKnowledgeClone([string] $DataRoot) {
+    $rootPath = [System.IO.Path]::GetFullPath($DataRoot)
+    $legacy = Join-Path $rootPath 'cache\SW-Macro-Database'
+    if (-not (Test-Path -LiteralPath $legacy -PathType Container)) { return }
+    foreach ($path in @($rootPath, (Split-Path -Parent $legacy), $legacy, (Join-Path $legacy '.git'))) {
+        $directory = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if (-not $directory -or -not $directory.PSIsContainer -or
+            ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return }
+    }
+
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return }
+    $origin = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'config', '--local', '--get', 'remote.origin.url')
+    if ($origin.ExitCode -ne 0 -or $origin.StdOut.Trim() -cne 'https://github.com/MoZ200701/SW-Macro-Database.git') { return }
+
+    if (@(Get-ChildItem -LiteralPath $legacy -Force | Where-Object { $_.Name -cne '.git' }).Count -gt 0) { return }
+    $local = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'rev-list', '--max-count=1', '--all', '--not', '--remotes=origin')
+    if ($local.ExitCode -ne 0 -or $local.StdOut.Trim()) { return }
+    foreach ($entry in @('.git\worktrees', '.git\objects\info\alternates')) {
+        if (Test-Path -LiteralPath (Join-Path $legacy $entry)) { return }
+    }
+    if (@(Get-ChildItem -LiteralPath $legacy -Recurse -Force -Attributes ReparsePoint).Count -gt 0) { return }
+
+    $retired = "$legacy.retired-" + [Guid]::NewGuid().ToString('N')
+    [System.IO.Directory]::Move($legacy, $retired)
+    Remove-Item -LiteralPath $retired -Recurse -Force
+    if (Test-Path -LiteralPath $retired) { throw "Could not remove the old knowledge cache at $retired." }
+    Write-Note "Removed the old SW-Macro-Database clone at $legacy."
+}
+
 # A fresh, empty folder the install owns (an earlier run's leftover of the same name is removed).
 function New-OwnedFolder([string] $Path) {
     Assert-OwnedOrMissing $Path

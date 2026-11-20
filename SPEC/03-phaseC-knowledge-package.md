@@ -583,9 +583,11 @@ extracted:
 Then: checks run only once a `current` exists (until then the pinned install of §13.5 runs instead). If
 the set of scripts (ids and hashes) equals `current`'s, install at once (§13.4) with a balloon
 "Knowledge updated to 2.1.0". If any script was added, changed or removed, it becomes pending: write
-`skills.pending\<version>.release.json` first, then rename the folder to `skills.pending\<version>\`
-(an older pending one and its release file are deleted), then a balloon "Knowledge update 2.1.0 changes
-scripts: review it" and the tray status line (§17).
+`skills.pending\<version>.release.json` first, then rename the folder to `skills.pending\<version>\`.
+Keep the older pending package and its release file until both steps commit. If a step fails, repair
+keeps the older pair and removes the incomplete replacement. If the bridge stops after committing
+the new pair, repair keeps the newer complete pair. After replacement, show the balloon "Knowledge
+update 2.1.0 changes scripts: review it" and the tray status line (§17).
 
 ### 13.4 Install, switch, rollback, repair
 
@@ -597,7 +599,9 @@ scripts: review it" and the tray status line (§17).
   version at or below the new `current`; delete installed packages other than `current` and
   `previous`, and index files other than those of `current`, `previous` and pending (any `<version>-<sha8>.db` whose
   hash is not theirs included), skipping (and
-  retrying at the next start) any that cannot be deleted.
+  retrying at the next start) any that cannot be deleted. Preserve package folders while an older
+  lookup still uses them. Compare installed folder paths case-insensitively on Windows, even when
+  SemVer orders their names differently.
 - **Switch:** `KnowledgeService` loads the new package and opens its index **before** taking its
   lock, then swaps one reference; lookups in flight finish on the old one, whose connection pool is
   cleared afterwards. Lookups never wait for a download, a verification or an install, only for the
@@ -614,7 +618,9 @@ scripts: review it" and the tray status line (§17).
   2.1.0…").
 - **Repair at start** (under the lock): empty `skills.staging\`; delete a pending folder without its
   release file, a release file without its folder, and a pending version at or below `current`. Then
-  trust `current.json` and delete a `skills\<version>\` it does not name. **`current` unusable** (no
+  delete unreferenced installed folders and indexes when `current.json` names a usable current
+  package. With missing, malformed, or empty state and no usable fallback, keep the installed
+  folders and indexes until an install commits a usable current package. **`current` unusable** (no
   `current.json`, unreadable JSON, a missing folder, a `Load` failure, or a `minKit` above the running
   `Kit`, as after an older bridge build was installed): fall back to `previous` if it is usable, else
   to the pinned install (§13.5); `current.json` is rewritten with the unusable version in `skipped` (a
@@ -680,6 +686,9 @@ icons beyond the window's.
   (Cascadia Mono, else Consolas), read-only, selectable. For a changed script a third tab **Changes**
   shows a unified line diff against the installed version (added lines tinted green, removed red, both
   pale); for a removed script, the installed source.
+  Large inputs use bounded previews. A source preview displays the complete verified file's path at
+  its top. When a diff is shortened or omitted, it names both source folders for a full comparison.
+  A release-note preview points to the pending release record for the complete notes.
 - **Buttons:** **Later** (Esc, closes; the pending package stays) and **Install** (installs §13.4 with
   the version and `package.json` hash the dialog shows, then closes; on failure the dialog stays open
   with the reason in a line above the buttons).
@@ -709,8 +718,10 @@ code (§16).
   `@DATA_ROOT_WSL@` with `Expand-WslTemplate`'s rules (one occurrence, LF, no BOM, `'` written `'\''`).
 - **`plugin\generate.json`** (written by the dev install): the sides and the one value only the dev
   install can know, `{"windows": true, "wsl": {"dataRoot": "<wslpath -u of the data root>"}}` or
-  `"wsl": null`. Add Codex Windows and WSL generation switches, with missing Codex switches
-  treated as disabled for installations written before those fields exist. The bridge never runs
+  `"wsl": null` selects no Claude Code WSL side. Optional booleans `"codexWindows"` and
+  `"codexWsl"` select the Codex sides independently and default to false in older files.
+  The Codex WSL side uses the WSL launcher the installer sets up, even when Claude Code WSL
+  generation is disabled. The bridge never runs
   `wsl.exe` for this.
 - **From the package:** `skills/sw-macro-database/**` and `skills/sw-macro-contribute/**` are copied into
   `sw-agent/skills/` of every generated Claude Code and Codex side.
@@ -721,14 +732,37 @@ code (§16).
 - **Version:** `plugin.json` `version` = `<major.minor.patch>+<bridge commit, 7 hex>.k<package version>`,
   for example `0.1.0+8de34d4.k2.0.0` (one `+`, valid SemVer; R12-21); `PluginTests` runs `claude plugin
   validate` on the output where `claude` is present.
-- **Atomic:** each side is generated into `plugin\<side>.staging\`, then swapped in by directory renames
-  (§13.1's retries; old renamed aside, new renamed in, old deleted; put back when the rename in fails).
-  The folder keeps A§10's ownership marker `.sw-agent-dev-install`; the bridge refuses to replace a side
-  whose folder exists without it (logged, one balloon).
+- **Atomic, by generation folders** (C3a review R2; experiment in
+  `docs/reviews/2026-11-19-c3a-source-switch-experiment.md`: Claude Code reads a local marketplace's plugin
+  from the folder its `source` names, and follows a changed `source` with no update command). A side,
+  `plugin\<side>\`, holds `.claude-plugin\marketplace.json` and the plugin in a generation folder
+  `sw-agent-<n>\`, which the marketplace's one plugin entry names as its `source` (`./sw-agent-<n>`).
+  A Codex side uses the same switch and retention rules with `.agents/plugins/marketplace.json`
+  and the local plugin entry's `source.path`.
+  Each regeneration writes a **new** folder `sw-agent-<n+1>\` (never renamed; generation names are
+  matched ignoring case, and a name already taken by anything is skipped for the next free one), then replaces
+  `marketplace.json` in one rename (written to `marketplace.json.new`, then moved over it with
+  replace-existing; §13.1's retries while a reader holds it), then writes the stamp the same way. A
+  failure before the switch deletes the new folder and leaves the side on its old generation. Older
+  generations are deleted when due, each only if it is not in use (renamed to `<name>.deleting` first,
+  which fails while a handle is open below it; then deleted; a `.deleting` left behind is swept by the
+  next generation): one numbered above the generation the marketplace named before (a build stopped
+  before its switch) at once; any other once the generation after it has existed for 7 days, since a
+  running session reads its skills, and in WSL its deny hook, from the folder it started with. The
+  legacy `sw-agent\` folder of a dev-install generation counts as generation 0. A generation is never
+  renamed except to delete it, which an open handle in it prevents, and the side folder itself is never
+  renamed or deleted. It keeps A§10's
+  ownership marker `.sw-agent-dev-install`; the bridge refuses a side whose folder exists, is not empty
+  and has no marker (logged, one balloon); an empty one is taken over. A stamp that cannot be written
+  after the switch leaves the side generated, with a warning (it reads as stale, so the next run repeats
+  it). Phase B's `plugin\<side>.staging\` and `plugin\<side>.old-*\` are deleted when they carry the
+  marker (the marker last, so one that cannot be deleted whole keeps it).
 - **When:** after every install and rollback; at start, and every hour while it is stale, when
-  `plugin\<side>\.sw-agent-generated.json` (`{bridge, package, generator}`) differs from the running
-  bridge, the current package or the generator's format number (R12-15); never when `generate.json` is
-  missing (no dev install has run).
+  `plugin\<side>\.sw-agent-generated.json` (`{bridge, package, packageSha256, generator}`) differs
+  from the running bridge, the current package (its version and its `package.json` SHA-256, so a
+  same-version package with other content counts, C3a review R3) or the generator's format number
+  (R12-15), or when the marketplace does not name an existing generation folder; never when
+  `generate.json` is missing (no dev install has run).
 - Registration stays in the dev install and in tray agent setup in Phase F. Claude Code loads
   its marketplace plugin in place (A§10). Codex creates a cached installation from the local source.
   After a package update, report how to refresh the Codex plugin on each selected side
@@ -754,10 +788,12 @@ code (§16).
   `--install-knowledge-zip <path> --instance <name>`; without it the instance gets no package and the
   install says so.
 - `-Python` and `-ForceKnowledge` are removed; `tools/build-knowledge-package.ps1` and its test are
-  deleted; the old `cache\SW-Macro-Database\` clone is deleted when it is a git repository whose
-  `origin` is the SW-Macro-Database URL (the only way it came there; it carries no ownership marker),
-  with `Remove-Item -Recurse -Force` (`.git\objects` files are read-only).
+  deleted. The old `cache\SW-Macro-Database\` no-checkout cache is removed only when its Git `origin`
+  matches SW-Macro-Database and it has no working-tree entries, local-only history, linked worktrees
+  or redirected paths. Removal uses `Remove-Item -Recurse -Force` for read-only Git objects.
 - The PowerShell plugin generation is deleted; registration keeps both client CLIs, the platform skip flags and test-home isolation from D§14.5.
+  Claude Code validates the plugin generation named by the marketplace. An existing scheduled task
+  is paused during the swap even when `-SkipTask` skips registration.
 - `tools/test-dev-install.ps1` keeps its helper checks (`Expand-WslTemplate` stays for the launcher) and
   adds the clone-deletion rule and the `-KnowledgeZip` path.
 

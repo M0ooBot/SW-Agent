@@ -7,8 +7,9 @@ namespace SwAgent.Bridge;
 /// <summary>
 /// The bridge's command line (SPEC/01 §2, §11; SPEC/02 §11). Every build takes <c>--dump-tools &lt;file&gt;</c>
 /// (write the tools/list result and exit, before the mutex, the tray or the worker), <c>--write-tools-json
-/// &lt;file&gt;</c> (write <c>tools.json</c> and exit, as early) and <c>--started-by-task</c> (the scheduled task's
-/// argument: a failed start shows no message box). Debug builds also take the test switches, which Release
+/// &lt;file&gt;</c> (write <c>tools.json</c> and exit, as early), <c>--install-pinned-knowledge</c> (install the pinned knowledge
+/// package and exit, as early, SPEC/03 §13.5) and <c>--started-by-task</c> (the scheduled task's argument: a failed start
+/// shows no message box). Debug builds also take the test switches, which Release
 /// builds refuse: <c>--instance &lt;name&gt;</c> (suffixes the mutex, the agent pipe, the quit event and the data root),
 /// <c>--test-headless</c> (no tray icon and no message box; the bridge quits, shutting its worker down, on its
 /// quit event, or when the standard input it was started with closes), <c>--test-crash-after &lt;s&gt;</c> (fails fast
@@ -17,7 +18,10 @@ namespace SwAgent.Bridge;
 /// (repeatable) or <c>--test-allow-none</c> (the only SolidWorks every slot's worker may see, SPEC/02 §2),
 /// <c>--test-slots &lt;n&gt;</c> and <c>--test-slot-sw-pid &lt;slot&gt;=&lt;pid&gt;</c> (repeatable; test slots beside
 /// <c>user</c>, SPEC/02 §3.4), and, forwarded to the worker, <c>--sw-pid &lt;pid&gt;</c>, <c>--test-crash-at-start</c>,
-/// <c>--test-delay-open &lt;s&gt;</c> and <c>--test-sleep-job</c>. A bridge a test drives (<c>--test-commands</c>,
+/// <c>--test-delay-open &lt;s&gt;</c> and <c>--test-sleep-job</c>; and for knowledge (SPEC/03 §13.5, §13.6, §18.2)
+/// <c>--install-knowledge-zip &lt;zip&gt;</c> (install a local package and exit), <c>--test-knowledge-feed http://localhost:&lt;port&gt;</c>
+/// (the fake feed replaces GitHub), <c>--test-knowledge-pin "&lt;tag&gt; &lt;digest&gt;"</c> (its pin) and <c>--test-kit-version
+/// &lt;version&gt;</c> (the Kit version a package's <c>minKit</c> is checked against). A bridge a test drives (<c>--test-commands</c>,
 /// <c>--test-jobs</c>, <c>--test-slots</c>) must have <c>--sw-pid</c>, <c>--test-allow</c> or <c>--test-allow-none</c>, so its
 /// workers can reach no SolidWorks the test did not choose (SPEC/02 §2).
 /// </summary>
@@ -37,6 +41,13 @@ namespace SwAgent.Bridge;
 /// <param name="TestAllowNone">The empty Debug allow list (<c>--test-allow-none</c>): no SolidWorks at all.</param>
 /// <param name="TestSlots">How many test slots run beside <c>user</c> (<c>--test-slots</c>).</param>
 /// <param name="TestSlotSwPids">Each test slot's <c>--sw-pid</c> (<c>--test-slot-sw-pid</c>), by slot.</param>
+/// <param name="InstallPinnedKnowledge">Install the pinned knowledge package and exit (<c>--install-pinned-knowledge</c>).</param>
+/// <param name="InstallKnowledgeZipPath">Install this local package zip and exit (<c>--install-knowledge-zip</c>), or null.</param>
+/// <param name="TestKnowledgeFeed">The fake feed's URL (<c>--test-knowledge-feed</c>), or null.</param>
+/// <param name="TestKnowledgePin">The pin with the fake feed (<c>--test-knowledge-pin</c>), or null for the compiled one.</param>
+/// <param name="TestKitVersion">The Kit version to check packages against (<c>--test-kit-version</c>), or null for the built one.</param>
+/// <param name="TestDialogNoActivate">Show a review opened by a Debug test without taking focus.</param>
+/// <param name="GeneratePlugin">Generate the configured local marketplaces and exit before starting the bridge.</param>
 internal sealed record BridgeOptions(
     string? DumpToolsPath = null,
     string? Instance = null,
@@ -53,7 +64,14 @@ internal sealed record BridgeOptions(
     IReadOnlyList<InstanceRef>? TestAllow = null,
     bool TestAllowNone = false,
     int TestSlots = 0,
-    IReadOnlyDictionary<SlotId, int>? TestSlotSwPids = null)
+    IReadOnlyDictionary<SlotId, int>? TestSlotSwPids = null,
+    bool InstallPinnedKnowledge = false,
+    string? InstallKnowledgeZipPath = null,
+    string? TestKnowledgeFeed = null,
+    string? TestKnowledgePin = null,
+    string? TestKitVersion = null,
+    bool TestDialogNoActivate = false,
+    bool GeneratePlugin = false)
 {
     /// <summary>The most test slots a bridge takes.</summary>
     public const int MaxTestSlots = 8;
@@ -74,12 +92,13 @@ internal sealed record BridgeOptions(
 
     /// <summary>The usage text.</summary>
     public const string Usage =
-        "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file>] [--started-by-task]\n" +
+        "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge | --generate-plugin] [--started-by-task]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
-        "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...";
+        "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...\n" +
+        "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate]";
 
     /// <summary>The switches every build takes; the rest are Debug-only test switches.</summary>
-    private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task" };
+    private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task", "--install-pinned-knowledge", "--generate-plugin" };
 
     /// <summary>
     /// The arguments Windows restarts the bridge with after a crash (<c>RegisterApplicationRestart</c>, SPEC/02 §11.5):
@@ -215,13 +234,56 @@ internal sealed record BridgeOptions(
                         throw new ArgumentException($"--test-slot-sw-pid gives {testSlot} twice.");
                     options = options with { TestSlotSwPids = pids };
                     break;
+                case "--install-pinned-knowledge":
+                    options = options with { InstallPinnedKnowledge = true };
+                    break;
+                case "--install-knowledge-zip":
+                    options = options with { InstallKnowledgeZipPath = Value(args, ref i, name) };
+                    break;
+                case "--test-knowledge-feed":
+                    var feedText = Value(args, ref i, name);
+                    if (!Uri.TryCreate(feedText, UriKind.Absolute, out var feed) || !Knowledge.KnowledgeSource.IsFeedUrl(feed))
+                        throw new ArgumentException($"--test-knowledge-feed takes http://localhost:<port> (got '{feedText}').");
+                    options = options with { TestKnowledgeFeed = feedText };
+                    break;
+                case "--test-knowledge-pin":
+                    var pinText = Value(args, ref i, name);
+                    try
+                    {
+                        _ = Knowledge.KnowledgePin.Parse(pinText);
+                    }
+                    catch (FormatException ex)
+                    {
+                        throw new ArgumentException($"--test-knowledge-pin: {ex.Message}", ex);
+                    }
+                    options = options with { TestKnowledgePin = pinText };
+                    break;
+                case "--generate-plugin":
+                    options = options with { GeneratePlugin = true };
+                    break;
+                case "--test-dialog-no-activate":
+                    options = options with { TestDialogNoActivate = true };
+                    break;
+                case "--test-kit-version":
+                    var kitText = Value(args, ref i, name);
+                    if (!Knowledge.SemanticVersion.TryParse(kitText, out _))
+                        throw new ArgumentException($"--test-kit-version takes a SemVer version (got '{kitText}').");
+                    options = options with { TestKitVersion = kitText };
+                    break;
                 default:
                     throw new ArgumentException($"Unknown argument '{name}'.");
             }
         }
 
-        if (options.DumpToolsPath is not null && options.WriteToolsJsonPath is not null)
-            throw new ArgumentException("--dump-tools and --write-tools-json are separate runs; give one.");
+        var runs = new[] { (options.DumpToolsPath is not null, "--dump-tools"), (options.WriteToolsJsonPath is not null, "--write-tools-json"),
+            (options.InstallPinnedKnowledge, "--install-pinned-knowledge"), (options.InstallKnowledgeZipPath is not null, "--install-knowledge-zip"), (options.GeneratePlugin, "--generate-plugin") }.Where(r => r.Item1).Select(r => r.Item2).ToList();
+        if (runs.Count > 1)
+            throw new ArgumentException($"{string.Join(" and ", runs)} are separate runs; give one.");
+        if (options.TestKnowledgePin is not null && options.TestKnowledgeFeed is null)
+            throw new ArgumentException("--test-knowledge-pin is the pin of the fake feed; it needs --test-knowledge-feed.");
+        // SPEC/03 §2: a test instance's package comes from the fake feed or a local zip, never from GitHub.
+        if (options.InstallPinnedKnowledge && options.Instance is not null && options.TestKnowledgeFeed is null)
+            throw new ArgumentException("--install-pinned-knowledge for a test instance needs --test-knowledge-feed (a test instance never downloads from GitHub; use --install-knowledge-zip).");
         if (options.TestAllow is not null && options.TestAllowNone)
             throw new ArgumentException("--test-allow and --test-allow-none are one allow list; give one.");
         // A bridge a test drives must not be able to reach any SolidWorks the test did not choose (SPEC/02 §2).
