@@ -2,8 +2,8 @@
 
 ## Current work
 
-Phase C is accepted and merged into `main`. The bridge and pinned knowledge package v2.0.0
-are installed for Windows and Ubuntu WSL, with both Claude Code and Codex verified on each.
+At Phase C acceptance, the bridge and knowledge package v2.0.0 were installed for
+Windows and Ubuntu WSL, with both Claude Code and Codex verified on each.
 The owner accepted Phase D's verified reads and moved the remaining latency work to
 follow-up during everyday CAD use. Phase E1 covers the file-change gate. See the
 [Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
@@ -95,8 +95,9 @@ exact recipe bodies and the installed `measure-part` script on the reserved test
 The database candidate records passing C# evidence on SolidWorks 2026 revision 34.0.0.
 The owner authorized publication after local review. The public
 [Kit 0.2.0 release](https://github.com/M0ooBot/SW-Agent-Releases/releases/tag/kit-v0.2.0)
-contains the verified reference assembly, wrapper and checksums. The repository's
-`knowledge.pin` identifies the selected database release. Live SolidWorks 2024
+contains the verified reference assembly, wrapper and checksums. The published
+[database 2.1.0 ZIP](https://github.com/M0ooBot/SW-Macro-Database/releases/tag/v2.1.0)
+matched the tested archive byte for byte. Live SolidWorks 2024
 acceptance is due before the Phase G team release.
 
 **Client and recovery acceptance on November 20.** The reviewed integration at `9423897`

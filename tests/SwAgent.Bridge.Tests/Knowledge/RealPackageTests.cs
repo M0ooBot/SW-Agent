@@ -108,10 +108,11 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
         Assert.True(package.Entries.Count >= 90, $"{package.Entries.Count} entries");
         Assert.True(package.Gotchas.Count >= 100, $"{package.Gotchas.Count} gotchas");
         Assert.True(package.Ledger.Count >= 400, $"{package.Ledger.Count} ledger rows");
-        Assert.Equal(["convert-step", "split-configurations", "upgrade-file-version"], package.Scripts.Select(s => s.Id));
+        string[] expectedScriptIds = ["convert-step", "measure-part", "split-configurations", "upgrade-file-version"];
+        Assert.Equal(expectedScriptIds, package.Scripts.Select(s => s.Id));
         Assert.All(package.Entries, e => Assert.StartsWith("---", e.Markdown, StringComparison.Ordinal));
         Assert.All(package.Gotchas, g => Assert.False(string.IsNullOrWhiteSpace(g.Body), $"gotcha {g.Number} is empty"));
-        Assert.Equal(3, tools.ScriptsList().ToJson()["rows"]!.AsArray().Count);
+        Assert.Equal(expectedScriptIds, tools.ScriptsList().ToJson()["rows"]!.AsArray().Select(row => (string?)row![0]));
 
         foreach (var entry in package.Entries)
         {
