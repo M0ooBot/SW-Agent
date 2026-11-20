@@ -20,6 +20,57 @@ function Assert-OwnedOrMissing([string] $Path) {
     }
 }
 
+# The generator accepts an empty side and otherwise requires the install ownership marker.
+function Assert-OwnedPluginSide([string] $Path) {
+    if ((Test-Path -LiteralPath $Path -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $Path -Force).Count -eq 0) { return }
+    Assert-OwnedOrMissing $Path
+}
+
+# Claude must validate the current generation, using the Windows view to read its marketplace.
+function Get-ClaudeGenerationName([string] $MarketplaceDir) {
+    $path = Join-Path $MarketplaceDir '.claude-plugin\marketplace.json'
+    $market = Read-JsonFile $path
+    $plugins = @($market.plugins)
+    if ($plugins.Count -ne 1 -or $plugins[0].source -isnot [string] -or
+        $plugins[0].source -cnotmatch '^\./(sw-agent(?:-[1-9][0-9]{0,8})?)$') {
+        throw "$path does not name one SW-Agent generation in its source."
+    }
+    $Matches[1]
+}
+
+# Determine the bridge command before stopping an existing install.
+function Get-DevKnowledgeArguments([string] $Instance, [string] $KnowledgeZip) {
+    if (-not $Instance) {
+        if ($KnowledgeZip) { throw '-KnowledgeZip is available only with -Instance.' }
+        return '--install-pinned-knowledge'
+    }
+    if (-not $KnowledgeZip) { return }
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KnowledgeZip)
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Knowledge ZIP '$path' does not exist." }
+    @('--install-knowledge-zip', $path, '--instance', $Instance)
+}
+
+# Phase B cloned this exact repository under cache. A missing, foreign, or redirected folder is left alone.
+function Remove-LegacyKnowledgeClone([string] $DataRoot) {
+    $legacy = Join-Path ([System.IO.Path]::GetFullPath($DataRoot)) 'cache\SW-Macro-Database'
+    if (-not (Test-Path -LiteralPath $legacy -PathType Container)) { return }
+    foreach ($path in @((Split-Path -Parent $legacy), $legacy, (Join-Path $legacy '.git'))) {
+        $directory = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if (-not $directory -or -not $directory.PSIsContainer -or
+            ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return }
+    }
+
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return }
+    $origin = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'config', '--local', '--get', 'remote.origin.url')
+    if ($origin.ExitCode -ne 0 -or $origin.StdOut.Trim() -cne 'https://github.com/MoZ200701/SW-Macro-Database.git') { return }
+
+    Remove-Item -LiteralPath $legacy -Recurse -Force
+    if (Test-Path -LiteralPath $legacy) { throw "Could not remove the old knowledge cache at $legacy." }
+    Write-Note "Removed the old SW-Macro-Database clone at $legacy."
+}
+
 # A fresh, empty folder the install owns (an earlier run's leftover of the same name is removed).
 function New-OwnedFolder([string] $Path) {
     Assert-OwnedOrMissing $Path

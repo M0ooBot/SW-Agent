@@ -30,11 +30,11 @@ It does not start SW-Agent (that attaches it to a running SolidWorks); it starts
 or pass `-Start`.
 
 ```
-powershell -ExecutionPolicy Bypass -File tools\dev-install.ps1 -Python python
+powershell -ExecutionPolicy Bypass -File tools\dev-install.ps1
 powershell -ExecutionPolicy Bypass -File tools\test-deny-hook.ps1
 ```
 
-`-Python` names the knowledge build's Python when there is no `py` launcher. `test-deny-hook.ps1`
+The bridge verifies and installs the pinned knowledge release. `test-deny-hook.ps1`
 checks that the installed deny hooks refuse SolidWorks files on both sides;
 `tools\test-dev-install.ps1 -ScratchRoot <new folder>` checks the install's own safety logic.
 

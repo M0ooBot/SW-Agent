@@ -91,6 +91,46 @@ try {
     Check 'an owned folder is accepted' ($null -eq (Get-Failure { Assert-OwnedOrMissing $owned }))
     Check 'New-OwnedFolder empties an owned folder' ($null -eq (Get-Failure { New-OwnedFolder $owned }) -and (Get-FolderText $owned) -eq '<missing>' -and (Test-OwnedFolder $owned))
 
+    # ------------------------------------------------------------ knowledge and generation
+    Reset-Scratch
+    $zip = Join-Path $root 'knowledge test.zip'
+    [System.IO.File]::WriteAllText($zip, 'the bridge verifies the contents')
+    Check 'a production install calls the pinned install' ((Get-DevKnowledgeArguments) -ceq '--install-pinned-knowledge')
+    Check 'a test instance without a zip makes no knowledge install call' (@(Get-DevKnowledgeArguments -Instance test).Count -eq 0)
+    $zipArgs = @(Get-DevKnowledgeArguments -Instance test -KnowledgeZip $zip)
+    Check 'a test instance passes the zip path and instance to the bridge' ($zipArgs.Count -eq 4 -and $zipArgs[0] -ceq '--install-knowledge-zip' -and $zipArgs[1] -ceq $zip -and $zipArgs[2] -ceq '--instance' -and $zipArgs[3] -ceq 'test')
+    Check 'a production install refuses a local zip' ($null -ne (Get-Failure { Get-DevKnowledgeArguments -KnowledgeZip $zip }))
+    Check 'a missing zip is refused at preflight' ($null -ne (Get-Failure { Get-DevKnowledgeArguments -Instance test -KnowledgeZip "$zip.missing" }))
+
+    $side = Join-Path $root 'market'
+    New-Item -ItemType Directory $side | Out-Null
+    Check 'a previously empty marketplace root is accepted' ($null -eq (Get-Failure { Assert-OwnedPluginSide $side }))
+    $marketDir = Join-Path $side '.claude-plugin'
+    New-Item -ItemType Directory $marketDir | Out-Null
+    Check 'an unowned nonempty marketplace root is refused' ($null -ne (Get-Failure { Assert-OwnedPluginSide $side }))
+    Write-TextFile (Join-Path $marketDir 'marketplace.json') '{"plugins":[{"source":"./sw-agent-12"}]}'
+    Check 'Claude validation follows the current generation' ((Get-ClaudeGenerationName $side) -ceq 'sw-agent-12')
+    Write-TextFile (Join-Path $marketDir 'marketplace.json') '{"plugins":[{"source":"../someone-else"}]}'
+    Check 'a displaced generation is refused' ($null -ne (Get-Failure { Get-ClaudeGenerationName $side }))
+
+    $legacy = Join-Path $root 'cache\SW-Macro-Database'
+    New-Folder $legacy 'local data'
+    Remove-LegacyKnowledgeClone $root
+    Check 'legacy cleanup leaves a same-named ordinary directory' ((Get-FolderText $legacy) -ceq 'local data')
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($git) {
+        $init = Invoke-Process $git.Source @('-C', $legacy, 'init', '--quiet')
+        if ($init.ExitCode -ne 0) { throw (Format-ProcessOutput $init) }
+        $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'add', 'origin', 'https://example.invalid/unrelated.git')
+        if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
+        Remove-LegacyKnowledgeClone $root
+        Check 'legacy cleanup leaves a repository with another origin' ((Get-FolderText $legacy) -ceq 'local data')
+        $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'set-url', 'origin', 'https://github.com/MoZ200701/SW-Macro-Database.git')
+        if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
+        Remove-LegacyKnowledgeClone $root
+        Check 'legacy cleanup removes the old clone at the expected origin' (-not (Test-Path -LiteralPath $legacy))
+    }
+
     # ------------------------------------------------------------ Install-Folder
     Reset-Scratch
     $target = Join-Path $root 'app'
