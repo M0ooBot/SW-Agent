@@ -25,6 +25,42 @@ public sealed class WriteConfirmationTests
     }
 
     [Fact]
+    public async Task Reads_keep_running_and_report_the_declared_overlap_at_admission()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, []);
+        await using var owner = await bridge.ConnectAsync();
+        await using var reader = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        var (same, sameError) = await reader.CallAsync("sw_feature_tree", new { file = ExportTargets[0] });
+        var other = Path.Combine(@"C:\Elsewhere", Path.GetFileName(ExportTargets[0]));
+        var (different, differentError) = await reader.CallAsync("sw_feature_tree", new { file = other });
+        Assert.False(sameError, same.ToJsonString());
+        Assert.False(differentError, different.ToJsonString());
+        Assert.Equal(id, same["writeOverlap"]?["changeId"]?.GetValue<string>());
+        Assert.Equal("confirming", same["writeOverlap"]?["stage"]?.GetValue<string>());
+        Assert.Equal("declared", same["writeOverlap"]?["scope"]?.GetValue<string>());
+        Assert.Null(different["writeOverlap"]);
+        Assert.Equal(ChangeStage.Confirming, bridge.Host.Changes.Find(id)!.Stage);
+
+        var (opaque, opaqueError) = await reader.CallAsync("sw_query", new { code = "sleep:650" });
+        Assert.False(opaqueError, opaque.ToJsonString());
+        Assert.True(opaque["pending"]!.GetValue<bool>());
+        Assert.Equal("unknown", opaque["writeOverlap"]?["scope"]?.GetValue<string>());
+        Assert.Equal(id, opaque["writeOverlap"]?["changeId"]?.GetValue<string>());
+
+        presenter.Response.SetResult(false);
+        _ = await Poll(owner, id, terminal: true);
+        var completed = await Poll(reader, opaque["id"]!.GetValue<string>(), terminal: true);
+        Assert.True(JsonNode.DeepEquals(opaque["writeOverlap"], completed["writeOverlap"]));
+        var (after, afterError) = await reader.CallAsync("sw_feature_tree", new { file = ExportTargets[0] });
+        Assert.False(afterError, after.ToJsonString());
+        Assert.Null(after["writeOverlap"]);
+    }
+
+    [Fact]
     public async Task One_approval_carries_exact_code_paths_and_one_durable_ack_per_stage()
     {
         var presenter = new FakePresenter();

@@ -14,7 +14,8 @@ internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, Pa
     string Code, string Title, int TimeoutMinutes);
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
-    PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null, bool InspectUpgradeTargets = false)
+    PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null, bool InspectUpgradeTargets = false,
+    IReadOnlyList<string>? ReadTargets = null)
 {
     internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
@@ -103,7 +104,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
             using var document = JsonDocument.Parse(buffer.WrittenMemory);
             var payload = document.RootElement.Clone();
             var request = VerifiedScriptRequest.Parse(payload, caller);
-            return new(payload, request.TimeoutMinutes, null);
+            return new(payload, request.TimeoutMinutes, null, ReadTargets: request.Targets);
         }
         catch (ArgumentException ex)
         {

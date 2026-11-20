@@ -156,10 +156,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     var report = await writes.RunAsync(session, scope, args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
                 }
-                try { _ = SnippetRequest.Parse(payload, session.Caller); }
+                SnippetRequest snippet;
+                try { snippet = SnippetRequest.Parse(payload, session.Caller); }
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload, new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, payload,
+                    new JobDeadlines(minutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken, snippet.Targets).ConfigureAwait(false);
             case VerifiedScriptRequest.PackageTool:
                 var packaged = await Task.Run(() => services.Knowledge.ResolveScript(args.String("id")!,
                     args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
@@ -185,10 +187,13 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
                 }
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, packaged.Payload,
-                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+                    new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken,
+                    packaged.ReadTargets).ConfigureAwait(false);
             case "sw_feature_tree":
             case "sw_references":
-                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                var path = PathTranslator.TryToWindows(args.String("file")!, session.Caller, out var windowsPath, out _) ? windowsPath : null;
+                return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Tool, args.ToPayload(), ReadToolDeadlines, progress,
+                    cancellationToken, path is null ? [] : [path]).ConfigureAwait(false);
             case ToolCatalog.TestSleepTool:
                 // The synthetic long job holds the worker on purpose; its deadline is its length plus the usual 30 s.
                 var seconds = args.Int("seconds", 180);
@@ -246,9 +251,11 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     }
 
     private async Task<Answer> RunJobAsync(InstanceSlot slot, AgentSession session, string tool, JobKind kind, System.Text.Json.JsonElement payload, JobDeadlines deadlines,
-        IProgressSink? progress, CancellationToken cancellationToken)
+        IProgressSink? progress, CancellationToken cancellationToken, IReadOnlyList<string>? readPaths = null)
     {
-        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines));
+        var overlap = slot.Id == SlotId.User && (kind == JobKind.Query || readPaths is not null) && services.Changes is { } changes
+            ? ReadWriteOverlap.Capture(changes, readPaths) : null;
+        var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, tool, kind, payload, session.Caller, deadlines, overlap));
         var following = Follow(job, progress);
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
@@ -323,9 +330,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
     private static Answer Outcome(Job job, string after, string? jobTool)
     {
         var stage = job.Stage;
-        return stage == JobStage.Done
-            ? new(job.Result!, job, Final: true, JobTool: jobTool)
-            : new(Pending(job, stage, $"Still {stage.ToWire()}{after}"), job, JobTool: jobTool);
+        var result = stage == JobStage.Done ? job.Result! : Pending(job, stage, $"Still {stage.ToWire()}{after}");
+        if (job.Request.WriteOverlap is { } overlap)
+            result = result.WithField("writeOverlap", overlap.ToJson());
+        return new(result, job, Final: stage == JobStage.Done, JobTool: jobTool);
     }
 
     private Answer Cancel(AgentSession session, string id)

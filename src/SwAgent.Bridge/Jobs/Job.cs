@@ -62,7 +62,9 @@ internal enum CancelReason
 /// <param name="Payload">The arguments, as the worker reads them.</param>
 /// <param name="Caller">The session's caller.</param>
 /// <param name="Deadlines">The job's deadlines.</param>
-internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines);
+/// <param name="WriteOverlap">The active write overlap recorded when the read was admitted, if any.</param>
+internal sealed record JobRequest(string SessionId, string Tool, JobKind Kind, JsonElement Payload, CallerInfo Caller, JobDeadlines Deadlines,
+    ReadWriteOverlap? WriteOverlap = null);
 
 /// <summary>
 /// One SolidWorks-touching call (SPEC/01 §5.3): its id, owner, stage, deadline accounting and, once
