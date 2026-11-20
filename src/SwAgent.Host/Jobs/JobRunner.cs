@@ -190,8 +190,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 try
                 {
-                    if (services.TestDelayWork > TimeSpan.Zero && cancel.WaitHandle.WaitOne(services.TestDelayWork))
-                        cancel.ThrowIfCancellationRequested();
+                    WaitForTestDelay(cancel);
                     script.ExecuteScript(new PackageDryRunRuntime(app, caller, cancel), context);
                     context.TryGetResult(out var value);
                     if (notices.Items.FirstOrDefault(notice => notice.Kind is "reportedWrite" or "scriptFailed") is { } unexpected)
@@ -264,12 +263,20 @@ internal sealed class JobRunner(JobRunnerServices services)
             return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary,
                 (runtime, parameters) =>
                 {
+                    WaitForTestDelay(cancel);
                     var context = new ScriptContext(app, parameters, dryRun: false, document: null,
                         new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
                         value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                     script.ExecuteScript(runtime, context);
                 }, findings.Add, cancel);
         }, findings, cancel);
+    }
+
+    // The Debug acceptance switch can hold an acknowledged act before it executes the script.
+    private void WaitForTestDelay(CancellationToken cancel)
+    {
+        if (services.TestDelayWork > TimeSpan.Zero && cancel.WaitHandle.WaitOne(services.TestDelayWork))
+            cancel.ThrowIfCancellationRequested();
     }
 
     private Outcome ExecuteWriteRestore(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
