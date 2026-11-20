@@ -58,6 +58,8 @@ internal static class StepRestoreAct
             cancel.ThrowIfCancellationRequested();
             CheckTree(destinationPresent, requireApproved: true, cancel);
             ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
+            tree?.RequireCoverage(reportFinding, cancel);
+            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
         }
     }
 

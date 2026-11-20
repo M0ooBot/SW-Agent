@@ -1,4 +1,5 @@
 using SwAgent.Host.Jobs;
+using SwAgent.Core.Ipc;
 using SwAgent.Win32.Files;
 using Xunit;
 
@@ -87,6 +88,41 @@ public sealed class StepOutputBackupTests : IDisposable
             Assert.Empty(restoreTree.FindChanges(CancellationToken.None)));
         Assert.False(File.Exists(selected));
         Assert.Equal("user edit", File.ReadAllText(sibling));
+    }
+
+    [Fact]
+    public void A_sibling_write_during_the_late_ownership_check_stops_displacement()
+    {
+        using var output = CreateRoot("output");
+        using var backup = CreateRoot("backup");
+        const string leaf = "selected.step";
+        var sibling = Path.Combine(output.Path, "sibling.txt");
+        var selected = Path.Combine(output.Path, leaf);
+        File.WriteAllText(sibling, "approved sibling");
+        File.WriteAllText(selected, "original STEP");
+        OutputFileState original;
+        using (var pinned = output.OpenForBackup(leaf))
+            original = pinned.State;
+        var protectedFiles = new HashSet<FileObjectIdentity>();
+        var approved = StepOutputInventory.Read(output, protectedFiles, CancellationToken.None);
+        using var tree = StepOutputBackup.Capture(output, backup, leaf, protectedFiles, approved, CancellationToken.None);
+        var change = new StepOutputChange(output, backup, leaf);
+        var staged = change.BackUp("change", "source", new(default, 1, "hash"), new(default, 1, "hash"),
+            DateTime.UnixEpoch, original, tree);
+        File.WriteAllText(Path.Combine(backup.Path, StepOutputChange.StagedLeaf), "exported artifact");
+
+        List<JobFinding> findings = [];
+        Assert.Throws<IOException>(() => change.Publish(staged, () =>
+        {
+            Assert.Empty(tree.FindChanges(CancellationToken.None));
+            // Simulate an external write while the worker waits for the fresh ownership proof.
+            File.WriteAllText(sibling, "later sibling write");
+            tree.RequireCoverage(findings.Add, CancellationToken.None);
+        }));
+        Assert.Contains(findings, finding => finding.Kind == "changedDuringJob" && finding.Path == sibling);
+        Assert.Equal("later sibling write", File.ReadAllText(sibling));
+        Assert.Equal("original STEP", File.ReadAllText(selected));
+        Assert.Equal(OutputChangeStage.Staged, change.Read().Stage);
     }
 
     private OutputDirectory CreateRoot(string name)

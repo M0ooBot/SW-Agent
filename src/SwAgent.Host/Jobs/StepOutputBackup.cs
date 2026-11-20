@@ -93,14 +93,16 @@ internal sealed class StepOutputBackup : IDisposable
         }
         foreach (var (name, _) in actual)
             findings.Add(new("changedDuringJob", Path.Combine(_output.Path, name), "A new unrelated output entry appeared."));
-        if (_observation is not null)
-        {
-            foreach (var finding in _observation.Verify(cancel))
-                findings.Add(new(finding.Kind == FileObservationFindingKind.CoverageLost
-                    ? "outputCoverageLost" : "changedDuringJob", finding.Path, finding.Evidence));
-        }
+        findings.AddRange(ObservationFindings(cancel));
         return findings;
     }
+
+    internal void RequireCoverage(Action<JobFinding> report, CancellationToken cancel) =>
+        ReportChanges(ObservationFindings(cancel), requireApproved: true, report);
+
+    private IEnumerable<JobFinding> ObservationFindings(CancellationToken cancel) => _observation is null ? [] :
+        _observation.Verify(cancel).Select(finding => new JobFinding(finding.Kind == FileObservationFindingKind.CoverageLost
+            ? "outputCoverageLost" : "changedDuringJob", finding.Path, finding.Evidence));
 
     internal void VerifyArchive(CancellationToken cancel)
     {
@@ -124,10 +126,18 @@ internal sealed class StepOutputBackup : IDisposable
             ClosedStepAct.RequireOutputTree(root, selected, present);
             return;
         }
-        var findings = tree.FindChanges(cancel);
+        ReportChanges(tree.FindChanges(cancel), requireApproved, report);
+    }
+
+    private static void ReportChanges(IEnumerable<JobFinding> findings, bool requireApproved, Action<JobFinding> report)
+    {
+        var unsafeToProceed = false;
         foreach (var finding in findings)
+        {
             report(finding);
-        if (findings.Any(finding => requireApproved || finding.Kind == "outputCoverageLost"))
+            unsafeToProceed |= requireApproved || finding.Kind == "outputCoverageLost";
+        }
+        if (unsafeToProceed)
             throw new IOException("The output sibling tree lost required coverage or changed before publication.");
     }
 

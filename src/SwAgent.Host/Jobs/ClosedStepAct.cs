@@ -89,11 +89,19 @@ internal static class ClosedStepAct
         {
             cancel.ThrowIfCancellationRequested();
             CheckTree(destinationPresent, requireApproved: true, cancel);
-            CheckSession(cancel);
-            RequireOriginal(snapshot, cancel);
             // The original already passed dependency preflight and its bytes remain observed.
             // Re-run live ownership without attempting exclusive FileShare.None against our observer.
             RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
+            CheckSession(cancel);
+            RequireOriginal(snapshot, cancel);
+            tree?.RequireCoverage(reportFinding, cancel);
+            if (ui.Active(app) != before.Active || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(before.Models.Keys))
+            {
+                var changed = new JobFinding("changedDuringJob", "(session)", "The open documents or activation changed immediately before publication.");
+                reportFinding(changed);
+                throw new IOException(changed.Detail);
+            }
+            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
         }
         void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
             StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);

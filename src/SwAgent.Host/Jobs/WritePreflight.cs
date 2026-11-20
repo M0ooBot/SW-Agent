@@ -235,6 +235,12 @@ internal static class WritePreflight
         path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
+    internal static void RequireOnlyAttachedProcess(int pid)
+    {
+        if (OtherProcesses(pid).Length != 0)
+            throw new IOException("Another SolidWorks process was detected immediately before publication.");
+    }
+
     private static int[] OtherProcesses(int pid)
     {
         var processes = Process.GetProcessesByName(InstanceScanner.ProcessName);
