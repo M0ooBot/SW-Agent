@@ -46,6 +46,8 @@ Before changing a file, journal the intended path, original identity and operati
 
 Build the first vertical slice through the installed tool on a disposable part. Extend it to packaged writes, recovery and Kit coverage before accepting E1. Use isolated Windows fixtures, the actual tray/shim and SolidWorks 2026 for live cases. Keep build compatibility with the 2024 interop. Record revision, file and process identities, expected/actual hashes and relevant change IDs.
 
+On SolidWorks 2026 SP0 the worker continuously observed the original closed part while exporting from a hidden, independently verified private copy. The resulting STEP contained one valid solid of the expected volume. The check detected a byte-identical replacement of the original during export. This establishes the route for the standalone part and configuration in the experiment. The installed-client confirmation and undo cases below remain open. [Closed-part STEP measurements](../docs/spikes/phaseE-closed-step.md)
+
 | Case | Acceptance evidence |
 |---|---|
 | Closed part observation and STEP | First prove continuous observation through the real hidden open, export and close, with a concurrent save or replacement detected. D's current observer loses coverage on hidden open. A preflight refusal is the safe fallback and leaves this E1 milestone outstanding. Once proven, export through the installed client to a new path and over an existing STEP. Check exported geometry and source preservation. Undo removes the new file and restores the overwritten file byte-for-byte. Undo that restore. [Observation evidence](../docs/spikes/09-file-observation.md) |
