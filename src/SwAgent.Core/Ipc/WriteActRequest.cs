@@ -14,7 +14,7 @@ public sealed record WriteFileState(WriteFileIdentity Identity, long Length, str
 /// <summary>The approved scope and code of one compiled closed-part STEP export.</summary>
 public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string Source,
     WriteFileState SourceState, string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
-    WriteFileState? ExistingOutput, string Configuration,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>

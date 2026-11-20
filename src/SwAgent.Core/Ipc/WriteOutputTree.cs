@@ -1,8 +1,11 @@
+using System.Text.Json.Serialization;
+
 namespace SwAgent.Core.Ipc;
 
 /// <summary>An ordinary existing directory or file under the declared output root.</summary>
 public sealed record WriteOutputEntry(string RelativePath, WriteFileIdentity Identity, bool IsDirectory,
-    long? Length, DateTime LastWriteUtc, string? Sha256);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] long? Length, DateTime LastWriteUtc,
+    string? Sha256 = null);
 
 /// <summary>The exact ordered output tree bound into write approval and checked again by the worker.</summary>
 public static class WriteOutputTree
@@ -21,6 +24,7 @@ public static class WriteOutputTree
     public static void Validate(IReadOnlyList<WriteOutputEntry> entries, WriteFileIdentity root)
     {
         ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(root);
         var identities = new HashSet<WriteFileIdentity> { root };
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { string.Empty };
         var previous = string.Empty;
