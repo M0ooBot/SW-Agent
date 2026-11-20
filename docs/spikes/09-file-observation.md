@@ -38,9 +38,9 @@ the interval. There is no event queue to overflow or periodic rearm gap. Report 
 clean coverage unless more specific evidence is available, since some oplock-breaking operations can
 occur without a write. Support requires a pending RH request on each existing watched stream before
 taking the baseline, a coherent path and handle identity check, and confirmation at the end of the
-final comparison pass that all the requests were pending at its cutoff. Inspect kernel completion
-directly or observe a completion state published before the release thread closes the handle. A
-cancelled or failed request is loss of coverage. Refuse storage and paths for which the arming,
+final comparison pass that there were no completed requests through a fence queued after its
+metadata reads. The single completion-port consumer acknowledges the fence after publishing
+all earlier packets. A cancelled or failed request is loss of coverage. Refuse storage and paths for which the arming,
 identity and cutoff rules have not been proven.
 
 Some RH-breaking operations wait for acknowledgment. Windows documents an unbounded wait if the
@@ -68,8 +68,17 @@ complete before the RH request, which is why the baseline follows successful arm
 The component accepts existing ordinary file paths on direct, fixed NTFS volumes. It refuses
 reparse points, substituted drive letters, UNC paths, explicitly named alternate data streams and
 Windows versions without the native by-name identity query. It compares the armed handle's NTFS
-identity with the pathname's identity before dispatch, then checks both metadata and the pending
-kernel request after the final live-state pass. It covers the model's unnamed data stream.
+identity with the pathname's identity before dispatch, then checks metadata and completion packets
+after the final live-state pass. It covers the model's unnamed data stream.
+
+Associated OVERLAPPED status can remain pending until the completion packet is removed from the
+port. The baseline and verification now queue a fence after reading all metadata. The sole
+consumer processes earlier completion packets and acknowledges the fence. The metadata pass
+ends before the fence is queued. Breaks handled after the fence and before findings are read can
+conservatively invalidate the pass as well. If the port fails, the observer releases fence waiters
+with coverage lost, cancels and closes the file handles, and waits for their individual native
+completion events before freeing request buffers. The provided tests pause the consumer before
+dequeue and exercise both a queued break and a pending request under forced loss.
 
 The Windows Win32 tests exercise the production implementation with an open writer, restored mtime,
 replacement, file and ancestor rename/revert, writable mappings, cancellation, native loss of the
@@ -84,4 +93,5 @@ whole replacement call, including any wait for the release, on this test machine
 provide an acknowledgment deadline.
 
 References: [atomic create with oplock](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
-and [by-name identity and metadata](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyname).
+and [by-name identity and metadata](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyname),
+[I/O completion port ordering and delayed status](https://learn.microsoft.com/windows/win32/fileio/i-o-completion-ports).

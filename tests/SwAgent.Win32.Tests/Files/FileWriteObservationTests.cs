@@ -52,6 +52,134 @@ public sealed partial class FileWriteObservationTests : IDisposable
         Assert.Equal("AAAA", reader.ReadToEnd());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Metadata_pass_fence_catches_completed_write_before_consumer_dequeues(bool baselinePass)
+    {
+        var path = NewFile("model.txt");
+        using var writer = OpenWriter(path);
+        long unchanged = -1;
+        Assert.True(SetFileTime(writer.SafeFileHandle, 0, 0, ref unchanged));
+        WriteAndRevert(writer);
+
+        var token = TestContext.Current.CancellationToken;
+        using var pause = new ConsumerPause();
+        FileOplockPort? port = null;
+        using var observation = FileWriteObservation.Arm([path], () => port = pause.CreatePort(), token);
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        Task? verify = null;
+        try
+        {
+            if (baselinePass)
+                port!.Fence(token);
+            else
+                observation.CaptureBaseline(token);
+            Assert.True(pause.Parked.Wait(Deadline, token));
+
+            WriteAndRevert(writer);
+            Assert.Equal(timestamp, File.GetLastWriteTimeUtc(path));
+            verify = Task.Run(() =>
+            {
+                if (baselinePass)
+                {
+                    var unavailable = Assert.Throws<FileObservationUnavailableException>(() => observation.CaptureBaseline(token));
+                    Assert.Equal(path, unavailable.Path);
+                }
+                else
+                {
+                    var finding = Assert.Single(observation.Verify(token));
+                    Assert.Equal(FileObservationFindingKind.OplockBroken, finding.Kind);
+                    Assert.Equal(path, finding.Path);
+                }
+            }, token);
+            Assert.True(pause.SecondFenceQueued.Wait(Deadline, token));
+            Assert.False(verify.IsCompleted);
+        }
+        finally
+        {
+            pause.Resume.Set();
+            if (verify is not null)
+                await verify.WaitAsync(Deadline, token);
+        }
+    }
+
+    [Fact]
+    public async Task Lost_completion_port_releases_fence_and_drains_queued_and_pending_requests()
+    {
+        var broken = NewFile("broken.txt");
+        var pending = NewFile("pending.txt");
+        using var writer = OpenWriter(broken);
+        long unchanged = -1;
+        Assert.True(SetFileTime(writer.SafeFileHandle, 0, 0, ref unchanged));
+        WriteAndRevert(writer);
+
+        var token = TestContext.Current.CancellationToken;
+        using var pause = new ConsumerPause(failOnResume: true);
+        var observation = FileWriteObservation.Arm([broken, pending], pause.CreatePort, token);
+        Task<IReadOnlyList<FileObservationFinding>>? verify = null;
+        try
+        {
+            observation.CaptureBaseline(token);
+            Assert.True(pause.Parked.Wait(Deadline, token));
+            WriteAndRevert(writer);
+            verify = Task.Run(() => observation.Verify(token), token);
+            Assert.True(pause.SecondFenceQueued.Wait(Deadline, token));
+        }
+        finally
+        {
+            pause.Resume.Set();
+            try
+            {
+                if (verify is not null)
+                {
+                    var findings = await verify.WaitAsync(Deadline, token);
+                    Assert.Equal(2, findings.Count);
+                    Assert.All(findings, finding => Assert.Equal(FileObservationFindingKind.CoverageLost, finding.Kind));
+                }
+            }
+            finally
+            {
+                await Task.Run(observation.Dispose, CancellationToken.None).WaitAsync(Deadline, token);
+            }
+        }
+
+        writer.Dispose();
+        MoveReplace(NewFile("replacement.txt"), broken);
+        MoveReplace(NewFile("another.txt"), pending);
+    }
+
+    private sealed class ConsumerPause(bool failOnResume = false) : IDisposable
+    {
+        private int _dequeues;
+        private int _fences;
+
+        internal ManualResetEventSlim Parked { get; } = new();
+        internal ManualResetEventSlim Resume { get; } = new();
+        internal ManualResetEventSlim SecondFenceQueued { get; } = new();
+
+        internal FileOplockPort CreatePort() => new(
+            beforeDequeue: () =>
+            {
+                if (Interlocked.Increment(ref _dequeues) != 2)
+                    return true;
+                Parked.Set();
+                return Resume.Wait(Deadline) && !failOnResume;
+            },
+            fenceQueued: () =>
+            {
+                if (Interlocked.Increment(ref _fences) == 2)
+                    SecondFenceQueued.Set();
+            });
+
+        public void Dispose()
+        {
+            Parked.Dispose();
+            Resume.Dispose();
+            SecondFenceQueued.Dispose();
+        }
+    }
+
     [Fact]
     public void Equal_length_write_with_restored_timestamp_invalidates_verification()
     {

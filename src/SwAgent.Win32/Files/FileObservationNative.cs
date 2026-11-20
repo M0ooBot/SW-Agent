@@ -7,7 +7,6 @@ namespace SwAgent.Win32.Files;
 internal static partial class FileObservationNative
 {
     internal const uint RequestOplock = 0x90240;
-    internal const int IoIncomplete = 996;
     internal const int IoPending = 997;
     internal const int Infinite = -1;
     private const uint FileOpen = 1;
@@ -154,17 +153,16 @@ internal static partial class FileObservationNative
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool PostQueuedCompletionStatus(nint port, uint bytes, nuint key, nint overlapped);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool CloseHandle(nint handle);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static unsafe partial bool DeviceIoControl(SafeFileHandle file, uint command, OplockInput* input,
         uint inputSize, OplockOutput* output, uint outputSize, nint bytes, NativeOverlapped* overlapped);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static unsafe partial bool GetOverlappedResult(SafeFileHandle file, NativeOverlapped* overlapped,
-        out uint bytes, [MarshalAs(UnmanagedType.Bool)] bool wait);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

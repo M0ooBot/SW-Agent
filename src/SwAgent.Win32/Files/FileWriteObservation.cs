@@ -40,12 +40,12 @@ public sealed class FileObservationUnavailableException : IOException
 public sealed class FileWriteObservation : IDisposable
 {
     private const FileAttributes UnsupportedAttributes = FileAttributes.ReparsePoint | FileAttributes.Directory;
-    private readonly FileOplockPort _port = new();
+    private readonly FileOplockPort _port;
     private readonly List<FileOplock> _files = [];
     private IReadOnlyList<FileStat>? _baseline;
     private bool _disposed;
 
-    private FileWriteObservation() { }
+    private FileWriteObservation(FileOplockPort port) => _port = port;
 
     /// <summary>Arm every path before observing the baseline. Dispose the returned observation even
     /// if later preflight or verification fails. Required paths must already exist.</summary>
@@ -53,11 +53,15 @@ public sealed class FileWriteObservation : IDisposable
     /// <param name="cancellationToken">Stops arming and drains all armed requests on cancellation.</param>
     /// <returns>The owner of the armed requests.</returns>
     /// <exception cref="FileObservationUnavailableException">One or more paths could not be covered.</exception>
-    public static FileWriteObservation Arm(IEnumerable<string> paths, CancellationToken cancellationToken = default)
+    public static FileWriteObservation Arm(IEnumerable<string> paths, CancellationToken cancellationToken = default) =>
+        Arm(paths, static () => new FileOplockPort(), cancellationToken);
+
+    internal static FileWriteObservation Arm(IEnumerable<string> paths, Func<FileOplockPort> createPort,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(paths);
         cancellationToken.ThrowIfCancellationRequested();
-        var observation = new FileWriteObservation();
+        var observation = new FileWriteObservation(createPort());
         try
         {
             var checkedVolumes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -107,6 +111,7 @@ public sealed class FileWriteObservation : IDisposable
             snapshots.Add(snapshot);
         }
 
+        _port.Fence(cancellationToken);
         foreach (var file in _files)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -119,8 +124,8 @@ public sealed class FileWriteObservation : IDisposable
     }
 
     /// <summary>Verify after the final live-state pass. An empty result establishes coverage and
-    /// matching corroborating metadata through the end of this method's metadata pass. Results
-    /// can include additional breaks detected while the method checks the pending requests.</summary>
+    /// matching corroborating metadata through this method's metadata pass. A fence enqueued
+    /// after that pass also includes all earlier queued completion packets.</summary>
     /// <param name="cancellationToken">Interrupts verification. The owner must still dispose the observation.</param>
     /// <returns>All observed reasons the final comparison cannot be trusted.</returns>
     public IReadOnlyList<FileObservationFinding> Verify(CancellationToken cancellationToken = default)
@@ -141,8 +146,9 @@ public sealed class FileWriteObservation : IDisposable
                     "The file identity, modification time or length changed."));
         }
 
-        // The end of the metadata pass is a common lower bound for all of these terminal checks.
-        // Once any request completes, this observation never rearms or returns a clean result.
+        // The single consumer drains through the fence posted after metadata. Later completed
+        // requests may also appear in the findings and conservatively invalidate the pass.
+        _port.Fence(cancellationToken);
         foreach (var file in _files)
         {
             cancellationToken.ThrowIfCancellationRequested();

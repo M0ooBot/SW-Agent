@@ -12,13 +12,19 @@ internal sealed class FileOplockPort : IDisposable
 {
     private readonly ConcurrentDictionary<nuint, FileOplock> _pending = new();
     private readonly object _registration = new();
+    private readonly Queue<TaskCompletionSource> _fences = new();
+    private readonly Func<bool>? _beforeDequeue;
+    private readonly Action? _fenceQueued;
     private readonly nint _port;
     private readonly Thread _thread;
     private int? _failure;
     private bool _closing;
+    private bool _portOpen = true;
 
-    internal FileOplockPort()
+    internal FileOplockPort(Func<bool>? beforeDequeue = null, Action? fenceQueued = null)
     {
+        _beforeDequeue = beforeDequeue;
+        _fenceQueued = fenceQueued;
         _port = CreateIoCompletionPort(-1, 0, 0, 1);
         if (_port == 0)
             throw new Win32Exception(Marshal.GetLastPInvokeError());
@@ -35,6 +41,30 @@ internal sealed class FileOplockPort : IDisposable
     internal int? Failure
     {
         get { lock (_registration) return _failure; }
+    }
+
+    // With one consumer, the marker is acknowledged only after every earlier packet has been
+    // processed. Windows need not expose an OVERLAPPED completion status until dequeue.
+    internal void Fence(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var fence = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_registration)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_failure is not null)
+                return;
+            if (!PostQueuedCompletionStatus(_port, 0, 0, 0))
+            {
+                _failure = Marshal.GetLastPInvokeError();
+                ClosePort();
+                return;
+            }
+            _fences.Enqueue(fence);
+        }
+
+        _fenceQueued?.Invoke();
+        fence.Task.WaitAsync(cancellationToken).GetAwaiter().GetResult();
     }
 
     internal void Associate(SafeFileHandle file, nuint key, FileOplock oplock)
@@ -59,7 +89,8 @@ internal sealed class FileOplockPort : IDisposable
         lock (_registration)
         {
             _closing = true;
-            CloseHandle(_port);
+            ClosePort();
+            ReleaseFences();
         }
         _thread.Join();
     }
@@ -68,8 +99,23 @@ internal sealed class FileOplockPort : IDisposable
     {
         while (true)
         {
+            if (_beforeDequeue?.Invoke() == false)
+            {
+                LoseCoverage(6); // ERROR_INVALID_HANDLE
+                return;
+            }
+
             var success = GetQueuedCompletionStatus(_port, out var bytes, out var key, out var overlapped, Infinite);
             var error = success ? 0 : Marshal.GetLastPInvokeError();
+            if (success && overlapped == 0 && key == 0)
+            {
+                lock (_registration)
+                {
+                    if (_fences.TryDequeue(out var fence))
+                        fence.SetResult();
+                }
+                continue;
+            }
             if (overlapped == 0 || !_pending.TryRemove(key, out var oplock))
             {
                 LoseCoverage(error);
@@ -86,12 +132,32 @@ internal sealed class FileOplockPort : IDisposable
         {
             if (_closing)
                 return;
-            _failure = error;
+            _failure ??= error;
+            ClosePort();
+            ReleaseFences();
             requests = [.. _pending.Values];
             _pending.Clear();
         }
         foreach (var request in requests)
-            request.CompletionPortFailed(error);
+            request.ReleaseAfterPortFailure();
+        foreach (var request in requests)
+            request.DrainAfterPortFailure(error);
+    }
+
+    // Called with the registration lock held after publishing failure or disposal.
+    private void ReleaseFences()
+    {
+        while (_fences.TryDequeue(out var fence))
+            fence.SetResult();
+    }
+
+    // Called with the registration lock held. A port can be closed while GQCS is waiting.
+    private void ClosePort()
+    {
+        if (!_portOpen)
+            return;
+        _portOpen = false;
+        CloseHandle(_port);
     }
 }
 
@@ -101,6 +167,7 @@ internal sealed unsafe class FileOplock : IDisposable
     private readonly object _gate = new();
     private readonly SafeFileHandle _file;
     private Request* _request;
+    private EventWaitHandle? _completedEvent;
     private bool _posted;
     private FileObservationFinding? _completion;
 
@@ -150,6 +217,9 @@ internal sealed unsafe class FileOplock : IDisposable
         lock (_gate)
         {
             _request = (Request*)NativeMemory.AllocZeroed((nuint)sizeof(Request));
+            // Explicitly signal actual native completion even if the port fails before dequeue.
+            _completedEvent = new EventWaitHandle(false, EventResetMode.ManualReset);
+            _request->Overlapped.EventHandle = _completedEvent.SafeWaitHandle.DangerousGetHandle();
             var key = (nuint)_request;
             port.Associate(_file, key, this);
             _request->Input = new OplockInput { Version = 1, Length = (ushort)sizeof(OplockInput), Level = CacheReadAndHandle, Flags = OplockRequest };
@@ -173,10 +243,7 @@ internal sealed unsafe class FileOplock : IDisposable
             if (!_posted)
                 return Finding(FileObservationFindingKind.CoverageLost, "The oplock is no longer active.");
 
-            // A caller cannot use the completion thread's scheduling as evidence of coverage.
-            var success = GetOverlappedResult(_file, &_request->Overlapped, out var bytes, wait: false);
-            var error = success ? 0 : Marshal.GetLastPInvokeError();
-            return error == IoIncomplete ? null : DescribeCompletion(success, bytes, error);
+            return null;
         }
     }
 
@@ -191,17 +258,26 @@ internal sealed unsafe class FileOplock : IDisposable
         }
     }
 
-    internal void CompletionPortFailed(int error)
+    internal void ReleaseAfterPortFailure()
+    {
+        lock (_gate)
+        {
+            if (_posted && !_file.IsClosed)
+                CancelIoEx(_file, &_request->Overlapped);
+            _file.Dispose();
+        }
+    }
+
+    internal void DrainAfterPortFailure(int error)
     {
         lock (_gate)
         {
             _completion = Finding(FileObservationFindingKind.CoverageLost,
                 "The file oplock completion port lost coverage.", error);
+            // The event records native completion independently of the completion status block.
+            // No port consumer is left to update the OVERLAPPED status or release these buffers.
             if (_posted)
-            {
-                CancelIoEx(_file, &_request->Overlapped);
-                GetOverlappedResult(_file, &_request->Overlapped, out _, wait: true);
-            }
+                _completedEvent!.WaitOne();
             Release();
             Monitor.PulseAll(_gate);
         }
@@ -211,7 +287,7 @@ internal sealed unsafe class FileOplock : IDisposable
     {
         lock (_gate)
         {
-            if (_posted)
+            if (_posted && !_file.IsClosed)
                 CancelIoEx(_file, &_request->Overlapped);
         }
     }
@@ -230,6 +306,8 @@ internal sealed unsafe class FileOplock : IDisposable
     private void Release()
     {
         _file.Dispose();
+        _completedEvent?.Dispose();
+        _completedEvent = null;
         NativeMemory.Free(_request);
         _request = null;
         _posted = false;
