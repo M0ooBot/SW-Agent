@@ -51,9 +51,9 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             (char.IsAsciiDigit(prefix[3]) || prefix[3] is '¹' or '²' or '³'));
     }
 
-    private static bool IsIdentity(WriteFileIdentity? id) => id is not null && (id.Low != 0 || id.High != 0);
+    internal static bool IsIdentity(WriteFileIdentity? id) => id is not null && (id.Low != 0 || id.High != 0);
 
-    private static bool IsFingerprint(WriteFileState? state) =>
+    internal static bool IsFingerprint(WriteFileState? state) =>
         state is { Length: >= 0, Sha256: { Length: 64 } digest } && IsIdentity(state.Identity) && digest.All(char.IsAsciiHexDigit);
 }
 
@@ -74,12 +74,14 @@ public sealed record WriteActRequest(string ChangeId, string OwnerSessionId, str
         if (fields.Count != 5)
             throw new ArgumentException("Unexpected confirmed write fields.");
         var request = payload.Deserialize(IpcJsonContext.Default.WriteActRequest);
-        if (request?.Plan is null || request.ChangeId?.StartsWith("c_", StringComparison.Ordinal) != true ||
-            !JobId.TryParse("j_" + request.ChangeId[2..], out _) ||
+        if (request?.Plan is null || !IsChangeId(request.ChangeId) ||
             string.IsNullOrWhiteSpace(request.OwnerSessionId) || !Guid.TryParseExact(request.Nonce, "N", out _) ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))
             throw new ArgumentException("The confirmed write credentials do not match their plan.");
         request.Plan.Validate();
         return request;
     }
+
+    internal static bool IsChangeId(string? id) =>
+        id?.StartsWith("c_", StringComparison.Ordinal) == true && JobId.TryParse("j_" + id[2..], out _);
 }
