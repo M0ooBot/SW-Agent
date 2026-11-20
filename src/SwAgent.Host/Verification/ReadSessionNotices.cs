@@ -57,7 +57,9 @@ internal sealed class ReadSessionNotices : IDisposable
     internal ReadNotice[] Notices { get { lock (_gate) return [.. _notices]; } }
 
     internal PartUiObservation.Sample? PartSample(Guid identity) =>
-        _parts.TryGetValue(identity, out var part) ? part.Read() : null;
+        PartObserver(identity)?.Read();
+
+    internal PartUiObservation? PartObserver(Guid identity) => _parts.GetValueOrDefault(identity);
 
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity)
     {

@@ -25,7 +25,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
         "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
-        "SwAgent.Kit.Docs", "SwAgent.Kit.Features",
+        "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select",
     ];
 
     private readonly Lazy<Reference?> _reference = new(() => Load(xmlPath), LazyThreadSafetyMode.ExecutionAndPublication);
@@ -185,7 +185,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
         private string? DatabaseId { get; }
 
-        public string Availability => TypeName is "SwAgent.Kit.Docs" or "SwAgent.Kit.Features"
+        public string Availability => TypeName is "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select"
             ? "Available in full-API calls."
             : "Available in sw_query and full-API calls.";
 

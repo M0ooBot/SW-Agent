@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SolidWorks.Interop.swcommands;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -105,12 +106,14 @@ internal static class UiOwnershipProbeJob
             Require(!baseline.Matches(_scope, UiSelection.Capture(_scope, doc), doc), "Selection marks must matter.");
 
             Pick(first, planes, [0, 2], [2, 4]);
-            Require(cleanup.RestoreSelection(doc, baseline, installed, events.Read()) == UiDisposition.RestoreWorkerState &&
+            var restoreCheckpoint = events.Read();
+            Require(cleanup.RestoreSelection(doc, baseline, installed, ref restoreCheckpoint) == UiDisposition.RestoreWorkerState &&
                 baseline.Matches(_scope, UiSelection.Capture(_scope, doc), doc), "The original ordered selection did not return.");
 
             Pick(first, planes, [0, 2], [2, 4]);
             UiSelection? interference = null;
-            var interrupted = cleanup.RestoreSelection(doc, baseline, installed, events.Read(), _ =>
+            restoreCheckpoint = events.Read();
+            var interrupted = cleanup.RestoreSelection(doc, baseline, installed, ref restoreCheckpoint, _ =>
             {
                 RawClear(first);
                 interference = UiSelection.Capture(_scope, doc);
@@ -135,10 +138,36 @@ internal static class UiOwnershipProbeJob
             RawClear(first);
             var raw = UiSelection.Capture(_scope, doc);
             var afterRaw = events.Read();
-            var ambiguity = cleanup.RestoreSelection(doc, baseline, installed, beforeRaw);
+            var ambiguity = cleanup.RestoreSelection(doc, baseline, installed, ref beforeRaw);
             Require(afterRaw.UserSelection == beforeRaw.UserSelection && raw.Picks.Count == 0 &&
                 ambiguity == UiDisposition.Ambiguous && raw.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
                 "Raw clearing must be diagnosed and left alone.");
+
+            Pick(first, planes, [2], [16]);
+            var installedOverEmpty = UiSelection.Capture(_scope, doc);
+            var emptyCheckpoint = events.Read();
+            Require(cleanup.RestoreSelection(doc, raw, installedOverEmpty, ref emptyCheckpoint) ==
+                UiDisposition.RestoreWorkerState && raw.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
+                "A worker selection installed over an empty list must be removed while ownership is provable.");
+
+            var views = UiPartViews.Capture(app, _scope, first.Identity, second.Identity) ??
+                throw new InvalidOperationException("The two original model windows could not be identified.");
+            Pick(first, planes, [2], [16]);
+            var installedBeforeSwitch = UiSelection.Capture(_scope, doc);
+            var switchCheckpoint = events.Read();
+            UiSelection? afterSwitch = null;
+            var switchedDuringReplay = cleanup.RestoreSelection(doc, baseline, installedBeforeSwitch, ref switchCheckpoint, _ =>
+            {
+                CheckIdle();
+                Require(_scope.Active(app) == first.Identity && !doc.GetSaveFlag() && doc.GetUpdateStamp() == first.Stamp,
+                    "The active disposable fixture changed before the window switch.");
+                Require(app.RunCommand((int)swCommands_e.swCommands_NewWindow, ""), "SolidWorks did not run New Window.");
+                afterSwitch = UiSelection.Capture(_scope, doc);
+            }, windowsMatch: () => views == UiPartViews.Capture(app, _scope, first.Identity, second.Identity));
+            Require(switchedDuringReplay == UiDisposition.Ambiguous && afterSwitch is not null &&
+                _scope.Active(app) == first.Identity && UiPartViews.Capture(app, _scope, first.Identity, second.Identity) is null &&
+                afterSwitch.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
+                "Selection replay must stop after a switch to another window for the same model.");
 
             return new JsonObject
             {
@@ -155,6 +184,8 @@ internal static class UiOwnershipProbeJob
                 ["rawClearInteractiveNoticeDelta"] = afterRaw.UserSelectionNotices - beforeRaw.UserSelectionNotices,
                 ["rawClear"] = ambiguity.ToString(),
                 ["rawClearPreserved"] = true,
+                ["restoredEmptySelection"] = true,
+                ["samePartWindowSwitchDuringReplay"] = switchedDuringReplay.ToString(),
             };
         }
 
@@ -167,7 +198,7 @@ internal static class UiOwnershipProbeJob
             var before = _events!.Read();
             var active = _scope.Active(app);
             var selected = UiSelection.Capture(_scope, first.Model);
-            var selection = cleanup.RestoreSelection(first.Model, baseline, null, _handCheckpoint);
+            var selection = cleanup.RestoreSelection(first.Model, baseline, null, ref _handCheckpoint);
             var activation = cleanup.RestoreActivation(first.Identity, second.Identity, _handCheckpoint, first.Identity, restoreOwned: false);
             var preserved = selected.Matches(_scope, UiSelection.Capture(_scope, first.Model), first.Model) &&
                 active == _scope.Active(app);
@@ -222,7 +253,7 @@ internal static class UiOwnershipProbeJob
                 }
                 var checkpoint = _events!.Read();
                 var current = UiSelection.Capture(_scope, part.Model);
-                Require(_cleanup!.SelectPlanes(part.Model, current, desired, entities, checkpoint) == UiDisposition.RestoreWorkerState,
+                Require(_cleanup!.SelectPlanes(part.Model, current, desired, entities, ref checkpoint) == UiDisposition.RestoreWorkerState,
                     "The plane selection was interrupted or could not be installed.");
             }
             finally

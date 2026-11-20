@@ -37,6 +37,8 @@ internal interface IScopedKitRuntime : IKitRuntime
 
     Feature? FindFeature(ModelDoc2 document, string name);
 
+    void WithTemporaryUi(ModelDoc2 document, Feature? feature, int mark, Action read);
+
     T WithDocument<T>(SwPath path, Func<ModelDoc2, T> read);
 
     IReadOnlyList<DocInfo> OpenDocuments();

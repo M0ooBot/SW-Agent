@@ -5,6 +5,33 @@ namespace SwAgent.Host.Tests.Documents;
 
 public sealed class UiOwnershipTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CommandStartingDuringWindowObservationStopsMutation(bool throwIfBusy)
+    {
+        const string Command = "Line Properties";
+        var busy = false;
+        var checkedOwnership = false;
+        bool CheckMutation() => UiCleanup.CheckMutation(() => true, () => busy = true,
+            () => busy ? Command : null, () => checkedOwnership = true, throwIfBusy);
+
+        if (throwIfBusy)
+            Assert.Contains(Command, Assert.Throws<UserBusyException>(() => CheckMutation()).Message, StringComparison.Ordinal);
+        else
+            Assert.False(CheckMutation());
+        Assert.False(checkedOwnership);
+    }
+
+    [Theory]
+    [InlineData("a", "A." + "SLDASM", "A." + "SLDASM", true)]
+    [InlineData("a.rev", "A.REV." + "SLDASM", "A.REV." + "SLDASM", true)]
+    [InlineData("a", "A." + "SLDASM", "Assembly", true)]
+    [InlineData("A." + "SLDPRT", "A." + "SLDASM", "A." + "SLDASM", false)]
+    [InlineData("A", "", "B", false)]
+    public void ActivationNameAccountsForSavedBasename(string title, string path, string candidateTitle, bool expected) =>
+        Assert.Equal(expected, UiCleanup.MatchesActivationName(title, new(path, candidateTitle, Guid.NewGuid())));
+
     [Fact]
     public void NoPriorActiveWindowKeepsOnlyAProvenWindowShownForTheUser()
     {

@@ -1,4 +1,4 @@
-# Handoff for the next session (2026-11-19, evening)
+# SW-Agent handoff
 
 ## Current work
 
@@ -14,8 +14,7 @@ selection event when the user picked Right Plane. Programmatic picks and a raw c
 generic notifications. A subsequent automated run interrupted a two-pick restoration after
 the first pick. The worker preserved the changed selection and closed its fixtures. The
 original hand run and the revised automatic guard exercised separate paths. Production
-integration still needs to associate each observer with its document, verify activation
-under extra notifications, and exercise user closes while identity references are held.
+integration and the later hands-on checks are recorded in the Phase D UI ownership report.
 The reviewed compiler fix that cleared the Windows Host suite merged at `6bfca7e`.
 
 **Phase D hidden-open recovery.** Both applications now journal the original visibility
@@ -44,8 +43,42 @@ The [SolidWorks run](spikes/phaseD-read-in-place.md) returned 0.020 m after an u
 unsaved edit. It withheld the value after a save, an edit to the target, and an edit to a
 loaded dependency. A nested assembly and an edit reversed during the final comparison
 were also exercised. Drawing inputs and references whose measured configuration cannot
-be established refuse preflight. The public snippet and packaged-script tools still
-require their compilation, dispatch, result handling and acceptance work.
+be established refuse preflight.
+
+**Phase D public reads.** `sw_run_snippet` and `sw_run_script` now execute trusted read-only
+C# on the verified worker. A real hand undo during a public snippet withheld the measured
+value even when SolidWorks left the update stamp and save flag unchanged. Separate public
+jobs returned the shaft measurement and named an unsaved edit to the unrelated bracket.
+Saving the bracket or changing the shaft withheld the result. See the
+[hand-undo record](spikes/02-undo.md) and [concurrent edit runs](spikes/phaseD-read-in-place.md).
+The [measurement report](spikes/phaseD-whole-part-measurements.md) records the known geometry,
+SI units and tolerance checks. Ordinary Kit reads support closed parts. Full-API jobs refuse
+a closed target on the tested system because SolidWorks breaks continuous file observation
+during its hidden open.
+
+**Local release review.** The reproducible [recipe-evidence smoke](../README.md) runs four
+exact recipe bodies and the installed `measure-part` script on the reserved test instance.
+The database candidate records passing C# evidence on SolidWorks 2026 revision 34.0.0.
+The public Kit release, database tag and release-pin update await the user's local review.
+The current public knowledge pin is v2.0.0. Live SolidWorks 2024 acceptance is due before
+the Phase G team release.
+
+**Client and recovery acceptance on November 20.** The reviewed integration at `9423897`
+ran the final local 2.1.0 ZIP through Claude Code and Codex on Windows and Ubuntu WSL.
+Each native client read the Kit help, measured the selected two-body part through the
+installed script and a snippet, polled the snippet to completion, and received the
+expected refusal for all three write/export scripts. Measurements returned 0.0702 kg,
+0.000009 m³, the expected approximate box, and the caller's own path spelling. The
+Claude CLI tests used a loopback model fixture to issue the tool calls. The Codex runs
+used the app-server MCP client interface. Both ran under isolated profiles.
+
+A separate client polled the live job stage while the snippet staged a measurement.
+The harness terminated only the isolated bridge's child worker during `verifying`. The
+public result was `verify_incomplete`, included `comparisonInterrupted`, and withheld the
+measurement. A replacement worker attached and completed the next read. The fixture
+owner confirmed the selected smaller body, original save flag and stamp, then closed the
+part. The final inventory showed zero open documents and three enabled visibility defaults.
+Local evidence is under `C:/SwAgentBuild/phaseD-local-review/final/`.
 
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.

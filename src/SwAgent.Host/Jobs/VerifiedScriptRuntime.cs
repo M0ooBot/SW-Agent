@@ -1,20 +1,22 @@
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Paths;
+using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Kit borrows already verified models for scripts without opening documents.</summary>
-internal sealed class VerifiedScriptRuntime(ISldWorks app, CallerContext caller, VerifiedReadContext scope,
+internal sealed class VerifiedScriptRuntime(ISldWorks app, int pid, CallerContext caller, VerifiedReadContext scope,
     Action<VerifiedReadFinding> report, CancellationToken cancel) : IScopedKitRuntime, IDisposable
 {
     public ISldWorks App => app;
     public CancellationToken Cancel => cancel;
     public CallerContext Caller => caller;
 
-    private readonly List<Feature> _borrowedFeatures = [];
+    private readonly List<(ModelDoc2 Model, Feature Feature)> _borrowedFeatures = [];
+    private readonly TemporaryPartUi _ui = new(app, pid, scope.UiIdentities, scope.Notices, report, cancel);
 
     public ModelDoc2? FindOpenDocument(string titleSubstring)
     {
@@ -70,14 +72,32 @@ internal sealed class VerifiedScriptRuntime(ISldWorks app, CallerContext caller,
             var feature = FindPartFeature(document, name);
             feature ??= FeatureLookup.Walk(document, name, cancel);
             if (feature is not null)
-                _borrowedFeatures.Add(feature);
+                _borrowedFeatures.Add((document, feature));
             return feature;
+        });
+    }
+
+    public void WithTemporaryUi(ModelDoc2 document, Feature? feature, int mark, Action read)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var key = scope.LiveModels.FirstOrDefault(candidate => ReferenceEquals(candidate.Value, document)).Key;
+        if (key is null)
+            throw Refuse("(document handle)", "Kit can only borrow the UI of a loaded document in the verified target scope.");
+        if (feature is not null && !_borrowedFeatures.Any(candidate =>
+            ReferenceEquals(candidate.Model, document) && ReferenceEquals(candidate.Feature, feature)))
+            throw Refuse(key, "Borrow the feature from this document through Kit.Features.FindByName.");
+
+        WithInventory(open =>
+        {
+            RequireCurrent(open, key, document);
+            _ui.Run(document, feature, mark, read);
+            return 0;
         });
     }
 
     public void Dispose()
     {
-        foreach (var feature in _borrowedFeatures)
+        foreach (var (_, feature) in _borrowedFeatures)
             ComObjects.Release(feature);
         _borrowedFeatures.Clear();
     }
