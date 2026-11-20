@@ -78,6 +78,28 @@ public sealed class DeadlineHoldTests : IDisposable
         Assert.False(body.ContainsKey("contributable"));
     }
 
+    [Theory]
+    [InlineData(JobPhase.Preflighting, 600_001, "preflighting")]
+    [InlineData(JobPhase.Acting, 101, "acting")]
+    public void Watchdog_kill_while_verifying_reports_the_earlier_expired_phase(
+        JobPhase phase, int durationMs, string stage)
+    {
+        var now = _time.GetUtcNow();
+        var job = new Job(SwAgent.Core.Jobs.JobId.New(), new JobRequest("s1", SnippetRequest.Tool,
+            JobKind.Snippet, NoArguments, CallerInfo.Windows, new JobDeadlines(100, 600_000)), now);
+        job.MarkDispatched(now);
+        job.EnterPhase(phase, now);
+        now = now.AddMilliseconds(durationMs);
+        job.EnterPhase(JobPhase.Verifying, now);
+        Assert.True(job.IsPastDeadline(now, out var expired));
+        job.DeadlineWhat = expired;
+        var reply = JobResults.FromWorkerEnd(job, new WorkerEnd(WorkerEndKind.DeadlineKill, -1, "watchdog"));
+        var body = reply.ToJson();
+        Assert.Equal("timeout", body["error"]!["code"]!.GetValue<string>());
+        Assert.Contains(stage, body["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.False(body.ContainsKey("value"));
+    }
+
     [Fact]
     public void Verification_time_does_not_consume_the_snippet_act_budget()
     {

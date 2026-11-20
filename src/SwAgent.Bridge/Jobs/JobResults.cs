@@ -124,7 +124,8 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(end);
-        if (job.IsVerifying)
+        var expiredPriorPhase = job.ExpiredPriorSnippetPhase;
+        if (job.IsVerifying && (end.Kind != WorkerEndKind.DeadlineKill || expiredPriorPhase is null))
         {
             if (job.CallbackError is { } error)
                 return ToolResult.Failure(error.Code, error.Message);
@@ -134,7 +135,7 @@ internal static class JobResults
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {
             return ToolResult.Failure(ErrorCode.Timeout,
-                $"{Capitalised(job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
+                $"{Capitalised(expiredPriorPhase ?? job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
                 "which restores SolidWorks first. Check sw_status before retrying; a query that loops needs fixing.");
         }
         if (end.Kind == WorkerEndKind.StoppedFromTray)

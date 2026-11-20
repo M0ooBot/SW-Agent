@@ -86,6 +86,8 @@ internal sealed class Job
     private JobPhase _snippetPhase;
     private string? _expiredSnippetPhase;
 
+    internal string? ExpiredPriorSnippetPhase => _expiredSnippetPhase;
+
     internal JobError? CallbackError { get; private set; }
     private DateTimeOffset? _heldSince;
     private JobStage _stageBeforeHold;

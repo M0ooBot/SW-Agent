@@ -34,7 +34,26 @@ internal sealed class ReadSessionNotices : IDisposable
     }
 
     internal long Epoch { get { lock (_gate) return _epoch; } }
-    internal bool Overflowed { get { lock (_gate) return _overflowed; } }
+    internal Checkpoint Observation { get { lock (_gate) return new(_epoch, _overflowed); } }
+
+    internal readonly record struct Checkpoint(long Epoch, bool Overflowed)
+    {
+        private const string RetentionExceeded = "SolidWorks event observation exceeded its retention limit.";
+
+        internal void RequirePreflightCoverage(long baselineEpoch, string changeMessage)
+        {
+            if (Overflowed)
+                throw new InvalidOperationException(RetentionExceeded);
+            if (Epoch != baselineEpoch)
+                throw new InvalidOperationException(changeMessage);
+        }
+
+        internal void ReportCoverageLoss(Action<VerifiedReadFinding> report)
+        {
+            if (Overflowed)
+                report(new("noticeCoverageLost", "(session)", RetentionExceeded));
+        }
+    }
     internal ReadNotice[] Notices { get { lock (_gate) return [.. _notices]; } }
 
     internal PartUiObservation.Sample? PartSample(Guid identity) =>

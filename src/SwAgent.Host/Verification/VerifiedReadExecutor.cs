@@ -120,8 +120,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                 if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
                     throw new InvalidOperationException("The live content baseline does not match the open document inventory.");
 
-                if (notices.Epoch != baselineEpoch)
-                    throw new InvalidOperationException("SolidWorks changed while the live baseline was being read.");
+                notices.Observation.RequirePreflightCoverage(baselineEpoch,
+                    "SolidWorks changed while the live baseline was being read.");
 
                 foreach (var model in retainedForNotices)
                 {
@@ -158,8 +158,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                         AddFinding(new(finding.Kind.ToString(), finding.Path, finding.Evidence));
                     throw new InvalidOperationException("Disk observation changed before the callback could run.");
                 }
-                if (notices.Epoch != baselineEpoch)
-                    throw new InvalidOperationException("SolidWorks changed before the callback could run.");
+                notices.Observation.RequirePreflightCoverage(baselineEpoch,
+                    "SolidWorks changed before the callback could run.");
 
                 cancel.ThrowIfCancellationRequested();
                 onExecuting?.Invoke();
@@ -282,9 +282,8 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
 
         void RecordNotices(Action<VerifiedReadFinding> report)
         {
-            if (notices!.Overflowed)
-                report(new("noticeCoverageLost", "(session)", "SolidWorks event observation exceeded its retention limit."));
-            DispatchNotices(notices!.Notices, Display,
+            notices!.Observation.ReportCoverageLoss(report);
+            DispatchNotices(notices.Notices, Display,
                 model => liveBaseline.TryGetValue(model, out var baseline)
                     ? (baseline.Input, baseline.State.Dirty) : null,
                 report);
