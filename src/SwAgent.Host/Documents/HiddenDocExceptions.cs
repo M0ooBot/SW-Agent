@@ -65,12 +65,10 @@ internal sealed class VisibilityNotRestoredException : InvalidOperationException
     /// <summary>Creates the exception.</summary>
     /// <param name="path">The document that was being read.</param>
     /// <param name="cause">Why the restore failed.</param>
-    /// <param name="alsoFailed">What else failed in the same read, if anything.</param>
-    public VisibilityNotRestoredException(string path, Exception cause, Exception? alsoFailed)
+    public VisibilityNotRestoredException(string path, Exception cause)
         : base($"Reading '{path}': SolidWorks' setting that gives newly opened documents a window could not be set back " +
                $"({cause.GetType().Name} 0x{cause.HResult:X8}: {cause.Message}); documents opened in SolidWorks may come up without a window until it is. " +
-               "The worker sets it back before its next hidden read and when it next attaches; restarting SolidWorks clears it." +
-               (alsoFailed is null ? string.Empty : $" The read had also failed: {alsoFailed.GetType().Name}: {alsoFailed.Message}"),
+               "The worker sets it back before its next hidden read and when it next attaches; restarting SolidWorks clears it.",
                cause)
     {
     }

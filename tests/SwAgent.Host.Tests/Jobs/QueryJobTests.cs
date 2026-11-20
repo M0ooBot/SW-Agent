@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
@@ -92,6 +93,26 @@ public sealed class QueryJobTests : IDisposable
         var result = await Run(QueryJob("Enumerable.Range(0, 2).Select(i => Read.OpenDocuments().Count)"), Ct);
         Assert.Equal(ErrorCode.SwNotRunning, result.Error?.Code);
         Assert.Contains(JobPhase.Serialising, Phases());
+    }
+
+    [Fact]
+    public async Task A_disconnect_in_the_final_stamp_retains_the_query_error_and_releases_the_connection()
+    {
+        var reads = 0;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("GetDocumentCount", _ => ++reads == 1 ? 0 : throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!),
+            ("get_ActiveDoc", _ => null),
+            ("GetDocuments", _ => throw new FormatException("primary query failure")));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(QueryJob("Read.OpenDocuments().Count"), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.Contains("primary query failure", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal("readStampUnavailable", Assert.Single(result.Findings!).Kind);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
     }
 
     [Fact]

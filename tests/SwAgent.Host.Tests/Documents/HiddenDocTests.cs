@@ -555,10 +555,12 @@ public sealed class HiddenDocTests
     public void Visibility_that_could_not_be_set_back_fails_the_read_and_is_set_back_by_the_next()
     {
         _host.RestoreFailures[1] = 1;
+        var findings = new List<JobFinding>();
 
-        var ex = Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        var ex = Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc(findings.Add).With(Assembly, _ => 0, CancellationToken.None));
 
         Assert.Contains("could not be set back", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(Assembly, Assert.Single(findings, finding => finding.Kind == "visibilityNotRestored").Path);
         Assert.False(_host.Visible[1]);
         var kept = Assert.IsType<DocumentVisibleEntry>(Assert.Single(_journal.Entries));
         Assert.Equal(1, kept.Type);
@@ -568,6 +570,40 @@ public sealed class HiddenDocTests
         Assert.True(_host.Visible[1]);
         AssertSessionAsFound();
         Assert.False(_unrestored.Any);
+    }
+
+    [Fact]
+    public void A_visibility_restore_failure_does_not_replace_cancellation()
+    {
+        using var cancel = new CancellationTokenSource();
+        _host.RestoreFailures[1] = 1;
+        _onOpening = () =>
+        {
+            cancel.Cancel();
+            cancel.Token.ThrowIfCancellationRequested();
+        };
+        var findings = new List<JobFinding>();
+
+        Assert.Throws<OperationCanceledException>(() => HiddenDoc(findings.Add).With(Assembly, _ => 0, cancel.Token));
+
+        Assert.Equal("visibilityNotRestored", Assert.Single(findings).Kind);
+        Assert.False(_host.Visible[1]);
+    }
+
+    [Fact]
+    public void A_prior_owned_leftover_has_its_own_finding_on_cleanup_retry()
+    {
+        var dependency = new FakeDoc(@"C:\Work\dependency") { Stuck = true };
+        _host.Drags[Assembly] = [dependency];
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        _host.Drags.Remove(Assembly);
+        var findings = new List<JobFinding>();
+        HiddenDoc(findings.Add).With(Assembly, _ => 0, CancellationToken.None);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("priorOwnedDocumentLeftOpen", finding.Kind);
+        Assert.Equal(dependency.Path, finding.Path);
     }
 
     [Fact]
@@ -590,8 +626,10 @@ public sealed class HiddenDocTests
     public void A_journal_that_fails_on_the_opens_removal_does_not_hide_the_reads_own_failure()
     {
         _journal.FailOpenEntryRemoval = true;
-        Assert.Throws<FormatException>(() => HiddenDoc().With<int>(Assembly, _ => throw new FormatException("query"), CancellationToken.None));
+        var findings = new List<JobFinding>();
+        Assert.Throws<FormatException>(() => HiddenDoc(findings.Add).With<int>(Assembly, _ => throw new FormatException("query"), CancellationToken.None));
         Assert.True(_log.Has("hidden.closeFailed"));
+        Assert.Equal(Assembly, Assert.Single(findings, finding => finding.Kind == "hiddenCleanupUncertain").Path);
 
         _events.Clear();
         Assert.Throws<IOException>(() => HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None));
