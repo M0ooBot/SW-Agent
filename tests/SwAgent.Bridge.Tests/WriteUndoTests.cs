@@ -150,7 +150,26 @@ public sealed class WriteUndoTests
         Assert.DoesNotContain(bridge.Host.Changes.Find(interrupted)!.Stages, step => step.Stage == ChangeStage.RestorePending);
     }
 
-    private static string SeedInterrupted(SwAgent.Core.DataRoot data, bool verifying, bool recordFailure = false)
+    [Fact]
+    public async Task Recovery_waits_for_the_next_eligible_attachment_after_solidworks_exits()
+    {
+        var interrupted = string.Empty;
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attach-later", "4343", "800", "--fake-step-recover", "restored"],
+            IsRunning = (pid, _) => pid == 4343,
+            BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false, recordFailure: true, fault: ErrorCode.SwLost),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var report = await Final(client, interrupted);
+        Assert.Equal("restored", report["outcome"]!.GetValue<string>());
+        Assert.Equal("restored", report["recovery"]!["stage"]!.GetValue<string>());
+        Assert.Equal("sw_lost", report["error"]!["code"]!.GetValue<string>());
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    private static string SeedInterrupted(SwAgent.Core.DataRoot data, bool verifying, bool recordFailure = false,
+        ErrorCode fault = ErrorCode.QueryFailed)
     {
         var store = new ChangeHistory(data.ChangesDir, TimeProvider.System);
         var pinned = new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero));
@@ -170,7 +189,7 @@ public sealed class WriteUndoTests
             store.Advance(change.Id, ChangeStage.Acting, ChangeStage.Verifying);
         else if (recordFailure)
             store.Advance(change.Id, ChangeStage.Acting, ChangeStage.NeedsRecovery,
-                interruption: ToolResult.Failure(ErrorCode.QueryFailed, "Act failed."));
+                interruption: ToolResult.Failure(fault, "Act failed."));
         return change.Id;
     }
 

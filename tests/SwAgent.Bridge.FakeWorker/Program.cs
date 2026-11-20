@@ -126,6 +126,7 @@ internal static class Program
         var silentWhenRecovering = false;
         string? recovery = null;
         int? attached = null;
+        (int Pid, int Milliseconds)? attachLater = null;
         var ignoreShutdown = false;
         int? exitAfterReady = null;
         var noConnect = false;
@@ -151,6 +152,9 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-attach-later":
+                    attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
+                    break;
                 case "--fake-closed-step": _closedStep = true; break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
@@ -274,6 +278,19 @@ internal static class Program
                     Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
                 }
                 SendInstances();
+            }
+            if (attachLater is { } later)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(later.Milliseconds).ConfigureAwait(false);
+                    lock (Gate)
+                    {
+                        _attached = later.Pid;
+                        Send(new StateMessage(ConnectionState.Attached, later.Pid, Started, "34.0.0"));
+                        SendInstances();
+                    }
+                });
             }
             if (instancesEvery > 0)
             {

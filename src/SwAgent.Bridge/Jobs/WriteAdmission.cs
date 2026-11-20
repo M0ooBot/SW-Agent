@@ -18,12 +18,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     TimeSpan? approvalTimeout = null)
 {
     internal const string UndoTool = "sw_undo_change";
+    // An idle worker polls for a new attachment every two seconds.
+    private static readonly TimeSpan RecoveryAttachGrace = TimeSpan.FromSeconds(5);
     private readonly Lock _gate = new();
     private RunningWrite? _running;
     private int _pinChanges;
     private (string ChangeId, string Generation)? _recoveryAttempt;
     private int _recoveryRetries;
     private Task? _recoveryTask;
+    private (string ChangeId, long Started)? _waitingForRecoveryAttachment;
     private bool _stopping;
     private int _checkingRecovery;
 
@@ -173,6 +176,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 record.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
                 isRunning(record.Instance.Pid, record.Instance.Started) != false)
                 return;
+            if (_waitingForRecoveryAttachment is not { } waiting || waiting.ChangeId != id)
+            {
+                _waitingForRecoveryAttachment = (id, time.GetTimestamp());
+                _ = RecheckAfterAttachGraceAsync();
+                return;
+            }
+            if (time.GetElapsedTime(waiting.Started) < RecoveryAttachGrace)
+                return;
             var target = ApprovedOutput(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
             var recovery = new JsonObject
             {
@@ -199,6 +210,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         {
             _ = PersistenceFailure(error, id);
         }
+    }
+
+    private async Task RecheckAfterAttachGraceAsync()
+    {
+        await Task.Delay(RecoveryAttachGrace, time, CancellationToken.None).ConfigureAwait(false);
+        WorkerChanged();
     }
 
     private async Task ReconcileAsync(string id, InstanceRef attached, string generation)
