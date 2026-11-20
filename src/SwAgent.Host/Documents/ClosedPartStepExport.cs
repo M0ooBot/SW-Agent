@@ -10,13 +10,13 @@ internal static class ClosedPartStepExport
     internal static void Write(ModelDoc2 model, string snapshot, string output, string configuration)
     {
         RequireOwnedPart(model, snapshot);
-        RequireConfiguration(model, configuration);
-        if (Path.Exists(output))
-            throw new IOException("The private STEP output must be new.");
-        model.ClearSelection2(true);
         var extension = model.Extension;
         try
         {
+            RequireConfiguration(model, extension, configuration);
+            if (Path.Exists(output))
+                throw new IOException("The private STEP output must be new.");
+            model.ClearSelection2(true);
             int errors = 0, warnings = 0;
             var saved = extension.SaveAs3(output, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
                 (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
@@ -27,22 +27,19 @@ internal static class ClosedPartStepExport
         RequireOwnedPart(model, snapshot);
     }
 
-    private static void RequireConfiguration(ModelDoc2 model, string configuration)
+    private static void RequireConfiguration(ModelDoc2 model, ModelDocExtension extension, string configuration)
     {
         if (KitReader.ActiveConfigurationOf(model, DocType.Part) != configuration)
             throw new IOException("The private part did not open in the approved configuration.");
-        var designTable = model.GetDesignTable();
+        if (extension.HasDesignTable())
+            throw new IOException("Parts with design tables are outside the tested STEP scope.");
         var equations = model.GetEquationMgr();
         try
         {
-            if (designTable is not null || equations is null || equations.GetCount() != 0)
-                throw new IOException("Parts with design tables or unestablished equations are outside the tested STEP scope.");
+            if (equations is null || equations.GetCount() != 0)
+                throw new IOException("Parts with equations or an unavailable equation count are outside the tested STEP scope.");
         }
-        finally
-        {
-            ComObjects.Release(designTable);
-            ComObjects.Release(equations);
-        }
+        finally { ComObjects.Release(equations); }
     }
 
     internal static void RequireOwnedPart(ModelDoc2 model, string snapshot)
