@@ -38,21 +38,25 @@ public sealed record SnippetRequest(string Code, string Purpose, IReadOnlyList<s
             throw Invalid($"'{field}' is unsupported for a verified read.");
         }
 
-        var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (fields.TryGetValue("params", out var supplied) && supplied.ValueKind != JsonValueKind.Null)
-        {
-            foreach (var (name, value) in Fields(supplied))
-            {
-                if (string.IsNullOrWhiteSpace(name) || name.Equals("targets", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("output", StringComparison.OrdinalIgnoreCase))
-                    throw Invalid($"'{name}' is not an available parameter name.");
-                parameters.Add(name, Bind(name, value));
-            }
-        }
-
+        var parameters = ParseParameters(fields.GetValueOrDefault("params"));
         return new(code, purpose, names, parameters);
 
         string RequiredText(string name, int limit) => Text(fields.GetValueOrDefault(name), name, limit);
+    }
+
+    internal static IReadOnlyDictionary<string, object?> ParseParameters(JsonElement supplied)
+    {
+        var parameters = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (supplied.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return parameters;
+        foreach (var (name, value) in Fields(supplied))
+        {
+            if (string.IsNullOrWhiteSpace(name) || name.Equals("targets", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("output", StringComparison.OrdinalIgnoreCase))
+                throw Invalid($"'{name}' is not an available parameter name.");
+            parameters.Add(name, Bind(name, value));
+        }
+        return parameters;
     }
 
     internal static void ValidateTarget(string name, CallerInfo caller, string tool = Tool)

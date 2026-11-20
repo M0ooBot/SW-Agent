@@ -51,8 +51,8 @@
     },
     {
       "name": "sw_run_snippet",
-      "title": "Run a verified SolidWorks read",
-      "description": "Run trusted synchronous C# with ctx.Sw, ctx.Params, and Kit. Declare read-only effects and name every model target. Targets must already be open. Kit reads use only live verified inputs. Return one plain JSON value with ctx.SetResult; ctx.Log sends progress. Results are released after verification. Poll sw_change(id) if pending.",
+      "title": "Run a verified SolidWorks read or request export preflight",
+      "description": "Run trusted synchronous C# with ctx.Sw, ctx.Params, and Kit for read-only snippets. Name every open target and return JSON through ctx.SetResult. The writes-new-files effect currently inspects export scope and records a durable change. Write execution and confirmation are unavailable. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -62,19 +62,20 @@
             "maxLength": 65536
           },
           "purpose": {
-            "description": "Explain why this SolidWorks read is needed.",
+            "description": "Explain why this SolidWorks operation is needed.",
             "type": "string",
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare read-only effects.",
+            "description": "Declare read-only execution or writes-new-files preflight.",
             "type": "string",
             "enum": [
-              "read-only"
+              "read-only",
+              "writes-new-files"
             ]
           },
           "targets": {
-            "description": "Explicit open model paths, or doc:Title for an untitled open model.",
+            "description": "Read-only: open model paths or doc:Title for untitled models. Export preflight: zero or one closed part path.",
             "type": "array",
             "items": {
               "type": "string",
@@ -82,7 +83,7 @@
             }
           },
           "outputFolder": {
-            "description": "Unavailable for read-only snippets. Omit it.",
+            "description": "Required existing output folder for export preflight. Omit for read-only.",
             "type": "string"
           },
           "params": {
@@ -290,13 +291,13 @@
     {
       "name": "sw_cancel",
       "title": "Cancel a pending call",
-      "description": "Cancel a queued or running call of this session, by the id of its pending answer; the call ends with cancelled. Only the session that started a call can cancel it (else not_owner).",
+      "description": "Cancel a queued or running job or export preflight owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job id from the pending answer.",
+            "description": "The job or durable change ID from the pending answer.",
             "maxLength": 64
           }
         },

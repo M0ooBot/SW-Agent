@@ -90,9 +90,34 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
         return findings.Count > 0 ? result with { Findings = findings } : result;
+    }
+
+    private Outcome ExecuteWritePreflight(RunMessage run, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        try
+        {
+            var request = WritePreflightRequest.Parse(run.Payload);
+            if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
+                return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+            return new Outcome(WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel), null, clock.ElapsedMilliseconds, 0, null);
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.PreflightFailed, error.Message), clock.ElapsedMilliseconds);
+        }
+#pragma warning disable CA1031 // The preflight reports COM failure and cancellation using the job's normal classifier.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+        }
     }
 
     private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)

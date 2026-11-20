@@ -25,6 +25,20 @@ internal enum ChangeStage
 internal sealed record ChangeOwner(string SessionId, string Client);
 internal sealed record ChangeInstance(int Pid, DateTimeOffset Started);
 internal sealed record ChangeStep(ChangeStage Stage, DateTimeOffset At);
+internal sealed record HeldWrite(string Session, string Agent, string ChangeId, string Stage, DateTimeOffset Since)
+{
+    internal static HeldWrite From(ChangeRecord change) => new(change.Owner.SessionId, change.Owner.Client,
+        change.Id, ChangeHistory.StageName(change.Stage), change.Started);
+
+    public JsonObject ToJson() => new()
+    {
+        ["session"] = Session,
+        ["agent"] = Agent,
+        ["changeId"] = ChangeId,
+        ["stage"] = Stage,
+        ["since"] = Since,
+    };
+}
 
 internal sealed record ChangeRecord(
     string Id, ChangeOwner Owner, ChangeInstance Instance, string Tool, string Summary,
@@ -33,6 +47,14 @@ internal sealed record ChangeRecord(
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
+
+    public ToolResult ToResult()
+    {
+        if (Report is { } report)
+            return ToolResult.FromPersisted(report, ReportError);
+        var stage = ChangeHistory.StageName(Stage);
+        return ToolResult.Success($"Change {Id} is at {stage}.", ("pending", true), ("id", Id), ("stage", stage));
+    }
 }
 
 /// <summary>Bridge-only history. The bridge is the single writer for its data root.</summary>
@@ -45,8 +67,12 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
 
     private readonly object _gate = new();
     private TaskCompletionSource _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile HeldWrite? _visibleSlot;
     private bool _slotLoaded;
-    private string? _activeId;
+
+    public HeldWrite? SlotStatus => _visibleSlot;
+
+    public event Action? StatusChanged;
 
     internal static bool IsId(string id) =>
         id.StartsWith("c_", StringComparison.Ordinal) && JobId.TryParse("j_" + id[2..], out _);
@@ -69,7 +95,6 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             var id = "c_" + JobId.New().Value[2..];
             record = new(id, owner, instance, tool, summary, now, request.Clone(), [new(ChangeStage.Queued, now)]);
             Write(record);
-            _activeId = id;
             return true;
         }
     }
@@ -85,11 +110,11 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
                 if (unfinished.Length > 1)
                     throw new JsonException("More than one durable change holds the write slot.");
                 var active = unfinished.SingleOrDefault();
-                _activeId = active?.Id;
+                _visibleSlot = active is null ? null : HeldWrite.From(active);
                 _slotLoaded = true;
                 return active;
             }
-            return _activeId is { } id ? Read(PathFor(id)) : null;
+            return _visibleSlot is { } held ? Read(PathFor(held.ChangeId)) : null;
         }
     }
 
@@ -118,22 +143,21 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
                 Stages = [.. current.Stages, new(ChangeStage.Done, time.GetUtcNow())],
                 Outcome = outcome,
                 UndoAvailable = undoAvailable,
-                Report = FinalReport(id, report),
+                Report = FinalReport(id, outcome, report),
                 ReportError = report.Error,
             };
             Write(updated);
-            if (_activeId == id)
-                _activeId = null;
             return updated;
         }
     }
 
-    private static JsonObject FinalReport(string id, ToolResult report)
+    private static JsonObject FinalReport(string id, string outcome, ToolResult report)
     {
         var body = report.ToJson();
         if (body["changeId"] is { } declared && declared.GetValue<string>() != id)
             throw new ArgumentException("The report belongs to another change.", nameof(report));
         body["changeId"] = id;
+        body["outcome"] = outcome;
         return body;
     }
 
@@ -218,8 +242,10 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
     private void Write(ChangeRecord record)
     {
         AtomicFile.Write(PathFor(record.Id), JsonSerializer.SerializeToUtf8Bytes(record, Json), flushToDisk: true);
+        _visibleSlot = record.Stage == ChangeStage.Done ? null : HeldWrite.From(record);
         var previous = _stageChanged;
         _stageChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         previous.SetResult();
+        StatusChanged?.Invoke();
     }
 }

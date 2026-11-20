@@ -1,0 +1,61 @@
+using System.Text.Json;
+using SwAgent.Core.Paths;
+
+namespace SwAgent.Core.Ipc;
+
+/// <summary>Inspection scope of an export snippet. Its code stays in the bridge's durable record.</summary>
+public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder)
+{
+    /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
+    public const string Tool = "write_preflight";
+
+    /// <summary>Parse the supported write effect at the installed snippet boundary.</summary>
+    public static WritePreflightRequest FromSnippet(JsonElement payload, CallerInfo caller)
+    {
+        var fields = SnippetRequest.Fields(payload);
+        _ = SnippetRequest.Text(fields.GetValueOrDefault("code"), "code", VerifiedScriptRequest.MaxCodeLength);
+        _ = SnippetRequest.Text(fields.GetValueOrDefault("purpose"), "purpose", 4096);
+        if (SnippetRequest.Text(fields.GetValueOrDefault("effects"), "effects", 32) != "writes-new-files")
+            throw Invalid("Expected the writes-new-files effect.");
+        var targets = fields.GetValueOrDefault("targets");
+        if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() > 1)
+            throw Invalid("This export preflight accepts zero or one explicit saved part target.");
+        var paths = targets.EnumerateArray()
+            .Select(item => AsWindows(SnippetRequest.Text(item, "target", 32_767), caller, "target"))
+            .ToArray();
+        if (paths.Any(path => !string.Equals(Path.GetExtension(path), ".sldprt", StringComparison.OrdinalIgnoreCase)))
+            throw Invalid("This export preflight accepts a saved SolidWorks part target.");
+
+        if (fields.TryGetValue("newDocument", out var creation) && creation.ValueKind != JsonValueKind.Null)
+            throw Invalid("A file export cannot create a visible SolidWorks document.");
+        _ = SnippetRequest.ParseParameters(fields.GetValueOrDefault("params"));
+        var output = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
+        return new(null, paths, AsWindows(output, caller, "outputFolder"));
+    }
+
+    /// <summary>Send only the inspection scope to the worker.</summary>
+    public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.WritePreflightRequest);
+
+    /// <summary>Read and validate the internal worker request.</summary>
+    public static WritePreflightRequest Parse(JsonElement payload)
+    {
+        var fields = SnippetRequest.Fields(payload, Tool);
+        if (fields.Count != 3 || !fields.ContainsKey("instance") || !fields.ContainsKey("targets") ||
+            !fields.ContainsKey("outputFolder"))
+            throw new ArgumentException("Expected only the bound instance, targets and output folder.");
+        var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
+        if (request is null || request.Instance is not { Pid: > 0, Start: var start } || start == default ||
+            request.Targets is not { Count: <= 1 } || string.IsNullOrWhiteSpace(request.OutputFolder))
+            throw new ArgumentException("The bound export preflight scope is invalid.");
+        return request;
+    }
+
+    private static string AsWindows(string path, CallerInfo caller, string field)
+    {
+        if (PathTranslator.TryToWindows(path, caller, out var windows, out var reason) && windows is not null)
+            return windows;
+        throw Invalid($"Invalid {field}: {SnippetWireLimits.Clip(reason, 512)}");
+    }
+
+    private static ArgumentException Invalid(string message) => new($"{SnippetRequest.Tool}: {message}");
+}
