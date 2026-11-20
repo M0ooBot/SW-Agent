@@ -12,6 +12,9 @@ public sealed record ClosedPartEdit(
     /// <summary>The supported compiled body for the confirmed native-part write lane.</summary>
     public const string Code = """Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); });""";
 
+    /// <summary>The reviewed body for setting the same driving length in multiple approved closed parts.</summary>
+    public const string BatchCode = """foreach (var target in ctx.Params.GetFiles("targets")) { Kit.Docs.EditClosedPart(target, part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); }); }""";
+
     /// <summary>The exact compiled body for a top-level feature rename.</summary>
     public const string RenameCode = """Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { Kit.Features.Rename(part, ctx.Params.GetString("feature"), ctx.Params.GetString("newName")); } Kit.Docs.Save(part); });""";
 

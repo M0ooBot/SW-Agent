@@ -41,6 +41,8 @@ internal static class WritePreflight
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true)
     {
+        if (request.NativeBatch)
+            return InspectNativeBatch(request, instance, dataRoot, cancel);
         var app = (ISldWorks)instance.App;
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
@@ -181,6 +183,34 @@ internal static class WritePreflight
             throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved));
     }
 
+    private static JsonObject InspectNativeBatch(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, CancellationToken cancel)
+    {
+        var items = new JsonArray();
+        var identities = new HashSet<WriteFileIdentity>();
+        ulong? volume = null;
+        long bytes = 0;
+        foreach (var path in request.Targets)
+        {
+            var single = new WritePreflightRequest(request.Instance, [path], Path.GetDirectoryName(path)!,
+                Path.GetFileName(path), request.NativeEdit);
+            var report = Inspect(single, instance, dataRoot, cancel);
+            var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
+            volume ??= inputs.OutputIdentity.Volume;
+            if (volume != inputs.OutputIdentity.Volume || !identities.Add(inputs.SourceState.Identity))
+                throw new IOException($"Batch target '{path}' is a physical alias or resides on a different volume.");
+            bytes = checked(bytes + inputs.SourceState.Length * 3);
+            items.Add(inputs.ToJson());
+        }
+        var first = ClosedStepInputs.Read(items[0]!)!;
+        RequireBackupCapability(new DataRoot(dataRoot), ClosedStepAct.Identity(first.OutputIdentity), bytes);
+        return new JsonObject
+        {
+            ["summary"] = "Inspected all closed native part targets.",
+            ["nativeBatchInputs"] = items,
+        };
+    }
+
     private static ClosedStepInputs ReadNativeInputs(string source, FileObjectIdentity expected,
         string parent, FileObjectIdentity parentIdentity, string leaf, CancellationToken cancel)
     {
@@ -306,7 +336,7 @@ internal static class WritePreflight
         return [.. result.OrderBy(entry => entry.Path, PathIdentity.Comparer)];
     }
 
-    private static void RequireClosedIndependentPart(ISldWorks app, string path)
+    internal static void RequireClosedIndependentPart(ISldWorks app, string path)
     {
         RequireFileAvailable(path);
         foreach (var search in new[] { false, true })

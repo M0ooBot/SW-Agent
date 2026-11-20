@@ -76,7 +76,7 @@
             ]
           },
           "targets": {
-            "description": "Open model paths or doc:Title for a read-only snippet. Supply one closed part path for the supported export.",
+            "description": "Open model paths or doc:Title for a read-only snippet. Supply one closed part for the supported export or explicit closed part paths for a reviewed native edit body.",
             "type": "array",
             "items": {
               "type": "string",
@@ -84,7 +84,7 @@
             }
           },
           "outputFolder": {
-            "description": "Existing output folder for a guarded export. Omit for read-only.",
+            "description": "Existing output folder for a guarded export. Omit for read-only snippets or native part edits.",
             "type": "string"
           },
           "params": {

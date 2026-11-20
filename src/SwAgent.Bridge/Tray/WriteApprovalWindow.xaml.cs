@@ -17,7 +17,9 @@ internal partial class WriteApprovalWindow : Window
     public WriteApprovalWindow(WriteApproval approval)
     {
         InitializeComponent();
-        Heading.Text = approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
+        Heading.Text = approval.PartCount > 1
+            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} closed parts?")
+            : approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
         Heading.ToolTip = approval.Destination;
         AutomationProperties.SetName(Heading, Heading.Text + " " + approval.Destination);
         if (approval.Code is { } code)
@@ -25,8 +27,9 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = approval.Action +
-            (string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");
+        ConfirmButton.Content = approval.Action + (approval.PartCount > 1
+            ? " parts"
+            : string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");
         _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = ArmDelay };
         _arming.Tick += (_, _) =>
         {

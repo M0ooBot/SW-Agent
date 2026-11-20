@@ -89,22 +89,22 @@ internal sealed class StepOutputChange
 
     /// <summary>Takes a new backup and stages the original bytes of a prior verified change.</summary>
     internal StepOutputManifest StageRestore(string changeId, StepOutputManifest prior, OutputDirectory priorWork,
-        OutputFileState? approvedCurrent, StepOutputBackup? tree = null)
+        OutputFileState? approvedCurrent, StepOutputBackup? tree = null, bool allowInterrupted = false)
     {
-        if (prior.Stage is not (OutputChangeStage.Published or OutputChangeStage.Verified) ||
+        if ((!allowInterrupted && prior.Stage is not (OutputChangeStage.Published or OutputChangeStage.Verified)) ||
             prior.OutputDirectoryIdentity != _output.Identity ||
             priorWork.Identity != prior.BackupDirectoryIdentity || priorWork.Identity == _work.Identity ||
             !string.Equals(prior.Destination, Path.Combine(_output.Path, _name), StringComparison.OrdinalIgnoreCase))
             throw new IOException("The restore does not match a recorded publication and its backup.");
-        using var archived = OpenArchive(prior, priorWork);
+        using var archived = OpenArchive(prior, priorWork, allowInterrupted);
         var manifest = BackUp(changeId, approvedCurrent, removesDestination: archived is null, tree: tree);
         archived?.CopyBackup(Path.Combine(_work.Path, StorageLeaf(StagedLeaf)));
         return manifest;
     }
 
-    internal static OutputDirectory.OutputFile? OpenArchive(StepOutputManifest prior, OutputDirectory priorWork)
+    internal static OutputDirectory.OutputFile? OpenArchive(StepOutputManifest prior, OutputDirectory priorWork, bool allowInterrupted = false)
     {
-        if (prior.Stage is not (OutputChangeStage.Published or OutputChangeStage.Verified) ||
+        if ((!allowInterrupted && prior.Stage is not (OutputChangeStage.Published or OutputChangeStage.Verified)) ||
             priorWork.Identity != prior.BackupDirectoryIdentity)
             throw new IOException("The previous STEP publication could not be established.");
         if (prior.Original is not { } expected)
@@ -114,9 +114,16 @@ internal sealed class StepOutputChange
             return null;
         }
 
-        using var displaced = priorWork.Open(StorageLeaf(DisplacedLeaf, prior.Destination));
-        if (displaced.State != expected)
-            throw new IOException("The displaced original failed its identity or content check.");
+        var displacedLeaf = StorageLeaf(DisplacedLeaf, prior.Destination);
+        // A recovery may have moved the original object back before the user asks for a fresh restore.
+        // Its separately pinned and content-checked archive remains the source of the explicit restore.
+        var requireDisplaced = !allowInterrupted || prior.Stage is OutputChangeStage.Published or OutputChangeStage.Verified;
+        if (requireDisplaced || priorWork.Find(displacedLeaf) is not null)
+        {
+            using var displaced = priorWork.Open(displacedLeaf);
+            if (displaced.State != expected)
+                throw new IOException("The displaced original failed its identity or content check.");
+        }
         var archived = priorWork.Open(StorageLeaf(BackupLeaf, prior.Destination));
         if (prior.OriginalBackup == new FileFingerprint(archived.State.Identity, archived.State.Length, archived.State.Sha256) &&
             archived.State.Length == expected.Length && archived.State.Sha256 == expected.Sha256)
@@ -125,7 +132,8 @@ internal sealed class StepOutputChange
         throw new IOException("The selected previous backup failed its identity or content check.");
     }
 
-    internal StepOutputManifest Publish(StepOutputManifest manifest, Action beforePublish, Action? afterDisplacement = null)
+    internal StepOutputManifest Publish(StepOutputManifest manifest, Action beforePublish, Action? afterDisplacement = null,
+        OutputFileState? expectedStage = null)
     {
         RequireScope(manifest);
         if (manifest.Stage != OutputChangeStage.BackedUp)
@@ -133,6 +141,8 @@ internal sealed class StepOutputChange
         using var staged = manifest.RemovesDestination ? null : _work.Open(StorageLeaf(StagedLeaf));
         if (staged is { State.Length: <= 0 })
             throw new IOException("The staged STEP is empty.");
+        if (expectedStage is not null && staged?.State != expectedStage)
+            throw new IOException($"The independently verified file for '{manifest.Destination}' changed before publication.");
         manifest = manifest with { Staged = staged?.State, Stage = OutputChangeStage.Staged };
         Save(manifest); // The file's exact identity and bytes are durable before any rename.
         if (manifest.Original is not null)

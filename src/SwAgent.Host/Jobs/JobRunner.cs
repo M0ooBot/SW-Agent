@@ -300,7 +300,9 @@ internal sealed class JobRunner(JobRunnerServices services)
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
-            StepRestoreAct.Run(request, instance, services.DataRoot, boundary, findings.Add, cancel), findings, cancel);
+            request.Plan.NativeBatch is null
+                ? StepRestoreAct.Run(request, instance, services.DataRoot, boundary, findings.Add, cancel)
+                : ClosedFileSetRestore.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
     }
 
     private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel, bool preview = false)
@@ -312,8 +314,11 @@ internal sealed class JobRunner(JobRunnerServices services)
             var request = WriteRecoveryRequest.Parse(run.Payload);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The recovery process is no longer attached."), 0);
-            var report = preview ? StepRestorePreflight.Inspect(request, instance, services.DataRoot, cancel) :
-                StepRestoreAct.Recover(request, instance, services.DataRoot, cancel);
+            var report = request.NativeBatch is null
+                ? preview ? StepRestorePreflight.Inspect(request, instance, services.DataRoot, cancel)
+                    : StepRestoreAct.Recover(request, instance, services.DataRoot, cancel)
+                : preview ? ClosedFileSetRestore.Inspect(request, instance, services.DataRoot, cancel)
+                    : ClosedFileSetRestore.Recover(request, instance, services.DataRoot, cancel);
             return new Outcome(report,
                 null, clock.ElapsedMilliseconds, 0, null);
         }
@@ -453,6 +458,12 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (args.TryGetProperty("nativePartTransaction", out var mode) && mode.ValueKind == JsonValueKind.True &&
                 args.EnumerateObject().Count() == 1)
                 return ClosedPartEdit.Code;
+            if (args.TryGetProperty("nativeBatchTransaction", out var batch) && batch.ValueKind == JsonValueKind.True &&
+                args.EnumerateObject().Count() == 1)
+                return ClosedPartGateBatchProbe.Code;
+            if (args.TryGetProperty("nativeBatchRecoveryPrepare", out var recovery) && recovery.ValueKind == JsonValueKind.True &&
+                args.EnumerateObject().Count() == 1)
+                return ClosedPartGateBatchProbe.Code;
         }
         return null;
     }
@@ -538,16 +549,23 @@ internal sealed class JobRunner(JobRunnerServices services)
                     services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
                 var args = run.Payload.GetProperty("args");
                 JsonObject result;
-                if (probeScript is not null)
+                if (args.TryGetProperty("nativeBatchRecovery", out var resume) && resume.ValueKind == JsonValueKind.True)
+                    result = ClosedPartGateBatchProbe.Resume(instance, services.DataRoot, args, cancel);
+                else if (probeScript is not null)
                 {
                     var caller = CallerContext.FromCallerInfo(run.Caller);
                     var package = args.TryGetProperty("package", out var payload)
                         ? payload.Deserialize<PackagedFileProvenance>(JsonSerializerOptions.Web)
                             ?? throw new ArgumentException("The test package binding is required.")
                         : null;
-                    result = args.TryGetProperty("ap214Transaction", out _)
-                        ? Ap214GateProbe.Run(instance, host, hidden, state.Journal, caller, package!, Execute, findings.Add, cancel)
-                        : NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel, package);
+                    var recovery = args.TryGetProperty("nativeBatchRecoveryPrepare", out _);
+                    if (recovery || args.TryGetProperty("nativeBatchTransaction", out _))
+                        result = ClosedPartGateBatchProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel,
+                            recovery ? services.DataRoot : null);
+                    else
+                        result = args.TryGetProperty("ap214Transaction", out _)
+                            ? Ap214GateProbe.Run(instance, host, hidden, state.Journal, caller, package!, Execute, findings.Add, cancel)
+                            : NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel, package);
 
                     void Execute(IKitRuntime runtime, ScriptParams parameters)
                     {

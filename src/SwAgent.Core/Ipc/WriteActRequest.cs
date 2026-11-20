@@ -17,7 +17,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClosedStepInputs>? NativeBatch = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -46,18 +47,35 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
         if (NativeEdit is not null)
         {
             NativeEdit.Validate();
-            if (Code?.Trim() != NativeEdit.SupportedCode || OutputTree is not null ||
+            if (Code?.Trim() != (NativeBatch is null ? NativeEdit.SupportedCode : ClosedPartEdit.BatchCode) || OutputTree is not null ||
                 !IsPartLeaf(FileName) || SourceState != ExistingOutput ||
                 !string.Equals(Source, Path.Combine(OutputFolder, FileName), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("The native model edit must replace its exact approved closed part.");
+            if (NativeBatch is not null)
+                ValidateNativeBatch();
             Package?.Validate(Code);
             return;
         }
-        if (!SupportsCode(Code) || !IsStepLeaf(FileName))
+        if (NativeBatch is not null || !SupportsCode(Code) || !IsStepLeaf(FileName))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
         Package?.Validate(Code);
+    }
+
+    private void ValidateNativeBatch()
+    {
+        if (NativeBatch is not { Count: >= 2 } items || Package is not null || NativeEdit?.Feature is not null ||
+            items[0] != new ClosedStepInputs(Source, SourceState, OutputFolder, OutputIdentity, FileName, ExistingOutput, null) ||
+            items.Any(item => item is null || string.IsNullOrWhiteSpace(item.Source) || string.IsNullOrWhiteSpace(item.OutputFolder) ||
+                !Path.IsPathFullyQualified(item.OutputFolder) || !IsIdentity(item.OutputIdentity) ||
+                item.OutputIdentity.Volume != OutputIdentity.Volume || !IsPartLeaf(item.FileName) ||
+                !IsFingerprint(item.SourceState) || item.SourceState.Identity.Volume != OutputIdentity.Volume ||
+                item.OutputTree is not null || item.ExistingOutput != item.SourceState ||
+                !string.Equals(item.Source, Path.Combine(item.OutputFolder, item.FileName), StringComparison.OrdinalIgnoreCase)) ||
+            items.Select(item => item.Source).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Count ||
+            items.Select(item => item.SourceState.Identity).Distinct().Count() != items.Count)
+            throw new ArgumentException("The native batch must bind distinct independent closed parts on the private backup volume.");
     }
 
     /// <summary>Checks whether a file name alone denotes a STEP output.</summary>

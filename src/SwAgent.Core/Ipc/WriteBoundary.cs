@@ -8,6 +8,9 @@ public static class WriteCapabilities
     /// <summary>The worker can stage, verify and restore a closed native part edit.</summary>
     public const string NativeClosedPart = "native-closed-part-edit-v1";
 
+    /// <summary>The worker understands one approved native write spanning independent files.</summary>
+    public const string NativeClosedPartBatch = "native-closed-part-batch-v1";
+
     /// <summary>The native edit and restore actors can validate and report packaged provenance.</summary>
     public const string PackagedNativeClosedPart = "package-native-closed-part-v1";
 

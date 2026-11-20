@@ -5,3 +5,9 @@ The supported closed STEP snippet supplies one closed standalone part in targets
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
 The approval lists existing output entries that the worker inventories and backs up. The export publishes only the selected STEP. Use sw_undo_change with the backup route to request a separate confirmed restore for an eligible STEP change.
+
+On a compatible worker, a modifies-models snippet can set the same driving length in multiple independent closed parts on the backup volume. Supply the ordered paths in targets, the full dimension name in params.dimension and its positive length in metres in params.metres. Omit outputFolder. Use this exact body for two or more parts.
+
+    foreach (var target in ctx.Params.GetFiles("targets")) { Kit.Docs.EditClosedPart(target, part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); }); }
+
+One approval covers every part. The result lists each file and its retained backup. Use sw_undo_change to review and confirm restoration of the file set.

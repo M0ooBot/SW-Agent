@@ -174,16 +174,26 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 isRunning(record.Instance.Pid, record.Instance.Started) != false)
                 return;
             var target = ApprovedOutput(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
-            var report = ToolResult.Failure(ErrorCode.SwLost,
-                "The original SolidWorks process exited and no instance is attached to verify recovery ownership.")
-                .WithField("recovery", new JsonObject
+            var recovery = new JsonObject
+            {
+                ["stage"] = "conflict",
+                ["destination"] = Path.Combine(target.Request.OutputFolder, target.Request.FileName),
+            };
+            if (target.Request.NativeBatch is { } batch)
+                recovery["items"] = new JsonArray([.. batch.Files.Select(file => new JsonObject
                 {
+                    ["destination"] = file.Destination,
                     ["stage"] = "conflict",
-                    ["destination"] = Path.Combine(target.Request.OutputFolder, target.Request.FileName),
-                });
+                    ["detail"] = "No SolidWorks instance was attached to confirm recovery ownership.",
+                })]);
+            var report = ToolResult.Failure(ErrorCode.SwLost,
+                    "The original SolidWorks process exited and no instance is attached to verify recovery ownership.")
+                .WithField("recovery", recovery);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
-            changes.Finish(id, record.Stage, "partial", undoAvailable: false, WithPackage(WithBackupDirectory(report, id), target.Package));
+            var canRestore = target.Request.NativeBatch is not null;
+            changes.Finish(id, record.Stage, "partial", undoAvailable: canRestore,
+                WithPackage(canRestore ? WithUndoRoute(report, id) : WithBackupDirectory(report, id), target.Package));
         }
         catch (Exception error) when (IsLedgerFailure(error) || error is ArgumentException or ObjectDisposedException)
         {
@@ -211,6 +221,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 if (target.Request.NativePart &&
                     !HasCapability(slot.Supervisor.Snapshot(), attached, generation, WriteCapabilities.NativeClosedPart))
                     return;
+                if (target.Request.NativeBatch is not null &&
+                    !HasCapability(slot.Supervisor.Snapshot(), attached, generation, WriteCapabilities.NativeClosedPartBatch))
+                    return;
                 if (record.Stage == ChangeStage.NeedsRecovery)
                     changes.Advance(id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
@@ -219,6 +232,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var recovery = await JobResultAsync(job).ConfigureAwait(false);
             var result = recovery.ToJson();
             var state = result["stage"] is JsonValue value && value.TryGetValue<string>(out var receipt) ? receipt : null;
+            if (recovery.Ok && target.Request.NativeBatch is { } nativeBatch &&
+                (ReceiptText(result, "planHash") != nativeBatch.PlanHash ||
+                !MatchesItemPaths(result, id, nativeBatch.Files.Select(file => file.Destination), state == "restored" ? "restored" : null)))
+            {
+                changes.RecordRecoveryAttempt(id, ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                    "The worker did not return recovery evidence for every approved native file."));
+                return;
+            }
             if (recovery.Ok && state == "retryable")
             {
                 changes.RecordRecoveryAttempt(id, recovery);
@@ -240,14 +261,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var cause = ErrorCodes.TryParse(wireCode, out var original) ? original : ErrorCode.BridgeRestarted;
             var message = state switch
             {
-                "restored" => "The interrupted STEP change was rolled back and verified.",
-                "conflict" => "Recovery could not establish ownership of the destination. The recovery report identifies the affected file.",
-                _ => "A completed publication receipt was found. The interrupted STEP output was retained.",
+                "restored" => "The interrupted file change was rolled back and verified.",
+                "conflict" => "Recovery preserved paths whose ownership or expected content could not be established. See the affected files in the recovery report.",
+                _ => "A completed publication receipt was found and its output was retained.",
             };
             var report = ToolResult.Failure(cause, message).WithField("recovery", result);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
-            changes.Finish(id, ChangeStage.RestorePending, outcome, undoAvailable: false, WithPackage(WithBackupDirectory(report, id), target.Package));
+            var canRestore = state == "conflict" && target.Request.NativeBatch is not null;
+            changes.Finish(id, ChangeStage.RestorePending, outcome, undoAvailable: canRestore,
+                WithPackage(canRestore ? WithUndoRoute(report, id) : WithBackupDirectory(report, id), target.Package));
         }
         catch (Exception error) when (IsLedgerFailure(error) || error is ArgumentException or ObjectDisposedException)
         {
@@ -334,6 +357,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     if (snippet.Scope.NativeEdit is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot edit a closed native part."));
+                    if (snippet.Scope.NativeBatch &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPartBatch))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot edit a batch of closed native parts."));
                     if (packagedExport is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration,
                             PackagedCapability(packagedExport.Provenance)))
@@ -360,16 +386,23 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed file restore is unavailable on the attached worker."));
                     if (changes.Find(restore.PriorChangeId) is not { } prior)
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
-                    if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null ||
-                        !prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
-                        prior.Outcome is not ("ok" or "restored" or "verify_failed" or "verify_incomplete"))
-                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible published file and retained backup."));
+                    if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null)
+                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
                     var target = ApprovedOutput(prior, instance);
+                    var verified = prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) &&
+                        prior.Outcome is "ok" or "restored" or "verify_failed" or "verify_incomplete";
+                    var partialBatch = target.Request.NativeBatch is not null && prior.Outcome == "partial" &&
+                        prior.Stages.Any(step => step.Stage == ChangeStage.Acting);
+                    if (!verified && !partialBatch)
+                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
                     previous = target.Request;
                     provenance = target.Package;
                     if (previous.NativePart &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
+                    if (previous.NativeBatch is not null &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPartBatch))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a batch of closed native parts."));
                     if (provenance is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(provenance)))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore this packaged file write."));
@@ -423,6 +456,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight, check);
             var capability = running.Package is not null ? WriteCapabilities.PackageStepDryRun :
+                running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
                 running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true ? WriteCapabilities.NativeClosedPart :
                 running.PreviousOutput is null ? WriteCapabilities.ClosedStep : WriteCapabilities.ClosedStepRestore;
             if (!HasCurrentCapability())
@@ -528,6 +562,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private PreparedWrite PrepareExport(RunningWrite running, JsonObject observed)
     {
+        if (running.Export?.NativeBatch == true)
+            return PrepareNativeBatch(running, observed);
         if (running.Export?.StepFileName is not { } leaf || observed["closedStepInputs"] is not { } node ||
             ClosedStepInputs.Read(node) is not { } inputs || !string.Equals(inputs.FileName, leaf, StringComparison.Ordinal))
             throw new ArgumentException("This executor supports only the guarded compiled single-part STEP route with complete file evidence.");
@@ -572,6 +608,31 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 
+    private PreparedWrite PrepareNativeBatch(RunningWrite running, JsonObject observed)
+    {
+        if (observed["nativeBatchInputs"] is not JsonArray rows || observed["truncated"] is not null)
+            throw new ArgumentException("The worker did not establish the complete closed native batch.");
+        var files = rows.Select(row => ClosedStepInputs.Read(row ?? throw new ArgumentException("A native target is missing.")) ??
+            throw new ArgumentException("The worker's native target is invalid.")).ToArray();
+        if (!files.Select(file => file.Source).SequenceEqual(running.Export!.Targets, PathIdentity.Comparer))
+            throw new ArgumentException("The observed native batch differs from the requested targets.");
+        var code = running.Original.GetProperty("code").GetString()!;
+        var first = files[0];
+        var edit = running.Export.NativeEdit!;
+        var plan = new ClosedStepPlan(running.Instance, code, first.Source, first.SourceState, first.OutputFolder,
+            first.OutputIdentity, first.FileName, first.ExistingOutput, "Default", NativeEdit: edit, NativeBatch: files);
+        var nonce = Guid.NewGuid();
+        var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var payload = intent.ToPayload();
+        _ = WriteActRequest.Parse(payload);
+        var purpose = running.Original.GetProperty("purpose").GetString()! +
+            FormattableString.Invariant($" · {edit.Dimension} → {edit.Metres:G17} m in each part.");
+        var paths = files.Select(file => new WriteApprovalPath("Closed part to back up and replace", file.Source, file.SourceState.Sha256));
+        var review = Approval(running, "modifies-models", purpose, "Edit", first.Source, code, paths,
+            DescribeFolders(files.Select(file => file.OutputFolder)), intent.PlanHash, files.Length);
+        return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
     private static PreparedWrite PreparePackage(RunningWrite running, PackageSubmission package, JsonObject observed)
     {
         if (observed["packageDryRunScope"] is not JsonObject scope || observed["truncated"] is not null)
@@ -592,6 +653,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             plan.OutputFolder != previous.OutputFolder || plan.OutputIdentity != previous.OutputIdentity ||
             plan.FileName != previous.FileName || plan.NativePart != previous.NativePart)
             throw new ArgumentException("The observed restore scope differs from the previous approved output.");
+        if (previous.NativeBatch is { } earlier)
+        {
+            if (plan.NativeBatch is not { } batch || batch.PriorPlanHash != earlier.PlanHash ||
+                !batch.Files.Select(file => file.Scope).SequenceEqual(earlier.Files))
+                throw new ArgumentException("The observed restore set differs from the approved native paths.");
+            return PrepareNativeBatchRestore(running, plan, observed);
+        }
+        if (plan.NativeBatch is not null)
+            throw new ArgumentException("The worker returned an unexpected native restore set.");
         var nonce = Guid.NewGuid();
         var intent = new WriteRestoreRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
@@ -617,6 +687,38 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return new(WriteRestoreRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 
+    private PreparedWrite PrepareNativeBatchRestore(RunningWrite running, StepRestorePlan plan, JsonObject observed)
+    {
+        var files = plan.NativeBatch!.Files;
+        if (observed["nativeRestoreItems"] is not JsonArray records || records.Count != files.Count || observed["truncated"] is not null)
+            throw new ArgumentException("The worker did not establish every closed native restore destination.");
+        var nonce = Guid.NewGuid();
+        var intent = new WriteRestoreRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var payload = intent.ToPayload();
+        _ = WriteRestoreRequest.Parse(payload);
+        var paths = new List<WriteApprovalPath>();
+        for (var i = 0; i < files.Count; i++)
+        {
+            var item = files[i];
+            if (records[i] is not JsonObject row || row["destination"]?.GetValue<string>() != item.Scope.Destination)
+                throw new ArgumentException("A displayed restore path differs from the approved native scope.");
+            var changed = row["hasLaterWrite"]?.GetValue<bool>() == true;
+            paths.Add(new(changed ? "Later state to back up" : "Current state to back up", item.Scope.Destination, item.Current?.Sha256));
+            if (item.Archived is { } archived && row["archive"]?.GetValue<string>() is { } source)
+                paths.Add(new("Restore from backup", source, archived.Sha256));
+            else if (item.Archived is null)
+                paths.Add(new(item.Current is null ? "Keep this path absent" : "Remove this path on restore", item.Scope.Destination, null));
+            else
+                throw new ArgumentException("The worker did not identify the retained archive.");
+        }
+        var review = Approval(running, "restore from backup", $"Restore the closed parts from change {plan.PriorChangeId}.",
+            "Restore", files[0].Scope.Destination, null, paths, DescribeFolders(files.Select(file => file.Scope.OutputFolder)),
+            intent.PlanHash, files.Count);
+        return new(WriteRestoreRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
+    private static string DescribeFolders(IEnumerable<string> folders) => string.Join(Environment.NewLine, folders.Distinct(PathIdentity.Comparer));
+
     private static void AddSiblingApprovalPaths(List<WriteApprovalPath> paths, string root, string leaf,
         IReadOnlyList<WriteOutputEntry>? tree)
     {
@@ -641,7 +743,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 export.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started) &&
                 (export.Plan.Package is not null) == (previous.Tool == VerifiedScriptRequest.PackageTool))
                 return new(new(previous.Id, attached, export.Plan.OutputFolder, export.Plan.OutputIdentity, export.Plan.FileName,
-                    NativePart: export.Plan.NativeEdit is not null), export.Plan.Package);
+                    NativePart: export.Plan.NativeEdit is not null, NativeBatch: export.Plan.NativeBatch is { } batch
+                        ? new(export.PlanHash, batch.Select(item => new WriteNativeFile(item.OutputFolder, item.OutputIdentity, item.FileName)).ToArray())
+                        : null), export.Plan.Package);
         }
         else if (previous.Tool == UndoTool)
         {
@@ -649,17 +753,18 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (restore.ChangeId == previous.Id && restore.OwnerSessionId == previous.Owner.SessionId &&
                 restore.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started))
                 return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName,
-                    restore.Plan.NativePart), restore.Plan.Package);
+                    restore.Plan.NativePart, NativeBatch: restore.Plan.NativeBatch is { } batch
+                        ? new(restore.PlanHash, batch.Files.Select(item => item.Scope).ToArray()) : null), restore.Plan.Package);
         }
         throw new ArgumentException("The retained approval does not match the published file change.");
     }
 
     private WriteApproval Approval(RunningWrite running, string effect, string purpose, string action, string destination,
-        string? code, IEnumerable<WriteApprovalPath> paths, string outputFolder, string planHash)
+        string? code, IEnumerable<WriteApprovalPath> paths, string outputFolder, string planHash, int partCount = 0)
     {
         var caller = running.Session.Caller.Kind == CallerPlatform.Wsl ? $"WSL · {running.Session.Caller.Distro}" : "Windows";
         return new(running.Id, running.Session.DisplayClient, caller, effect, purpose, action, destination,
-            code, [.. paths], outputFolder, Path.Combine(backupsDirectory, running.Id), planHash);
+            code, [.. paths], outputFolder, Path.Combine(backupsDirectory, running.Id), planHash, partCount);
     }
 
     private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
@@ -708,6 +813,17 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 !MatchesPackagedReceipt(result.ToJson(), package, running.Boundary?.PlanSha256))
                 result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the bound packaged STEP plan.")
                     .WithField("interruption", result.ToJson());
+            var batchPaths = running.Export?.NativeBatch == true ? running.Export.Targets :
+                running.PreviousOutput?.NativeBatch?.Files.Select(file => file.Destination).ToArray();
+            if (result.Ok && batchPaths is not null)
+            {
+                var receipt = result.ToJson();
+                if (ReceiptText(receipt, "stage") != "verified" ||
+                    ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
+                    !MatchesItemPaths(receipt, running.Id, batchPaths, "verified"))
+                    result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify all approved native files.")
+                        .WithField("interruption", receipt);
+            }
             var report = WithPackage(WithUndoRoute(result, running.Id), running.Provenance);
             return changes.Finish(running.Id, stage, report.Error?.ToWire() ?? (running.PreviousOutput is null ? "ok" : "restored"),
                 undoAvailable: true, report).ToResult();
@@ -766,6 +882,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private static string? ReceiptText(JsonObject receipt, string key) =>
         receipt[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static bool MatchesItemPaths(JsonObject receipt, string changeId, IEnumerable<string> paths, string? expectedStage)
+    {
+        if (ReceiptText(receipt, "changeId") != changeId || receipt["items"] is not JsonArray items)
+            return false;
+        var rows = items.OfType<JsonObject>().ToArray();
+        return rows.Length == items.Count && (expectedStage is null || rows.All(row => ReceiptText(row, "stage") == expectedStage)) &&
+            rows.Select(row => ReceiptText(row, "destination")).SequenceEqual(paths, PathIdentity.Comparer);
+    }
 
     private static bool IsPackagedDryRun(ChangeRecord record) => record.Tool == VerifiedScriptRequest.PackageTool &&
         record.Approval is { ValueKind: JsonValueKind.Object } approval && approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&

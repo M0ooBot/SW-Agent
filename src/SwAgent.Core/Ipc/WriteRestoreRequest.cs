@@ -10,7 +10,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
     WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current = null, WriteFileState? Archived = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeRestoreBatch? NativeBatch = null)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -22,7 +23,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
             !WriteActRequest.IsChangeId(PriorChangeId) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(OutputFolder) || !ClosedStepPlan.IsIdentity(OutputIdentity) ||
             !(NativePart ? ClosedStepPlan.IsPartLeaf(FileName) : ClosedStepPlan.IsStepLeaf(FileName)) ||
-            (Current is null && Archived is null) || (NativePart && (OutputTree is not null || Archived is null)) ||
+            (NativeBatch is null && Current is null && Archived is null) ||
+            (NativePart && (OutputTree is not null || (NativeBatch is null && Archived is null))) ||
             (Current is not null && !ClosedStepPlan.IsFingerprint(Current)) ||
             (Archived is not null && !ClosedStepPlan.IsFingerprint(Archived)))
             throw new ArgumentException("The approved file restore scope is invalid.");
@@ -31,6 +33,37 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
         Package?.ValidateArchived();
         if (Package is { } package && PackagedFileProvenance.IsNativeScript(package.Id) != NativePart)
             throw new ArgumentException("The archived package does not match the restore profile.");
+        if (NativeBatch is { } batch)
+        {
+            if (!NativePart || Package is not null)
+                throw new ArgumentException("The native restore file set has an invalid profile.");
+            batch.Validate(this);
+        }
+    }
+}
+
+/// <summary>The present and archived bytes of one selected file.</summary>
+public sealed record WriteNativeRestoreFile(WriteNativeFile Scope,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? Current,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? Archived);
+
+/// <summary>Approved native restore destinations and their independent disk evidence.</summary>
+public sealed record WriteNativeRestoreBatch(string PriorPlanHash, IReadOnlyList<WriteNativeRestoreFile> Files)
+{
+    internal void Validate(StepRestorePlan plan)
+    {
+        var first = new WriteNativeFile(plan.OutputFolder, plan.OutputIdentity, plan.FileName);
+        if (Files is not { Count: >= 2 } || Files[0] != new WriteNativeRestoreFile(first, plan.Current, plan.Archived) ||
+            Files.Any(item => item is null || item.Scope is null || !Valid(item.Archived) || !Valid(item.Current)) ||
+            !Files.Any(item => item.Current is not null || item.Archived is not null))
+            throw new ArgumentException("The native restore requires independently approved paths and archive fingerprints.");
+        var present = Files.Select(item => item.Current?.Identity).OfType<WriteFileIdentity>().ToArray();
+        if (present.Distinct().Count() != present.Length)
+            throw new ArgumentException("Multiple native restore targets alias the same file.");
+        new WriteNativeFileSet(PriorPlanHash, Files.Select(file => file.Scope).ToArray()).Validate(first);
+
+        bool Valid(WriteFileState? state) => state is null ||
+            (ClosedStepPlan.IsFingerprint(state) && state.Identity.Volume == first.OutputIdentity.Volume);
     }
 }
 

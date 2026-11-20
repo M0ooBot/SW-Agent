@@ -200,6 +200,25 @@ public sealed class StepOutputChangeTests : IDisposable
     private static StepOutputManifest BackUp(StepOutputChange change, string id, OutputFileState? original) =>
         change.BackUp(id, "source", new(default, 1, "source-hash"), new(default, 1, "source-hash"), DateTime.UnixEpoch, original);
 
+    [Fact]
+    public void A_changed_independently_checked_stage_cannot_displace_the_original()
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string leaf = "one.step";
+        var destination = Path.Combine(output.Path, leaf);
+        var staging = Path.Combine(work.Path, StepOutputChange.StagedLeaf);
+        File.WriteAllText(destination, "original");
+        File.WriteAllText(staging, "checked");
+        var expected = ReadPinned(work, StepOutputChange.StagedLeaf);
+        var change = new StepOutputChange(output, work, leaf);
+        var backup = BackUp(change, "export", ReadPinned(output, leaf));
+        File.WriteAllText(staging, "different");
+        Assert.Throws<IOException>(() => change.Publish(backup, static () => { }, expectedStage: expected));
+        Assert.Equal("original", File.ReadAllText(destination));
+        Assert.Equal(OutputChangeStage.BackedUp, change.Read().Stage);
+    }
+
     private OutputDirectory NewDirectory(string name)
     {
         var path = _root.CreateSubdirectory(name).FullName;

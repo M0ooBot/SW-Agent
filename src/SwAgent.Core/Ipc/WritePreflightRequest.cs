@@ -6,7 +6,8 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>Inspection scope of an export snippet. Its code stays in the bridge's durable record.</summary>
 public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeBatch = false)
 {
     /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
     public const string Tool = "write_preflight";
@@ -21,8 +22,10 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         if (effect is not ("writes-new-files" or "modifies-models"))
             throw Invalid("Expected a supported file write effect.");
         var targets = fields.GetValueOrDefault("targets");
-        if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() > 1)
-            throw Invalid("This export preflight accepts zero or one explicit saved part target.");
+        var batch = effect == "modifies-models" && code.Trim() == ClosedPartEdit.BatchCode;
+        if (targets.ValueKind != JsonValueKind.Array || (!batch && targets.GetArrayLength() > 1) ||
+            (batch && targets.GetArrayLength() < 2))
+            throw Invalid("Supply explicit saved part targets matching the approved single-file or batch body.");
         var paths = targets.EnumerateArray()
             .Select(item => AsWindows(SnippetRequest.Text(item, "target", 32_767), caller, "target"))
             .ToArray();
@@ -34,14 +37,16 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         var parameters = SnippetRequest.ParseParameters(fields.GetValueOrDefault("params"));
         if (effect == "modifies-models")
         {
-            if (paths is not [var part] || code.Trim() != ClosedPartEdit.Code ||
+            if (paths.Length == 0 || (!batch && code.Trim() != ClosedPartEdit.Code) ||
+                paths.Distinct(PathIdentity.Comparer).Count() != paths.Length ||
                 fields.GetValueOrDefault("outputFolder").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) ||
                 parameters.Count != 2 || !parameters.TryGetValue("dimension", out var name) || name is not string dimension ||
                 !parameters.TryGetValue("metres", out var rawMetres) || rawMetres is not (double or int or long))
-                throw Invalid("The closed native edit requires one part, the supported body, and params.dimension and params.metres.");
+                throw Invalid("The closed native edit requires distinct part paths, the supported body, and params.dimension and params.metres.");
             var edit = new ClosedPartEdit(dimension, Convert.ToDouble(rawMetres, System.Globalization.CultureInfo.InvariantCulture));
             edit.Validate();
-            return new(null, paths, Path.GetDirectoryName(part)!, Path.GetFileName(part), edit);
+            var part = paths[0];
+            return new(null, paths, Path.GetDirectoryName(part)!, Path.GetFileName(part), edit, batch);
         }
         var output = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
         var stepFileName = ClosedStepPlan.SupportsCode(code) ? ReadStepFileName() : null;
@@ -116,18 +121,22 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     public static WritePreflightRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit")) ||
+        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit" or "nativeBatch")) ||
             !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
         if (request is null || request.Instance is not { Pid: > 0, Start: var start } || start == default ||
-            request.Targets is not { Count: <= 1 } || string.IsNullOrWhiteSpace(request.OutputFolder))
+            request.Targets is null || string.IsNullOrWhiteSpace(request.OutputFolder) ||
+            (request.NativeBatch ? request.Targets.Count < 2 || request.NativeEdit is not { Feature: null } : request.Targets.Count > 1))
             throw new ArgumentException("The bound export preflight scope is invalid.");
         if (request.NativeEdit is { } edit)
         {
             edit.Validate();
-            if (request.Targets is not [var part] || !ClosedStepPlan.IsPartLeaf(request.StepFileName) ||
-                !string.Equals(part, Path.Combine(request.OutputFolder, request.StepFileName!), StringComparison.OrdinalIgnoreCase))
+            if (request.Targets.Count == 0 || !ClosedStepPlan.IsPartLeaf(request.StepFileName) ||
+                !PathIdentity.Comparer.Equals(request.Targets[0], Path.Combine(request.OutputFolder, request.StepFileName!)) ||
+                (request.NativeBatch && (request.Targets.Any(path => !Path.IsPathFullyQualified(path) ||
+                    !ClosedStepPlan.IsPartLeaf(Path.GetFileName(path))) ||
+                    request.Targets.Distinct(PathIdentity.Comparer).Count() != request.Targets.Count)))
                 throw new ArgumentException("The bound native preflight scope is invalid.");
         }
         else if (request.StepFileName is { } leaf && (request.Targets.Count != 1 || !ClosedStepPlan.IsStepLeaf(leaf)))

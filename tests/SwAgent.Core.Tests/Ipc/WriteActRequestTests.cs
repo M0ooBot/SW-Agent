@@ -6,6 +6,57 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
+    public void A_native_batch_binds_the_exact_code_order_and_distinct_physical_files()
+    {
+        const string id = "c_00000000000000000000000001";
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var parent = Path.GetFullPath("parts");
+        var directory = new WriteFileIdentity(1, 1, 0);
+        var leftState = new WriteFileState(new(1, 2, 0), 256, new string('a', 64));
+        var rightState = leftState with { Identity = new(1, 3, 0) };
+        var left = new ClosedStepInputs(Path.Combine(parent, "left.SLDPRT"), leftState, parent, directory, "left.SLDPRT", leftState);
+        var right = new ClosedStepInputs(Path.Combine(parent, "right.SLDPRT"), rightState, parent, directory, "right.SLDPRT", rightState);
+        var plan = new ClosedStepPlan(instance, ClosedPartEdit.BatchCode, left.Source, leftState, parent, directory, left.FileName,
+            leftState, "Default", NativeEdit: new("D1@Boss-Extrude1", 0.025), NativeBatch: [left, right]);
+        var request = new WriteActRequest(id, "session", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        Assert.Equal([left, right], WriteActRequest.Parse(request.ToPayload()).Plan.NativeBatch);
+        Assert.Throws<ArgumentException>(() => Parse(plan with { NativeBatch = [right, left] }));
+        Assert.Throws<ArgumentException>(() => Parse(plan with
+        {
+            NativeBatch = [left, right with { SourceState = leftState, ExistingOutput = leftState }],
+        }));
+        Assert.Throws<ArgumentException>(() => Parse(plan with { Code = ClosedPartEdit.Code }));
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse(
+            (request with { Plan = plan with { NativeBatch = [left, right with { SourceState = rightState with { Length = 257 } }] } }).ToPayload()));
+
+        WriteActRequest Parse(ClosedStepPlan candidate) =>
+            WriteActRequest.Parse((request with { Plan = candidate, PlanHash = candidate.ComputeHash() }).ToPayload());
+    }
+
+    [Fact]
+    public void Native_restore_keeps_an_already_absent_member_while_other_members_have_work()
+    {
+        const string priorId = "c_00000000000000000000000001";
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var folder = Path.GetFullPath("parts");
+        var directory = new WriteFileIdentity(1, 1, 0);
+        var left = new WriteNativeFile(folder, directory, "left.SLDPRT");
+        var right = new WriteNativeFile(folder, directory, "right.SLDPRT");
+        var archive = new WriteFileState(new(1, 3, 0), 256, new string('b', 64));
+        var batch = new WriteNativeRestoreBatch(new string('a', 64), [new(left, null, null), new(right, null, archive)]);
+        var plan = new StepRestorePlan(instance, priorId, folder, directory, left.FileName, NativePart: true, NativeBatch: batch);
+        Assert.Equal(batch.Files, Parse(plan).Plan.NativeBatch!.Files);
+        Assert.Throws<ArgumentException>(() => Parse(plan with { NativeBatch = batch with { Files = [new(left, null, null), new(right, null, null)] } }));
+
+        static WriteRestoreRequest Parse(StepRestorePlan candidate)
+        {
+            var request = new WriteRestoreRequest("c_00000000000000000000000002", "session", Guid.NewGuid().ToString("N"),
+                candidate.ComputeHash(), candidate);
+            return WriteRestoreRequest.Parse(request.ToPayload());
+        }
+    }
+
+    [Fact]
     public void Output_tree_requires_parent_order_and_the_selected_physical_state()
     {
         var root = new WriteFileIdentity(1, 1, 0);
