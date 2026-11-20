@@ -1,6 +1,6 @@
 # Spike 2 — Undo
 
-**Status: partial (2026-11-19).** Five runs are in. The API half (`--edits api`, 2026-11-18):
+**Status: Phase D hands-on follow-up complete (2026-11-19).** The API half (`--edits api`, 2026-11-18):
 recordings, undo, the undo-list search, and the stamp table with the API standing in for the user.
 Its **follow-up re-run** the same day (P2-3, §19): parts S and T with a rebuilt dimension change as
 the recorded step, part U on a freshly opened part per edit, and the 2026 interop searched for
@@ -10,11 +10,7 @@ SolidWorks' undo list; its answers are marked "user". A **second user run** the 
 (`--parts U --edits user`) committed the dimension change through the Modify box, with and without
 Ctrl+B ("user, second run"). A **third user run** (`--parts U --edits user --user-edits
 undoAfterSave`) tried a hand Ctrl+Z after a save, on a copy of the test part ("user, third run").
-Every question SPEC/00 lists for spike 2 is answered. **One small user follow-up stays open, narrowed**
-("Still to answer"): the third run's Ctrl+Z followed a rename, which no undo reverts in any run, so it
-changed nothing; whether a hand Ctrl+Z after a save of an **undoable** edit (a rebuilt dimension
-change) dirties the document, as an unrecorded `EditUndo2` does, is still not shown (P2-4). It cannot
-change the fallback or what the Phase D snapshot compares (P2-6).
+The fourth user run on SolidWorks 2026 reproduced a difference between memory and disk while the document appeared clean. It also completed the before-save rename control. [Hands-on observations](#hand-undo-after-saving-a-dimension)
 
 ## Answers
 
@@ -184,7 +180,7 @@ keep a step undoable, and undo acts on the document it is called on). `DESIGN.md
   nothing (name, stamp, flag false, file untouched): no document reading clean while it differs from
   its file, so nothing against keeping copies of dirty documents only. But a rename is not undoable
   through the API either, so the case P2-4 rests on, a hand Ctrl+Z after a save of an undoable edit,
-  is still open (narrowed follow-up).
+  was still open at the end of that run. The fourth user run below confirmed a clean but divergent dimension.
 - **P2-5. A configuration switch empties the undo stack** (five undos changed nothing after a switch
   away and back, recorded or not; no change proposed). Nothing in the design relies on the user's undo stack (P2-1), so no change is
   proposed; it is recorded for SW-Macro-Database and for §12.4's wording if it ever mentions the
@@ -255,17 +251,28 @@ reading of §12.6. `DESIGN.md` edits made (P2-6 and P2-7 adopted, below):
    records no undo step (P2-1); answered anyway on 2026-11-19 (one entry under the recording's name).
 3. ~~Re-run S and T with a dimension change as the step (P2-3)~~: done 2026-11-18 (answers above).
 4. ~~Reflect over the 2026 interop for undo-list members~~: done 2026-11-18, none found.
-5. **(user)** Whether a hand undo (Ctrl+Z) after a save sets the save flag and moves the stamp, as
-   an unrecorded `EditUndo2` does (P2-4). **Narrowed by the third user run**
-   (`20261119-031926-spike02`): after a hand rename and Ctrl+S, one Ctrl+Z changed nothing (name,
-   stamp 138, flag false, file untouched, no message), but a rename is not undoable through the API
-   either, so nothing was there to undo. Still open: the same with an **undoable** edit, a dimension
-   change through the Modify box (which rebuilds, stamp +11), then Ctrl+S, then one Ctrl+Z; read
-   stamp, flag, depth and the file after each. As a control, one Ctrl+Z on a hand F2 rename **before**
-   any save, to learn whether a hand rename is undoable at all.
+5. **Completed 2026-11-19.** The fourth user run answered both the dimension undo after saving and the rename control before saving. See the measurements below.
 6. Harness nit for that re-run: the `U-undo-list` question is asked on the last edit's document
    (the Ctrl+Q one), while each U step's text promises a fresh reopen afterwards. Either say so in the
    question or reopen first, and log which document and state the list was read on.
+
+## Hand undo after saving a dimension
+
+SolidWorks 2026 revision 34.0.0, run `undo-e060fe6d70e7455cadf5f4f2`. The worker made two disposable copies from fixture run `20261119-031926-spike02`. Each started with two matching baseline samples. The user committed the dimension in the Modify box, saved with Ctrl+S, then pressed Ctrl+Z once. The worker sampled the active part after each step, closed the copy without a further save and reopened it read-only. File times below are UTC on 2026-11-20 (the evening of November 19 in Toronto).
+
+| Dimension copy | Live depth | Stamp | Save flag | Last write UTC | Bytes |
+|---|---:|---:|---|---|---:|
+| Baseline | 20 mm | 138 | false | 04:41:32.1683092 | 115454 |
+| Modify committed | 25 mm | 138 | true | 04:41:32.1683092 | 115454 |
+| Ctrl+S | 25 mm | 148 | false | 04:42:59.7405904 | 112757 |
+| One Ctrl+Z | 20 mm | 148 | false | 04:42:59.7405904 | 112757 |
+| Reopened from disk | 25 mm | 148 | false | 04:42:59.7405904 | 112757 |
+
+On the other copy the user renamed `Boss-Extrude1` to `PhaseDUndoRename` with F2, then pressed Ctrl+Z once before saving. The tree and worker both still showed the new name. The stamp stayed at 138 throughout. The save flag went from false to true on rename and stayed true after undo. The file stayed at 115369 bytes with the same last-write time. Both copies closed and the job exited successfully.
+
+**Phase D consequence.** An ordinary hand undo can change a clean target's dimension with no stamp or save-flag change. Compare live dimension values across every full-API read for the target and its loaded dependencies. A dimension comparison across a job also cannot reconstruct an in-memory state that already differed from disk before the job began. Revisit the dirty-only backup assumption before Phase E2 document writes.
+
+The raw probe transcript is at `C:\SwAgentSpikes\runs\20261119-233851-phaseD-handundo\probe.log`.
 
 ## Evidence
 

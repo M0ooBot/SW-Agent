@@ -83,12 +83,12 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
 - The real `tools/dev-install.ps1` into their Claude Code configs (adds the deny hook in every
   project and a logon entry that starts the bridge), then the `claude -p` acceptance runs.
 - Creating the public `SW-Agent-Releases` repo (Phase A step 9).
-- Small hands-on follow-ups, none blocking Phase B (DESIGN §19 follow-up rows): spike 2 hand Ctrl+Z
-  after saving an undoable edit (P2-4); spike 6 tray Stop, z-order, stalled hold-off thread,
+- Spike 2’s hand-undo follow-up is complete. [Results and Phase D snapshot rule](spikes/02-undo.md#hand-undo-after-saving-a-dimension).
+- Remaining hands-on follow-ups include spike 6 tray Stop, z-order, stalled hold-off thread,
   `CommandInProgress` clearing, floating PropertyManager; spike 4 a floating layout before the team
   release.
 
 ## Open decisions (DESIGN §20)
 
 P8-4 (`\\wsl$` support, not adopted), P3-5 (mates not re-solving, for the E2 spec), P5-7 and P5-8
-(proposed), the read-profile question for the Phase D spec (a user's hand edit during a read).
+(Phase D dispositions in SPEC/04 §5). The read-profile hand-edit rule and undo check are recorded in SPEC/04 §§2–3.
