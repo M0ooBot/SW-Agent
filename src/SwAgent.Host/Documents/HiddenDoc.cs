@@ -208,6 +208,8 @@ internal sealed class HiddenDoc<TDoc>
             }
             catch (Exception ex)
             {
+                Report(new("visibilityNotRestored", path,
+                    $"Could not confirm the visibility defaults were restored: {ex.Message}. The recovery record is retained."));
                 failure = ComErrors.IsDisconnect(ex) ? failure ?? ex : new VisibilityNotRestoredException(path, ex, failure);
             }
 
@@ -230,6 +232,8 @@ internal sealed class HiddenDoc<TDoc>
             }
             catch (Exception ex)
             {
+                if (attempted && openEntry?.OwnedPaths is null)
+                    Report(new("hiddenCleanupUncertain", path, $"The immediate ownership inventory could not be completed: {ex.Message}"));
                 failure ??= ex;
             }
         }
@@ -345,6 +349,9 @@ internal sealed class HiddenDoc<TDoc>
             if (!ownedTarget && inScope.Count > 0)
             {
                 _log.Event("hidden.unprovenOwnership", $"The failed open of '{path}' may have left: {string.Join(", ", inScope.Select(d => d.Path))}");
+                foreach (var newcomer in inScope.Where(doc => !doc.Visible))
+                    _options.OnFinding?.Invoke(new("hiddenCleanupUncertain", newcomer.Path,
+                        "The failed open did not establish ownership. This document was left alone."));
             }
             else if (openEntry is not null)
             {
@@ -580,6 +587,8 @@ internal sealed class HiddenDoc<TDoc>
 #pragma warning restore CA1031
         {
             _log.Event("hidden.closeFailed", $"'{path}': {cleanupFailure.GetType().Name}: {cleanupFailure.Message}{(primary is null ? "" : $" (after {primary.GetType().Name})")}; the journal keeps the open");
+            _options.OnFinding?.Invoke(new("hiddenCleanupUncertain", path,
+                $"Could not confirm hidden document cleanup: {cleanupFailure.Message}. The recovery record is retained."));
             if (openEntry?.OwnedPaths is not null)
                 RecordWhatIsLeft(openEntry, userNames, earlier, owned);
             if (primary is null)
@@ -589,6 +598,9 @@ internal sealed class HiddenDoc<TDoc>
 
         _leftovers.Add(openEntry!.Id, left);
         _log.Event("hidden.leftOpen", $"after '{path}': {string.Join(", ", left)} would not close; they stay open hidden, recorded as the worker's own, and the journal keeps the open");
+        foreach (var candidate in left)
+            _options.OnFinding?.Invoke(new("ownedDocumentLeftOpen", candidate,
+                "SolidWorks could not close this worker-owned hidden document. The worker will retry before its next hidden open."));
         return left;
     }
 

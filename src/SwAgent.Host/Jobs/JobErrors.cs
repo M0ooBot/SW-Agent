@@ -60,6 +60,7 @@ internal static class JobErrors
             UserBusyException => new(ErrorCode.UserBusy, ex.Message),
             HiddenOpenBusyException => new(ErrorCode.SwBusy, ex.Message),
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),
+            ReadCleanupVerificationException => new(ErrorCode.VerifyFailed, ex.Message),
 
             // Only arguments Kit or the worker refused itself, and files SolidWorks says are not for
             // it: an ArgumentException or FileNotFoundException the interop raises for a SolidWorks

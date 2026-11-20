@@ -241,18 +241,20 @@ internal sealed class JobRunner(JobRunnerServices services)
             return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, ex.Message), 0);
         }
 
+        var runtime = Runtime(run, instance, caller, findings, cancel);
         try
         {
-            using (KitRuntime.Install(Runtime(run, instance, caller, findings, cancel)))
-            {
-                var value = tool.Run(run.Payload, new ToolContext(caller, cancel));
-                return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
-            }
+            JsonObject value;
+            using (KitRuntime.Install(runtime))
+                value = tool.Run(run.Payload, new ToolContext(caller, cancel));
+            runtime.VerifyRead(workSucceeded: true);
+            return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
         }
 #pragma warning disable CA1031 // Every failure of the job's code is the job's result, classified for the agent.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
+            runtime.VerifyRead(workSucceeded: false);
             var lost = Lost(instance, ex);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
@@ -277,15 +279,18 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
 
         long runMs = -1;
+        var runtime = Runtime(run, instance, caller, findings, cancel);
         try
         {
-            var value = query.Execute(Runtime(run, instance, caller, findings, cancel), result =>
+            var value = query.Execute(runtime, result =>
             {
                 runMs = clock.ElapsedMilliseconds;
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
                 return QueryResultWalker.ToJson(result, caller, cancel);
             });
-            return new Outcome(value, null, runMs, clock.ElapsedMilliseconds - runMs, null);
+            var serialiseMs = clock.ElapsedMilliseconds - runMs;
+            runtime.VerifyRead(workSucceeded: true);
+            return new Outcome(value, null, clock.ElapsedMilliseconds - serialiseMs, serialiseMs, null);
         }
 #pragma warning disable CA1031 // Every failure of the query is the job's result, classified for the agent.
         catch (Exception ex)
@@ -293,6 +298,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             var lost = Lost(instance, ex);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+            runtime.VerifyRead(workSucceeded: false);
             var (ran, serialised) = runMs < 0 ? (clock.ElapsedMilliseconds, 0L) : (runMs, clock.ElapsedMilliseconds - runMs);
             return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost ? instance : null, serialised);
         }
@@ -342,7 +348,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                         findings.Add(finding);
                 }, services.TestDelayWork));
         },
-        cancel);
+        cancel,
+        instance?.App is ISldWorks stampApp ? new CheapReadStamp(() => ReadSessionStamp.Capture(stampApp), findings) : null);
 
     private bool Lost(AttachedInstance? instance, Exception ex) =>
         instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));

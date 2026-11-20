@@ -1,0 +1,127 @@
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Jobs;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+public sealed class CheapReadStampTests
+{
+    private static readonly ActiveReadDocument Bracket = new(@"C:\models\bracket", "", true);
+    private static readonly ActiveReadDocument Shaft = new(@"C:\models\shaft", "", true);
+    private readonly List<JobFinding> _findings = [];
+
+    [Fact]
+    public void A_pure_query_does_not_sample_solidworks()
+    {
+        var stamp = new CheapReadStamp(() => throw new InvalidOperationException("Unexpected capture"), _findings);
+        stamp.Verify(workSucceeded: true);
+        Assert.Empty(_findings);
+    }
+
+    [Fact]
+    public void Repeated_kit_calls_collect_two_samples_even_with_many_open_documents()
+    {
+        var calls = 0;
+        var stamp = new CheapReadStamp(() =>
+        {
+            calls++;
+            return new(25_000, Bracket);
+        }, _findings);
+
+        stamp.Begin();
+        stamp.Begin();
+        stamp.Verify(workSucceeded: true);
+        stamp.Verify(workSucceeded: false);
+
+        Assert.Equal(2, calls);
+        Assert.Empty(_findings);
+    }
+
+    [Fact]
+    public void A_new_visible_document_may_stay_open_and_active()
+    {
+        var stamp = Start(new(6, Bracket), new(7, Shaft));
+
+        stamp.Verify(workSucceeded: true);
+
+        Assert.Collection(_findings,
+            finding => Assert.Equal("openDocumentCountChanged", finding.Kind),
+            finding =>
+            {
+                Assert.Equal("activeDocumentChanged", finding.Kind);
+                Assert.Equal(Shaft.Path, finding.Path);
+            });
+    }
+
+    [Fact]
+    public void A_switch_with_the_same_count_still_reports_the_latest_untitled_document()
+    {
+        var stamp = Start(new(6, Bracket), new(6, new("", "Part3", true)));
+
+        stamp.Verify(workSucceeded: true);
+
+        var finding = Assert.Single(_findings);
+        Assert.Equal("activeDocumentChanged", finding.Kind);
+        Assert.Contains("Part3", finding.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_document_shown_for_the_user_can_remain_active_when_there_was_no_active_document()
+    {
+        _findings.Add(new("shownForUser", Shaft.Path, "Shown."));
+        var stamp = Start(new(1, null), new(1, Shaft));
+
+        stamp.Verify(workSucceeded: true);
+
+        Assert.Equal("shownForUser", Assert.Single(_findings).Kind);
+    }
+
+    [Fact]
+    public void An_unexplained_invisible_active_document_fails_without_assuming_ownership()
+    {
+        var stamp = Start(new(6, Bracket), new(6, Shaft with { Visible = false }));
+
+        Assert.Throws<ReadCleanupVerificationException>(() => stamp.Verify(workSucceeded: true));
+
+        var finding = Assert.Single(_findings);
+        Assert.Equal("activeDocumentUncertain", finding.Kind);
+        Assert.Equal(Shaft.Path, finding.Path);
+    }
+
+    [Theory]
+    [InlineData("ownedDocumentLeftOpen")]
+    [InlineData("hiddenCleanupUncertain")]
+    [InlineData("visibilityNotRestored")]
+    [InlineData("activationUncertain")]
+    public void A_kit_cleanup_failure_takes_precedence_over_an_observed_switch(string residual)
+    {
+        _findings.Add(new(residual, Shaft.Path, "Cleanup failed."));
+        var stamp = Start(new(6, Bracket), new(7, Shaft));
+
+        Assert.Throws<ReadCleanupVerificationException>(() => stamp.Verify(workSucceeded: true));
+
+        Assert.Contains(_findings, finding => finding.Kind == residual);
+        Assert.Contains(_findings, finding => finding.Kind == "activeDocumentChanged");
+    }
+
+    [Fact]
+    public void A_missing_final_sample_is_reported_without_overriding_a_failed_or_cancelled_read()
+    {
+        var calls = 0;
+        var stamp = new CheapReadStamp(() => calls++ == 0 ? new(6, Bracket) : throw new InvalidOperationException("Cannot sample"),
+            _findings);
+        stamp.Begin();
+
+        stamp.Verify(workSucceeded: false);
+
+        Assert.Equal("readStampUnavailable", Assert.Single(_findings).Kind);
+    }
+
+    private CheapReadStamp Start(ReadSessionStamp before, ReadSessionStamp after)
+    {
+        var samples = new Queue<ReadSessionStamp>([before, after]);
+        var stamp = new CheapReadStamp(samples.Dequeue, _findings);
+        stamp.Begin();
+        return stamp;
+    }
+}
