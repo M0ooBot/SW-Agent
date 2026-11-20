@@ -445,6 +445,10 @@ internal sealed class JobRunner(JobRunnerServices services)
                     return PackagedFileProvenance.PreferenceSourceCode;
                 if (args.TryGetProperty("nativePartTransaction", out var native) && native.ValueKind == JsonValueKind.True)
                     return PackagedFileProvenance.NativeDimensionSourceCode;
+                if (args.TryGetProperty("renameTransaction", out var rename) && rename.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.RenameSourceCode;
+                if (args.TryGetProperty("groupTransaction", out var group) && group.ValueKind == JsonValueKind.True)
+                    return PackagedFileProvenance.GroupSourceCode;
             }
             if (args.TryGetProperty("nativePartTransaction", out var mode) && mode.ValueKind == JsonValueKind.True &&
                 args.EnumerateObject().Count() == 1)
