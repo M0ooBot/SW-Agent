@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Query;
 using SwAgent.Host.Tests.Support;
 using Xunit;
@@ -12,6 +13,29 @@ namespace SwAgent.Host.Tests.Query;
 
 public sealed class ScriptContractTests
 {
+    [Fact]
+    public async Task The_closed_export_snippet_compiles_but_a_read_context_has_no_export_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(ClosedStepPlan.SupportedCode, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+
+        const string direct = """Kit.Docs.Export(@"C:\Work\part.sldprt", @"C:\Work\part.step");""";
+        using var script = cache.GetOrCompileScript(direct, cancel);
+        using var query = cache.GetOrCompile(direct + " return 0;", cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        Assert.False(query.Succeeded);
+        Assert.Equal(ErrorCode.RejectedSymbol, query.Error.Code);
+
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no document export grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public void Cache_keeps_full_api_scripts_out_of_the_query_contract()
     {

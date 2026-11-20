@@ -1,0 +1,223 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using SwAgent.Core;
+using SwAgent.Host.Documents;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal enum OutputChangeStage { BackedUp, Staged, Displaced, Published, Verified, RestorePending, Restored, Conflict }
+
+internal sealed record StepOutputManifest(
+    string ChangeId, string Destination, FileObjectIdentity OutputDirectoryIdentity,
+    FileObjectIdentity BackupDirectoryIdentity, string? Source, FileFingerprint? SourceState,
+    DateTime? SourceLastWriteUtc, FileFingerprint? SourceBackup, OutputFileState? Original,
+    DateTime? OriginalLastWriteUtc, FileFingerprint? OriginalBackup,
+    OutputFileState? Staged, bool RemovesDestination, OutputChangeStage Stage);
+
+/// <summary>Records one STEP destination's durable intent and moves pinned files on the same volume.</summary>
+internal sealed class StepOutputChange
+{
+    internal const string StagedLeaf = "prepared.step";
+    internal const string DisplacedLeaf = "original-displaced.step";
+    internal const string RecoveredLeaf = "recovered-published.step";
+    private const string BackupLeaf = "original-backup.step";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter<OutputChangeStage>(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false) },
+    };
+
+    private readonly OutputDirectory _output;
+    private readonly OutputDirectory _work;
+    private readonly string _name;
+    private readonly string _manifestPath;
+
+    internal StepOutputChange(OutputDirectory output, OutputDirectory work, string name)
+    {
+        if (output.Identity.Volume != work.Identity.Volume || output.Identity == work.Identity)
+            throw new IOException("STEP publication requires distinct pinned directories on the same NTFS volume.");
+        _output = output;
+        _work = work;
+        _name = name;
+        _manifestPath = Path.Combine(work.Path, "manifest.json");
+    }
+
+    internal StepOutputManifest BackUp(string changeId, string source, FileFingerprint sourceState,
+        FileFingerprint sourceBackup, DateTime sourceLastWriteUtc, OutputFileState? original) =>
+        BackUp(changeId, original, removesDestination: false, source, sourceState, sourceBackup, sourceLastWriteUtc);
+
+    private StepOutputManifest BackUp(string changeId, OutputFileState? original, bool removesDestination,
+        string? source = null, FileFingerprint? sourceState = null, FileFingerprint? sourceBackup = null,
+        DateTime? sourceLastWriteUtc = null)
+    {
+        var (backup, originalLastWriteUtc) = BackUpDestination(original);
+        var manifest = new StepOutputManifest(changeId, Path.Combine(_output.Path, _name), _output.Identity,
+            _work.Identity, source, sourceState, sourceLastWriteUtc, sourceBackup, original, originalLastWriteUtc,
+            backup, null, removesDestination, OutputChangeStage.BackedUp);
+        Save(manifest);
+        return manifest;
+    }
+
+    private (FileFingerprint? Backup, DateTime? OriginalLastWriteUtc) BackUpDestination(OutputFileState? expected)
+    {
+        if (expected is null)
+        {
+            if (_output.Find(_name) is not null)
+                throw new IOException("The approved new STEP destination is already occupied.");
+            return (null, null);
+        }
+        using var existing = _output.Open(_name);
+        if (existing.State != expected)
+            throw new IOException("The existing STEP destination changed after approval.");
+        var path = Path.Combine(_work.Path, BackupLeaf);
+        existing.CopyBackup(path);
+        var backup = FileFingerprint.Read(path);
+        if (backup.Identity == expected.Identity || backup.Length != expected.Length || backup.Sha256 != expected.Sha256)
+            throw new IOException("The independent backup of the existing STEP failed verification.");
+        return (backup, existing.LastWriteUtc);
+    }
+
+    /// <summary>Takes a new backup and stages the original bytes of a prior verified change.</summary>
+    internal StepOutputManifest StageRestore(string changeId, StepOutputManifest prior, OutputDirectory priorWork, OutputFileState? approvedCurrent)
+    {
+        if (prior.Stage != OutputChangeStage.Verified || prior.OutputDirectoryIdentity != _output.Identity ||
+            priorWork.Identity != prior.BackupDirectoryIdentity || priorWork.Identity == _work.Identity ||
+            !string.Equals(prior.Destination, Path.Combine(_output.Path, _name), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The restore does not match a verified output and its backup.");
+        using var archived = prior.Original is null ? null : priorWork.Open(BackupLeaf);
+        if (archived is not null &&
+            (prior.OriginalBackup != new FileFingerprint(archived.State.Identity, archived.State.Length, archived.State.Sha256) ||
+             archived.State.Length != prior.Original!.Length || archived.State.Sha256 != prior.Original.Sha256))
+            throw new IOException("The selected previous backup failed its identity or content check.");
+        var manifest = BackUp(changeId, approvedCurrent, removesDestination: archived is null);
+        archived?.CopyBackup(Path.Combine(_work.Path, StagedLeaf));
+        return manifest;
+    }
+
+    internal StepOutputManifest Publish(StepOutputManifest manifest, Action beforePublish)
+    {
+        RequireScope(manifest);
+        if (manifest.Stage != OutputChangeStage.BackedUp)
+            throw new InvalidOperationException("Publication requires a fresh verified backup.");
+        using var staged = manifest.RemovesDestination ? null : _work.Open(StagedLeaf);
+        if (staged is { State.Length: <= 0 })
+            throw new IOException("The staged STEP is empty.");
+        manifest = manifest with { Staged = staged?.State, Stage = OutputChangeStage.Staged };
+        Save(manifest); // The file's exact identity and bytes are durable before any rename.
+        beforePublish();
+        if (manifest.Original is not null)
+        {
+            using var original = _output.Open(_name);
+            if (original.State != manifest.Original)
+                throw new IOException("The existing STEP changed before publication.");
+            original.MoveNoReplace(_work, DisplacedLeaf);
+            manifest = manifest with { Stage = OutputChangeStage.Displaced };
+            Save(manifest);
+        }
+        staged?.MoveNoReplace(_output, _name);
+        manifest = manifest with { Stage = OutputChangeStage.Published };
+        Save(manifest);
+        return manifest;
+    }
+
+    internal StepOutputManifest Verify(StepOutputManifest manifest, Action finalCheck)
+    {
+        RequireScope(manifest);
+        if (manifest.Stage != OutputChangeStage.Published)
+            throw new InvalidOperationException("Verification requires a completed publication.");
+        using var current = manifest.RemovesDestination ? null : _output.Open(_name);
+        if (!manifest.RemovesDestination && (manifest.Staged is null || current?.State != manifest.Staged))
+            throw new IOException("The published STEP no longer matches the staged artifact.");
+        if (manifest.Original is { } original)
+        {
+            using var displaced = _work.Open(DisplacedLeaf);
+            if (displaced.State != original ||
+                FileFingerprint.Read(Path.Combine(_work.Path, BackupLeaf)) != manifest.OriginalBackup)
+                throw new IOException("The original STEP and its backup could not be verified.");
+        }
+        finalCheck();
+        if (manifest.RemovesDestination && _output.Find(_name) is not null)
+            throw new IOException("The restored absence was replaced by another file.");
+        var verified = manifest with { Stage = OutputChangeStage.Verified };
+        Save(verified);
+        return verified;
+    }
+
+    /// <summary>Replays an interrupted publication only where exact file identity still proves ownership.</summary>
+    internal StepOutputManifest Recover(StepOutputManifest manifest)
+    {
+        RequireScope(manifest);
+        if (manifest.Stage == OutputChangeStage.Verified)
+            throw new InvalidOperationException("A verified publication needs an explicit confirmed restore.");
+        if (manifest.Stage is OutputChangeStage.Restored or OutputChangeStage.Conflict)
+            return manifest;
+        Save(manifest with { Stage = OutputChangeStage.RestorePending });
+
+        var occupant = _output.Find(_name);
+        if (occupant == manifest.Original?.Identity)
+        {
+            if (manifest.Original is not null)
+            {
+                using var existing = _output.Open(_name);
+                if (existing.State != manifest.Original)
+                    return Finish(OutputChangeStage.Conflict);
+            }
+            return Finish(OutputChangeStage.Restored);
+        }
+        if (occupant is not null && occupant != manifest.Staged?.Identity)
+            return Finish(OutputChangeStage.Conflict);
+
+        if (manifest.Original is not null && _work.Find(DisplacedLeaf) != manifest.Original.Identity)
+            return Finish(OutputChangeStage.Conflict);
+        using var original = manifest.Original is null ? null : _work.Open(DisplacedLeaf);
+        if (original is not null && original.State != manifest.Original)
+            return Finish(OutputChangeStage.Conflict);
+        if (occupant is not null)
+        {
+            using var published = _output.Open(_name);
+            if (published.State != manifest.Staged)
+                return Finish(OutputChangeStage.Conflict);
+            published.MoveNoReplace(_work, RecoveredLeaf);
+        }
+        original?.MoveNoReplace(_output, _name);
+        return Finish(_output.Find(_name) == manifest.Original?.Identity
+            ? OutputChangeStage.Restored : OutputChangeStage.Conflict);
+
+        StepOutputManifest Finish(OutputChangeStage stage)
+        {
+            var outcome = manifest with { Stage = stage };
+            Save(outcome);
+            return outcome;
+        }
+    }
+
+    internal StepOutputManifest Read()
+    {
+        var manifest = JsonSerializer.Deserialize<StepOutputManifest>(File.ReadAllBytes(_manifestPath), Json) ??
+            throw new IOException("The STEP publication manifest is unavailable.");
+        RequireScope(manifest);
+        return manifest;
+    }
+
+    internal JsonObject Report(StepOutputManifest manifest)
+    {
+        var report = JsonSerializer.SerializeToNode(manifest, Json)!.AsObject();
+        report["backupDir"] = _work.Path;
+        return report;
+    }
+
+    private void RequireScope(StepOutputManifest manifest)
+    {
+        if (manifest.OutputDirectoryIdentity != _output.Identity || manifest.BackupDirectoryIdentity != _work.Identity ||
+            !Enum.IsDefined(manifest.Stage) ||
+            !string.Equals(manifest.Destination, Path.Combine(_output.Path, _name), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The STEP manifest does not identify the pinned output and private backup directories.");
+    }
+
+    private void Save(StepOutputManifest manifest)
+    {
+        _work.RequireCurrent();
+        AtomicFile.Write(_manifestPath, JsonSerializer.SerializeToUtf8Bytes(manifest, Json), flushToDisk: true);
+    }
+}

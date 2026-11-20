@@ -1,0 +1,159 @@
+using SwAgent.Host.Jobs;
+using SwAgent.Win32.Files;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+public sealed class StepOutputChangeTests : IDisposable
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("swagent-step-transaction-");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Publish_restore_and_undo_of_restore_round_trip_bytes_on_one_volume(bool existing)
+    {
+        using var output = NewDirectory("output");
+        using var export = NewDirectory("export");
+        using var undo = NewDirectory("undo");
+        using var undoneUndo = NewDirectory("undone-undo");
+        const string name = "part.step";
+        var destination = Path.Combine(output.Path, name);
+        if (existing)
+            File.WriteAllText(destination, "original");
+        var initial = existing ? ReadPinned(output, name) : null;
+        var publication = new StepOutputChange(output, export, name);
+        var published = BackUp(publication, "export", initial);
+        File.WriteAllText(Path.Combine(export.Path, StepOutputChange.StagedLeaf), "exported");
+        published = publication.Verify(publication.Publish(published, static () => { }), static () => { });
+        Assert.Equal("exported", File.ReadAllText(destination));
+
+        var firstRestore = new StepOutputChange(output, undo, name);
+        var restored = firstRestore.StageRestore("undo", published, export, published.Staged);
+        restored = firstRestore.Verify(firstRestore.Publish(restored, static () => { }), static () => { });
+        if (existing)
+            Assert.Equal("original", File.ReadAllText(destination));
+        else
+            Assert.False(File.Exists(destination));
+
+        var secondRestore = new StepOutputChange(output, undoneUndo, name);
+        var again = secondRestore.StageRestore("undone-undo", restored, undo, restored.Staged);
+        again = secondRestore.Verify(secondRestore.Publish(again, static () => { }), static () => { });
+        Assert.Equal("exported", File.ReadAllText(destination));
+        Assert.Equal(OutputChangeStage.Verified, again.Stage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Interrupted_publication_recovers_an_owned_output_and_retains_backup(bool existing)
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        var destination = Path.Combine(output.Path, name);
+        if (existing)
+            File.WriteAllText(destination, "original");
+        var initial = existing ? ReadPinned(output, name) : null;
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", initial);
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+        var published = transaction.Publish(before, static () => { });
+        Assert.Equal(OutputChangeStage.Published, published.Stage);
+
+        var recovered = transaction.Recover(transaction.Read());
+        Assert.Equal(OutputChangeStage.Restored, recovered.Stage);
+        Assert.Equal(recovered, transaction.Recover(recovered));
+        if (existing)
+            Assert.Equal("original", File.ReadAllText(destination));
+        else
+            Assert.False(File.Exists(destination));
+        Assert.Equal("exported", File.ReadAllText(Path.Combine(work.Path, StepOutputChange.RecoveredLeaf)));
+    }
+
+    [Fact]
+    public void Recovery_preserves_the_user_claim_and_unrelated_sibling()
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        var destination = Path.Combine(output.Path, name);
+        var sibling = Path.Combine(output.Path, "unrelated");
+        File.WriteAllText(destination, "original");
+        File.WriteAllText(sibling, "unrelated bytes");
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", ReadPinned(output, name));
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+        _ = transaction.Publish(before, static () => { });
+        var claimant = Path.Combine(output.Path, "claimant");
+        File.WriteAllText(claimant, "user replacement");
+        File.Move(claimant, destination, overwrite: true);
+
+        var recovered = transaction.Recover(transaction.Read());
+        Assert.Equal(OutputChangeStage.Conflict, recovered.Stage);
+        Assert.Equal("user replacement", File.ReadAllText(destination));
+        Assert.Equal("unrelated bytes", File.ReadAllText(sibling));
+        Assert.Equal("original", File.ReadAllText(Path.Combine(work.Path, StepOutputChange.DisplacedLeaf)));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Explicit_restore_backs_up_the_approved_later_contents(bool hadOriginal, bool editedAfterApproval)
+    {
+        using var output = NewDirectory("output");
+        using var export = NewDirectory("export");
+        using var undo = NewDirectory("undo");
+        using var undoneUndo = NewDirectory("undone-undo");
+        const string name = "part.step";
+        var destination = Path.Combine(output.Path, name);
+        if (hadOriginal)
+            File.WriteAllText(destination, "original");
+        var original = hadOriginal ? ReadPinned(output, name) : null;
+        var publication = new StepOutputChange(output, export, name);
+        var published = BackUp(publication, "export", original);
+        File.WriteAllText(Path.Combine(export.Path, StepOutputChange.StagedLeaf), "exported");
+        published = publication.Verify(publication.Publish(published, static () => { }), static () => { });
+
+        File.Delete(destination);
+        File.WriteAllText(destination, "approved later file");
+        var approved = ReadPinned(output, name);
+        var restore = new StepOutputChange(output, undo, name);
+        var staged = restore.StageRestore("undo", published, export, approved);
+        if (editedAfterApproval)
+        {
+            File.WriteAllText(destination, "even later file");
+            Assert.Throws<IOException>(() => restore.Publish(staged, static () => { }));
+            Assert.Equal("even later file", File.ReadAllText(destination));
+            return;
+        }
+
+        var restored = restore.Verify(restore.Publish(staged, static () => { }), static () => { });
+        if (hadOriginal)
+            Assert.Equal("original", File.ReadAllText(destination));
+        else
+            Assert.False(File.Exists(destination));
+        var undoRestore = new StepOutputChange(output, undoneUndo, name);
+        var again = undoRestore.StageRestore("undo-undo", restored, undo, restored.Staged);
+        _ = undoRestore.Verify(undoRestore.Publish(again, static () => { }), static () => { });
+        Assert.Equal("approved later file", File.ReadAllText(destination));
+    }
+
+    private static StepOutputManifest BackUp(StepOutputChange change, string id, OutputFileState? original) =>
+        change.BackUp(id, "source", new(default, 1, "source-hash"), new(default, 1, "source-hash"), DateTime.UnixEpoch, original);
+
+    private OutputDirectory NewDirectory(string name)
+    {
+        var path = _root.CreateSubdirectory(name).FullName;
+        return OutputDirectory.Pin(path, FileObjectIdentity.ReadDirectory(path));
+    }
+
+    private static OutputFileState ReadPinned(OutputDirectory directory, string name)
+    {
+        using var file = directory.Open(name);
+        return file.State;
+    }
+
+    public void Dispose() => _root.Delete(recursive: true);
+}

@@ -89,7 +89,7 @@ public sealed class KitSurfaceTests
 
     [Fact]
     public void Kit_version_is_the_assembly_version() =>
-        Assert.Equal(new Version(0, 2, 0, 0), KitAssembly.GetName().Version);
+        Assert.Equal(new Version(0, 3, 0, 0), KitAssembly.GetName().Version);
 
     private static bool IsVisible(MethodBase method) => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
 

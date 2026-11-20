@@ -87,9 +87,24 @@ public static class Kit
         public static BoundingBoxInfo BoundingBox(SwPath path) => KitReader.BoundingBox(path);
     }
 
-    /// <summary>Open document lookups for full-API scripts and snippets.</summary>
+    /// <summary>Open document lookups and approved export operations for scripts and snippets.</summary>
     public static class Docs
     {
+        /// <summary>Exports one approved closed standalone part to its approved STEP destination.</summary>
+        /// <param name="source">The approved native part path.</param>
+        /// <param name="destination">The approved STEP file path.</param>
+        /// <exception cref="InvalidOperationException">The current job does not have an export grant.</exception>
+        public static void Export(SwPath source, SwPath destination)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IDocumentExportRuntime export)
+                throw new InvalidOperationException("This job has no document export grant.");
+            export.Export(source, destination);
+        }
+
         /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
         /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
         /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>

@@ -94,9 +94,141 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteActRequest.Tool => await RunWriteActAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteRestoreRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRestore(run, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteRecoveryRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRecovery(run, cancel)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
         return findings.Count > 0 ? result with { Findings = findings } : result;
+    }
+
+    private async Task<ResultMessage> RunWriteActAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        WriteActRequest request;
+        try { request = WriteActRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+        if (services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The controlled STEP executor is unavailable."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Plan.Code, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
+                    new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return await RunOnStaAsync(run, total, () => ExecuteWriteAct(run, request, compiled.Query, findings, cancel))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The requested export was cancelled."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+    }
+
+    private Outcome ExecuteWriteAct(RunMessage run, WriteActRequest request, CompiledQuery script,
+        List<JobFinding> findings, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        {
+            var app = (ISldWorks)instance.App;
+            var state = services.StateFor(instance);
+            var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+            var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                services.Log, services.Time, new HiddenDocOptions(
+                    OnOpening: opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Acting)),
+                    OnFinding: findings.Add));
+            var caller = CallerContext.FromCallerInfo(run.Caller);
+            return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, boundary,
+                (runtime, parameters) =>
+                {
+                    var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                        new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
+                        value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                    script.ExecuteScript(runtime, context);
+                }, cancel);
+        }, findings, cancel);
+    }
+
+    private Outcome ExecuteWriteRestore(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
+    {
+        WriteRestoreRequest request;
+        try { request = WriteRestoreRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, error.Message), 0);
+        }
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+            StepRestoreAct.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+    }
+
+    private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        try
+        {
+            var request = WriteRecoveryRequest.Parse(run.Payload);
+            if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
+                return Outcome.Failed(new JobError(ErrorCode.SwLost, "The recovery process is no longer attached."), 0);
+            return new Outcome(StepRestoreAct.Recover(request, instance, services.DataRoot, cancel),
+                null, clock.ElapsedMilliseconds, 0, null);
+        }
+        catch (Exception error) when (error is IOException or ArgumentException or JsonException or UnauthorizedAccessException
+            or InvalidOperationException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+        {
+            var lost = Lost(instance, error);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
+                clock.ElapsedMilliseconds, lost ? instance : null);
+        }
+    }
+
+    private Outcome ExecuteControlledWrite(RunMessage run, WriteBoundaryIdentity identity,
+        Func<AttachedInstance, Action<ChangeBoundary>, JsonObject> execute, List<JobFinding> findings, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        if (instance is null || identity.Instance != new InstanceRef(instance.Pid, instance.Started))
+            return Outcome.Failed(new JobError(ErrorCode.SwLost, "The approved SolidWorks process generation is no longer attached."), 0);
+        if (services.AcknowledgeWriteBoundary is not { } acknowledge)
+            return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The write boundary is unavailable."), 0);
+        ChangeBoundary? entered = null;
+        try
+        {
+            return new Outcome(execute(instance, next =>
+            {
+                var (from, to, token, phase) = next == ChangeBoundary.Acting ?
+                    (WriteBoundaryStage.Backup, WriteBoundaryStage.Acting, cancel, JobPhase.Acting) :
+                    (WriteBoundaryStage.Acting, WriteBoundaryStage.Verifying, CancellationToken.None, JobPhase.Verifying);
+                acknowledge(identity, from, to, token).GetAwaiter().GetResult();
+                entered = next;
+                services.Send(new PhaseMessage(run.JobId, phase));
+            }), null, clock.ElapsedMilliseconds, 0, null);
+        }
+#pragma warning disable CA1031 // Uncertain act preserves its durable manifest for the bridge's recovery.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            var backup = Path.Combine(services.DataRoot.BackupsDir, identity.ChangeId);
+            if (Directory.Exists(backup))
+                findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
+            services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
+            var diagnosis = lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting
+                ? JobErrors.Classify(error, cancel.IsCancellationRequested, lost)
+                : new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message);
+            return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
+        }
     }
 
     private Outcome ExecuteWritePreflight(RunMessage run, CancellationToken cancel)

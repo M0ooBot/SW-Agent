@@ -1,0 +1,61 @@
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Documents;
+
+/// <summary>Exports the supplied owned hidden model directly, without changing the active document.</summary>
+internal static class ClosedPartStepExport
+{
+    internal static void Write(ModelDoc2 model, string snapshot, string output, string configuration)
+    {
+        RequireOwnedPart(model, snapshot);
+        RequireConfiguration(model, configuration);
+        if (Path.Exists(output))
+            throw new IOException("The private STEP output must be new.");
+        model.ClearSelection2(true);
+        var extension = model.Extension;
+        try
+        {
+            int errors = 0, warnings = 0;
+            var saved = extension.SaveAs3(output, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings);
+            if (!saved || errors != 0 || warnings != 0 || new FileInfo(output).Length == 0)
+                throw new IOException($"STEP export failed (errors {errors}, warnings {warnings}).");
+        }
+        finally { ComObjects.Release(extension); }
+        RequireOwnedPart(model, snapshot);
+    }
+
+    private static void RequireConfiguration(ModelDoc2 model, string configuration)
+    {
+        if (KitReader.ActiveConfigurationOf(model, DocType.Part) != configuration)
+            throw new IOException("The private part did not open in the approved configuration.");
+        var designTable = model.GetDesignTable();
+        var equations = model.GetEquationMgr();
+        try
+        {
+            if (designTable is not null || equations is null || equations.GetCount() != 0)
+                throw new IOException("Parts with design tables or unestablished equations are outside the tested STEP scope.");
+        }
+        finally
+        {
+            ComObjects.Release(designTable);
+            ComObjects.Release(equations);
+        }
+    }
+
+    internal static void RequireOwnedPart(ModelDoc2 model, string snapshot)
+    {
+        if (model is not PartDoc || !string.Equals(model.GetPathName(), snapshot, StringComparison.OrdinalIgnoreCase) ||
+            !model.IsOpenedReadOnly() || model.Visible)
+            throw new InvalidOperationException("The owned part snapshot was remapped, writable, or made visible.");
+        var extension = model.Extension;
+        try
+        {
+            if (extension.ListExternalFileReferencesCount() != 0)
+                throw new InvalidOperationException("The part snapshot contains external references.");
+        }
+        finally { ComObjects.Release(extension); }
+    }
+}
