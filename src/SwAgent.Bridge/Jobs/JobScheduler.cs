@@ -182,7 +182,10 @@ internal sealed class JobScheduler : IDisposable
         }
         if (sendCancel)
             _ = _port.CancelAsync(id);
-        return ToolResult.Success($"Cancel sent to call {id}; it ends with cancelled as soon as it stops (poll sw_change).", ("id", id.Value));
+        var summary = job.Request.Kind == JobKind.Snippet
+            ? $"Cancellation requested for call {id}. Poll sw_change for the final result."
+            : $"Cancel sent to call {id}; it ends with cancelled as soon as it stops (poll sw_change).";
+        return ToolResult.Success(summary, ("id", id.Value));
     }
 
     public void Dispose()

@@ -5,6 +5,23 @@ namespace SwAgent.Host.Tests.Verification;
 
 public sealed class ReadScopeReviewTests
 {
+    [Fact]
+    public void Remapped_alias_invalidates_the_plan_even_when_the_same_files_remain_in_scope()
+    {
+        var baseline = new ReadScope([new("part", "part", null), new("assembly", "assembly", null)],
+            ["part", "assembly"], [], [])
+        {
+            TargetAliases = new Dictionary<string, string> { ["source"] = "part" },
+        };
+        var remapped = baseline with
+        {
+            TargetAliases = new Dictionary<string, string> { ["source"] = "assembly" },
+        };
+
+        Assert.True(baseline.SameTopology(baseline));
+        Assert.False(baseline.SameTopology(remapped));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -9,6 +9,9 @@ internal sealed record ReadTarget(string Identity, string? File, Guid? OpenIdent
 internal sealed record ReadReference(string Source, string Name, string Recorded, string Resolved, string? RecordedFile = null, bool Live = false);
 internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, ReadReference[] References, LiveOccurrence[] Occurrences)
 {
+    internal IReadOnlyDictionary<string, string> TargetAliases { get; init; } =
+        new Dictionary<string, string>(PathIdentity.Comparer);
+
     internal static ReadScope Resolve(ISldWorks app, IReadOnlyList<string> targets, UiDocument[] inventory,
         UiDocumentScope identities, CallerContext caller, CancellationToken cancel)
     {
@@ -16,6 +19,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
             throw new InvalidOperationException("Supply at least one explicit target.");
 
         var resolved = new List<ReadTarget>();
+        var aliases = new Dictionary<string, string>(PathIdentity.Comparer);
         foreach (var target in targets)
         {
             cancel.ThrowIfCancellationRequested();
@@ -29,7 +33,11 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
             }
             else
             {
-                var path = Canonical(PathTranslator.ToWindows(target, caller.ToCallerInfo()));
+                var supplied = PathTranslator.ToWindows(target, caller.ToCallerInfo());
+                var path = Canonical(supplied);
+                if (aliases.TryGetValue(supplied, out var previous) && !PathIdentity.Comparer.Equals(previous, path))
+                    throw new InvalidOperationException($"The identity of target '{target}' changed during resolution.");
+                aliases[supplied] = path;
                 var type = DocTypes.FromPath(path);
                 if (type == DocType.Other)
                     throw new InvalidOperationException($"'{target}' is not a SolidWorks model path.");
@@ -109,7 +117,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
             occurrences.OrderBy(row => row.Owner, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Path, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(row => row.Configuration, StringComparer.Ordinal).ThenBy(row => row.Model)
-                .ThenBy(row => row.Suppression).ToArray());
+                .ThenBy(row => row.Suppression).ToArray()) { TargetAliases = aliases };
 
         object? Search(string file)
         {
@@ -215,8 +223,10 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
     };
 
     internal bool SameTopology(ReadScope other) =>
-        Inputs.SetEquals(other.Inputs) && References.SequenceEqual(other.References) &&
-        Occurrences.SequenceEqual(other.Occurrences);
+        Targets.SequenceEqual(other.Targets) && Inputs.SetEquals(other.Inputs) &&
+        References.SequenceEqual(other.References) && Occurrences.SequenceEqual(other.Occurrences) &&
+        TargetAliases.Count == other.TargetAliases.Count && TargetAliases.All(entry =>
+            other.TargetAliases.TryGetValue(entry.Key, out var identity) && PathIdentity.Comparer.Equals(entry.Value, identity));
 
     internal static string Canonical(string path)
     {

@@ -140,12 +140,11 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
                     if (!string.IsNullOrEmpty(identity.Path))
                         aliases[PathTranslator.NormalizeWindows(identity.Path)] = key;
                 }
-                foreach (var name in names)
+                foreach (var (alias, key) in plan.TargetAliases)
                 {
-                    if (name.StartsWith("doc:", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    var path = PathTranslator.ToWindows(name, caller.ToCallerInfo());
-                    aliases[path] = ReadScope.Canonical(path);
+                    if (aliases.TryGetValue(alias, out var liveKey) && !PathIdentity.Comparer.Equals(liveKey, key))
+                        throw new InvalidOperationException($"'{Display(alias)}' identifies a different live model.");
+                    aliases[alias] = key;
                 }
                 foreach (var target in plan.Targets)
                 {
