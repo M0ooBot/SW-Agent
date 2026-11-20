@@ -44,9 +44,7 @@ internal static class ClosedPartStepExport
 
     internal static void RequireOwnedPart(ModelDoc2 model, string snapshot)
     {
-        if (model is not PartDoc || !string.Equals(model.GetPathName(), snapshot, StringComparison.OrdinalIgnoreCase) ||
-            !model.IsOpenedReadOnly() || model.Visible)
-            throw new InvalidOperationException("The owned part snapshot was remapped, writable, or made visible.");
+        RequireHiddenPart(model, snapshot);
         var extension = model.Extension;
         try
         {
@@ -54,5 +52,12 @@ internal static class ClosedPartStepExport
                 throw new InvalidOperationException("The part snapshot contains external references.");
         }
         finally { ComObjects.Release(extension); }
+    }
+
+    internal static void RequireHiddenPart(ModelDoc2 model, string snapshot)
+    {
+        if (model is not PartDoc || !string.Equals(model.GetPathName(), snapshot, StringComparison.OrdinalIgnoreCase) ||
+            !model.IsOpenedReadOnly() || model.Visible)
+            throw new InvalidOperationException("The owned part snapshot was remapped, writable, or made visible.");
     }
 }

@@ -20,6 +20,14 @@ internal static class StepRestorePreflight
         var prior = new StepOutputChange(output, previous, target.FileName).Read();
         if (prior.ChangeId != target.ChangeId)
             throw new IOException("The prior STEP publication has a different change ID.");
+        var archivePath = Path.Combine(previousPath, StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.FileName));
+        using var closure = NativeClosureRestoreGuard.Start(target.NativeClosure, cancel);
+        if (closure is not null)
+        {
+            closure.Verify(instance, archivePath, cancel);
+            if (output.Find(target.FileName) is not null)
+                closure.Verify(instance, Path.Combine(output.Path, target.FileName), cancel);
+        }
         using var archive = StepOutputChange.OpenArchive(prior, previous);
         if (target.NativePart)
         {
@@ -27,12 +35,13 @@ internal static class StepRestorePreflight
             using var pinnedCurrent = currentIdentity is null ? null : output.OpenForBackup(target.FileName);
             if (pinnedCurrent?.State.Identity != currentIdentity || archive is null)
                 throw new IOException("The current part or the original native backup could not be established.");
+            closure?.Verify(instance, null, cancel);
             WritePreflight.RequireBackupCapability(data, output.Identity,
-                checked((pinnedCurrent?.State.Length ?? 0) + archive.State.Length));
+                checked((pinnedCurrent?.State.Length ?? 0) + archive.State.Length +
+                    (target.NativeClosure?.Members.Skip(1).Sum(member => member.State.Length) ?? 0)));
             var nativePlan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
-                target.FileName, State(pinnedCurrent), State(archive), NativePart: true);
-            var nativeInputs = new StepRestoreInputs(nativePlan,
-                Path.Combine(previousPath, StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.FileName)),
+                target.FileName, State(pinnedCurrent), State(archive), NativePart: true, NativeClosure: target.NativeClosure);
+            var nativeInputs = new StepRestoreInputs(nativePlan, archivePath,
                 pinnedCurrent?.State != prior.Staged);
             return new JsonObject
             {

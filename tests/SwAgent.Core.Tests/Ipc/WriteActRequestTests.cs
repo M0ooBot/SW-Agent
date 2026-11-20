@@ -6,6 +6,37 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
+    public void A_native_closure_binds_transitive_edges_and_every_member_fingerprint()
+    {
+        var folder = Path.GetFullPath("parts");
+        var source = Path.Combine(folder, "source.SLDPRT");
+        var dependency = Path.Combine(folder, "dependency.SLDPRT");
+        var leaf = Path.Combine(folder, "leaf.SLDPRT");
+        var baseline = new WriteFileState(new(1, 2, 0), 1024, new string('a', 64));
+        var root = new WriteClosureMember(source, baseline, [dependency]);
+        var child = new WriteClosureMember(dependency, baseline with { Identity = new(1, 3, 0) }, [leaf]);
+        var last = new WriteClosureMember(leaf, baseline with { Identity = new(1, 4, 0) }, []);
+        var plan = new ClosedStepPlan(new(123, DateTimeOffset.UnixEpoch), ClosedPartEdit.Code,
+            source, baseline, folder, new(1, 1, 0), Path.GetFileName(source), baseline, "Default",
+            NativeEdit: new("D1@Boss-Extrude1", 0.025), NativeClosure: new([root, child, last]));
+        var request = new WriteActRequest("c_00000000000000000000000001", "session", Guid.NewGuid().ToString("N"),
+            plan.ComputeHash(), plan);
+        var bound = WriteActRequest.Parse(request.ToPayload()).Plan;
+        Assert.Equal(plan.ComputeHash(), bound.ComputeHash());
+        Assert.Equal([leaf], bound.NativeClosure!.Members[1].References);
+        Assert.Throws<ArgumentException>(() => Parse(root, child));
+        Assert.Throws<ArgumentException>(() => Parse(root, child with { References = [source] }, last));
+        Assert.Throws<ArgumentException>(() => Parse(root, child with { References = [] }, last));
+        Assert.Throws<ArgumentException>(() => Parse(root, child, last with { State = baseline }));
+
+        WriteActRequest Parse(params WriteClosureMember[] members)
+        {
+            var altered = plan with { NativeClosure = new(members) };
+            return WriteActRequest.Parse((request with { Plan = altered, PlanHash = altered.ComputeHash() }).ToPayload());
+        }
+    }
+
+    [Fact]
     public void A_native_batch_binds_the_exact_code_order_and_distinct_physical_files()
     {
         const string id = "c_00000000000000000000000001";

@@ -27,6 +27,17 @@ internal sealed record ReadWriteOverlap(string ChangeId, string Stage, string Sc
         var stage = ChangeHistory.StageName(write.Stage);
         if (readPaths is null || !TryReadScope(write.Request, out var files, out var folders))
             return new(write.Id, stage, "unknown");
+        if (write.Approval is { } approval && Property(Property(approval, "plan"), "nativeClosure") is { ValueKind: JsonValueKind.Object } closure)
+        {
+            if (Property(closure, "members") is not { ValueKind: JsonValueKind.Array } members)
+                return new(write.Id, stage, "unknown");
+            foreach (var member in members.EnumerateArray())
+            {
+                if (Text(Property(member, "path")) is not { } path)
+                    return new(write.Id, stage, "unknown");
+                files.Add(path);
+            }
+        }
 
         return readPaths.Any(read => files.Contains(read) || folders.Any(folder => folder.Contains(read)))
             ? new(write.Id, stage, "declared") : null;

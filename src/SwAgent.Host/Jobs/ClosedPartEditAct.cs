@@ -61,7 +61,8 @@ internal static class ClosedPartEditAct
                     ExistingOutput = item.ExistingOutput,
                     NativeBatch = null,
                 };
-                entries.Add(Prepare(request with { Plan = itemPlan }, instance, data, () => group.CreateChild(leaf), cancel));
+                entries.Add(Prepare(request with { Plan = itemPlan }, instance, data, () => group.CreateChild(leaf), cancel,
+                    allowNativeClosure: false));
             }
             ClosedFileSetRecovery.Commit(group, request.ChangeId, request.PlanHash,
                 entries.Select(item => item.RecoveryEntry).ToArray());
@@ -117,7 +118,7 @@ internal static class ClosedPartEditAct
     }
 
     private static Prepared Prepare(WriteActRequest request, AttachedInstance instance, DataRoot data,
-        Func<OutputDirectory> createWork, CancellationToken cancel)
+        Func<OutputDirectory> createWork, CancellationToken cancel, bool allowNativeClosure = true)
     {
         var plan = request.Plan;
         var edit = plan.NativeEdit ?? throw new ArgumentException("A closed native edit grant is required.", nameof(request));
@@ -125,15 +126,18 @@ internal static class ClosedPartEditAct
         if (app.RevisionNumber() != "34.0.0")
             throw new IOException("Closed native part editing is limited to SolidWorks 2026 SP0.");
         var approved = new WritePreflightRequest(plan.Instance, [plan.Source], plan.OutputFolder, plan.FileName, edit);
-        var current = ClosedStepInputs.Read(WritePreflight.Inspect(approved, instance, data.Root, cancel)["closedStepInputs"]!)!;
+        var current = ClosedStepInputs.Read(WritePreflight.Inspect(approved, instance, data.Root, verifyClosedDependencies: true,
+            cancel, allowNativeClosure: allowNativeClosure)["closedStepInputs"]!)!;
         if (current.SourceState != plan.SourceState || current.OutputIdentity != plan.OutputIdentity ||
-            !PathIdentity.Comparer.Equals(current.Source, plan.Source))
+            !PathIdentity.Comparer.Equals(current.Source, plan.Source) ||
+            !WriteNativeClosure.Matches(current.NativeClosure, plan.NativeClosure))
             throw new IOException($"Closed part '{plan.Source}' changed after approval.");
 
         var parent = OutputDirectory.Pin(plan.OutputFolder, ClosedStepAct.Identity(plan.OutputIdentity));
         OutputDirectory? work = null;
         ClosedPartSnapshot? snapshot = null;
         UiDocumentScope? ui = null;
+        NativeClosureCopies? closure = null;
         try
         {
             work = createWork();
@@ -147,10 +151,13 @@ internal static class ClosedPartEditAct
             var staged = Path.Combine(work.Path, StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, plan.FileName));
             ui = new UiDocumentScope();
             var session = ClosedStepAct.CaptureSession(app, ui, cancel);
-            return new(request, instance, data, approved, work, parent, snapshot, ui, session, transaction, manifest, staged, cancel);
+            if (plan.NativeClosure is { } scope)
+                closure = NativeClosureCopies.Capture(app, scope, work, snapshot, cancel);
+            return new(request, instance, data, approved, work, parent, snapshot, ui, session, transaction, manifest, staged, closure, cancel);
         }
         catch
         {
+            closure?.Dispose();
             ui?.Dispose();
             snapshot?.Dispose();
             work?.Dispose();
@@ -162,11 +169,12 @@ internal static class ClosedPartEditAct
     private sealed class Prepared(WriteActRequest request, AttachedInstance instance, DataRoot data,
         WritePreflightRequest approved, OutputDirectory work, OutputDirectory parent, ClosedPartSnapshot snapshot,
         UiDocumentScope ui, ClosedStepAct.SessionState session, StepOutputChange transaction,
-        StepOutputManifest backup, string staged, CancellationToken cancel) : IDisposable
+        StepOutputManifest backup, string staged, NativeClosureCopies? closure, CancellationToken cancel) : IDisposable
     {
         private readonly ClosedStepPlan _plan = request.Plan;
         private readonly ClosedPartEdit _edit = request.Plan.NativeEdit!;
         private readonly ISldWorks _app = (ISldWorks)instance.App;
+        private readonly SldWorksHiddenDocHost _host = new((ISldWorks)instance.App, instance.Pid, instance.Started);
         private StepOutputManifest _manifest = backup;
         private FileFingerprint? _stage;
         private double? _persisted;
@@ -176,21 +184,34 @@ internal static class ClosedPartEditAct
             new(parent.Path, parent.Identity, _plan.FileName), work.Identity);
         internal OutputFileState? Published => _manifest.Staged;
 
-        internal Runtime Start(CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<JobFinding> report) =>
-            new(_app, caller, _plan, _edit, snapshot.Snapshot, staged, hidden, journal, RequireSource, report, cancel);
+        internal Runtime Start(CallerContext caller, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<JobFinding> report)
+        {
+            var prior = closure is null ? null : _host.OpenDocuments();
+            var path = closure?.Root ?? snapshot.Snapshot;
+            return new(_app, caller, _plan, _edit, path, staged, hidden, journal,
+                () =>
+                {
+                    RequireSource();
+                    if (prior is not null)
+                        closure!.RequirePrivateDocuments(_host, path, prior);
+                }, report, cancel);
+        }
 
         internal void CheckStage(Runtime runtime, HiddenDoc<ModelDoc2> hidden)
         {
-            var host = new SldWorksHiddenDocHost(_app, instance.Pid, instance.Started);
-            if (!runtime.Saved || host.Dependencies(staged).Count != 0)
-                throw new IOException($"The independent native output for '{_plan.Source}' was not saved or has external references.");
+            if (!runtime.Saved || (closure is null && _host.Dependencies(staged).Count != 0))
+                throw new IOException($"The native output for '{_plan.Source}' was not saved under its approved reference scope.");
+            closure?.RequirePrivateGraph(_app, staged, cancel);
             var stagedState = FileFingerprint.Read(staged);
             if (stagedState.Sha256 == snapshot.Baseline.Sha256 || stagedState.Identity == snapshot.Baseline.Identity ||
                 stagedState.Identity == snapshot.BackupState.Identity || stagedState.Identity == snapshot.SnapshotState.Identity)
                 throw new IOException("The native output is not an independent edited file.");
+            var prior = closure is null ? null : _host.OpenDocuments();
             _persisted = hidden.With(staged, reopened =>
             {
-                RequirePrivatePart(reopened, staged, _plan.Configuration);
+                RequirePrivatePart(reopened, staged, _plan);
+                if (prior is not null)
+                    closure!.RequirePrivateDocuments(_host, staged, prior);
                 if (_edit.Feature is { } feature)
                 {
                     if (feature.Operation == ClosedPartFeatureEdit.Rename)
@@ -206,7 +227,8 @@ internal static class ClosedPartEditAct
             if ((_edit.Metres is { } expected && (_persisted is not { } value || !SameValue(value, expected))) ||
                 FileFingerprint.Read(staged) != stagedState)
                 throw new IOException($"The staged native part '{_plan.Source}' did not persist the approved edit.");
-            _stage = stagedState;
+            closure?.RestoreOriginalLinks(_app, work, staged, stagedState.Identity, cancel);
+            _stage = closure is null ? stagedState : FileFingerprint.Read(staged);
             _before = runtime.BeforeMetres;
         }
 
@@ -223,15 +245,19 @@ internal static class ClosedPartEditAct
             {
                 cancel.ThrowIfCancellationRequested();
                 RequireSessionStillClosed(CancellationToken.None);
+                closure?.VerifyProtectedFiles(CancellationToken.None);
             }, expectedStage: new(stage.Identity, stage.Length, stage.Sha256));
         }
 
         internal JsonObject Verify()
         {
+            if (_plan.NativeClosure is { } publishedScope)
+                ClosedPartReferenceGraph.RequireRootReferences(_app, _plan.Source, publishedScope, CancellationToken.None);
             _manifest = transaction.Verify(_manifest, () =>
             {
                 snapshot.VerifyCopies();
                 RequireSessionStillClosed(CancellationToken.None);
+                closure?.VerifyProtectedFiles(CancellationToken.None);
                 if (_manifest.Staged is not { } published || _stage is not { } stage ||
                     published.Identity != stage.Identity || published.Length != stage.Length || published.Sha256 != stage.Sha256)
                     throw new IOException("The published native bytes were not the independently reopened and verified output.");
@@ -251,6 +277,11 @@ internal static class ClosedPartEditAct
                 result["beforeMetres"] = _before;
                 result["afterMetres"] = _persisted;
             }
+            if (closure is not null)
+            {
+                result["nativeClosure"] = closure.Report();
+                result["planHash"] = request.PlanHash;
+            }
             return result;
         }
 
@@ -259,6 +290,7 @@ internal static class ClosedPartEditAct
             cancel.ThrowIfCancellationRequested();
             if (!snapshot.VerifySource(cancel).IsUnchanged(snapshot.Baseline))
                 throw new IOException($"Continuous observation rejected a change to '{_plan.Source}'.");
+            closure?.VerifyProtectedFiles(cancel);
         }
 
         internal void CheckBeforeAct()
@@ -270,12 +302,14 @@ internal static class ClosedPartEditAct
 
         private void RequireSessionStillClosed(CancellationToken token)
         {
-            WritePreflight.RequireOtherSessionsClear(instance, [_plan.Source], _plan.OutputFolder, token, inspectOutputFiles: false);
+            var paths = _plan.NativeClosure?.Members.Select(member => member.Path).ToArray() ?? [_plan.Source];
+            WritePreflight.RequireOtherSessionsClear(instance, paths, _plan.OutputFolder, token, inspectOutputFiles: false);
             ClosedStepAct.RequireSession(_app, ui, session, token);
         }
 
         public void Dispose()
         {
+            closure?.Dispose();
             ui.Dispose();
             snapshot.Dispose();
             parent.Dispose();
@@ -310,13 +344,16 @@ internal static class ClosedPartEditAct
         public void Save(ClosedPartEditor document) => Active.Save(document);
     }
 
-    private static void RequirePrivatePart(ModelDoc2 model, string path, string configuration)
+    private static void RequirePrivatePart(ModelDoc2 model, string path, ClosedStepPlan plan)
     {
-        ClosedPartStepExport.RequireOwnedPart(model, path);
+        if (plan.NativeClosure is null)
+            ClosedPartStepExport.RequireOwnedPart(model, path);
+        else
+            ClosedPartStepExport.RequireHiddenPart(model, path);
         if (model.GetConfigurationNames() is not string[] { Length: 1 })
             throw new IOException("Native edits require one established configuration.");
         var extension = model.Extension;
-        try { ClosedPartStepExport.RequireConfiguration(model, extension, configuration); }
+        try { ClosedPartStepExport.RequireConfiguration(model, extension, plan.Configuration); }
         finally { ComObjects.Release(extension); }
     }
 
@@ -357,7 +394,7 @@ internal static class ClosedPartEditAct
             hidden.With(snapshotPath, model =>
             {
                 requireSource();
-                RequirePrivatePart(model, snapshotPath, plan.Configuration);
+                RequirePrivatePart(model, snapshotPath, plan);
                 _model = model;
                 _editor = new ClosedPartEditor();
                 try { edit(_editor); }
@@ -446,7 +483,7 @@ internal static class ClosedPartEditAct
             if (_model is not { } model || !ReferenceEquals(document, _editor))
                 throw new InvalidOperationException("This editor is outside its active native write callback.");
             requireSource();
-            RequirePrivatePart(model, snapshotPath, plan.Configuration);
+            RequirePrivatePart(model, snapshotPath, plan);
             return model;
         }
     }

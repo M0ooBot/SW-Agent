@@ -96,6 +96,26 @@ public sealed class OutputDirectory : IDisposable
     /// <summary>Opens the named file for reading against competing writes and deletes, without acquiring rename access.</summary>
     public OutputFile OpenForBackup(string leaf) => Open(leaf, rename: false);
 
+    /// <summary>Pins a verified private file against replacement while an external API writes its existing object.</summary>
+    public SafeFileHandle PinForInPlaceEdit(string leaf, FileObjectIdentity expected)
+    {
+        RequireLeaf(leaf);
+        RequireCurrent();
+        var handle = OpenOutputRelative(_handle, leaf, pinFile: false, allowInPlaceEdit: true);
+        try
+        {
+            if (OutputIdentity(handle) != expected)
+                throw new IOException($"The private file '{leaf}' changed identity before its in-place edit.");
+            _ = OutputSize(handle);
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
     private OutputFile Open(string leaf, bool rename)
     {
         RequireLeaf(leaf);

@@ -32,7 +32,8 @@ internal static partial class FileObservationNative
         root: 0, access: ReadAttributesAndSynchronize | ReadFileDataOrListDirectory,
         sharing: FileShare.ReadWrite, options: FileDirectoryFile);
 
-    internal static SafeFileHandle OpenOutputRelative(SafeFileHandle directory, string leaf, bool pinFile, bool rename = false)
+    internal static SafeFileHandle OpenOutputRelative(SafeFileHandle directory, string leaf, bool pinFile, bool rename = false,
+        bool allowInPlaceEdit = false)
     {
         var borrowed = false;
         try
@@ -40,7 +41,8 @@ internal static partial class FileObservationNative
             directory.DangerousAddRef(ref borrowed);
             return OpenOutputPath(leaf, directory.DangerousGetHandle(),
                 ReadAttributesAndSynchronize | (pinFile ? ReadFileDataOrListDirectory : 0) | (rename ? DeleteAccess : 0),
-                pinFile ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete, FileNonDirectoryFile);
+                pinFile ? FileShare.Read : allowInPlaceEdit ? FileShare.ReadWrite : FileShare.ReadWrite | FileShare.Delete,
+                FileNonDirectoryFile);
         }
         finally
         {

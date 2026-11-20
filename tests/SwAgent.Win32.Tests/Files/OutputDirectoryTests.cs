@@ -35,6 +35,28 @@ public sealed class OutputDirectoryTests : IDisposable
     }
 
     [Fact]
+    public void Private_in_place_edit_preserves_file_identity_and_denies_replacement()
+    {
+        var (work, _) = MakeDirectories();
+        var path = Path.Combine(work, "private");
+        var replacement = Path.Combine(work, "replacement");
+        File.WriteAllText(path, "original");
+        File.WriteAllText(replacement, "competing file");
+        using var directory = Pin(work);
+        var identity = FileObjectIdentity.Read(path);
+        Assert.Throws<IOException>(() => directory.PinForInPlaceEdit("private", FileObjectIdentity.Read(replacement)));
+        using (directory.PinForInPlaceEdit("private", identity))
+        {
+            var blocked = Record.Exception(() => File.Move(replacement, path, overwrite: true));
+            Assert.True(blocked is IOException or UnauthorizedAccessException, $"Expected a file-sharing refusal, got {blocked}.");
+            File.WriteAllText(path, "edited in place");
+            Assert.Equal(identity, directory.Find("private"));
+        }
+        Assert.Equal("edited in place", File.ReadAllText(path));
+        Assert.Equal("competing file", File.ReadAllText(replacement));
+    }
+
+    [Fact]
     public void Publishing_a_new_leaf_moves_the_exact_staged_object()
     {
         var (work, output) = MakeDirectories();

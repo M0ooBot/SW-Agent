@@ -18,7 +18,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClosedStepInputs>? NativeBatch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClosedStepInputs>? NativeBatch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -53,10 +54,21 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
                 throw new ArgumentException("The native model edit must replace its exact approved closed part.");
             if (NativeBatch is not null)
                 ValidateNativeBatch();
-            Package?.Validate(Code);
+            if (NativeClosure is not null)
+            {
+                if (NativeBatch is not null || NativeEdit.Feature is not null)
+                    throw new ArgumentException("The native dependency closure is supported only for an individual closed dimension edit.");
+                NativeClosure.Validate(Source, SourceState, OutputIdentity.Volume);
+            }
+            if (Package is { } nativePackage)
+            {
+                nativePackage.Validate(Code);
+                if ((nativePackage.Id == PackagedFileProvenance.LinkedDimensionScriptId) != (NativeClosure is not null))
+                    throw new ArgumentException("The native dependency closure differs from the reviewed package profile.");
+            }
             return;
         }
-        if (NativeBatch is not null || !SupportsCode(Code) || !IsStepLeaf(FileName))
+        if (NativeBatch is not null || NativeClosure is not null || !SupportsCode(Code) || !IsStepLeaf(FileName))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
@@ -71,7 +83,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
                 !Path.IsPathFullyQualified(item.OutputFolder) || !IsIdentity(item.OutputIdentity) ||
                 item.OutputIdentity.Volume != OutputIdentity.Volume || !IsPartLeaf(item.FileName) ||
                 !IsFingerprint(item.SourceState) || item.SourceState.Identity.Volume != OutputIdentity.Volume ||
-                item.OutputTree is not null || item.ExistingOutput != item.SourceState ||
+                item.OutputTree is not null || item.NativeClosure is not null || item.ExistingOutput != item.SourceState ||
                 !string.Equals(item.Source, Path.Combine(item.OutputFolder, item.FileName), StringComparison.OrdinalIgnoreCase)) ||
             items.Select(item => item.Source).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Count ||
             items.Select(item => item.SourceState.Identity).Distinct().Count() != items.Count)

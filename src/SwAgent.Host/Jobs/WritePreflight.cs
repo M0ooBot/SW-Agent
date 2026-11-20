@@ -39,7 +39,7 @@ internal static class WritePreflight
         string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
 
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
-        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true)
+        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true)
     {
         if (request.NativeBatch)
             return InspectNativeBatch(request, instance, dataRoot, cancel);
@@ -76,11 +76,17 @@ internal static class WritePreflight
             .Concat(targetIdentities).ToHashSet();
         var unresolved = InspectOwnership(ownership, targetPaths, affectedFiles, output, cancel);
 
+        WriteNativeClosure? closure = null;
         foreach (var path in targetPaths)
         {
             cancel.ThrowIfCancellationRequested();
             if (verifyClosedDependencies)
-                RequireClosedIndependentPart(app, path, ownership);
+            {
+                if (allowNativeClosure && request is { NativeEdit: { Feature: null }, StepFileName: not null })
+                    closure = InspectClosure(app, ownership, path, protectedRoot, outputIdentity, cancel);
+                else
+                    RequireClosedIndependentPart(app, path, ownership);
+            }
             if (!targetIdentities.Contains(FileObjectIdentity.Read(path)))
                 throw new IOException($"Target '{path}' changed its physical identity during preflight.");
         }
@@ -118,7 +124,11 @@ internal static class WritePreflight
             var backupBytes = request.NativeEdit is null
                 ? checked(stepInputs.SourceState.Length +
                     (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0))
-                : checked(stepInputs.SourceState.Length * 3);
+                : checked(stepInputs.SourceState.Length * 3 + (closure is null ? 0 :
+                    stepInputs.SourceState.Length + closure.Members.Skip(1).Sum(member => member.State.Length * 2)));
+            if (closure is not null && closure.Members[0].State != stepInputs.SourceState)
+                throw new IOException($"The root of the native dependency closure '{source}' changed during preflight.");
+            stepInputs = stepInputs with { NativeClosure = closure };
             RequireBackupCapability(new DataRoot(dataRoot), outputIdentity, backupBytes);
             report["closedStepInputs"] = stepInputs.ToJson();
             RequireUnchangedOwnership(ownership, instance, cancel);
@@ -200,7 +210,7 @@ internal static class WritePreflight
         {
             var single = new WritePreflightRequest(request.Instance, [path], Path.GetDirectoryName(path)!,
                 Path.GetFileName(path), request.NativeEdit);
-            var report = Inspect(single, instance, dataRoot, cancel);
+            var report = Inspect(single, instance, dataRoot, verifyClosedDependencies: true, cancel, allowNativeClosure: false);
             var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
             volume ??= inputs.OutputIdentity.Volume;
             if (volume != inputs.OutputIdentity.Volume || !identities.Add(inputs.SourceState.Identity))
@@ -215,6 +225,33 @@ internal static class WritePreflight
             ["summary"] = "Inspected all closed native part targets.",
             ["nativeBatchInputs"] = items,
         };
+    }
+
+    private static WriteNativeClosure? InspectClosure(ISldWorks app, WriteOwnership ownership, string root,
+        string protectedRoot, FileObjectIdentity outputIdentity, CancellationToken cancel)
+    {
+        var graph = ClosedPartReferenceGraph.Inspect(app, root, cancel);
+        if (graph.Count == 1)
+        {
+            RequireFileAvailable(root);
+            return null;
+        }
+
+        var paths = graph.Select(node => node.Path).ToHashSet(PathIdentity.Comparer);
+        var identities = new HashSet<FileObjectIdentity>();
+        foreach (var path in paths)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var identity = FileObjectIdentity.Read(path);
+            if (Contains(protectedRoot, path) || identity.Volume != outputIdentity.Volume || !identities.Add(identity))
+                throw new IOException($"Native dependency '{path}' aliases an approved member, crosses the backup volume or intersects SW-Agent data.");
+        }
+
+        foreach (var inventory in ownership.Instances)
+            if (inventory.DirtyDocuments.FirstOrDefault(paths.Contains) is { } dirty)
+                throw new IOException($"Target '{root}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {inventory.Pid}).");
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        return ClosedPartReferenceGraph.Fingerprint(app, root, cancel, graph);
     }
 
     private static ClosedStepInputs ReadNativeInputs(string source, FileObjectIdentity expected,
@@ -408,5 +445,15 @@ internal static class WritePreflight
             identities.UnionWith(Inventory(output, identities, cancel, recursive).Where(entry => !entry.Directory).Select(entry => entry.Identity));
         var ownership = WriteOwnership.Capture(attached, cancel, includeAttached: false);
         RequireUnambiguousOwnership(InspectOwnership(ownership, targets, identities, output, cancel));
+    }
+
+    internal static void RequireNativeClosureClosed(AttachedInstance attached, WriteNativeClosure closure, CancellationToken cancel)
+    {
+        var ownership = WriteOwnership.Capture(attached, cancel);
+        var paths = closure.Members.Select(member => member.Path).ToHashSet(PathIdentity.Comparer);
+        var identities = closure.Members.Select(member => ClosedStepAct.Identity(member.State.Identity)).ToHashSet();
+        identities.UnionWith(paths.Where(File.Exists).Select(FileObjectIdentity.Read));
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        RequireUnchangedOwnership(ownership, attached, cancel);
     }
 }

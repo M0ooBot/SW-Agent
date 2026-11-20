@@ -18,6 +18,9 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>The reviewed script for one approved native part dimension edit.</summary>
     public const string NativeDimensionScriptId = "set-closed-part-dimension";
 
+    /// <summary>The reviewed dimension edit for a closed native part with a clean linked closure.</summary>
+    public const string LinkedDimensionScriptId = "set-linked-part-dimension";
+
     /// <summary>The reviewed script for one top-level feature rename.</summary>
     public const string RenameScriptId = "rename-closed-part-feature";
 
@@ -71,7 +74,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
             {
                 ScriptId => SourceCode,
                 PreferenceScriptId => PreferenceSourceCode,
-                NativeDimensionScriptId => NativeDimensionSourceCode,
+                NativeDimensionScriptId or LinkedDimensionScriptId => NativeDimensionSourceCode,
                 RenameScriptId => RenameSourceCode,
                 GroupScriptId => GroupSourceCode,
                 _ => null,
@@ -92,6 +95,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         switch (id)
         {
             case NativeDimensionScriptId:
+            case LinkedDimensionScriptId:
                 expected.Add("dimension", ("string", null));
                 expected.Add("metres", ("number", null));
                 break;
@@ -125,7 +129,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     }
 
     /// <summary>Whether this is a recognized packaged native part edit.</summary>
-    public static bool IsNativeScript(string? id) => id is NativeDimensionScriptId or RenameScriptId or GroupScriptId;
+    public static bool IsNativeScript(string? id) => id is NativeDimensionScriptId or LinkedDimensionScriptId or RenameScriptId or GroupScriptId;
 
     internal void ValidateArchived()
     {

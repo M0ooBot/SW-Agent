@@ -11,7 +11,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeRestoreBatch? NativeBatch = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeRestoreBatch? NativeBatch = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -33,11 +34,20 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
         Package?.ValidateArchived();
         if (Package is { } package && PackagedFileProvenance.IsNativeScript(package.Id) != NativePart)
             throw new ArgumentException("The archived package does not match the restore profile.");
+        if (Package is { } nativePackage &&
+            ((nativePackage.Id == PackagedFileProvenance.LinkedDimensionScriptId) != (NativeClosure is not null)))
+            throw new ArgumentException("The archived package does not match the native dependency closure.");
         if (NativeBatch is { } batch)
         {
             if (!NativePart || Package is not null)
                 throw new ArgumentException("The native restore file set has an invalid profile.");
             batch.Validate(this);
+        }
+        if (NativeClosure is { } closure)
+        {
+            if (!NativePart || NativeBatch is not null)
+                throw new ArgumentException("The native dependency closure has an invalid restore profile.");
+            closure.ValidateLocator(Path.Combine(OutputFolder, FileName), OutputIdentity.Volume);
         }
     }
 }

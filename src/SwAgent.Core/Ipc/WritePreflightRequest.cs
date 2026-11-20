@@ -94,7 +94,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
             !ClosedStepPlan.IsPartLeaf(Path.GetFileName(target)))
             throw new ArgumentException($"{tool}: '{id}' requires an absolute path to a saved part.");
         ClosedPartEdit edit;
-        if (id == PackagedFileProvenance.NativeDimensionScriptId)
+        if (id is PackagedFileProvenance.NativeDimensionScriptId or PackagedFileProvenance.LinkedDimensionScriptId)
         {
             var name = SnippetRequest.Text(fields.GetValueOrDefault("dimension"), "dimension", 255, tool);
             var metres = fields.GetValueOrDefault("metres");
