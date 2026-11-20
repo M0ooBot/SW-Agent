@@ -177,3 +177,9 @@ These checks used SolidWorks 2026 SP0 and disposable files. The regular interact
 | Target opened after admission | A second worker opened the disposable target after `c_01M7XCHYETWYCEACY5M23CDY9F` entered act. The actor refused to save. The open target stayed clean at 20 mm, and the diagnostic named the path and its owning PID. |
 
 The durable records, process identities, hash comparisons and independent reads are under `C:\SwAgentSpikes\e1-native-batch-live` and `C:\SwAgentSpikes\e1-owned-rot`. The final cumulative Windows runs had 2,706 passing tests, 23 skips and zero failures. Debug and Release built without warnings. Eighteen end-to-end tests require an environment without a running SolidWorks process.
+
+## Tray Stop now during an export
+
+During change `c_01M7XFPJWJX4VJZAVCG72HCS4D` the user opened the notification-area menu and could not see **Stop now**. The worker's quiet write stage ran for 120 seconds. A Windows regression reproduced that the supervisor did not notify the tray when the job started. The fix refreshes the menu at dispatch and completion, and shows the instance name on the menu of a named bridge. The combined build at `a143b50` passed 2,707 Windows tests, with 23 skips and zero failures. Debug and Release each built without warnings.
+
+The first attempt and a five-minute run after the fix (`c_01M7XG86GB96WGT0S8N8M00R0Z`) completed their exports normally. Neither recorded a stop event. Their public change histories, timings and bridge logs are under `C:\SwAgentSpikes\e1-attended-stop-now-2022f74` and `C:\SwAgentSpikes\e1-attended-stop-retry-2022f74`.
