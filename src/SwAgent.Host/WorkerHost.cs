@@ -94,6 +94,12 @@ internal sealed record WorkerServices(
     /// </summary>
     public TimeSpan WarmWait { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>The unique pipe generation supplied by the bridge at worker launch.</summary>
+    public string? WorkerGeneration { get; init; }
+
+    /// <summary>Only executable, independently gated write capabilities are announced.</summary>
+    public IReadOnlyList<string>? WriteCapabilities { get; init; }
+
     /// <summary>The instance slot the worker serves (<c>--slot</c>, SPEC/02 §4.1).</summary>
     public SlotId Slot { get; init; } = SlotId.User;
 
@@ -149,6 +155,7 @@ internal sealed class WorkerHost
 {
     private readonly WorkerServices _services;
     private readonly IJournalReplayer _replayer;
+    private readonly WriteBoundaryBroker _writeBoundaries;
     private readonly Channel<IpcMessage> _outbox = Channel.CreateUnbounded<IpcMessage>(new UnboundedChannelOptions { SingleReader = true });
     private readonly object _gate = new();
     private bool _ready;
@@ -170,6 +177,7 @@ internal sealed class WorkerHost
     {
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
+        _writeBoundaries = new(services.Time);
         _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
             services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App, i.Pid, i.Started), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }
@@ -322,7 +330,7 @@ internal sealed class WorkerHost
             var state = _services.Connection.Describe();
             if (state.State != ConnectionState.NoSolidWorks)
                 Post(state);
-            Post(new ReadyMessage(_services.KitVersion, state.State));
+            Post(new ReadyMessage(_services.KitVersion, state.State, _services.WriteCapabilities));
             _ready = true;
 
             // A selection that came before ready (the start already ranked and bound by it) is checked
@@ -443,6 +451,10 @@ internal sealed class WorkerHost
                     break;
                 case CancelMessage cancel:
                     CancelJob(cancel.JobId);
+                    break;
+                case WriteBoundaryAck ack:
+                    if (!_writeBoundaries.Receive(ack))
+                        _services.Log.Event("write.boundaryIgnored", $"{ack.ChangeId} {ack.Next}");
                     break;
                 case SelectionMessage selection:
                     OnSelection(selection);
@@ -566,6 +578,10 @@ internal sealed class WorkerHost
             TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
+            AcknowledgeWriteBoundary = (identity, expected, next, cancel) =>
+                identity.JobId != run.JobId || _services.WorkerGeneration is not { } worker
+                    ? Task.FromException(new InvalidOperationException("The active worker generation cannot acknowledge this change."))
+                    : _writeBoundaries.CommitAsync(identity, worker, expected, next, _outbox.Writer.TryWrite, cancel, _stopping),
         });
         return runner.RunAsync(run, job.Cancel.Token);
     }

@@ -133,7 +133,8 @@ internal sealed record SupervisorSnapshot(
     string? UserDialog = null,
     bool NotResponding = false,
     JobId? RunningJob = null,
-    SeenDialog? KillWaitsFor = null)
+    SeenDialog? KillWaitsFor = null,
+    IReadOnlyList<string>? WriteCapabilities = null)
 {
     /// <summary>The dialog of SPEC/02 §5.1 rows 4 and 10 (connection <c>modal_dialog</c>): holding recovery or the running call, or (row 1) the one a stop waits for; else null.</summary>
     public SeenDialog? ModalDialog => Answer.Dialog;
@@ -202,6 +203,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     private string? _problem;
     private string? _notice;
     private WorkerProcess? _worker;
+    private IReadOnlyList<string>? _writeCapabilities;
     private bool _ready;
     private DateTimeOffset? _readyAt;
     private TaskCompletionSource _readyReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -310,6 +312,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <summary>Raised when what the watchdog should watch, or how often, may have changed (a job sent or ended, an attach, a recovery stage).</summary>
     public event Action? WatchTargetChanged;
+
+    /// <summary>Commits a requested boundary for the reserved job, returning a refusal or null after persistence.</summary>
+    public Func<WriteBoundaryRequest, string?>? CommitWriteBoundary { get; set; }
 
     /// <inheritdoc/>
     public string? NotRunningReason
@@ -437,7 +442,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             var userDialog = _watch.Dialog is { } up && answer.Dialog is null ? up.Title : null; // up, holding no call (SPEC/02 §5.1)
             return new(state, _since, _problem, _notice, _worker?.Pid, _kitVersion, _connection?.State ?? _readyConnectionState, _connection, _status,
                 answer, state == BridgeState.WaitingForSolidWorks ? _waitingDialog : null, _recoveryReport, _selection, PinWaitLocked(), _instances,
-                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null, _jobInFlight, _killWaitsFor);
+                _privateBytes, _scriptsLoaded, _selectionVersion > _answeredVersion, _readyAt, userDialog, _watch.Hung && _watch.Pid is not null, _jobInFlight, _killWaitsFor, _writeCapabilities);
         }
     }
 
@@ -920,6 +925,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _waitingDialog = null;
             _jobInFlight = null;
             _kitVersion = null;
+            _writeCapabilities = null;
             _readyConnectionState = null;
             _connection = null;
             _status = null;
@@ -977,7 +983,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         if (sendSelection)
             _ = SendLatestSelectionAsync(worker);
 
-        var reader = worker.ReadAsync(OnMessage);
+        var reader = worker.ReadAsync(message => OnMessage(worker, message));
         while (true)
         {
             // Each pass waits on fresh tasks; the ones that did not finish are cancelled with the pass.
@@ -1485,6 +1491,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
             _readyAt ??= _time.GetUtcNow();
             _problem = null;
             _kitVersion = ready.KitVersion;
+            _writeCapabilities = ready.WriteCapabilities?.ToArray();
             _readyConnectionState = ready.State;
             _notice = null;
             _waitingDialog = null;
@@ -1500,7 +1507,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         Raise(WatchTargetChanged, "watchTarget");
     }
 
-    private void OnMessage(IpcMessage message)
+    private void OnMessage(WorkerProcess sender, IpcMessage message)
     {
         switch (message)
         {
@@ -1617,10 +1624,48 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 OnSelectionResult(selected);
                 break;
 
+            case WriteBoundaryRequest transition:
+                // Durable I/O cannot run on the private reader. The worker STA is waiting for this reply.
+                _ = Task.Run(() => ReplyWriteBoundaryAsync(sender, transition));
+                break;
+
             default:
                 _log.Event("worker.unexpectedMessage", message.GetType().Name);
                 break;
         }
+    }
+
+    private async Task ReplyWriteBoundaryAsync(WorkerProcess sender, WriteBoundaryRequest transition)
+    {
+        string? refusal;
+        lock (_gate)
+        {
+            var identity = transition.Identity;
+            refusal = ReferenceEquals(_worker, sender) && _connected && !_loopEnded && _jobInFlight == identity.JobId &&
+                sender.PipeName == transition.WorkerGeneration &&
+                _connection is { State: ConnectionState.Attached, SwPid: var pid, SwStart: var started } &&
+                pid == identity.Instance.Pid && started == identity.Instance.Start ? null :
+                "The requesting worker generation, job or attached SolidWorks no longer matches.";
+        }
+        if (refusal is null)
+        {
+            try
+            {
+                refusal = CommitWriteBoundary is { } commit ? commit(transition) : "No approved write is bound to this worker.";
+            }
+#pragma warning disable CA1031 // A damaged or unavailable store must fail closed at the boundary, not fault the worker reader.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                _log.Event("write.boundaryFailed", $"{transition.Identity.ChangeId}: {error.Message}");
+                refusal = "The bridge could not commit the requested durable stage.";
+            }
+        }
+
+        var ack = new WriteBoundaryAck(transition.Identity.JobId, transition.Identity.ChangeId,
+            transition.WorkerGeneration, transition.Nonce, transition.Next, refusal is null, refusal);
+        if (!await sender.SendAsync(ack).ConfigureAwait(false))
+            _log.Event("write.boundaryReplyLost", $"{transition.Identity.ChangeId}: {transition.Next}");
     }
 
     // At ready: the choice the worker was launched with holds; a recycle that asked for this worker is done.

@@ -1,0 +1,69 @@
+using SwAgent.Core.Jobs;
+
+namespace SwAgent.Core.Ipc;
+
+/// <summary>Versioned write features announced by the worker at ready.</summary>
+public static class WriteCapabilities
+{
+    /// <summary>A compiled export from one closed independent part to one STEP file.</summary>
+    public const string ClosedStep = "closed-step-v1";
+}
+
+/// <summary>A durable write boundary that only the bridge may commit.</summary>
+public enum WriteBoundaryStage
+{
+    /// <summary>The worker is revalidating the approval and taking backups.</summary>
+    Backup,
+    /// <summary>The gate is about to allow effectful operations.</summary>
+    Acting,
+    /// <summary>The act has ended and verification may start.</summary>
+    Verifying,
+}
+
+/// <summary>Identity of one approved work item in one SolidWorks process generation.</summary>
+public sealed record WriteBoundaryIdentity(JobId JobId, string ChangeId, string SessionId, InstanceRef Instance,
+    Guid ApprovalNonce, string PlanSha256);
+
+/// <summary>Worker to bridge. Request the next durable stage before proceeding on the STA.</summary>
+public sealed record WriteBoundaryRequest(WriteBoundaryIdentity Identity, string WorkerGeneration, Guid Nonce,
+    WriteBoundaryStage Expected, WriteBoundaryStage Next) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        if (Identity is null)
+            throw new IpcProtocolException("writeBoundary: approved identity is missing.");
+        ValidateEnvelope(Identity.JobId, Identity.ChangeId, WorkerGeneration, Nonce);
+        Wire.Require(!string.IsNullOrWhiteSpace(Identity.SessionId), "writeBoundary: session is empty.");
+        Wire.Require(Identity.ApprovalNonce != Guid.Empty, "writeBoundary: approval nonce is missing.");
+        Wire.Require(Identity.Instance is { Pid: > 0, Start: var started } && started != default,
+            "writeBoundary: SolidWorks process generation is missing.");
+        Wire.Require(Identity.PlanSha256 is { Length: 64 } && Identity.PlanSha256.All(char.IsAsciiHexDigit),
+            "writeBoundary: approval SHA-256 is invalid.");
+        Wire.Require((Expected, Next) is (WriteBoundaryStage.Backup, WriteBoundaryStage.Acting) or
+            (WriteBoundaryStage.Acting, WriteBoundaryStage.Verifying), "writeBoundary: invalid durable transition.");
+    }
+
+    internal static void ValidateEnvelope(JobId job, string change, string worker, Guid nonce)
+    {
+        Wire.Require(JobId.TryParse(job.ToString(), out _), "writeBoundary: job ID is invalid.");
+        Wire.Require(change is { Length: 28 } && change.StartsWith("c_", StringComparison.Ordinal) &&
+            JobId.TryParse("j_" + change[2..], out _), "writeBoundary: change ID is invalid.");
+        Wire.Require(!string.IsNullOrWhiteSpace(worker) && worker.Length <= 128 && nonce != Guid.Empty,
+            "writeBoundary: worker generation or nonce is invalid.");
+    }
+}
+
+/// <summary>Bridge to worker. An affirmative decision means that the requested stage is durable.</summary>
+public sealed record WriteBoundaryAck(JobId JobId, string ChangeId, string WorkerGeneration, Guid Nonce,
+    WriteBoundaryStage Next, bool Committed, string? Reason = null) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        WriteBoundaryRequest.ValidateEnvelope(JobId, ChangeId, WorkerGeneration, Nonce);
+        Wire.Require(Next is WriteBoundaryStage.Acting or WriteBoundaryStage.Verifying, "writeBoundaryAck: invalid stage.");
+        Wire.Require(Committed ? Reason is null : !string.IsNullOrWhiteSpace(Reason),
+            "writeBoundaryAck: a refusal must include a reason and a committed ack must omit it.");
+    }
+}
