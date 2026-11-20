@@ -93,7 +93,7 @@ internal static class AssemblyTimingSmoke
                 }
                 AssertCache(bridge, cold: 1, cached: Pairs);
                 for (var i = 0; i < Pairs; i++)
-                    breakdown.Add(await Fixture(shim, "timingBreakdown").ConfigureAwait(false));
+                    breakdown.Add((await Fixture(shim, "timingBreakdown").ConfigureAwait(false)).DeepClone());
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"Cold p95 {Stats.Of(cold).P95Ms:F2} ms, warm overhead p95 {Stats.Of(warm.Select(pair => pair.OverheadMs)).P95Ms:F2} ms, ordinary overhead p95 {Stats.Of(ordinary.Select(pair => pair.OverheadMs)).P95Ms:F2} ms."));
 
