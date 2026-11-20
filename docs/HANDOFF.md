@@ -45,11 +45,18 @@ one independently measured solid. These cases used worker-owned private fixtures
 The public packaged edit also passed. A test-owned second SolidWorks process,
 two-file restart recovery and a late takeover have since passed live checks.
 The user approved one two-part native edit through the tray. Both parts measured
-25 mm afterward and retained their individual backups. The remaining E1 work
-includes tray Stop now and the dirty, suppressed, lightweight and elevated
-ownership cases.
+25 mm afterward and retained their individual backups. Dirty, suppressed and
+lightweight dependencies each produced a named preflight refusal on real fixtures.
+Tray Stop now and elevated-instance ownership still need acceptance.
 [Native edit and AP214 measurements](spikes/phaseE-packaged-writes.md#closed-native-dimension-and-ap214-recipes)
 · [Multi-file and process-loss evidence](spikes/phaseE-closed-step.md#multi-file-recovery-and-solidworks-process-loss)
+· [Dependency ownership evidence](spikes/phaseE-dependency-ownership.md)
+
+Two additional contract checks are open. A read of a write target must identify
+the current change in its own result. The installed `kit_help` resolves the
+write helpers, but the linked database entries for the new feature and batch
+helpers still need C# sidecars and smoke evidence. The packaged write scripts
+have separate execution evidence on major 34.
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
