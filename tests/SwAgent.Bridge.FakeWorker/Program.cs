@@ -83,6 +83,14 @@ internal static class Program
     private static int? _unusable;
     private static bool _refuseSwitch;
     private static bool _directSwitch;
+    private static string? _workerGeneration;
+    private static bool _closedStep;
+    private static bool _duplicateBoundary;
+    private static bool _wrongApproval;
+    private static bool _stopAfterActing;
+    private static bool _verifyFailure;
+    private static bool _verifyCrash;
+    private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
     private static bool _ignoreShutdown;
@@ -130,6 +138,12 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-closed-step": _closedStep = true; break;
+                case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
+                case "--fake-wrong-approval": _wrongApproval = true; break;
+                case "--fake-stop-after-acting": _stopAfterActing = true; break;
+                case "--fake-verify-failed": _verifyFailure = true; break;
+                case "--fake-verify-crash": _verifyCrash = true; break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
                 case "--fake-ignore-shutdown": ignoreShutdown = _ignoreShutdown = true; break;
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -193,6 +207,7 @@ internal static class Program
         using var stream = new NamedPipeClientStream(".", pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         stream.Connect(10_000);
         _channel = new FramedChannel(stream, leaveOpen: true);
+        _workerGeneration = pipe;
 
         if (SendStages(recovery))
             return 3;
@@ -208,7 +223,8 @@ internal static class Program
                     if (readyDelay > 0)
                         Thread.Sleep(readyDelay);
                 }
-                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached));
+                Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
+                    _closedStep ? [WriteCapabilities.ClosedStep] : null));
                 if (_attached is not null)
                 {
                     Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
@@ -309,6 +325,9 @@ internal static class Program
                         if (_job is { } job && job.Id == c.JobId && !_ignoreCancel)
                             job.Cancel.Cancel();
                     }
+                    break;
+                case WriteBoundaryAck ack:
+                    Volatile.Read(ref _boundaryReply)?.TrySetResult(ack);
                     break;
             }
         }
@@ -510,7 +529,10 @@ internal static class Program
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
                     Sleep(5000, cancel);
-                return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance });
+                var inputs = _closedStep && scope.StepFileName is { } leaf ? FakeInputs(scope, leaf).ToJson() : null;
+                return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance, closedStepInputs = inputs });
+            case WriteActRequest.Tool:
+                return FakeWriteAct(run, cancel);
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -538,6 +560,49 @@ internal static class Program
                 var rows = Enumerable.Range(0, count).Select(i => new object[] { $"Feature{i}" + (big ? new string('x', 40) : ""), "Extrusion", false, 0 }).ToArray();
                 return Value(run, new { summary = $"{count} features", columns = FeatureColumns, rows, total = count });
         }
+    }
+
+    private static ClosedStepInputs FakeInputs(WritePreflightRequest scope, string leaf)
+    {
+        var source = new WriteFileState(new WriteFileIdentity(1, 2, 3), 100, new string('a', 64));
+        var destination = new WriteFileState(new WriteFileIdentity(1, 4, 5), 200, new string('b', 64));
+        return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, destination);
+    }
+
+    private static ResultMessage FakeWriteAct(RunMessage run, CancellationToken cancel)
+    {
+        var act = WriteActRequest.Parse(run.Payload);
+        var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Instance,
+            Guid.ParseExact(act.Nonce, "N"), _wrongApproval ? new string('c', 64) : act.PlanHash);
+        var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+        if (!SendBoundary(request, cancel).Committed)
+            return Refused("Bridge refused the act boundary.");
+        if (_duplicateBoundary && SendBoundary(request, cancel).Committed)
+            return Refused("Bridge accepted a duplicate act boundary.");
+        if (_stopAfterActing)
+            return Refused("Worker stopped after the act began.");
+        if (!SendBoundary(request with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting, Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+            return Refused("Bridge refused the verification boundary.");
+        if (_verifyFailure)
+            return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
+        if (_verifyCrash)
+            Environment.Exit(3);
+        return Value(run, new { summary = "Fake compiler behavior was admitted and verified.", planHash = act.PlanHash, fileName = act.Plan.FileName });
+
+        ResultMessage Refused(string reason) =>
+            ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);
+    }
+
+    private static WriteBoundaryAck SendBoundary(WriteBoundaryRequest request, CancellationToken cancel)
+    {
+        var waiting = new TaskCompletionSource<WriteBoundaryAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _boundaryReply, waiting);
+        try
+        {
+            Send(request);
+            return waiting.Task.WaitAsync(TimeSpan.FromSeconds(5), cancel).GetAwaiter().GetResult();
+        }
+        finally { Volatile.Write(ref _boundaryReply, null); }
     }
 
     private static ResultMessage Query(RunMessage run, CancellationToken cancel)

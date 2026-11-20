@@ -51,8 +51,8 @@
     },
     {
       "name": "sw_run_snippet",
-      "title": "Run a verified SolidWorks read or request export preflight",
-      "description": "Run trusted synchronous C# with ctx.Sw, ctx.Params, and Kit for read-only snippets. Name every open target and return JSON through ctx.SetResult. The writes-new-files effect currently inspects export scope and records a durable change. Write execution and confirmation are unavailable. Poll sw_change(id) if pending.",
+      "title": "Run a verified SolidWorks snippet",
+      "description": "For read-only C#, name every open target and return JSON through ctx.SetResult. A compatible worker can request user confirmation for one guarded closed-part STEP export with effects writes-new-files. Supply outputFolder and params.fileName, a single STEP filename. The supported body is Kit.Docs.Export(ctx.Params.GetFiles(\"targets\")[0], Path.Combine(ctx.Params.GetFolder(\"output\"), ctx.Params.GetString(\"fileName\"))); Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -67,7 +67,7 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare read-only execution or writes-new-files preflight.",
+            "description": "Declare read-only execution or a guarded writes-new-files request.",
             "type": "string",
             "enum": [
               "read-only",
@@ -75,7 +75,7 @@
             ]
           },
           "targets": {
-            "description": "Read-only: open model paths or doc:Title for untitled models. Export preflight: zero or one closed part path.",
+            "description": "Open model paths or doc:Title for a read-only snippet. Supply one closed part path for the supported export.",
             "type": "array",
             "items": {
               "type": "string",
@@ -83,7 +83,7 @@
             }
           },
           "outputFolder": {
-            "description": "Required existing output folder for export preflight. Omit for read-only.",
+            "description": "Existing output folder for a guarded export. Omit for read-only.",
             "type": "string"
           },
           "params": {
@@ -118,7 +118,8 @@
         ]
       },
       "annotations": {
-        "readOnlyHint": true
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -291,7 +292,7 @@
     {
       "name": "sw_cancel",
       "title": "Cancel a pending call",
-      "description": "Cancel a queued or running job or export preflight owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",
+      "description": "Cancel a queued or running job or guarded export owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",
       "inputSchema": {
         "type": "object",
         "properties": {

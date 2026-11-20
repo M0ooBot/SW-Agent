@@ -4,7 +4,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Core.Ipc;
 
 /// <summary>Inspection scope of an export snippet. Its code stays in the bridge's durable record.</summary>
-public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder)
+public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null)
 {
     /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
     public const string Tool = "write_preflight";
@@ -13,7 +13,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     public static WritePreflightRequest FromSnippet(JsonElement payload, CallerInfo caller)
     {
         var fields = SnippetRequest.Fields(payload);
-        _ = SnippetRequest.Text(fields.GetValueOrDefault("code"), "code", VerifiedScriptRequest.MaxCodeLength);
+        var code = SnippetRequest.Text(fields.GetValueOrDefault("code"), "code", VerifiedScriptRequest.MaxCodeLength);
         _ = SnippetRequest.Text(fields.GetValueOrDefault("purpose"), "purpose", 4096);
         if (SnippetRequest.Text(fields.GetValueOrDefault("effects"), "effects", 32) != "writes-new-files")
             throw Invalid("Expected the writes-new-files effect.");
@@ -28,9 +28,18 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
 
         if (fields.TryGetValue("newDocument", out var creation) && creation.ValueKind != JsonValueKind.Null)
             throw Invalid("A file export cannot create a visible SolidWorks document.");
-        _ = SnippetRequest.ParseParameters(fields.GetValueOrDefault("params"));
+        var parameters = SnippetRequest.ParseParameters(fields.GetValueOrDefault("params"));
         var output = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
-        return new(null, paths, AsWindows(output, caller, "outputFolder"));
+        var stepFileName = string.Equals(code.Trim(), ClosedStepPlan.SupportedCode, StringComparison.Ordinal) ? ReadStepFileName() : null;
+        return new(null, paths, AsWindows(output, caller, "outputFolder"), stepFileName);
+
+        string ReadStepFileName()
+        {
+            if (paths.Length != 1 || parameters.Count != 1 ||
+                !parameters.TryGetValue("fileName", out var raw) || raw is not string leaf || !ClosedStepPlan.IsStepLeaf(leaf))
+                throw Invalid("The closed STEP export requires one target and params.fileName set to a single STEP filename.");
+            return leaf;
+        }
     }
 
     /// <summary>Send only the inspection scope to the worker.</summary>
@@ -40,12 +49,13 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     public static WritePreflightRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Count != 3 || !fields.ContainsKey("instance") || !fields.ContainsKey("targets") ||
-            !fields.ContainsKey("outputFolder"))
+        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName")) ||
+            !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
         if (request is null || request.Instance is not { Pid: > 0, Start: var start } || start == default ||
-            request.Targets is not { Count: <= 1 } || string.IsNullOrWhiteSpace(request.OutputFolder))
+            request.Targets is not { Count: <= 1 } || string.IsNullOrWhiteSpace(request.OutputFolder) ||
+            (request.StepFileName is { } leaf && (request.Targets.Count != 1 || !ClosedStepPlan.IsStepLeaf(leaf))))
             throw new ArgumentException("The bound export preflight scope is invalid.");
         return request;
     }

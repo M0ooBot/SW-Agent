@@ -21,4 +21,5 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(WritePreflightRequest))]
 [JsonSerializable(typeof(WriteActRequest))]
 [JsonSerializable(typeof(ClosedStepPlan))]
+[JsonSerializable(typeof(ClosedStepInputs))]
 internal sealed partial class IpcJsonContext : JsonSerializerContext;

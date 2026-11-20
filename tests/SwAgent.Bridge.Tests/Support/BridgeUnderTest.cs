@@ -24,6 +24,10 @@ internal sealed record BridgeSetup
 
     public TimeSpan? SessionGrace { get; init; }
 
+    public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
+
+    public TimeSpan? WriteApprovalTimeout { get; init; }
+
     public string? KitXml { get; init; }
 
     public bool TestCommands { get; init; }
@@ -110,6 +114,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             TestSlots = [.. setup.TestSlots.Select((args, i) => new SlotConfig(SlotId.Test(i + 1), Options(SlotId.Test(i + 1), args), AllowedOnly: setup.AllowedOnly, PinRefused: "a test slot takes no pin"))],
             AllowedOnly = setup.AllowedOnly,
             SessionGrace = setup.SessionGrace,
+            WriteApprovalPresenter = setup.WriteApprovalPresenter,
+            WriteApprovalTimeout = setup.WriteApprovalTimeout,
             PinRefused = setup.PinRefused,
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
