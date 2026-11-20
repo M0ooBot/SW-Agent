@@ -18,6 +18,20 @@ integration still needs to associate each observer with its document, verify act
 under extra notifications, and exercise user closes while identity references are held.
 The reviewed compiler fix that cleared the Windows Host suite merged at `6bfca7e`.
 
+**Phase D hidden-open recovery.** Both applications now journal the original visibility
+defaults under the shared mutex. Recovery can restore the defaults after a worker crash.
+Closing a document requires a durable record that the worker opened it. A crash before
+that record commits leaves disputed documents open and reports them. The reviewed changes
+are on `codex/phase-d` in SW-Agent (`30c8cf6`) and SW File Manager (`2c7a00d`).
+See the [hidden-open evidence](spikes/05-hidden-docs.md).
+
+**Phase D file observation.** The reviewed Windows observer merged at `6db2b7e`. It
+covers ordinary files on local fixed NTFS volumes on supported Windows builds and refuses
+preflight when it cannot establish coverage. The verification pass waits for pending write
+notifications before declaring a watched file clean. The [observer tests and timing
+samples](spikes/09-file-observation.md) use disposable files. The full-API read still
+needs its own SolidWorks save and dependency checks.
+
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.
 
