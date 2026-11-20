@@ -19,31 +19,33 @@ public sealed partial class PluginGeneratorTests
     public void The_Windows_and_WSL_sides_equal_their_golden_outputs()
     {
         using var scratch = new PluginScratch();
-        scratch.WriteSides();
+        scratch.WriteSides(codexWindows: true, codexWsl: true);
         scratch.Generate(scratch.Package());
 
-        Golden.Check(scratch.DataRoot, ("windows", scratch.Side("windows")), ("wsl", scratch.Side("wsl")));
+        Golden.Check(scratch.DataRoot, ("windows", scratch.Side("windows")), ("wsl", scratch.Side("wsl")),
+            ("codex-windows", scratch.Side("codex-windows")), ("codex-wsl", scratch.Side("codex-wsl")));
     }
 
     [Fact]
     public void A_test_instance_equals_its_golden_output()
     {
         using var scratch = new PluginScratch("devtest");
-        scratch.WriteSides(wslDataRoot: "/mnt/c/Users/test/AppData/Local/SwAgentData-devtest");
+        scratch.WriteSides(wslDataRoot: "/mnt/c/Users/test/AppData/Local/SwAgentData-devtest", codexWindows: true, codexWsl: true);
         scratch.Generate(scratch.Package());
 
-        Golden.Check(scratch.DataRoot, ("test-instance/windows", scratch.Side("windows")), ("test-instance/wsl", scratch.Side("wsl")));
+        Golden.Check(scratch.DataRoot, ("test-instance/windows", scratch.Side("windows")), ("test-instance/wsl", scratch.Side("wsl")),
+            ("test-instance/codex-windows", scratch.Side("codex-windows")), ("test-instance/codex-wsl", scratch.Side("codex-wsl")));
     }
 
     [Fact]
     public void The_package_skill_folders_are_copied_byte_for_byte()
     {
         using var scratch = new PluginScratch();
-        scratch.WriteSides();
+        scratch.WriteSides(codexWindows: true, codexWsl: true);
         var package = scratch.Package();
-        scratch.Generate(package);
+        var result = scratch.Generate(package);
 
-        foreach (var side in new[] { "windows", "wsl" })
+        foreach (var side in result.Sides.Select(s => s.Side))
         {
             var plugin = scratch.Plugin(side);
             var copied = Directory.EnumerateFiles(Path.Combine(plugin, "skills"), "*", SearchOption.AllDirectories)
@@ -60,6 +62,66 @@ public sealed partial class PluginGeneratorTests
                 File.ReadAllBytes(Path.Combine(package.Root, p)),
                 File.ReadAllBytes(Path.Combine(plugin, p))));
         }
+    }
+
+    [Fact]
+    public void Codex_switches_are_optional_and_independent_of_Claude_Code_generation()
+    {
+        using var scratch = new PluginScratch("devtest");
+        scratch.WriteSides(windows: false, wslDataRoot: null);
+        Assert.Empty(scratch.Generator.StaleSides(scratch.DataRoot, null));
+
+        scratch.WriteSides(windows: false, wslDataRoot: null, codexWindows: false, codexWsl: true);
+        Assert.Equal(["codex-wsl"], scratch.Generator.StaleSides(scratch.DataRoot, null));
+        var result = Assert.Single(scratch.Generate(null).Sides);
+        Assert.Equal("codex plugin add sw-agent@sw-agent-codex-devtest", result.RefreshCommand);
+        Assert.False(Directory.Exists(scratch.Side("wsl")));
+        Assert.Empty(scratch.Generator.StaleSides(scratch.DataRoot, null));
+
+        var manifest = Path.Combine(scratch.Side(result.Side), ".agents", "plugins", "marketplace.json");
+        File.WriteAllText(manifest, """{"plugins":[{"source":{"source":"git","path":"./sw-agent-1"}}]}""");
+        Assert.Equal(["codex-wsl"], scratch.Generator.StaleSides(scratch.DataRoot, null));
+    }
+
+    [Fact]
+    public void A_malformed_Codex_switch_is_refused_without_writing_marketplaces()
+    {
+        using var scratch = new PluginScratch();
+        scratch.WriteSides();
+        File.WriteAllText(PluginSides.PathFor(scratch.DataRoot), """{"windows":true,"wsl":null,"codexWindows":"true"}""");
+
+        var error = Assert.Throws<PluginGenerationException>(() => scratch.Generator.GenerateSides(scratch.DataRoot, null));
+        Assert.Contains("'codexWindows' must be true or false.", error.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetDirectories(scratch.DataRoot.PluginDir));
+    }
+
+    [Fact]
+    public void A_held_Codex_marketplace_keeps_the_previous_generation_and_the_other_side_still_switches()
+    {
+        using var scratch = new PluginScratch("devtest");
+        scratch.WriteSides(windows: false, wslDataRoot: null, codexWindows: true, codexWsl: true);
+        var package = scratch.Package();
+        scratch.Generate(package);
+        var previous = scratch.Plugin("codex-windows");
+        var oldSkill = File.ReadAllText(Path.Combine(previous, "skills", "sw-agent", "SKILL.md"));
+        var manifest = Path.Combine(scratch.Side("codex-windows"), ".agents", "plugins", "marketplace.json");
+        var next = scratch.Package(TestPackageBuilder.Standard("2.1.0"));
+        PluginGenerationResult result;
+        using (new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.Read))
+            result = scratch.Generator.GenerateSides(scratch.DataRoot, next);
+
+        Assert.Equal(PluginSideOutcome.Failed, result.Sides[0].Outcome);
+        Assert.Null(result.Sides[0].RefreshCommand);
+        Assert.Equal(PluginSideOutcome.Generated, result.Sides[1].Outcome);
+        Assert.Equal(previous, scratch.Plugin("codex-windows"));
+        Assert.Equal(oldSkill, File.ReadAllText(Path.Combine(previous, "skills", "sw-agent", "SKILL.md")));
+        Assert.Equal(["sw-agent-1"], GenerationFolders(scratch, "codex-windows"));
+        Assert.Equal(["codex-windows"], scratch.Generator.StaleSides(scratch.DataRoot, next));
+
+        scratch.Generate(next);
+        Assert.Equal(["sw-agent-1", "sw-agent-2"], GenerationFolders(scratch, "codex-windows"));
+        Assert.Contains("SW-Macro-Database 2.1.0.", File.ReadAllText(Path.Combine(scratch.Plugin("codex-windows"), "skills", "sw-agent", "SKILL.md")), StringComparison.Ordinal);
+        Assert.Empty(scratch.Generator.StaleSides(scratch.DataRoot, next));
     }
 
     [Fact]

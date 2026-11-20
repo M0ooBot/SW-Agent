@@ -709,8 +709,10 @@ code (§16).
   `@DATA_ROOT_WSL@` with `Expand-WslTemplate`'s rules (one occurrence, LF, no BOM, `'` written `'\''`).
 - **`plugin\generate.json`** (written by the dev install): the sides and the one value only the dev
   install can know, `{"windows": true, "wsl": {"dataRoot": "<wslpath -u of the data root>"}}` or
-  `"wsl": null`. Add Codex Windows and WSL generation switches, with missing Codex switches
-  treated as disabled for installations written before those fields exist. The bridge never runs
+  `"wsl": null` selects no Claude Code WSL side. Optional booleans `"codexWindows"` and
+  `"codexWsl"` select the Codex sides independently and default to false in older files.
+  The Codex WSL side uses the WSL launcher the installer sets up, even when Claude Code WSL
+  generation is disabled. The bridge never runs
   `wsl.exe` for this.
 - **From the package:** `skills/sw-macro-database/**` and `skills/sw-macro-contribute/**` are copied into
   `sw-agent/skills/` of every generated Claude Code and Codex side.
@@ -726,6 +728,8 @@ code (§16).
   from the folder its `source` names, and follows a changed `source` with no update command). A side,
   `plugin\<side>\`, holds `.claude-plugin\marketplace.json` and the plugin in a generation folder
   `sw-agent-<n>\`, which the marketplace's one plugin entry names as its `source` (`./sw-agent-<n>`).
+  A Codex side uses the same switch and retention rules with `.agents/plugins/marketplace.json`
+  and the local plugin entry's `source.path`.
   Each regeneration writes a **new** folder `sw-agent-<n+1>\` (never renamed; generation names are
   matched ignoring case, and a name already taken by anything is skipped for the next free one), then replaces
   `marketplace.json` in one rename (written to `marketplace.json.new`, then moved over it with

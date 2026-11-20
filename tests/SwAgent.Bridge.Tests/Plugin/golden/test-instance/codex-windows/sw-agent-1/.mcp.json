@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "swagent": {
+      "command": "<DATA_ROOT>\\bin\\SwAgent.Shim.exe",
+      "args": ["--caller", "windows", "--instance", "devtest"],
+      "tool_timeout_sec": 120
+    }
+  }
+}

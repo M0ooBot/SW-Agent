@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/sw-agent-shim-devtest\" --codex-deny-check",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

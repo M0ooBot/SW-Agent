@@ -1,0 +1,20 @@
+{
+  "name": "sw-agent-codex",
+  "interface": {
+    "displayName": "SW-Agent (local)"
+  },
+  "plugins": [
+    {
+      "name": "sw-agent",
+      "source": {
+        "source": "local",
+        "path": "./sw-agent-1"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
