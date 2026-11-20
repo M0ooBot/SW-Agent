@@ -32,6 +32,8 @@ internal sealed record BridgeSetup
 
     public bool TestCommands { get; init; }
 
+    public string? Instance { get; init; }
+
     /// <summary>Runs before the bridge starts, with its data root (files a start finds).</summary>
     public Action<DataRoot>? BeforeStart { get; init; }
 
@@ -87,7 +89,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");
         if (setup.KitXml is not null)
             File.WriteAllText(kitXmlPath, setup.KitXml);
-        PipeName = Endpoints.AgentPipeName(CurrentUser.Sid(), FakeWorkers.NewInstance());
+        PipeName = Endpoints.AgentPipeName(CurrentUser.Sid(), setup.Instance ?? FakeWorkers.NewInstance());
         StartsFile = Path.Combine(_temp.Path, "starts.txt");
         var shape = setup.Supervisor ?? (o => o);
         SupervisorOptions Options(SlotId slot, IReadOnlyList<string> args)
