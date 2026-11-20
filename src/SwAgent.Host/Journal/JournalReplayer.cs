@@ -1,3 +1,4 @@
+using SwHiddenOpen;
 using System.Runtime.InteropServices;
 using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
@@ -83,7 +84,8 @@ internal sealed class JournalReplayer<TDoc>(
     private readonly Dictionary<string, HashSet<string>> _scopes = new(StringComparer.Ordinal);
 
     /// <inheritdoc/>
-    public bool HasEntries(AttachedInstance instance) => states.For(instance).Journal.Entries.Count > 0;
+    public bool HasEntries(AttachedInstance instance) => states.For(instance).Journal.Entries.Count > 0
+        || HiddenOpenLock.NeedsRepair((instance.Pid, instance.Started));
 
     /// <inheritdoc/>
     public ReplayPass Replay(AttachedInstance instance)
@@ -95,8 +97,22 @@ internal sealed class JournalReplayer<TDoc>(
             return lost;
         var host = hostFor(instance);
 
-        if (state.Unrestored.Any && RestoreVisibility(instance, state, host) == OutstandingVisibility.SolidWorksLost)
-            return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while DocumentVisible was being set back");
+        try
+        {
+            using var gate = HiddenOpenLock.Enter(host.SessionIdentity, message => log.Event("replay.mutex", message));
+            gate.Repair(host.SetDocumentVisible, host.GetDocumentVisible, message => log.Event("replay.mutex", message));
+            if (state.Unrestored.Any && RestoreVisibility(instance, state, host) == OutstandingVisibility.SolidWorksLost)
+                return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while DocumentVisible was being set back");
+        }
+        catch (Exception ex) when (ComErrors.IsDisconnect(ex))
+        {
+            return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while shared visibility was being repaired");
+        }
+        catch (Exception ex) when (ex is HiddenOpenBusyException or IOException or UnauthorizedAccessException or COMException)
+        {
+            log.Event("replay.visibilityRepairFailed", ex.Message);
+            return new ReplayPass(ReplayOutcome.Incomplete, ex.Message);
+        }
 
         var hidden = new HiddenDoc<TDoc>(host, state.Journal, state.Leftovers, state.Unrestored, log, time);
         var stillOpen = new List<string>();

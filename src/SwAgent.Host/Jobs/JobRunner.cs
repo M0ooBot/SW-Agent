@@ -306,7 +306,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             var state = services.StateFor(instance!);
             return new HiddenDoc<ModelDoc2>(
-                new SldWorksHiddenDocHost(app),
+                new SldWorksHiddenDocHost(app, instance!.Pid, instance.Started),
                 state.Journal,
                 state.Leftovers,
                 state.Unrestored,

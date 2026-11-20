@@ -11,15 +11,24 @@ namespace SwAgent.Host.Documents;
 /// names. STA thread only.
 /// </summary>
 /// <param name="app">The attached SolidWorks.</param>
-internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<ModelDoc2>
+/// <param name="pid">The SolidWorks process identifier.</param>
+/// <param name="started">The process generation.</param>
+internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffset started) : IHiddenDocHost<ModelDoc2>
 {
+    public (int Pid, DateTimeOffset Started)? SessionIdentity => (pid, started);
+
     private const int OpenOptions = (int)swOpenDocOptions_e.swOpenDocOptions_Silent | (int)swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
 
     /// <inheritdoc/>
     public bool GetDocumentVisible(int type) => app.GetDocumentVisible(type);
 
     /// <inheritdoc/>
-    public void SetDocumentVisible(bool visible, int type) => app.DocumentVisible(visible, type);
+    public void SetDocumentVisible(bool visible, int type)
+    {
+        app.DocumentVisible(visible, type);
+        if (app.GetDocumentVisible(type) != visible)
+            throw new IOException($"SolidWorks did not set the visibility default for document type {type}.");
+    }
 
     /// <inheritdoc/>
     /// <remarks>

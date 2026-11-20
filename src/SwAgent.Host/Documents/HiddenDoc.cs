@@ -1,3 +1,4 @@
+using SwHiddenOpen;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
@@ -134,74 +135,79 @@ internal sealed class HiddenDoc<TDoc>
             throw new KitArgumentException($"'{path}' is not a SolidWorks part, assembly or drawing.", nameof(path));
         cancel.ThrowIfCancellationRequested();
 
-        if (_unrestored.Any)
-            RetryUnrestored();
         if (_leftovers.Any)
             RetryLeftovers();
 
-        var before = _host.OpenDocuments();
-        var earlier = _leftovers.Paths;
-        if (before.Where(d => SameFileName(d, path)).Select(d => (OpenDocument?)d).FirstOrDefault() is { } conflict)
-            throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, earlier.Contains(conflict.Path));
-        var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
-        var userNames = FileNames(users);
-
-        // Hide every document type, not just this one's: an in-context part drags its context
-        // assembly in, and a drawing its models; each would otherwise open in a window.
-        // A type an earlier call could not set back keeps its entry: its old value is the entry's,
-        // since the live setting is the worker's own "off".
-        var hide = new List<DocumentVisibleEntry>(DocTypes.SolidWorksTypes.Count);
-        var fresh = new List<DocumentVisibleEntry>(DocTypes.SolidWorksTypes.Count);
-        foreach (var t in DocTypes.SolidWorksTypes)
-        {
-            if (_unrestored.For(t) is { } outstanding)
-            {
-                hide.Add(outstanding);
-            }
-            else if (ReadVisible(t))
-            {
-                var entry = new DocumentVisibleEntry(JournalEntry.NewId(), _time.GetUtcNow(), t, Old: true);
-                hide.Add(entry);
-                fresh.Add(entry);
-            }
-        }
-        _journal.Append(fresh); // write-ahead: nothing has changed if this throws
-
-        var openEntry = new HiddenOpenEntry(JournalEntry.NewId(), _time.GetUtcNow(), path, [.. users.Where(d => d.Path.Length > 0).Select(d => d.Path)]);
         TDoc? document = null;
         Exception? failure = null;
         T result = default!;
-#pragma warning disable CA1031 // Every failure is kept and rethrown below, after the cleanup it needs.
-        try
+        IReadOnlySet<string> earlier;
+        HashSet<string> userNames;
+        HiddenOpenEntry openEntry;
+        using (var gate = HiddenOpenLock.Enter(_host.SessionIdentity, message => _log.Event("hidden.mutex", message), cancel: cancel))
         {
-            foreach (var entry in hide)
-                _host.SetDocumentVisible(false, entry.Type);
-            _journal.Append([openEntry]);
+            gate.Repair(_host.SetDocumentVisible, _host.GetDocumentVisible, message => _log.Event("hidden.mutex", message));
+            if (_unrestored.Any)
+                RetryUnrestored(path);
             cancel.ThrowIfCancellationRequested();
-            document = Open(path, type, cancel, out var alreadyOpen);
-            if (alreadyOpen)
+
+            var before = _host.OpenDocuments();
+            earlier = _leftovers.Paths;
+            if (before.Where(d => SameFileName(d, path)).Select(d => (OpenDocument?)d).FirstOrDefault() is { } conflict)
+                throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, earlier.Contains(conflict.Path));
+            var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
+            userNames = FileNames(users);
+
+            // Suppress windows for any dependencies the open loads, regardless of their type.
+            var original = DocTypes.SolidWorksTypes.ToDictionary(t => t, _host.GetDocumentVisible);
+            var hide = original.Where(pair => pair.Value)
+                .Select(pair => new DocumentVisibleEntry(JournalEntry.NewId(), _time.GetUtcNow(), pair.Key, Old: true))
+                .ToList();
+            if (hide.Count > 0)
+                gate.Record(t => original[t]);
+            _journal.Append(hide); // write-ahead: nothing has changed if this throws
+
+            openEntry = new HiddenOpenEntry(JournalEntry.NewId(), _time.GetUtcNow(), path, [.. users.Where(d => d.Path.Length > 0).Select(d => d.Path)]);
+#pragma warning disable CA1031 // Every failure is kept and rethrown below, after the cleanup it needs.
+            try
             {
-                // Checked against above, so a race with the user: the document is theirs. Its file
-                // name joins the user's, so no sweep ever takes it for the call's own.
-                userNames.Add(Path.GetFileName(path));
-                if (Path.GetFileName(_host.PathOf(document)) is { Length: > 0 } reported)
-                    userNames.Add(reported);
-                _log.Event("hidden.alreadyOpen", $"'{path}' was already open; it is read but never closed");
+                cancel.ThrowIfCancellationRequested();
+                foreach (var entry in hide)
+                    _host.SetDocumentVisible(false, entry.Type);
+                _journal.Append([openEntry]);
+                cancel.ThrowIfCancellationRequested();
+                document = Open(path, type, cancel, out var alreadyOpen);
+                if (alreadyOpen)
+                {
+                    // Checked against above, so a race with the user: the document is theirs. Its file
+                    // name joins the user's, so no sweep ever takes it for the call's own.
+                    userNames.Add(Path.GetFileName(path));
+                    if (Path.GetFileName(_host.PathOf(document)) is { Length: > 0 } reported)
+                        userNames.Add(reported);
+                    _log.Event("hidden.alreadyOpen", $"'{path}' was already open; it is read but never closed");
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            failure = ex;
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+
+            try
+            {
+                if (RestoreVisibility(hide) is { } restoreFailure)
+                    failure = ComErrors.IsDisconnect(restoreFailure) ? failure ?? restoreFailure : new VisibilityNotRestoredException(path, restoreFailure, failure);
+                else if (hide.Count > 0)
+                    gate.Complete();
+            }
+            catch (Exception ex)
+            {
+                failure ??= ex;
+            }
         }
 
         // From here to the cleanup nothing may escape: whatever happens, the cleanup runs.
         try
         {
-            // The window ends as soon as the open returns, whatever it returned. Visibility left off
-            // is reported over anything else (it outlasts the call), unless SolidWorks is gone.
-            if (RestoreVisibility(hide) is { } restoreFailure)
-                failure = ComErrors.IsDisconnect(restoreFailure) ? failure ?? restoreFailure : new VisibilityNotRestoredException(path, restoreFailure, failure);
-
             if (failure is null)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -292,21 +298,6 @@ internal sealed class HiddenDoc<TDoc>
         return [.. candidates.Where(d => !holders.ContainsKey(Path.GetFileName(d.Path))).Select(d => d.Path)];
     }
 
-    private bool ReadVisible(int type)
-    {
-        try
-        {
-            return _host.GetDocumentVisible(type);
-        }
-        catch (COMException ex) when (!ComErrors.IsDisconnect(ex.HResult))
-        {
-            // As SW File Manager: unknown counts as visible, SolidWorks' default, which is what
-            // the restore then sets.
-            _log.Event("hidden.visibleUnreadable", $"type={type} {ComErrors.Hex(ex.HResult)}");
-            return true;
-        }
-    }
-
     private TDoc Open(string path, int type, CancellationToken cancel, out bool alreadyOpen)
     {
         _options.OnOpening?.Invoke(true);
@@ -337,7 +328,15 @@ internal sealed class HiddenDoc<TDoc>
     private Exception? RestoreVisibility(List<DocumentVisibleEntry> hidden) => _restorer.Restore(hidden);
 
     /// <summary>Sets back the visibility defaults an earlier call, or an earlier worker, left off.</summary>
-    private void RetryUnrestored() => _restorer.RetryOutstanding();
+    private void RetryUnrestored(string path)
+    {
+        if (_restorer.Restore(_unrestored.Entries) is { } ex)
+        {
+            if (ComErrors.IsDisconnect(ex))
+                ExceptionDispatchInfo.Capture(ex).Throw();
+            throw new VisibilityNotRestoredException(path, ex, null);
+        }
+    }
 
     /// <summary>
     /// Releases the document and sweeps what the call opened; removes the open's journal entry when

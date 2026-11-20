@@ -15,6 +15,8 @@ internal readonly record struct OpenDocument(string Path, string Title, bool Vis
 internal interface IHiddenDocHost<TDoc>
     where TDoc : class
 {
+    (int Pid, DateTimeOffset Started)? SessionIdentity => null;
+
     /// <summary><c>ISldWorks.GetDocumentVisible</c>.</summary>
     bool GetDocumentVisible(int type);
 

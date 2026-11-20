@@ -401,7 +401,7 @@ internal static class WorkerSmoke
             static string Flat(object? value) => value is object[] items ? string.Join(" | ", items.Select(i => i?.ToString() ?? "null")) : value?.ToString() ?? "null";
             var raw = Flat(app.GetDocumentDependencies2(fixtures.Assembly, true, false, false));
             var searched = Flat(app.GetDocumentDependencies2(fixtures.Assembly, true, true, false));
-            var host = new SldWorksHiddenDocHost(app);
+            var host = new SldWorksHiddenDocHost(app, sw.Pid, sw.Started);
             var dependencies = host.Dependencies(fixtures.Assembly);
 
             int errors = 0, warnings = 0;

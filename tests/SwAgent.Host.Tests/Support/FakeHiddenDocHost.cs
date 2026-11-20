@@ -52,6 +52,8 @@ internal sealed class FakeDoc(string path, string? title = null)
 /// </summary>
 internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<FakeDoc>
 {
+    public (int Pid, DateTimeOffset Started)? SessionIdentity { get; set; }
+
     private readonly List<FakeDoc> _open = [];
     private bool _collected;
 

@@ -274,15 +274,17 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
-    public void A_type_still_left_off_takes_its_old_value_from_the_entry_not_the_live_setting()
+    public void A_hidden_open_waits_for_outstanding_visibility_to_be_restored()
     {
-        // The restore fails, and fails again when the next call retries it first; that call must
-        // still treat parts as visible (the entry's value), not "off" (the worker's own), and set it back.
         _host.RestoreFailures[1] = 2;
         Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
 
-        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
+        _events.Clear();
+        Assert.Throws<VisibilityNotRestoredException>(() => HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None));
+        Assert.DoesNotContain(_events, e => e.StartsWith("open ", StringComparison.Ordinal));
+        Assert.False(_host.Visible[1]);
 
+        HiddenDoc().With(@"C:\Work\b.SLDPRT", _ => 0, CancellationToken.None);
         Assert.True(_host.Visible[1]);
         AssertSessionAsFound();
     }

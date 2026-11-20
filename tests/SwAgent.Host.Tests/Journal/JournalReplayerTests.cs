@@ -52,9 +52,12 @@ public sealed class JournalReplayerTests : IDisposable
     }
 
     [Fact]
-    public void Visibility_comes_back_before_anything_is_closed()
+    public void A_local_visibility_journal_without_a_shared_record_is_replayed_before_closing_documents()
     {
         LeaveAKilledHiddenOpen();
+        var identity = (Instance.Pid, Instance.Started);
+        _host.SessionIdentity = identity;
+        Assert.False(SwHiddenOpen.HiddenOpenLock.NeedsRepair(identity));
 
         Replayer().Replay(Instance);
 
