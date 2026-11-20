@@ -64,7 +64,8 @@ function Write-PluginGenerationConfig([string] $Path, $Configuration) {
     }
 }
 
-# Phase B used --no-checkout at this exact origin. Keep any worktree entries or local-only history.
+# Phase B used --no-checkout at the old origin. Also recognize caches relinked after the GitHub rename.
+# Keep any worktree entries or local-only history.
 function Remove-LegacyKnowledgeClone([string] $DataRoot) {
     $rootPath = [System.IO.Path]::GetFullPath($DataRoot)
     $legacy = Join-Path $rootPath 'cache\SW-Macro-Database'
@@ -78,7 +79,10 @@ function Remove-LegacyKnowledgeClone([string] $DataRoot) {
     $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $git) { return }
     $origin = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'config', '--local', '--get', 'remote.origin.url')
-    if ($origin.ExitCode -ne 0 -or $origin.StdOut.Trim() -cne 'https://github.com/MoZ200701/SW-Macro-Database.git') { return }
+    if ($origin.ExitCode -ne 0 -or $origin.StdOut.Trim() -cnotin @(
+        'https://github.com/MoZ200701/SW-Macro-Database.git',
+        'https://github.com/M0ooBot/SW-Macro-Database.git'
+    )) { return }
 
     if (@(Get-ChildItem -LiteralPath $legacy -Force | Where-Object { $_.Name -cne '.git' }).Count -gt 0) { return }
     $local = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'rev-list', '--max-count=1', '--all', '--not', '--remotes=origin')

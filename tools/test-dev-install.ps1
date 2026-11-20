@@ -128,25 +128,34 @@ try {
     Check 'legacy cleanup leaves a same-named ordinary directory' ((Get-FolderText $legacy) -ceq 'local data')
     $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($git) {
-        $init = Invoke-Process $git.Source @('-C', $legacy, 'init', '--quiet')
-        if ($init.ExitCode -ne 0) { throw (Format-ProcessOutput $init) }
-        $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'add', 'origin', 'https://example.invalid/unrelated.git')
-        if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
-        Remove-LegacyKnowledgeClone $root
-        Check 'legacy cleanup leaves a repository with another origin' ((Get-FolderText $legacy) -ceq 'local data')
-        $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'set-url', 'origin', 'https://github.com/MoZ200701/SW-Macro-Database.git')
-        if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
-        Remove-LegacyKnowledgeClone $root
-        Check 'legacy cleanup preserves working-tree entries at the expected origin' ((Get-FolderText $legacy) -ceq 'local data')
         Remove-Item -LiteralPath (Join-Path $legacy 'content.txt') -Force
-        $commit = Invoke-Process $git.Source @('-C', $legacy, '-c', 'user.name=Scratch', '-c', 'user.email=scratch@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Local scratch commit')
-        if ($commit.ExitCode -ne 0) { throw (Format-ProcessOutput $commit) }
-        Remove-LegacyKnowledgeClone $root
-        Check 'legacy cleanup preserves local-only Git history' (Test-Path -LiteralPath $legacy)
-        $remoteRef = Invoke-Process $git.Source @('-C', $legacy, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
-        if ($remoteRef.ExitCode -ne 0) { throw (Format-ProcessOutput $remoteRef) }
-        Remove-LegacyKnowledgeClone $root
-        Check 'legacy cleanup removes the old no-checkout cache at the expected origin' (-not (Test-Path -LiteralPath $legacy))
+        foreach ($expectedOrigin in @(
+            'https://github.com/MoZ200701/SW-Macro-Database.git',
+            'https://github.com/M0ooBot/SW-Macro-Database.git'
+        )) {
+            New-Folder $legacy 'local data'
+            $init = Invoke-Process $git.Source @('-C', $legacy, 'init', '--quiet')
+            if ($init.ExitCode -ne 0) { throw (Format-ProcessOutput $init) }
+            $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'add', 'origin', $expectedOrigin)
+            if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
+            Remove-LegacyKnowledgeClone $root
+            Check "legacy cleanup preserves working-tree entries at $expectedOrigin" ((Get-FolderText $legacy) -ceq 'local data')
+            Remove-Item -LiteralPath (Join-Path $legacy 'content.txt') -Force
+            $commit = Invoke-Process $git.Source @('-C', $legacy, '-c', 'user.name=Scratch', '-c', 'user.email=scratch@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Local scratch commit')
+            if ($commit.ExitCode -ne 0) { throw (Format-ProcessOutput $commit) }
+            Remove-LegacyKnowledgeClone $root
+            Check "legacy cleanup preserves local-only Git history at $expectedOrigin" (Test-Path -LiteralPath $legacy)
+            $remoteRef = Invoke-Process $git.Source @('-C', $legacy, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+            if ($remoteRef.ExitCode -ne 0) { throw (Format-ProcessOutput $remoteRef) }
+            $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'set-url', 'origin', 'https://example.invalid/unrelated.git')
+            if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
+            Remove-LegacyKnowledgeClone $root
+            Check 'legacy cleanup leaves a no-checkout repository with another origin' (Test-Path -LiteralPath $legacy)
+            $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'set-url', 'origin', $expectedOrigin)
+            if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
+            Remove-LegacyKnowledgeClone $root
+            Check "legacy cleanup removes the old no-checkout cache at $expectedOrigin" (-not (Test-Path -LiteralPath $legacy))
+        }
     }
 
     # ------------------------------------------------------------ Install-Folder

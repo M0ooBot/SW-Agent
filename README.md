@@ -92,12 +92,12 @@ package from the updated database and rerun the command on that final ZIP.
 - **Change gate.** Every write goes through preflight → confirm if risky → backup → act → verify →
   report, with the bridge's own confirmation dialog.
 - **Skill package.** Installs and updates the
-  [SW-Macro-Database](https://github.com/MoZ200701/SW-Macro-Database) skills and scripts from its
+  [SW-Macro-Database](https://github.com/M0ooBot/SW-Macro-Database) skills and scripts from its
   GitHub releases, with lookup tools so an agent searches the database instead of reading it whole.
 
 ## Where it comes from
 
 This replaces SW File Manager's Phase 10 assistant plan
-([SPEC/10](https://github.com/MoZ200701/SW-File-Manager/blob/main/SPEC/10-phase10-assistant.md)),
+([SPEC/10](https://github.com/M0ooBot/SW-File-Manager/blob/main/SPEC/10-phase10-assistant.md)),
 which was never built. The bridge works in any terminal; this repo also carries an optional
 WezTerm profile and a monitor pane.

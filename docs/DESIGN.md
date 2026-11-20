@@ -40,7 +40,7 @@ all agent-written code. It gives agents three things they lack today:
 
 ### In the Engineering Harness (decided 2026-11-19)
 
-SW-Agent is the core CAD server of the [Engineering-Harness](https://github.com/MoZ200701/Engineering-Harness)
+SW-Agent is the core CAD server of the [Engineering-Harness](https://github.com/M0ooBot/Engineering-Harness)
 stack (its `CHARTER.md`, Part 1b), whose direction the user settled on 2026-11-18. The proposal
 that carried it here is `docs/HANDOFF-SIM-SERVER-AND-CLIENTS.md` (merged 2026-11-19); this section
 and the places it names record what this repo took from it.
