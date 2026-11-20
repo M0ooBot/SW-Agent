@@ -1,6 +1,6 @@
+#if DEBUG
 using SwAgent.Tests.Shared;
 
-#if DEBUG
 if (args.Length != 1)
 {
     Console.Error.WriteLine("Usage: SwAgent.FakeFeed <new folder for the pinned test zip>");
