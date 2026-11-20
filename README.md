@@ -4,7 +4,7 @@ A local **SolidWorks bridge** for AI coding agents. It holds the connection to a
 SolidWorks, and it gives Claude Code or Codex the tools to work with it through an MCP server — in
 any terminal.
 
-Status: **Phase A in progress** ([SPEC/01](SPEC/01-phaseA-thin-slice.md)). The design is
+Status: **Phase B accepted, Phase C in progress** ([SPEC/03](SPEC/03-phaseC-knowledge-package.md)). The design is
 [docs/DESIGN.md](docs/DESIGN.md), and the SW-Macro-Database changes it needs are planned in
 [docs/SW-MACRO-DATABASE-PLAN.md](docs/SW-MACRO-DATABASE-PLAN.md).
 
@@ -24,7 +24,8 @@ dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj
 ## Development install
 
 On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker and shim, builds the
-knowledge package, and registers the Claude Code plugin on Windows and in the default WSL distro.
+knowledge package, and registers local plugins for installed Claude Code and Codex clients on
+Windows and in the default WSL distro.
 It does not start SW-Agent (that attaches it to a running SolidWorks); it starts at the next logon,
 or pass `-Start`.
 
@@ -36,6 +37,18 @@ powershell -ExecutionPolicy Bypass -File tools\test-deny-hook.ps1
 `-Python` names the knowledge build's Python when there is no `py` launcher. `test-deny-hook.ps1`
 checks that the installed deny hooks refuse SolidWorks files on both sides;
 `tools\test-dev-install.ps1 -ScratchRoot <new folder>` checks the install's own safety logic.
+
+Open a new session and ask the SW-Agent plugin to call `sw_status`. Both plugins provide the
+`sw-agent` skill and the same MCP tools. Codex uses a locally installed plugin with a guard for shell
+commands and patches that explicitly name SolidWorks binaries or the SolidWorks COM application.
+Review and trust that guard using `/hooks` in Codex CLI or **Settings > Hooks** in the desktop app.
+Use SW-Agent tools for all SolidWorks file and COM access, including paths produced by shell expansion.
+
+Use `-SkipWindowsClaude`, `-SkipWslClaude`, `-SkipWindowsCodex`, or `-SkipWslCodex` to select the
+clients. Use `-SkipWsl` to skip WSL entirely, or `-WslDistro <name>` to pick another distro. For a
+test instance, Codex registration requires `-CodexHome` or `-WslCodexHome` on each tested side.
+Point these at empty directories or scratch homes the installer previously marked. Use a current
+Codex CLI with `codex plugin marketplace add` and `codex plugin add`.
 
 ## What it will do
 

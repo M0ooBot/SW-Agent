@@ -14,11 +14,22 @@
 #   claude <args>...                 run that claude with <args>; its output and exit code pass
 #                                    through
 #
+#   locate-codex / codex <args>...  find or run the distro's Codex CLI
+#
+# --codex-home sets CODEX_HOME for codex (a scratch home for tests).
 # --config-dir sets CLAUDE_CONFIG_DIR for claude (a scratch configuration for tests).
 # Keep it LF, UTF-8 without a BOM; plain POSIX sh.
 set -u
 
 die() { printf 'dev-install-wsl: %s\n' "$*" >&2; exit 1; }
+
+if [ "${1:-}" = "--codex-home" ]; then
+  [ $# -ge 2 ] || die "--codex-home needs a folder"
+  case $2 in /*) ;; *) die "--codex-home must be an absolute WSL path" ;; esac
+  CODEX_HOME=$2
+  export CODEX_HOME
+  shift 2
+fi
 
 if [ "${1:-}" = "--config-dir" ]; then
   [ $# -ge 2 ] || die "--config-dir needs a folder"
@@ -27,7 +38,7 @@ if [ "${1:-}" = "--config-dir" ]; then
   shift 2
 fi
 
-# The first line of a shell's output that is an executable file: what 'command -v claude' printed,
+# The first line of a shell's output that is an executable file: what 'command -v' printed,
 # whatever the shell's startup files printed around it.
 first_executable() {
   while IFS= read -r line; do
@@ -38,22 +49,23 @@ first_executable() {
   return 1
 }
 
-# Claude Code's claude, found as DESIGN.md §14.5 says: the user's login shell, then an
+# Find the CLI in the user's login shell, then an
 # interactive one (Ubuntu's .bashrc returns early in a non-interactive shell, which is where nvm and
 # many installers put their PATH lines), the same with bash, then the usual install folders.
-locate_claude() {
+locate_cli() {
+  cli=$1
   user_shell=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)
   for sh_path in "$user_shell" /bin/bash; do
     [ -n "$sh_path" ] && [ -x "$sh_path" ] || continue
     for mode in -lc -ic; do
-      found=$("$sh_path" "$mode" 'command -v claude' </dev/null 2>/dev/null | first_executable) && {
+      found=$("$sh_path" "$mode" "command -v $cli" </dev/null 2>/dev/null | first_executable) && {
         printf '%s\n' "$found"
         return 0
       }
     done
   done
-  for candidate in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$HOME/.npm-global/bin/claude" \
-                   "$HOME"/.nvm/versions/node/*/bin/claude /usr/local/bin/claude /usr/bin/claude; do
+  for candidate in "$HOME/.local/bin/$cli" "$HOME/.$cli/local/$cli" "$HOME/.npm-global/bin/$cli" \
+                   "$HOME"/.nvm/versions/node/*/bin/"$cli" "/usr/local/bin/$cli" "/usr/bin/$cli"; do
     if [ -f "$candidate" ] && [ -x "$candidate" ]; then
       printf '%s\n' "$candidate"
       return 0
@@ -97,17 +109,26 @@ case $command in
     }
     printf '%s\n' "$target"
     ;;
-  locate-claude)
-    locate_claude || { printf 'dev-install-wsl: no claude command found for %s\n' "$(id -un)" >&2; exit 3; }
+  init-codex-test-home)
+    case ${CODEX_HOME:-} in /*) ;; *) die 'init-codex-test-home requires an absolute --codex-home' ;; esac
+    marker="$CODEX_HOME/.sw-agent-codex-test"
+    [ ! -f "$marker" ] || exit 0
+    mkdir -p "$CODEX_HOME" || die "cannot create $CODEX_HOME"
+    [ -z "$(ls -A "$CODEX_HOME")" ] || die "Codex test home '$CODEX_HOME' must be empty or an existing SW-Agent Codex test home"
+    (set -C; : > "$marker") || die "cannot mark $CODEX_HOME as an SW-Agent Codex test home"
     ;;
-  claude)
-    claude=$(locate_claude) || { printf 'dev-install-wsl: no claude command found for %s\n' "$(id -un)" >&2; exit 3; }
+  locate-claude|locate-codex)
+    cli=${command#locate-}
+    locate_cli "$cli" || { printf 'dev-install-wsl: no %s command found for %s\n' "$cli" "$(id -un)" >&2; exit 3; }
+    ;;
+  claude|codex)
+    exe=$(locate_cli "$command") || { printf 'dev-install-wsl: no %s command found for %s\n' "$command" "$(id -un)" >&2; exit 3; }
     # An nvm or npm install runs on the node beside it.
-    PATH="$(dirname "$claude"):$PATH"
+    PATH="$(dirname "$exe"):$PATH"
     export PATH
-    exec "$claude" "$@"
+    exec "$exe" "$@"
     ;;
   *)
-    die "usage: dev-install-wsl.sh [--config-dir <dir>] check-launcher <name> | install-launcher <file> <name> | locate-claude | claude <args>..."
+    die "usage: dev-install-wsl.sh [--config-dir <dir> | --codex-home <dir>] init-codex-test-home | check-launcher <name> | install-launcher <file> <name> | locate-claude | locate-codex | claude <args>... | codex <args>..."
     ;;
 esac

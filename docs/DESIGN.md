@@ -51,9 +51,9 @@ and the places it names record what this repo took from it.
   SolidWorks themselves; they are **bridge clients**, so there is one change gate. The core is
   therefore built **per instance slot** (§4.1) from Phase B on, with only the user's slot active
   until Phase E3 adds the study slot and the client interface (§19).
-- **Claude only for now** (CHARTER A1b). The tools stay plain MCP and nothing is built that only
-  one engine can use, so Codex can join later; but nothing Codex-specific is built until then
-  (§6.3, §14.5, §20 item 5). Protections stay in the server (the gate), not in the agent.
+- **Claude Code and Codex** use the same MCP tools on Windows and WSL (§6.3, §14.5). The bridge
+  and worker enforce the change gate for both clients. Local plugins add client-specific setup,
+  the shared SW-Agent skill, and guards for generic tool access to SolidWorks files.
 - **Agent instructions live in `AGENTS.md`**; `CLAUDE.md` is the single line `@AGENTS.md` (A1c,
   done 2026-11-19).
 - **Results** follow §10.1, which the harness adopted as its shared format (C4). Its `checked` /
@@ -94,7 +94,7 @@ Mitigations, none of them a hard block on a determined agent:
 | Topic | Decision |
 |---|---|
 | Audience | The author plus a small team. Needs an installer and auto-update; teammates may not have WSL. |
-| Agents | Claude Code from WSL first, and Windows-native Claude Code. Codex later: the tools stay plain MCP so it can join, but nothing Codex-specific is built for now (§1, "In the Engineering Harness"). |
+| Agents | Claude Code and Codex, both Windows-native and in WSL (§14.5). |
 | Lifecycle | One always-on tray bridge per Windows user, started at logon. Agents launch the shim, which relays to the bridge over a named pipe. |
 | Process model | Bridge = supervisor, never touches COM or runs agent code. Worker (`SwAgent.Host`) = STA thread, COM, Roslyn, `Kit`; killable and restartable. |
 | SolidWorks | 2024 and newer. Build against the 2024 interop. A member newer than 2024 is called late-bound through `IDispatch`, gated by the running revision number. |
@@ -133,7 +133,7 @@ Mitigations, none of them a hard block on a determined agent:
 | `SwAgent.Shim` | Native AOT console exe: reconnecting relay stdin ↔ pipe ↔ stdout, and `--hook` (§6). |
 | `SwAgent.Monitor` | Console TUI for a WezTerm side pane; subscribes to the bridge's event stream (§13.2). |
 | `SwAgent.Smoke` | Self-tests, measurements and on-SolidWorks recipe verification, run without an agent. |
-| `plugin/` | Source of the Claude Code plugin: MCP entry, hooks, the `sw-agent` skill (§14.3). |
+| `plugin/` | Source of the Claude Code plugin and the shared `sw-agent` skill used by both clients (§14.3, §14.5). |
 | `wezterm/sw-agent.lua` | The WezTerm CAD profile (§14.5). |
 
 ### 4.1 Bridge ↔ worker contract
@@ -292,8 +292,8 @@ working directory of a WSL-launched exe is unreliable).
   negotiating `protocolVersion` against the client's request rather than replaying the stored
   one. The installer writes a first `tools.json`, so the tool list is never empty (the list built
   into the shim stands in when the file is missing or unreadable). `initialize` is answered at
-  once, never waiting for the bridge (decided 2026-11-19: the earlier 8 s wait at start was for
-  Codex, which may ignore `list_changed`; it is revisited when Codex joins, §1, §20 item 5). A tool
+  once, never waiting for the bridge. The catalog should be usable even when a client retains the
+  tool list it received on startup (§20 item 5). A tool
   call made while the shim is starting the bridge waits for the connection, up to 20 s, so the
   first call of a session that had to start the bridge works; past that, or when no start is under
   way, it gets `bridge_unavailable`. The shim keeps trying to connect (triggering the scheduled
@@ -1004,7 +1004,7 @@ the gate; its id is the `changeId`.
   changeId?}`. A write that finds the write slot taken is refused at once (§12.2).
 - **Inline window.** A call returns within 20 s: either the result, or `{pending: true, id,
   stage}`. This holds for reads as well as writes, so a slow open never trips a client timeout
-  (Codex defaults to 60 s per tool call).
+  (the SW-Agent Codex plugin configures 120 s per tool call).
 - **`sw_change(id, waitSeconds = 45)`** long-polls any job: it returns when the job finishes or
   changes stage, or after `waitSeconds` with the current stage and the last log lines.
 - **Progress.** When a request carries a `progressToken` the bridge sends MCP progress
@@ -1705,8 +1705,16 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
   in non-interactive shells) and reports a clear failure if it cannot. It adds the `plugin\wsl`
   marketplace, installs the plugin, and writes the `~/.local/bin/sw-agent-shim` launcher (a plugin
   loaded in place from a local marketplace has no updates to turn on, §14.3). It never edits `~/.claude.json` itself.
-- **Codex** (later, §1; nothing Codex-specific is built until it joins): shows the exact `config.toml` lines (server entry, and hooks once supported) with a
-  Copy button. The bridge does not edit Codex's config.
+- **Codex, Windows-native and WSL:** the dev install builds local marketplaces in
+  `plugin\codex-windows` and `plugin\codex-wsl`. It runs `codex plugin marketplace add` and
+  `codex plugin add` on each selected side, using the Windows shim or the distro's WSL launcher.
+  The plugin packages the same skill, local MCP server, and a `PreToolUse` guard. The guard blocks
+  shell and patch inputs that explicitly name a SolidWorks binary or its COM application. Globs,
+  variables, script contents, aliases, and other sources of indirect paths require the skill's
+  rules. Use `/hooks` in Codex CLI or **Settings > Hooks** in the desktop app to review and trust
+  the generated guard. In Phase F the tray can use the same registration commands. The current
+  Codex CLI installs a cached plugin copy. Refresh it using `codex plugin add sw-agent@sw-agent-codex`
+  and open a new session if the generated marketplace source changes (§19 Phase C).
 - **WezTerm CAD profile** (`wezterm/sw-agent.lua`): a launch entry that opens Claude Code in the
   chosen folder, a status bar that reads `status.json` in Lua (SolidWorks version, active document,
   pending confirmation, current write), a side pane running `SwAgent.Monitor`, and key bindings for
@@ -1796,7 +1804,7 @@ real work flows back into SW-Macro-Database without anyone writing it up by hand
   WSL launcher is the tray's **Remove agent setup**, which the uninstaller points to. The data root
   (backups and change records) is left in place; the tray's cleanup deletes it on request.
 - Code signing before the first teammate install; `Kit` ships inside the signed release.
-- Teammates without WSL use Windows-native Claude Code (Codex later, §1).
+- Teammates without WSL use Windows-native Claude Code or Codex.
 - The bridge never sees or stores an engine's credentials.
 
 ## 19. Phases
@@ -1944,7 +1952,7 @@ journal, worker recycle handover, instance pinning and the elevation diagnosis; 
 with session grace and `tools.json`; scheduled-task start and `RegisterApplicationRestart`; complete
 error codes; `status.json`. **Built per instance slot** (§4.1, decided 2026-11-19): supervisor,
 queue, state, watchdog and journal belong to the `user` slot, the only one until Phase E3, and no
-code assumes there is only one. Nothing Codex-specific (§1). Detail in `SPEC/02-phaseB-robust-core.md`.
+code assumes there is only one. Detail in `SPEC/02-phaseB-robust-core.md`.
 
 Acceptance:
 - With SolidWorks closed: `sw_not_running`; starting it attaches without a restart; closing it
@@ -2073,7 +2081,7 @@ the study instance, nor the reverse; a dialog in the study instance ends its job
 `SwAgent.Monitor`, flags and hints, `status.json` consumers, WezTerm profile, tray notifications as real Windows toast
 notifications that stay in the notification centre (decided 2026-11-19: today's tray balloons vanish after
 about 5 s and are kept nowhere, so a warning such as an elevation mismatch is easy to miss), tray agent setup
-for Claude Code (WSL and Windows) (Codex when it joins, §1), how agent setup installs the stack's other
+for Claude Code and Codex (WSL and Windows), how agent setup installs the stack's other
 servers beside the `sw-agent` plugin (§20 item 7), and registering the plugin (its regeneration is
 Phase C's).
 
@@ -2265,7 +2273,7 @@ file name from the user's machine in it.
 4. **Worker recycle thresholds** (200 scripts, 1.5 GB): defaults proposed, not confirmed.
 5. **To verify while building:** whether Claude Code passes a session or agent id to MCP servers,
    which would bring back monitor hooks (§13.2); Claude Code's description limit, 2,048 or 4,096
-   (§6.2); whether Codex honours `list_changed` (§6.3; deferred until Codex joins, §1); updating a local-marketplace plugin through
+   (§6.2); whether Codex honours `list_changed` (§6.3); updating a local-marketplace plugin through
    the `claude` CLI (§14.3); ~~whether `CommandInProgress` blocks nothing the user
    does~~ (spike 6: it blocks nothing, §8.4); whether `RunMacro2` gives in-process execution without admin rights (§13.1);
    detecting suppressed and lightweight references to a closed target (§12.1).
@@ -2294,4 +2302,4 @@ file name from the user's machine in it.
      servers too, and how the WezTerm profile shows them.
    - **`checked` / `notChecked`** (E1): adopted in the verify report once the harness settles the
      names (CHARTER C1).
-   - **Codex** (when it joins): `list_changed`, the start-up wait (§6.3), config lines (§14.5).
+   - **Codex**: `list_changed`, initial tool discovery and `sw_status` (§6.3), Windows and WSL plugin setup and hook review (§14.5).
