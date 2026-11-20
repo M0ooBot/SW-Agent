@@ -134,10 +134,10 @@ sampled a separate fresh RH baseline with the document still loaded.
 | `OpenDoc7` | 2/2 | Broke 2/2 | Armed 2/2 |
 
 All four breaks reported old level 3 (RH), new level 1 (R), flags 3, access
-`0x120196`, and share 0. Each open returned zero errors and warnings. This isolates
-the incompatible write-capable open request to the actual COM open. The results
-establish an attempted access mode and successful later rearming. They do not
-establish the lifetime of any intermediate handle or prove the absence of disk writes.
+`0x120196`, and share 0. Each open returned zero errors and warnings. The observer
+detected each break during the COM open interval, after the dependency and path probes
+and specification setup. The requesting process and the lifetime of the intermediate
+handle are unknown. The four intervals lack sufficient evidence for a verified read.
 The diagnostic jobs returned 35 features each. Fresh pinned worker STA inventories
 before and after confirmed zero documents and all three visibility defaults true.
 
@@ -151,6 +151,7 @@ metadata or USN cannot cover that gap, as the mapped-write control above shows.
 Keep the original strict refusal before the measurement callback when the pre-open
 observation breaks. The diagnostic adds no production fallback.
 
-Local evidence: `C:/SwAgentBuild/d3-cold-observation/observations.jsonl` and
-`native-controls.log`. The fresh inventories and shim responses are in
+The measurements are in `C:/SwAgentBuild/d3-cold-observation/observations.jsonl`.
+All 13 ordinary-file controls passed in `C:/SwAgentBuild/d3-cold-observation/native-controls.log`.
+The fresh inventories and shim responses are in
 `C:/SwAgentBuild/d3-cold-d39a8d4e18`.
