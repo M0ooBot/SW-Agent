@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace SwAgent.Core.Ipc;
 
 /// <summary>The approved single STEP output restore, including both current and previous bytes.</summary>
 public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId, string OutputFolder,
-    WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current, WriteFileState? Archived)
+    WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current = null, WriteFileState? Archived = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -20,6 +23,27 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
             (Current is not null && !ClosedStepPlan.IsFingerprint(Current)) ||
             (Archived is not null && !ClosedStepPlan.IsFingerprint(Archived)))
             throw new ArgumentException("The approved STEP restore scope is invalid.");
+        if (OutputTree is not null)
+            WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
+    }
+}
+
+/// <summary>Fresh restore scope and user-facing evidence returned before confirmation.</summary>
+public sealed record StepRestoreInputs(StepRestorePlan Plan,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ArchivePath, bool CurrentChanged)
+{
+    /// <summary>Serialize the exact observed restore scope.</summary>
+    public JsonNode ToJson() => JsonSerializer.SerializeToNode(this, IpcJsonContext.Default.StepRestoreInputs)!;
+
+    /// <summary>Validate the output of the private preview route.</summary>
+    public static StepRestoreInputs Read(JsonNode value)
+    {
+        var input = value.Deserialize(IpcJsonContext.Default.StepRestoreInputs);
+        if (input?.Plan is null || (input.Plan.Archived is null) != (input.ArchivePath is null) ||
+            input.ArchivePath is { } path && !Path.IsPathFullyQualified(path))
+            throw new ArgumentException("The observed STEP restore evidence is invalid.");
+        input.Plan.Validate();
+        return input;
     }
 }
 

@@ -2,12 +2,15 @@ using System.Text.Json;
 
 namespace SwAgent.Core.Ipc;
 
-/// <summary>Scope of a previously approved file change already placed into recovery by its bridge.</summary>
+/// <summary>Sealed output locator for the private restore preview and recovery routes.</summary>
 public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     string OutputFolder, WriteFileIdentity OutputIdentity, string FileName)
 {
     /// <summary>Internal worker tool name, absent from MCP discovery.</summary>
     public const string Tool = "write_recover";
+
+    /// <summary>Internal read-only preview before a new change can restore this output.</summary>
+    public const string RestorePreviewTool = "write_restore_preflight";
 
     /// <summary>Writes the private recovery payload.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.WriteRecoveryRequest);

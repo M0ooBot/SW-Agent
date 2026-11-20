@@ -51,8 +51,8 @@
     },
     {
       "name": "sw_run_snippet",
-      "title": "Run a verified SolidWorks read or request export preflight",
-      "description": "Run trusted synchronous C# with ctx.Sw, ctx.Params, and Kit for read-only snippets. Name every open target and return JSON through ctx.SetResult. The writes-new-files effect currently inspects export scope and records a durable change. Write execution and confirmation are unavailable. Poll sw_change(id) if pending.",
+      "title": "Run a verified SolidWorks snippet",
+      "description": "Run a verified read on explicit open targets, or request one guarded closed-part STEP export on a compatible worker. Use writes-new-files, outputFolder and params.fileName for export. The server instructions give the supported C# body. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -67,7 +67,7 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare read-only execution or writes-new-files preflight.",
+            "description": "Declare read-only execution or a guarded writes-new-files request.",
             "type": "string",
             "enum": [
               "read-only",
@@ -75,7 +75,7 @@
             ]
           },
           "targets": {
-            "description": "Read-only: open model paths or doc:Title for untitled models. Export preflight: zero or one closed part path.",
+            "description": "Open model paths or doc:Title for a read-only snippet. Supply one closed part path for the supported export.",
             "type": "array",
             "items": {
               "type": "string",
@@ -83,7 +83,7 @@
             }
           },
           "outputFolder": {
-            "description": "Required existing output folder for export preflight. Omit for read-only.",
+            "description": "Existing output folder for a guarded export. Omit for read-only.",
             "type": "string"
           },
           "params": {
@@ -118,7 +118,8 @@
         ]
       },
       "annotations": {
-        "readOnlyHint": true
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -289,9 +290,23 @@
       }
     },
     {
+      "name": "sw_undo_change",
+      "title": "Restore a change from backup",
+      "description": "Request a new confirmed restore of an eligible STEP output. Review what is currently at the destination, any later edit it would displace and the backup to restore. The restore backs up the current state first. Poll its own change ID with sw_change if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changeId": { "type": "string", "maxLength": 64, "description": "The previous durable change ID." },
+          "route": { "type": "string", "enum": ["backup", "undo"], "default": "backup", "description": "Use backup. The reserved undo route returns invalid_argument." }
+        },
+        "required": ["changeId"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true }
+    },
+    {
       "name": "sw_cancel",
       "title": "Cancel a pending call",
-      "description": "Cancel a queued or running job or export preflight owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",
+      "description": "Cancel a queued or running job or guarded export owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -49,13 +49,12 @@ public sealed class ChangeHistoryTests
             Assert.Equal(id, incumbent.Id);
             Assert.Equal(owner, incumbent.Owner);
             Assert.Equal("writes-new-files", incumbent.Request.GetProperty("effect").GetString());
-            Assert.Equal(new[] { ChangeStage.Queued, ChangeStage.Preflight, ChangeStage.Backup, ChangeStage.Acting },
+            Assert.Equal(new[] { ChangeStage.Queued, ChangeStage.Preflight, ChangeStage.Backup, ChangeStage.Acting, ChangeStage.NeedsRecovery },
                 incumbent.Stages.Select(step => step.Stage));
 
             var (afterRestart, _) = await other.CallAsync("sw_change", new { id, waitSeconds = 0 });
-            Assert.Equal("acting", afterRestart["stage"]!.GetValue<string>());
-            second.Host.Changes.Advance(id, ChangeStage.Acting, ChangeStage.Verifying);
-            var final = second.Host.Changes.Finish(id, ChangeStage.Verifying, "verify_failed", undoAvailable: true,
+            Assert.Equal("needs_recovery", afterRestart["stage"]!.GetValue<string>());
+            var final = second.Host.Changes.Finish(id, ChangeStage.NeedsRecovery, "verify_failed", undoAvailable: true,
                 ToolResult.Failure(ErrorCode.VerifyFailed, "The output differed.").WithField("backupDir", "C:/test-backup"));
             terminal = final.Report!;
             Assert.True(second.Host.Changes.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out _));

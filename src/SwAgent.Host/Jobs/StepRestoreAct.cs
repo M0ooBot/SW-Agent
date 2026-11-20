@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
@@ -10,12 +12,15 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Worker action for a confirmed restore of one published STEP output.</summary>
 internal static class StepRestoreAct
 {
+    private sealed class RecoveryOwnershipException(IOException inner) : IOException(inner.Message, inner);
+
     internal static JsonObject Run(WriteRestoreRequest request, AttachedInstance instance, DataRoot data,
-        Action<ChangeBoundary> acknowledge, CancellationToken cancel)
+        Action<ChangeBoundary> acknowledge, Action<JobFinding> reportFinding, CancellationToken cancel)
     {
         var plan = request.Plan;
         ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
-        ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
+        if (plan.OutputTree is null)
+            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
         var previousDirectory = Path.Combine(data.BackupsDir, plan.PriorChangeId);
         using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         var work = backup.Path;
@@ -27,44 +32,131 @@ internal static class StepRestoreAct
         if (prior.ChangeId != plan.PriorChangeId ||
             prior.OriginalBackup != archive)
             throw new IOException("The approved restore plan no longer matches the previous verified change.");
-        var bytes = checked((plan.Current?.Length ?? 0) + (plan.Archived?.Length ?? 0));
+        var bytes = checked((plan.OutputTree?.Sum(entry => entry.Length ?? 0) ?? plan.Current?.Length ?? 0) +
+            (plan.Archived?.Length ?? 0));
         if (bytes > new DriveInfo(Path.GetPathRoot(work)!).AvailableFreeSpace / 2)
             throw new IOException("There is insufficient free space for verified restore backups.");
+        using var tree = plan.OutputTree is null ? null : StepOutputBackup.Capture(output, backup, plan.FileName,
+            new HashSet<FileObjectIdentity>(), plan.OutputTree, cancel);
         var transaction = new StepOutputChange(output, backup, plan.FileName);
-        var manifest = transaction.StageRestore(request.ChangeId, prior, previous, ClosedStepAct.ExistingState(plan.Current));
+        var manifest = transaction.StageRestore(request.ChangeId, prior, previous, ClosedStepAct.ExistingState(plan.Current), tree);
         cancel.ThrowIfCancellationRequested();
+        CheckTree(plan.Current is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
         manifest = transaction.Publish(manifest,
             () => CheckBeforePublication(plan.Current is not null),
             () => CheckBeforePublication(destinationPresent: false));
         acknowledge(ChangeBoundary.Verifying);
         manifest = transaction.Verify(manifest, () =>
-            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Archived is not null));
+        {
+            tree?.VerifyArchive(CancellationToken.None);
+            CheckTree(plan.Archived is not null, requireApproved: false, CancellationToken.None);
+        });
         return transaction.Report(manifest);
+
+        void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
+            StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
 
         void CheckBeforePublication(bool destinationPresent)
         {
             cancel.ThrowIfCancellationRequested();
+            CheckTree(destinationPresent, requireApproved: true, cancel);
             ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
-            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, destinationPresent);
+            tree?.RequireCoverage(reportFinding, cancel);
+            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
         }
-
     }
 
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel)
     {
-        ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
-        using var output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
-        using var work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
-        var transaction = new StepOutputChange(output, work, request.FileName);
-        var manifest = transaction.Read();
-        if (manifest.ChangeId != request.ChangeId)
-            throw new IOException("The output manifest belongs to another change.");
-        cancel.ThrowIfCancellationRequested();
-        if (manifest.Stage == OutputChangeStage.Verified)
-            return transaction.Report(manifest);
-        return transaction.Report(transaction.Recover(manifest));
+        OutputDirectory? output = null;
+        OutputDirectory? work = null;
+        var replayStarted = false;
+        try
+        {
+            CheckOwnership();
+            output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
+            work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+            var transaction = new StepOutputChange(output, work, request.FileName);
+            var manifest = transaction.Read();
+            if (manifest.ChangeId != request.ChangeId)
+                throw new IOException("The output manifest belongs to another change.");
+            cancel.ThrowIfCancellationRequested();
+            if (manifest.Stage == OutputChangeStage.Verified)
+                return transaction.Report(manifest);
+            replayStarted = true;
+            return transaction.Report(transaction.Recover(manifest, CheckOwnership));
+        }
+        catch (Exception error) when (error is RecoveryOwnershipException or WritePreflight.BusyException ||
+            (!replayStarted && error is (IOException or Win32Exception or UnauthorizedAccessException or JsonException)))
+        {
+            var retryable = error switch
+            {
+                WritePreflight.BusyException => true,
+                Win32Exception native => native.NativeErrorCode is 32 or 33,
+                IOException io => (io.HResult & 0xffff) is 32 or 33,
+                _ => false,
+            };
+            var report = new JsonObject
+            {
+                ["stage"] = retryable ? "retryable" : "conflict",
+                ["destination"] = Path.Combine(request.OutputFolder, request.FileName),
+                ["backupDir"] = directory,
+                ["detail"] = error.Message,
+            };
+            if (output is not null)
+                Observe(report, output, request.FileName, "destinationState");
+            if (work is not null && replayStarted)
+                Observe(report, work, StepOutputChange.RecoveredLeaf, "quarantineState");
+            return report;
+        }
+        finally
+        {
+            work?.Dispose();
+            output?.Dispose();
+        }
+
+        void CheckOwnership()
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data,
+                    verifyClosedDependencies: false, cancel);
+            }
+            catch (IOException error) when (error is not WritePreflight.BusyException &&
+                (error.HResult & 0xffff) is not (32 or 33))
+            {
+                throw new RecoveryOwnershipException(error);
+            }
+        }
+    }
+
+    private static void Observe(JsonObject report, OutputDirectory directory, string leaf, string field)
+    {
+        var observed = new JsonObject { ["path"] = Path.Combine(directory.Path, leaf) };
+        report[field] = observed;
+        try
+        {
+            if (directory.Find(leaf) is { } identity)
+            {
+                observed["state"] = "present";
+                observed["identity"] = new JsonObject
+                {
+                    ["volume"] = identity.Volume,
+                    ["low"] = identity.Low,
+                    ["high"] = identity.High,
+                };
+            }
+            else
+                observed["state"] = "absent";
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException)
+        {
+            observed["state"] = "unverified";
+            observed["detail"] = error.Message;
+        }
     }
 }

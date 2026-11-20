@@ -1,0 +1,16 @@
+using System.Collections.Immutable;
+
+namespace SwAgent.Bridge.Jobs;
+
+/// <summary>Immutable review of the canonical scope and exact source offered to the user.</summary>
+internal sealed record WriteApproval(string ChangeId, string Owner, string Caller, string Effect, string Purpose,
+    string Action, string Destination, string? Code, ImmutableArray<WriteApprovalPath> Paths,
+    string OutputFolder, string BackupDirectory, string PlanSha256);
+
+internal sealed record WriteApprovalPath(string Role, string Path, string? BeforeSha256);
+
+internal interface IWriteApprovalPresenter
+{
+    /// <summary>Close the review before completing the task, including on cancellation.</summary>
+    Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken);
+}

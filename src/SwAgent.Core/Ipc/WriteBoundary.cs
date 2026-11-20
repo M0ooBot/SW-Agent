@@ -7,6 +7,12 @@ public static class WriteCapabilities
 {
     /// <summary>A compiled export from one closed independent part to one STEP file.</summary>
     public const string ClosedStep = "closed-step-v1";
+
+    /// <summary>Explicit restore of a closed STEP output through a new approved change.</summary>
+    public const string ClosedStepRestore = "closed-step-restore-v1";
+
+    /// <summary>Conservative reconciliation of a durably interrupted closed STEP change.</summary>
+    public const string ClosedStepRecovery = "closed-step-recovery-v1";
 }
 
 /// <summary>A durable write boundary that only the bridge may commit.</summary>

@@ -97,6 +97,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool == WriteActRequest.Tool => await RunWriteActAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRestoreRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRestore(run, findings, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRecovery(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == WriteRecoveryRequest.RestorePreviewTool => await RunOnStaAsync(run, total,
+                () => ExecuteWriteRecovery(run, cancel, preview: true)).ConfigureAwait(false),
             _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
         return findings.Count > 0 ? result with { Findings = findings } : result;
@@ -169,10 +171,10 @@ internal sealed class JobRunner(JobRunnerServices services)
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
-            StepRestoreAct.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+            StepRestoreAct.Run(request, instance, services.DataRoot, boundary, findings.Add, cancel), findings, cancel);
     }
 
-    private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel)
+    private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel, bool preview = false)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -181,14 +183,19 @@ internal sealed class JobRunner(JobRunnerServices services)
             var request = WriteRecoveryRequest.Parse(run.Payload);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The recovery process is no longer attached."), 0);
-            return new Outcome(StepRestoreAct.Recover(request, instance, services.DataRoot, cancel),
+            var report = preview ? StepRestorePreflight.Inspect(request, instance, services.DataRoot, cancel) :
+                StepRestoreAct.Recover(request, instance, services.DataRoot, cancel);
+            return new Outcome(report,
                 null, clock.ElapsedMilliseconds, 0, null);
         }
         catch (Exception error) when (error is IOException or ArgumentException or JsonException or UnauthorizedAccessException
             or InvalidOperationException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
         {
             var lost = Lost(instance, error);
-            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
+            var diagnosis = preview && !lost && !cancel.IsCancellationRequested
+                ? new JobError(ErrorCode.PreflightFailed, error.Message)
+                : JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
+            return Outcome.Failed(diagnosis,
                 clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }

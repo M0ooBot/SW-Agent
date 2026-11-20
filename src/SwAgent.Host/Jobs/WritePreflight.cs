@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
+using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
@@ -13,6 +14,8 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Inspect the supported closed export scope on the already attached SolidWorks STA.</summary>
 internal static class WritePreflight
 {
+    internal sealed class BusyException(string message) : IOException(message);
+
     internal sealed record OutputEntry(string Path, bool Directory, FileObjectIdentity Identity, long? Length, DateTime LastWriteUtc);
 
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
@@ -27,7 +30,7 @@ internal static class WritePreflight
         var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
         var otherProcesses = OtherProcesses(instance.Pid);
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
-            throw new IOException($"SolidWorks cannot be inspected right now: {busy}");
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var loaded = host.OpenDocuments();
 
         cancel.ThrowIfCancellationRequested();
@@ -78,7 +81,7 @@ internal static class WritePreflight
             throw new IOException($"Output folder '{output}' changed its physical identity during preflight.");
         if (!OtherProcesses(instance.Pid).SequenceEqual(otherProcesses) || !host.OpenDocuments().SequenceEqual(loaded))
             throw new IOException("The SolidWorks inventory changed during the preflight.");
-        return new JsonObject
+        var report = new JsonObject
         {
             ["summary"] = "Inspected the closed export scope.",
             ["outputFolder"] = output,
@@ -89,6 +92,18 @@ internal static class WritePreflight
             ["solidWorksPid"] = instance.Pid,
             ["solidWorksStarted"] = instance.Started,
         };
+        if (request.StepFileName is { } leaf)
+        {
+            if (unverified.Count != 0)
+                throw new IOException("Closed STEP preflight could not establish ownership: " + string.Join("; ", unverified.Select(item => item!.GetValue<string>())));
+            var source = targetPaths.Single();
+            var stepInputs = ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel);
+            RequireBackupCapability(new DataRoot(dataRoot).BackupsDir, protectedRoot, stepInputs);
+            report["closedStepInputs"] = stepInputs.ToJson();
+            if (!OtherProcesses(instance.Pid).SequenceEqual(otherProcesses) || !host.OpenDocuments().SequenceEqual(loaded))
+                throw new IOException("The SolidWorks inventory changed while reading export fingerprints.");
+        }
+        return report;
 
         void CheckLoaded(string path, string title, string? loadedBy)
         {
@@ -113,6 +128,46 @@ internal static class WritePreflight
             if (!string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 unverified.Add($"'{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
+    }
+
+    private static void RequireBackupCapability(string backups, string protectedRoot, ClosedStepInputs inputs)
+    {
+        var backupParent = Resolve(Directory.Exists(backups) ? backups : protectedRoot);
+        if (!Contains(protectedRoot, backupParent) || FileObjectIdentity.ReadDirectory(backupParent).Volume != inputs.OutputIdentity.Volume)
+            throw new IOException("The STEP output and private backup root must identify locations on the same volume.");
+        var drive = new DriveInfo(Path.GetPathRoot(backupParent)!);
+        if (!string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) || drive.DriveType != DriveType.Fixed)
+            throw new IOException("The STEP output and private backup root require the same fixed NTFS volume.");
+        var total = checked(inputs.SourceState.Length + (inputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? inputs.ExistingOutput?.Length ?? 0));
+        if (total > drive.AvailableFreeSpace / 2)
+            throw new IOException("The private backup volume does not have twice the expected backup size free.");
+    }
+
+    private static ClosedStepInputs ReadStepInputs(string source, FileObjectIdentity sourceIdentity,
+        string output, FileObjectIdentity outputIdentity, string leaf, IReadOnlyList<OutputEntry> inventory, CancellationToken cancel)
+    {
+        var destination = Path.Combine(output, leaf);
+        if (inventory.Any(entry => entry.Directory && PathIdentity.Comparer.Equals(destination, entry.Path)))
+            throw new IOException($"The selected STEP destination is an existing directory: {destination}");
+        using var pinnedOutput = OutputDirectory.Pin(output, outputIdentity);
+        using var observed = FileWriteObservation.Arm(inventory.Where(entry => !entry.Directory)
+            .Select(entry => entry.Path).Prepend(source), cancel);
+        observed.CaptureBaseline(cancel);
+        var sourceState = FileFingerprint.Read(source);
+        if (sourceState.Identity != sourceIdentity)
+            throw new IOException($"The source changed physical identity during preflight: {source}");
+        var protectedFiles = new HashSet<FileObjectIdentity> { sourceIdentity };
+        var tree = StepOutputInventory.Read(pinnedOutput, protectedFiles, cancel);
+        var existing = tree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, leaf));
+        if (!Inventory(output, protectedFiles, cancel).SequenceEqual(inventory))
+            throw new IOException($"The output inventory changed before {destination} could be approved.");
+        var findings = observed.Verify(cancel);
+        if (findings.Count != 0)
+            throw new IOException("The approved file fingerprints could not be established: " +
+                string.Join("; ", findings.Select(finding => $"{finding.Path} ({finding.Evidence})")));
+        return new(source, new(StepOutputInventory.Wire(sourceIdentity), sourceState.Length, sourceState.Sha256),
+            output, StepOutputInventory.Wire(outputIdentity), leaf,
+            existing is null ? null : new(existing.Identity, existing.Length!.Value, existing.Sha256!), tree);
     }
 
     internal static IReadOnlyList<OutputEntry> Inventory(string root, IReadOnlySet<FileObjectIdentity> protectedFiles,
@@ -181,6 +236,12 @@ internal static class WritePreflight
     private static bool Contains(string directory, string path) => PathIdentity.Comparer.Equals(directory, path) ||
         path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
+
+    internal static void RequireOnlyAttachedProcess(int pid)
+    {
+        if (OtherProcesses(pid).Length != 0)
+            throw new IOException("Another SolidWorks process was detected immediately before publication.");
+    }
 
     private static int[] OtherProcesses(int pid)
     {

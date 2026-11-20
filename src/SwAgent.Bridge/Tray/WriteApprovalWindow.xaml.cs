@@ -1,0 +1,103 @@
+using System.Text;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Input;
+using System.Windows.Threading;
+using SwAgent.Bridge.Jobs;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+
+namespace SwAgent.Bridge.Tray;
+
+internal partial class WriteApprovalWindow : Window
+{
+    internal static readonly TimeSpan ArmDelay = TimeSpan.FromMilliseconds(1500);
+    private readonly DispatcherTimer _arming;
+
+    public WriteApprovalWindow(WriteApproval approval)
+    {
+        InitializeComponent();
+        Heading.Text = approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
+        Heading.ToolTip = approval.Destination;
+        AutomationProperties.SetName(Heading, Heading.Text + " " + approval.Destination);
+        if (approval.Code is { } code)
+            Code.Text = code;
+        else
+            CodePanel.Visibility = Visibility.Collapsed;
+        Scope.Text = Describe(approval);
+        ConfirmButton.Content = approval.Action + " STEP";
+        _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = ArmDelay };
+        _arming.Tick += (_, _) =>
+        {
+            _arming.Stop();
+            ConfirmButton.IsEnabled = true;
+        };
+    }
+
+    public bool Approved { get; private set; }
+
+    protected override void OnContentRendered(EventArgs e)
+    {
+        base.OnContentRendered(e);
+        BeginArming();
+    }
+
+    internal void BeginArming()
+    {
+        if (!ConfirmButton.IsEnabled)
+            _arming.Start();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _arming.Stop();
+        base.OnClosed(e);
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (BlocksApprovalKey(e.Key))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        base.OnPreviewKeyDown(e);
+    }
+
+    internal static bool BlocksApprovalKey(Key key) => key is Key.Enter or Key.Space;
+
+    private void ConfirmClick(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmButton.IsEnabled)
+            return;
+        Approved = true;
+        Close();
+    }
+
+    private void CancelClick(object sender, RoutedEventArgs e) => Close();
+
+    private static string Describe(WriteApproval approval)
+    {
+        var text = new StringBuilder();
+        foreach (var path in approval.Paths.OrderBy(path => path.Path != approval.Destination))
+            text.AppendLine(path.Role + " · " + path.Path);
+        text.AppendLine().AppendLine("Purpose · " + approval.Purpose.Replace("\n", "\n  ", StringComparison.Ordinal))
+            .AppendLine("Requested by " + approval.Owner + " (" + approval.Caller + ")")
+            .AppendLine("Effect · " + approval.Effect)
+            .AppendLine("Output folder · " + approval.OutputFolder)
+            .AppendLine("Backup · " + approval.BackupDirectory)
+            .AppendLine("Change " + approval.ChangeId)
+            .AppendLine();
+        foreach (var path in approval.Paths)
+            if (path.BeforeSha256 is { } hash)
+                text.AppendLine(path.Path + " SHA-256 · " + hash);
+        text.AppendLine("Plan SHA-256 · " + approval.PlanSha256);
+        return text.ToString();
+    }
+}

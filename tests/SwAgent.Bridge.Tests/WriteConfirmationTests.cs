@@ -1,0 +1,186 @@
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core.Ipc;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests;
+
+public sealed class WriteConfirmationTests
+{
+    private static readonly string[] ExportTargets = [@"C:\Work\sample.SLDPRT"];
+    [Fact]
+    public async Task One_approval_carries_exact_code_paths_and_one_durable_ack_per_stage()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-duplicate-boundary"]);
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(id, approval.ChangeId);
+        Assert.Equal(ClosedStepPlan.SupportedCode, approval.Code);
+        Assert.Collection(approval.Paths, source =>
+        {
+            Assert.Equal("Closed source", source.Role);
+            Assert.Equal(new string('a', 64), source.BeforeSha256);
+        }, output =>
+        {
+            Assert.Equal(@"C:\Work\export\sample.step", output.Path);
+            Assert.Equal("Replace STEP", output.Role);
+            Assert.Equal(new string('b', 64), output.BeforeSha256);
+        });
+        var waiting = bridge.Host.Changes.Find(id)!;
+        Assert.Equal(ChangeStage.Confirming, waiting.Stage);
+        var intent = WriteActRequest.Parse(waiting.Approval!.Value);
+        Assert.Equal(approval.PlanSha256, intent.PlanHash);
+        Assert.Equal(approval.Code, intent.Plan.Code);
+        Assert.Null(bridge.Host.UserSlot.Scheduler.Running);
+
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
+        Assert.Equal(approval.PlanSha256, final["planHash"]!.GetValue<string>());
+        var durable = bridge.Host.Changes.Find(id)!;
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Acting));
+        Assert.Equal(1, durable.Stages.Count(step => step.Stage == ChangeStage.Verifying));
+        Assert.Equal(ChangeStage.Done, durable.Stage);
+    }
+
+    [Theory]
+    [InlineData("owner", "cancelled")]
+    [InlineData("expiry", "not_confirmed")]
+    [InlineData("pipe", "cancelled")]
+    [InlineData("decline", "not_confirmed")]
+    public async Task Dismissal_closes_the_prompt_and_finishes_before_dispatch(string dismissal, string reason)
+    {
+        var presenter = new FakePresenter();
+        var timeout = dismissal == "expiry" ? TimeSpan.FromMilliseconds(750) : TimeSpan.FromSeconds(20);
+        await using var bridge = await Ready(presenter, [], timeout);
+        await using var owner = await bridge.ConnectAsync();
+        await using var observer = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        if (dismissal == "owner")
+        {
+            var (denied, isError) = await observer.CallAsync("sw_cancel", new { id });
+            Assert.True(isError);
+            Assert.Equal("not_owner", denied["error"]!["code"]!.GetValue<string>());
+            var (_, ownerError) = await owner.CallAsync("sw_cancel", new { id });
+            Assert.False(ownerError);
+        }
+        else if (dismissal == "pipe")
+            await owner.DisposeAsync();
+        else if (dismissal == "decline")
+            presenter.Response.SetResult(false);
+
+        var final = await Poll(observer, id, terminal: true);
+        Assert.Equal(reason, final["error"]!["code"]!.GetValue<string>());
+        Assert.True(presenter.Closed.Task.IsCompletedSuccessfully);
+        var durable = bridge.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.Backup or ChangeStage.Acting);
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Theory]
+    [InlineData("--fake-wrong-approval", false)]
+    [InlineData("--fake-stop-after-acting", true)]
+    public async Task Rejected_credentials_or_interruption_cannot_report_a_verified_write(string workerFlag, bool recovery)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, [workerFlag]);
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        presenter.Response.SetResult(true);
+        var result = await Poll(owner, id, terminal: !recovery);
+        var recorded = bridge.Host.Changes.Find(id)!;
+        if (recovery)
+        {
+            Assert.Equal("needs_recovery", result["stage"]!.GetValue<string>());
+            Assert.Equal(id, bridge.Host.Changes.Active()!.Id);
+            Assert.DoesNotContain(recorded.Stages, step => step.Stage == ChangeStage.Verifying);
+        }
+        else
+        {
+            Assert.Equal("preflight_failed", result["error"]!["code"]!.GetValue<string>());
+            Assert.DoesNotContain(recorded.Stages, step => step.Stage == ChangeStage.Acting);
+        }
+    }
+
+    [Theory]
+    [InlineData("--fake-verify-failed", "verify_failed", false)]
+    [InlineData("--fake-verify-crash", "verify_incomplete", true)]
+    public async Task The_verification_boundary_retains_outputs_and_differentiates_findings_from_interruption(
+        string workerFlag, string code, bool interrupted)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, [workerFlag]);
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        presenter.Response.SetResult(true);
+        var report = await Poll(owner, id, terminal: true);
+        Assert.Equal(code, report["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(interrupted, report["interruption"] is not null);
+        Assert.NotNull(report["backupDir"]);
+        var durable = bridge.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(durable.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    private static async Task<BridgeUnderTest> Ready(FakePresenter presenter, string[] flags, TimeSpan? timeout = null)
+    {
+        var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", .. flags],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            SessionGrace = TimeSpan.FromMilliseconds(500),
+            WriteApprovalPresenter = presenter,
+            WriteApprovalTimeout = timeout,
+        });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+            TimeSpan.FromSeconds(10), "the write-capable fake instance");
+        return bridge;
+    }
+
+    private static async Task<string> Start(BridgeUnderTest.Client client)
+    {
+        var (pending, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = ClosedStepPlan.SupportedCode,
+            purpose = "Export the reviewed fixture",
+            effects = "writes-new-files",
+            targets = ExportTargets,
+            outputFolder = @"C:\Work\export",
+            @params = new { fileName = "sample.step" },
+        });
+        Assert.False(isError, pending.ToJsonString());
+        return pending["id"]!.GetValue<string>();
+    }
+
+    private static async Task<JsonObject> Poll(BridgeUnderTest.Client client, string id, bool terminal)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var (reply, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
+            if (reply["pending"] is null || !terminal && reply["stage"]?.GetValue<string>() == "needs_recovery")
+                return reply;
+        }
+        throw new TimeoutException("The coordinated write did not reach its expected stage.");
+    }
+
+    private sealed class FakePresenter : IWriteApprovalPresenter
+    {
+        public TaskCompletionSource<WriteApproval> Shown { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Response { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Closed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            Shown.SetResult(approval);
+            try { return await Response.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
+            finally { Closed.SetResult(); }
+        }
+    }
+}

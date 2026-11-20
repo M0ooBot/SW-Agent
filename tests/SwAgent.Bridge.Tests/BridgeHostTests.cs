@@ -21,6 +21,10 @@ public sealed class BridgeHostTests
         var tools = await client.Mcp.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(ToolCatalog.ForBridge(includeTestSleep: true).List.Tools.Select(t => t.Name), tools.Select(t => t.Name));
         Assert.Equal(ToolCatalog.Instructions, client.Mcp.ServerInstructions);
+        var snippet = Assert.Single(tools, tool => tool.Name == "sw_run_snippet");
+        Assert.Contains("guarded closed-part STEP export", snippet.Description, StringComparison.Ordinal);
+        Assert.False(snippet.ProtocolTool.Annotations?.ReadOnlyHint);
+        Assert.True(snippet.ProtocolTool.Annotations?.DestructiveHint);
 
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().Status is not null, TimeSpan.FromSeconds(10), "the status");
         var (status, isError) = await client.CallAsync("sw_status");
