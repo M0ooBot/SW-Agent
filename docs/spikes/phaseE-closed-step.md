@@ -132,7 +132,7 @@ On 2026-11-20 the user approved changes in the actual tray dialog. An isolated W
 | Undo that restore | `c_01M7X2X280C2HH59G7J3GHE88X` | Reinstated the replacement bytes. |
 | Undo the original create | `c_01M7X2ZK118QJMWCWZR7GZJ6YQ` | Removed `dimension.step`. The surviving `overwrite.step` matched the replacement bytes. |
 
-Pressing Enter and Space in the first dialog left it open. When the last dialog opened, keyboard focus stayed on the same window in another process. A status read for the final change reached its client deadline after 60.095 seconds. The same change and approval remained active. After the user clicked **Remove STEP**, the client received the late response and retrieved the verified final record. The bridge released the slot. The same SolidWorks process finished with zero open documents.
+Pressing Enter and Space in the first dialog left it open. When the last dialog opened, keyboard focus stayed on the same window in another process. A status read for the final change reached its client deadline after 60.095 seconds. The durable record for `c_01M7X2ZK118QJMWCWZR7GZJ6YQ` shows 132.247 seconds between confirmation opening and backup starting. After the user clicked **Remove STEP**, the client retrieved the verified final record for the same change. The bridge released the slot. The same SolidWorks process finished with zero open documents.
 
 The local evidence is under `C:\SwAgentSpikes\e1-attended-20261120b\checked`. It includes the MCP transcript, durable records, independent STEP geometry and byte comparisons, deadline measurements, and final inventory. This run used an isolated Windows MCP client. Installed Codex and Claude Code profile checks and a live negative fixture with equations remain open.
 

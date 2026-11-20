@@ -9,7 +9,16 @@ follow-up during everyday CAD use. Phase E1 covers the file-change gate. See the
 [Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
 The Codex file guard still needs the user's trust decision on each platform.
 
-**Phase E1.** The bridge can persist and poll write records across restart. The Windows
+**Phase E1 file gate.** The supported closed-file profiles passed on SolidWorks 2026 SP0.
+The local integration branch is `codex/phase-e`. Use the [Phase E specification](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance) for acceptance and the next session's E2 scope. The E1 Kit and database candidate were installed in isolated profiles. The distributed knowledge pin is still v2.1.0.
+
+The final Windows Debug and Release builds each had zero warnings. The six default
+suites recorded 2,734 passes, 26 skips and zero failures. Eighteen of the skips
+require a machine without a running SolidWorks process. The opt-in live tests
+are recorded alongside the individual change IDs. The disposable SolidWorks
+instance exited with zero documents. The original instance remained running.
+
+The bridge can persist and poll write records across restart. The Windows
 [closed-part STEP experiment](spikes/phaseE-closed-step.md) passed for one self-contained
 part. The worker observed the original, opened a private copy invisibly and exported the
 correct solid while an unrelated part remained active. Byte-identical replacement of the
@@ -65,12 +74,20 @@ SolidWorks 2026. An independent reopen found the new 25 mm dimension and
 resolved the original dependency. The worker also restored both versions of
 the target from backup. [Linked part and restore evidence](spikes/phaseE-closed-step.md#closed-linked-native-part)
 
-Two E1 file-profile capabilities still need end-to-end acceptance. A STEP import
-with zero native model targets can leave an untitled part if the worker dies
-during import. The existing `convert-step` dry run covers planning and backups.
-The one-off write tool also recognizes specific C# bodies, so equivalent code
-with a local variable or log statement is outside the current executor.
-[Neutral import ownership experiment](spikes/phaseE-neutral-import-ownership.md)
+The guarded `convert-step-part` package imports one supported standalone AP214
+solid in an empty attached session. If the worker dies while SolidWorks holds
+an unsaved import, recovery names the disputed part, leaves it open and holds
+further writes. A fresh disposable SolidWorks generation passed the next
+conversion. The original `convert-step` folder script retains its dry run.
+[Supported geometry and recovery](spikes/phaseE-neutral-import-ownership.md)
+
+One-off C# file writes bind the exact approved source to declared paths and
+operations. The worker checked a role-based AP214 export, a native feature edit,
+a missing write, inconsistent script claims and an independent writer changing
+the output folder. Errors preserve the original cause and report which files
+the worker could verify or restore. The acceptance evidence distinguishes
+continuous file observation from sampled namespace checks at publication.
+[One-off writes and recovery](spikes/phaseE-closed-step.md)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
