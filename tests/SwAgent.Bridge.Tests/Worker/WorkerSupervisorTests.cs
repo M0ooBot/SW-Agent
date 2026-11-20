@@ -1033,14 +1033,45 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     {
         var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "1500");
         await Ready();
+        // The quit is asked the moment the state turns recycling: polling the log could wake, on a loaded machine, only after
+        // the 1.5 s exit and the new worker's start, which is the race this test would then lose (C2: seen in its twin below).
+        Task? stop = null;
+        supervisor.Changed += () =>
+        {
+            if (supervisor.Snapshot().State == BridgeState.Recycling)
+                Interlocked.CompareExchange(ref stop, Task.Run(supervisor.StopAsync), null);
+        };
 
         var recycled = supervisor.RecycleAsync("test");
-        await FakeWorkers.Until(() => _log.Has("worker.recycle"), Wait, "the recycle to stop the old worker");
-        await supervisor.StopAsync();
+        await FakeWorkers.Until(() => Volatile.Read(ref stop) is not null, Wait, "the quit, asked while recycling");
+        await stop!;
 
         Assert.Equal("SW-Agent is shutting down", await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken));
         Assert.Equal(1, Starts);
         Assert.Single(_log.Lines, l => l.StartsWith("worker.started ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Restart_worker_asked_after_a_stop_that_came_as_the_old_worker_exited_is_answered_at_once()
+    {
+        // A reviewer's finding: the stop came while the recycled worker was exiting, so once it had exited the loop ended
+        // with the state still recycling; a Restart worker asked then joined "the recycle under way" and waited forever.
+        // The old worker takes 1.5 s to exit; the stop is asked the moment the state turns recycling (not by polling, which
+        // a loaded machine can wake too late, after the new worker is ready).
+        var supervisor = Start("--fake-attached", "4242", "--fake-slow-exit", "1500");
+        await Ready();
+        Task? stop = null;
+        supervisor.Changed += () =>
+        {
+            if (supervisor.Snapshot().State == BridgeState.Recycling)
+                Interlocked.CompareExchange(ref stop, Task.Run(supervisor.StopAsync), null);
+        };
+        var recycled = supervisor.RecycleAsync("test");
+        await FakeWorkers.Until(() => Volatile.Read(ref stop) is not null, Wait, "the stop, asked while recycling");
+        await stop!.WaitAsync(Wait, TestContext.Current.CancellationToken);
+        Assert.Contains(await recycled.WaitAsync(Wait, TestContext.Current.CancellationToken), new[] { "SW-Agent is shutting down", null });
+
+        Assert.Equal("SW-Agent is shutting down", await supervisor.RecycleAsync("after the stop").WaitAsync(Wait, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -1064,6 +1095,27 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
 
         await Task.Delay(1500, TestContext.Current.CancellationToken); // a stray Recycle would stop the new worker by now
         Assert.Equal(3, Starts);
+        Assert.Equal(BridgeState.Ready, supervisor.Snapshot().State);
+    }
+
+    [Fact]
+    public async Task Restart_worker_asked_while_the_new_worker_starts_joins_the_recycle_under_way()
+    {
+        // The state reads recycling until the new worker is ready, also after the old one has gone and the new one is
+        // launched: a click seen as "recycling" then is answered by that recycle, never refused as not ready.
+        var supervisor = Start("--fake-attached", "4242", "--fake-ready-delay", "1500");
+        await Ready();
+        var oldPid = supervisor.Snapshot().WorkerPid;
+
+        var first = supervisor.RecycleAsync("first click");
+        await FakeWorkers.Until(() => supervisor.Snapshot().WorkerPid is { } pid && pid != oldPid, Wait, "the new worker launched");
+        Assert.Equal(BridgeState.Recycling, supervisor.Snapshot().State);
+        var second = supervisor.RecycleAsync("second click");
+
+        Assert.Null(await first.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        Assert.Null(await second.WaitAsync(Wait, TestContext.Current.CancellationToken));
+        await Task.Delay(1500, TestContext.Current.CancellationToken); // a stray Recycle would stop the new worker by now
+        Assert.Equal(2, Starts);
         Assert.Equal(BridgeState.Ready, supervisor.Snapshot().State);
     }
 
