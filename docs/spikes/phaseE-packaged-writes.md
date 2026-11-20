@@ -20,6 +20,8 @@ The released script's effectful branch imports into native SolidWorks documents.
 
 With script logging enabled, change `c_01M7X49C10QW4TXSYRZFTTD2WA` returned both planned source paths and their output folders. Reading the change again returned the same log. The transcript is under `C:\SwAgentSpikes\e1-package-v21-live\final-log`.
 
+On the final production code at `e46b53d`, change `c_01M7X53WKRQEJ9J2JD9GRVZQPB` passed the stricter package receipt checks against released v2.1.0. The response, durable history and backup manifest matched on the recursive plan hash. The two input backups, one output backup and all three script log lines were present. The write slot cleared, SolidWorks had zero open documents and the isolated processes exited. The run is recorded under `C:\SwAgentSpikes\e1-package-v21-live\e46b53d`.
+
 ## Closed-part export candidate
 
 The separately reviewed database candidate `4debf0c180241fd1889f0d871afd1ad5f46faeb3` adds `export-closed-step`. Two builds from that commit produced the same `sw-macro-database-2.2.0-e1.1.zip`, SHA-256 `08656d0d313f61c921e752f3cfe88760bf84a1baa7974377f5b0e4f8739de283`. The package validator and 73 database tests passed. The release pin remains v2.1.0. A caller can check `scripts_list` to determine whether the export is installed.
