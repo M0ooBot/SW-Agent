@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -68,15 +69,17 @@ internal sealed class QueryResultWalker
     private readonly CallerContext _caller;
     private readonly CancellationToken _cancel;
     private readonly QueryResultLimits _limits;
+    private readonly bool _script;
     private readonly HashSet<object> _open = new(ReferenceEqualityComparer.Instance); // the containers being walked: a cycle comes back to one
     private readonly List<object> _path = []; // int (an index) or string (a property or key), for messages
     private readonly Dictionary<Type, TypeShape> _shapes = []; // this walk's only
     private long _characters;
 
-    private QueryResultWalker(CallerContext caller, QueryResultLimits limits, CancellationToken cancel)
+    private QueryResultWalker(CallerContext caller, QueryResultLimits limits, CancellationToken cancel, bool script = false)
     {
         _caller = caller;
         _cancel = cancel;
+        _script = script;
         _limits = limits;
     }
 
@@ -94,10 +97,19 @@ internal sealed class QueryResultWalker
         return new QueryResultWalker(caller, limits ?? QueryResultLimits.Default, cancel).Walk(value, 0);
     }
 
+    /// <summary>Captures an inert JSON copy of a trusted script's result.</summary>
+    internal static JsonNode? CaptureScriptResult(object? value, CallerContext caller, CancellationToken cancel, QueryResultLimits? limits = null)
+    {
+        ArgumentNullException.ThrowIfNull(caller);
+        return new QueryResultWalker(caller, limits ?? QueryResultLimits.Default, cancel, script: true).Walk(value, 0);
+    }
+
     private JsonNode? Walk(object? value, int depth)
     {
         _cancel.ThrowIfCancellationRequested();
 
+        if (_script && value is not null && Marshal.IsComObject(value))
+            throw Refuse("is a COM object; return its plain data instead");
         if (Scalar(value) is { } scalar)
             return scalar.Node;
 
@@ -278,11 +290,11 @@ internal sealed class QueryResultWalker
             case Index or Range:
                 return Text(value.ToString()!);
             case double d:
-                return double.IsFinite(d) ? Spent(JsonValue.Create(d), 24) : Text(NonFinite(d));
+                return double.IsFinite(d) ? Spent(JsonValue.Create(d), 24) : NonFiniteValue(d);
             case float f:
-                return float.IsFinite(f) ? Spent(JsonValue.Create(f), 16) : Text(NonFinite(f));
+                return float.IsFinite(f) ? Spent(JsonValue.Create(f), 16) : NonFiniteValue(f);
             case Half h:
-                return Half.IsFinite(h) ? Spent(JsonValue.Create((double)h), 12) : Text(NonFinite((double)h));
+                return Half.IsFinite(h) ? Spent(JsonValue.Create((double)h), 12) : NonFiniteValue((double)h);
             case decimal m:
                 return Spent(JsonValue.Create(m), 32);
             case int or long or short or sbyte or byte or ushort or uint or ulong:
@@ -315,6 +327,13 @@ internal sealed class QueryResultWalker
         }
     }
 
+    private ScalarNode NonFiniteValue(double value)
+    {
+        if (_script)
+            throw Refuse("is a nonfinite number");
+        return Text(NonFinite(value));
+    }
+
     private ScalarNode Text(string text)
     {
         Spend(text.Length + 2L);
@@ -340,6 +359,8 @@ internal sealed class QueryResultWalker
     /// <summary>A dictionary key as a property name, or null when it is not a scalar.</summary>
     private string? KeyText(object key) => key switch
     {
+        double d when _script && !double.IsFinite(d) => throw Refuse("contains a nonfinite dictionary key"),
+        float f when _script && !float.IsFinite(f) => throw Refuse("contains a nonfinite dictionary key"),
         string text => text,
         char c => new string(c, 1),
         bool b => b ? "true" : "false",
@@ -364,7 +385,8 @@ internal sealed class QueryResultWalker
             else
                 where.Append("[\"").Append(((string)segment).Replace("\"", "\\\"", StringComparison.Ordinal)).Append("\"]");
         }
-        return new QueryValueException($"The query's value cannot be returned: {where} {what}.");
+        var contract = _script ? "script" : "query";
+        return new QueryValueException($"The {contract}'s value cannot be returned: {where} {what}.");
     }
 
     private static object? Get(PropertyInfo property, object target)
@@ -387,13 +409,15 @@ internal sealed class QueryResultWalker
             return shape;
         var groupingKey = GroupingKey(type);
         PropertyInfo[]? properties = null;
-        if (groupingKey is null && IsPlainData(type))
+        if (groupingKey is null && (IsPlainData(type) || _script && IsScriptData(type)))
         {
             // Declaration order: metadata order within a type, base types first.
             properties = [.. type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(p => p.GetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0)
                 .OrderBy(p => InheritanceDepth(p.DeclaringType!))
                 .ThenBy(p => p.MetadataToken)];
+            if (_script && properties.Length == 0)
+                properties = null;
         }
         shape = new TypeShape(groupingKey, properties);
         _shapes.Add(type, shape);
@@ -409,6 +433,12 @@ internal sealed class QueryResultWalker
         IsAnonymous(type)
         || KitRecords.Contains(type)
         || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>));
+
+    private static bool IsScriptData(Type type) =>
+        !type.IsImport && (type.IsClass || type.IsValueType)
+        && type.Assembly != typeof(object).Assembly
+        && !(type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)
+            || ns.StartsWith("SolidWorks.Interop.", StringComparison.Ordinal)));
 
     private static bool IsAnonymous(Type type) =>
         type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false)

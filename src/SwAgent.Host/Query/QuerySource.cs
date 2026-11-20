@@ -39,15 +39,20 @@ internal sealed class QuerySource
         "using static SwAgent.Kit.Read;",
     ];
 
+    internal static readonly string Identity = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+        Encoding.UTF8.GetBytes(Build("", isExpression: false).Text + Build("", isExpression: true).Text)));
+
     private readonly int _closeBrace;
     private readonly int _closeParen;
+    private readonly CompileContract _contract;
 
-    private QuerySource(string text, bool isExpression, int closeBrace, int closeParen)
+    private QuerySource(string text, bool isExpression, int closeBrace, int closeParen, CompileContract contract = CompileContract.Query)
     {
         Text = text;
         IsExpression = isExpression;
         _closeBrace = closeBrace;
         _closeParen = closeParen;
+        _contract = contract;
     }
 
     /// <summary>The wrapper's full source text.</summary>
@@ -64,13 +69,15 @@ internal sealed class QuerySource
     /// <param name="limits">The bracket, interpolation and nesting limits (<see cref="QueryLimits"/>).</param>
     /// <param name="source">The wrapper, when the shape is right.</param>
     /// <param name="error">Why the shape is wrong, otherwise.</param>
+    /// <param name="contract">The active query or script contract.</param>
     /// <returns>Whether the shape is right.</returns>
     internal static bool TryCreate(
         string code,
         CSharpParseOptions options,
         QueryLimits limits,
         [NotNullWhen(true)] out QuerySource? source,
-        [NotNullWhen(false)] out QueryError? error)
+        [NotNullWhen(false)] out QueryError? error,
+        CompileContract contract = CompileContract.Query)
     {
         source = null;
         if (LexicalLimitExceeded(code, options, limits) is { } reason)
@@ -80,9 +87,9 @@ internal sealed class QuerySource
         }
         var lineCount = code.Split('\n').Length;
 
-        // One expression: parsed on its own, with the whole text consumed.
-        var expression = SyntaxFactory.ParseExpression(code, options: options);
-        if (!HasErrors(expression.GetDiagnostics()))
+        // Script code is always a void method body.
+        var expression = contract == CompileContract.Query ? SyntaxFactory.ParseExpression(code, options: options) : null;
+        if (expression is not null && !HasErrors(expression.GetDiagnostics()))
             return Accept(code, expression, isExpression: true, limits, out source, out error);
 
         // Statements: parsed on their own as the body of a block. "{\n" adds one line, so line L of
@@ -92,10 +99,10 @@ internal sealed class QuerySource
         if (statementErrors.Count > 0)
         {
             // Code with no ';' and no '{' was most likely meant as one expression: its errors read better.
-            var errors = code.Contains(';', StringComparison.Ordinal) || code.Contains('{', StringComparison.Ordinal)
+            var errors = expression is null || code.Contains(';', StringComparison.Ordinal) || code.Contains('{', StringComparison.Ordinal)
                 ? statementErrors.Select(d => Problem(d, lineOffset: 0, lineCount))
                 : expression.GetDiagnostics().Where(IsError).Select(d => Problem(d, lineOffset: 1, lineCount));
-            error = QueryError.Shape(errors);
+            error = QueryError.Shape(errors, contract);
             return false;
         }
 
@@ -120,17 +127,17 @@ internal sealed class QuerySource
 
         // A single expression statement ("Read.OpenDocuments();") is one expression with a stray ';'.
         // The ';' is blanked rather than removed, so lines and columns stay where the agent wrote them.
-        if (block.Statements is [ExpressionStatementSyntax only])
+        if (contract == CompileContract.Query && block.Statements is [ExpressionStatementSyntax only])
         {
             var semicolon = only.SemicolonToken.SpanStart - 2; // minus the "{\n" prefix
             return Accept(string.Concat(code.AsSpan(0, semicolon), " ", code.AsSpan(semicolon + 1)), block, isExpression: true, limits, out source, out error);
         }
 
-        return Accept(code, block, isExpression: false, limits, out source, out error);
+        return Accept(code, block, isExpression: false, limits, out source, out error, contract);
     }
 
     /// <summary>Builds the wrapper for code whose shape is right, unless it is nested too deeply.</summary>
-    private static bool Accept(string code, SyntaxNode parsed, bool isExpression, QueryLimits limits, out QuerySource? source, out QueryError? error)
+    private static bool Accept(string code, SyntaxNode parsed, bool isExpression, QueryLimits limits, out QuerySource? source, out QueryError? error, CompileContract contract = CompileContract.Query)
     {
         source = null;
         if (NestingDepth(parsed, limits.MaxNestingDepth) > limits.MaxNestingDepth)
@@ -157,7 +164,30 @@ internal sealed class QuerySource
                 $"a constant string in the query would be longer than {limits.MaxStringConstantLength:N0} characters; build long strings at run time instead"));
             return false;
         }
-        source = Build(code, isExpression);
+        if (contract == CompileContract.Script)
+        {
+            // A trusted script may use the full API, but the declared entry point and nested
+            // C# functions are synchronous. Keep the template's line mapping authoritative.
+            var invalid = parsed.DescendantTokens(descendIntoTrivia: true).FirstOrDefault(token =>
+                token.IsKind(SyntaxKind.AsyncKeyword) || token.IsKind(SyntaxKind.AwaitKeyword)
+                || token.Parent is LineDirectiveTriviaSyntax or LineSpanDirectiveTriviaSyntax);
+            if (invalid.RawKind != 0)
+            {
+                var position = invalid.GetLocation().GetLineSpan().StartLinePosition;
+                error = QueryError.Shape([new QueryProblem("script_body",
+                    "Scripts must be synchronous and cannot use #line directives.",
+                    position.Line, position.Character + 1)], contract);
+                return false;
+            }
+
+            var template = ScriptContract.Template.Value;
+            source = new QuerySource(template.Prefix + code + template.Suffix, false,
+                template.Prefix.Length + code.Length + template.CloseBraceOffset, -1, contract);
+        }
+        else
+        {
+            source = Build(code, isExpression);
+        }
         error = null;
         return true;
     }
@@ -326,11 +356,11 @@ internal sealed class QuerySource
     {
         body = null;
         var root = (CompilationUnitSyntax)tree.GetRoot();
-        if (HasErrors(root.GetDiagnostics()) || root.Externs.Count != 0 || root.AttributeLists.Count != 0 || root.Usings.Count != Usings.Length)
+        if (HasErrors(root.GetDiagnostics()) || root.Externs.Count != 0 || root.AttributeLists.Count != 0 || root.Usings.Count != (_contract == CompileContract.Script ? 7 : Usings.Length))
             return false;
         if (root.Members is not [ClassDeclarationSyntax { Members: [MethodDeclarationSyntax { Body: { } run } method] } cls])
             return false;
-        if (cls.Identifier.ValueText != ClassName || method.Identifier.ValueText != MethodName || run.CloseBraceToken.SpanStart != _closeBrace)
+        if (cls.Identifier.ValueText != (_contract == CompileContract.Script ? ScriptContract.ClassName : ClassName) || method.Identifier.ValueText != MethodName || run.CloseBraceToken.SpanStart != _closeBrace)
             return false;
         if (IsExpression && !(run.Statements is [ReturnStatementSyntax { Expression: ParenthesizedExpressionSyntax wrapped }]
                 && wrapped.CloseParenToken.SpanStart == _closeParen))
@@ -341,13 +371,14 @@ internal sealed class QuerySource
 
     /// <summary>Where a diagnostic or a node lies in the agent's code.</summary>
     /// <param name="location">A location in the wrapper.</param>
+    /// <param name="contract">The active query or script contract.</param>
     /// <returns>1-based line and column in the agent's code; nulls when the location is outside it.</returns>
-    internal static (int? Line, int? Column) Locate(Location location)
+    internal static (int? Line, int? Column) Locate(Location location, CompileContract contract = CompileContract.Query)
     {
         if (!location.IsInSource)
             return (null, null);
         var span = location.GetMappedLineSpan();
-        return span.HasMappedPath && span.Path == MappedPath
+        return span.HasMappedPath && span.Path == (contract == CompileContract.Script ? ScriptContract.MappedPath : MappedPath)
             ? (span.StartLinePosition.Line + 1, span.StartLinePosition.Character + 1)
             : (null, null);
     }

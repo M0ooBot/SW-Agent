@@ -1,0 +1,17 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent;
+
+public static class SwAgentScript
+{
+    public static void Run(ScriptContext ctx)
+    {
+#line 1 "script"
+// SWAGENT_SCRIPT_BODY
+#line default
+    }
+}

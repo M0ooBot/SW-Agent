@@ -88,14 +88,20 @@ internal sealed class QueryCache : IDisposable
     /// <param name="cancellationToken">Cancels compilation (<see cref="OperationCanceledException"/>).</param>
     /// <returns>The compiled query, or why it did not compile.</returns>
     /// <exception cref="ObjectDisposedException">The cache was disposed.</exception>
-    internal QueryCompileResult GetOrCompile(string code, CancellationToken cancellationToken = default)
+    internal QueryCompileResult GetOrCompile(string code, CancellationToken cancellationToken = default) =>
+        GetOrCompile(code, CompileContract.Query, cancellationToken);
+
+    internal QueryCompileResult GetOrCompileScript(string code, CancellationToken cancellationToken = default) =>
+        GetOrCompile(code, CompileContract.Script, cancellationToken);
+
+    private QueryCompileResult GetOrCompile(string code, CompileContract contract, CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
-        var key = _compiler.KeyFor(code);
+        var key = _compiler.KeyFor(code, contract);
         if (TryHold(key) is { } cached)
             return QueryCompileResult.Compiled(cached, fromCache: true, Stopwatch.GetElapsedTime(started));
 
-        var result = _compiler.Compile(code, key, cancellationToken);
+        var result = _compiler.Compile(code, key, contract, cancellationToken);
         if (!result.Succeeded)
             return result;
 

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 
 namespace SwAgent;
@@ -7,10 +8,15 @@ namespace SwAgent;
 /// connection, its parameters, dry-run and cancellation, and the calls that report progress and
 /// per-file results. Scripts never attach to or launch SolidWorks; they use <see cref="Sw"/>.
 /// </summary>
-/// <remarks>Phase A publishes this type in the v0 Kit reference assembly; the worker that runs scripts arrives in a later phase.</remarks>
 public sealed class ScriptContext
 {
     private readonly IScriptReporter _reporter;
+    private readonly Func<object?, JsonNode?> _captureResult;
+    private readonly int _ownerThread = System.Environment.CurrentManagedThreadId;
+    private bool _resultAttempted;
+    private bool _resultCaptured;
+    private bool _resultRepeated;
+    private JsonNode? _result;
 
     internal ScriptContext(
         ISldWorks sw,
@@ -18,6 +24,7 @@ public sealed class ScriptContext
         bool dryRun,
         ModelDoc2? document,
         IScriptReporter reporter,
+        Func<object?, JsonNode?> captureResult,
         CancellationToken cancel)
     {
         ArgumentNullException.ThrowIfNull(sw);
@@ -29,6 +36,7 @@ public sealed class ScriptContext
         Document = document;
         Cancel = cancel;
         _reporter = reporter;
+        _captureResult = captureResult ?? throw new ArgumentNullException(nameof(captureResult));
     }
 
     /// <summary>The worker's SolidWorks connection. Raw API calls need Windows paths.</summary>
@@ -52,6 +60,47 @@ public sealed class ScriptContext
     /// <summary>A progress line: to the report, to MCP progress and to <c>sw_change</c>. Never throws.</summary>
     /// <param name="line">The line.</param>
     public void Log(string line) => _reporter.Log(line);
+
+    /// <summary>
+    /// Sets the script's optional result once. The value is captured as plain JSON data on the
+    /// calling thread, including materialization of collections. The worker can release it only
+    /// after verification. <c>null</c> is a valid result.
+    /// </summary>
+    /// <param name="value">A JSON-compatible value, including plain measurement records.</param>
+    /// <exception cref="InvalidOperationException">Called off the script STA or called more than once.</exception>
+    public void SetResult(object? value)
+    {
+        EnsureResultThread();
+        if (_resultAttempted)
+        {
+            _resultRepeated = true;
+            throw new InvalidOperationException("A script may call SetResult only once.");
+        }
+
+        _resultAttempted = true;
+        _result = _captureResult(value);
+        _resultCaptured = true;
+        ValidateResult();
+    }
+
+    internal void ValidateResult()
+    {
+        if (_resultAttempted && (!_resultCaptured || _resultRepeated))
+            throw new InvalidOperationException("The script's SetResult call was rejected.");
+    }
+
+    internal bool TryGetResult(out JsonNode? value)
+    {
+        ValidateResult();
+        value = _result;
+        return _resultAttempted;
+    }
+
+    private void EnsureResultThread()
+    {
+        if (System.Environment.CurrentManagedThreadId != _ownerThread || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            throw new InvalidOperationException("SetResult must be called on the script's STA thread.");
+    }
 
     /// <summary>Reports a file the script created.</summary>
     /// <param name="path">The file's Windows path.</param>

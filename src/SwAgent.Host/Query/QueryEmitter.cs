@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Emit;
 
 namespace SwAgent.Host.Query;
 
-/// <summary>What <see cref="QueryEmitter.Emit"/> made: the assembly and its PDB, or why there is none.</summary>
+/// <summary>What <see cref="QueryEmitter.Emit(string, string, QueryLimits, CompileContract, CancellationToken)"/> made: the assembly and its PDB, or why there is none.</summary>
 /// <param name="Image">The emitted assembly.</param>
 /// <param name="Symbols">Its portable PDB.</param>
 /// <param name="Error">Why the query did not compile (<c>compile_error</c> or <c>rejected_symbol</c>).</param>
@@ -60,6 +60,7 @@ internal sealed class QueryEmitter
 
     private readonly ImmutableArray<MetadataReference> _references;
     private readonly CSharpCompilationOptions _options;
+    private readonly Lazy<ImmutableArray<MetadataReference>> _scriptReferences;
     private readonly QueryAllowlist _allowlist;
 
     /// <summary>An emitter against the Kit next to this program, with the worker's allowlist.</summary>
@@ -77,6 +78,8 @@ internal sealed class QueryEmitter
         ArgumentNullException.ThrowIfNull(kitReference);
         ArgumentNullException.ThrowIfNull(allowlist);
         _references = [.. Net100.References.All, kitReference];
+        _scriptReferences = new(() => [.. _references, .. ScriptContract.InteropAssemblies.Value
+            .Select(assembly => MetadataReference.CreateFromFile(assembly.Location))]);
         _allowlist = allowlist;
         _options = new CSharpCompilationOptions(
             OutputKind.DynamicallyLinkedLibrary,
@@ -106,29 +109,37 @@ internal sealed class QueryEmitter
     /// <param name="cancellationToken">The time budget; Roslyn looks at it between statements, not inside one expression.</param>
     /// <returns>The emitted assembly and PDB, or the error.</returns>
     /// <exception cref="OperationCanceledException">The budget ran out.</exception>
-    internal EmitOutcome Emit(string code, string key, QueryLimits limits, CancellationToken cancellationToken)
+    internal EmitOutcome Emit(string code, string key, QueryLimits limits, CancellationToken cancellationToken) =>
+        Emit(code, key, limits, CompileContract.Query, cancellationToken);
+
+    internal EmitOutcome Emit(string code, string key, QueryLimits limits, CompileContract contract, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(code);
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(limits);
         if (code.Length > limits.MaxCodeLength)
-            return EmitOutcome.Failed(TooLong(code.Length, limits));
+            return EmitOutcome.Failed(TooLong(code.Length, limits, contract));
 
-        if (!QuerySource.TryCreate(code, ParseOptions, limits, out var source, out var shapeError))
+        if (!QuerySource.TryCreate(code, ParseOptions, limits, out var source, out var shapeError, contract))
             return EmitOutcome.Failed(shapeError);
 
         var tree = CSharpSyntaxTree.ParseText(source.Text, ParseOptions, path: "", encoding: Encoding.UTF8, cancellationToken: cancellationToken);
         if (!source.IsIntact(tree, out var body))
         {
             return EmitOutcome.Failed(QueryError.Shape(
-                [new QueryProblem("shape", "the code changes the generated method around it (a preprocessor directive?)", null, null)]));
+                [new QueryProblem("shape", "the code changes the generated method around it (a preprocessor directive?)", null, null)], contract));
         }
 
         var problems = new ProblemList();
-        ForbiddenConstructs.FindSyntactic(body, problems);
-        var compilation = CSharpCompilation.Create("SwAgentQuery_" + key[..Math.Min(16, key.Length)], [tree], _references, _options);
+        var isScript = contract == CompileContract.Script;
+        if (!isScript)
+            ForbiddenConstructs.FindSyntactic(body, problems);
+        var assemblyPrefix = isScript ? "SwAgentScript_" : "SwAgentQuery_";
+        var compilation = CSharpCompilation.Create(assemblyPrefix + key[..Math.Min(16, key.Length)],
+            [tree], isScript ? _scriptReferences.Value : _references, _options);
         var model = compilation.GetSemanticModel(tree);
-        ForbiddenConstructs.FindSemantic(body, model, problems, cancellationToken);
+        if (!isScript)
+            ForbiddenConstructs.FindSemantic(body, model, problems, cancellationToken);
         if (problems.Count > 0)
             return EmitOutcome.Failed(QueryError.Rejected(problems.InCodeOrder()));
 
@@ -140,18 +151,22 @@ internal sealed class QueryEmitter
                 $"a type in the query has more than {limits.MaxTypeSize:N0} parts once its tuples, anonymous types and type arguments are expanded; simplify it")));
         }
 
+        if (isScript && ScriptSynchronous.FindDispatch(bound, compilation, cancellationToken) is { } dispatch)
+            return EmitOutcome.Failed(QueryError.Shape([dispatch], contract));
+
         using var image = new MemoryStream();
         using var symbols = new MemoryStream();
         var emitted = compilation.Emit(image, symbols, options: EmitOptions, cancellationToken: cancellationToken);
         if (!emitted.Success)
-            return EmitOutcome.Failed(QueryError.Compile(emitted.Diagnostics));
+            return EmitOutcome.Failed(QueryError.Compile(emitted.Diagnostics, contract));
         if (image.Length + symbols.Length > limits.MaxImageBytes)
         {
             return EmitOutcome.Failed(QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
                 $"the compiled query is {image.Length + symbols.Length:N0} bytes; the limit is {limits.MaxImageBytes:N0}; simplify it")));
         }
 
-        AllowlistWalker.Walk(body, model, _allowlist, problems, cancellationToken);
+        if (!isScript)
+            AllowlistWalker.Walk(body, model, _allowlist, problems, cancellationToken);
         if (problems.Count > 0)
             return EmitOutcome.Failed(QueryError.Rejected(problems.InCodeOrder()));
 
@@ -159,9 +174,9 @@ internal sealed class QueryEmitter
     }
 
     /// <summary>The error for code over <see cref="QueryLimits.MaxCodeLength"/>.</summary>
-    internal static QueryError TooLong(int length, QueryLimits limits) =>
+    internal static QueryError TooLong(int length, QueryLimits limits, CompileContract contract = CompileContract.Query) =>
         QueryError.Compile(string.Create(CultureInfo.InvariantCulture,
-            $"the query is {length:N0} characters long; the limit is {limits.MaxCodeLength:N0}"));
+            $"the code is {length:N0} characters long; the limit is {limits.MaxCodeLength:N0}"), contract);
 
     private static PortableExecutableReference LoadedKitReference()
     {
