@@ -5,7 +5,7 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>The approved single STEP output restore, including both current and previous bytes.</summary>
 public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId, string OutputFolder,
-    WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current, WriteFileState? Archived)
+    WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current = null, WriteFileState? Archived = null)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SwAgent.Core.Jobs;
 
 namespace SwAgent.Core.Ipc;
@@ -13,7 +14,7 @@ public sealed record WriteFileState(WriteFileIdentity Identity, long Length, str
 /// <summary>The approved scope and code of one compiled closed-part STEP export.</summary>
 public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string Source,
     WriteFileState SourceState, string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
-    WriteFileState? ExistingOutput, string Configuration)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
