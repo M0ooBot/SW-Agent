@@ -62,6 +62,30 @@ public sealed class WriteConfirmationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_explicit_preference_export_requires_the_capability_and_approval(bool supported)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, supported ? ["--fake-closed-step-preferences"] : []);
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner, ClosedStepPlan.PreferenceCode, allowEarlyFailure: !supported);
+        if (!supported)
+        {
+            var refusal = await Poll(owner, id, terminal: true);
+            Assert.Equal("bridge_unavailable", refusal["error"]!["code"]!.GetValue<string>());
+            Assert.False(presenter.Shown.Task.IsCompleted);
+            return;
+        }
+
+        var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(ClosedStepPlan.PreferenceCode, approval.Code);
+        Assert.Equal(ClosedStepPlan.PreferenceCode, WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value).Plan.Code);
+        presenter.Response.SetResult(true);
+        Assert.True((await Poll(owner, id, terminal: true))["ok"]!.GetValue<bool>());
+    }
+
+    [Theory]
     [InlineData("owner", "cancelled")]
     [InlineData("expiry", "not_confirmed")]
     [InlineData("pipe", "cancelled")]
@@ -158,19 +182,21 @@ public sealed class WriteConfirmationTests
         return bridge;
     }
 
-    private static async Task<string> Start(BridgeUnderTest.Client client)
+    private static async Task<string> Start(BridgeUnderTest.Client client, string code = ClosedStepPlan.SupportedCode,
+        bool allowEarlyFailure = false)
     {
         var (pending, isError) = await client.CallAsync("sw_run_snippet", new
         {
-            code = ClosedStepPlan.SupportedCode,
+            code,
             purpose = "Export the reviewed fixture",
             effects = "writes-new-files",
             targets = ExportTargets,
             outputFolder = @"C:\Work\export",
             @params = new { fileName = "sample.step" },
         });
-        Assert.False(isError, pending.ToJsonString());
-        return pending["id"]!.GetValue<string>();
+        if (!allowEarlyFailure)
+            Assert.False(isError, pending.ToJsonString());
+        return (pending["id"] ?? pending["changeId"])!.GetValue<string>();
     }
 
     private static async Task<JsonObject> Poll(BridgeUnderTest.Client client, string id, bool terminal)

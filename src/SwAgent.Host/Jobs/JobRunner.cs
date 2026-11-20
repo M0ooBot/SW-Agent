@@ -260,7 +260,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     OnOpening: opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Acting)),
                     OnFinding: findings.Add));
             var caller = CallerContext.FromCallerInfo(run.Caller);
-            return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, boundary,
+            return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary,
                 (runtime, parameters) =>
                 {
                     WaitForTestDelay(cancel);

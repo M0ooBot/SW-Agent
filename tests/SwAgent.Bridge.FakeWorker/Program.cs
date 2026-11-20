@@ -90,6 +90,7 @@ internal static class Program
     private static bool _stopAfterActing;
     private static bool _packageDryRun;
     private static bool _packagedStepExport;
+    private static bool _closedStepPreferences;
     private static bool _wrongPackagedReceipt;
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
@@ -153,6 +154,7 @@ internal static class Program
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-package-dry-run": _packageDryRun = true; break;
                 case "--fake-packaged-step-export": _packagedStepExport = true; break;
+                case "--fake-closed-step-preferences": _closedStepPreferences = true; break;
                 case "--fake-wrong-packaged-receipt": _wrongPackagedReceipt = true; break;
                 case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
@@ -251,6 +253,8 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackageStepDryRun);
                 if (_packagedStepExport)
                     capabilities.Add(WriteCapabilities.PackagedStepExport);
+                if (_closedStepPreferences)
+                    capabilities.Add(WriteCapabilities.ClosedStepPreferences);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -680,7 +684,7 @@ internal static class Program
             return Value(run, new { stage = "verified", planHash, fileName });
         return Value(run, new
         {
-            stage = "verified", planHash, fileName, scriptId = PackagedExportProvenance.ScriptId,
+            stage = "verified", planHash, fileName, scriptId = package.Id,
             packageVersion = package.PackageVersion, manifestSha256 = package.ManifestSha256,
             scriptSha256 = _wrongPackagedReceipt ? null : package.ScriptSha256,
         });

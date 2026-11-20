@@ -479,7 +479,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 var state = slot.Supervisor.Snapshot();
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
-                    (running.Provenance is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.PackagedStepExport));
+                    (running.Provenance is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.PackagedStepExport)) &&
+                    (!running.UsesPreferences || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepPreferences));
             }
         }
         catch (Exception error) when (IsLedgerFailure(error)) { return PersistenceFailure(error, running.Id); }
@@ -534,7 +535,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         };
         AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
         var purpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
-            $"{package.Title} · {PackagedExportProvenance.ScriptId} ({package.Provenance.PackageVersion})";
+            $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
         var revision = slot.Supervisor.Snapshot().Connection?.Revision;
         var verified = package is not null && Version.TryParse(revision, out var version) &&
             package.Provenance.IsVerifiedOn(version.Major);
@@ -576,7 +577,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         AddSiblingApprovalPaths(paths, plan.OutputFolder, plan.FileName, plan.OutputTree);
         var purpose = $"Restore the STEP output from change {plan.PriorChangeId}.";
         if (plan.Package is { } package)
-            purpose += $" Original script {PackagedExportProvenance.ScriptId} ({package.PackageVersion}).";
+            purpose += $" Original script {package.Id} ({package.PackageVersion}).";
         if (inputs.CurrentChanged)
             purpose += " The current destination differs from the published receipt. This change takes a separate backup of the observed current state before restoring.";
         var review = Approval(running, "restore from backup", purpose, plan.Archived is null ? "Remove" : "Restore",
@@ -714,7 +715,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             finding["kind"] is JsonValue kind && kind.TryGetValue<string>(out var value) && value == "dryRunVerified");
 
     private static bool MatchesPackagedReceipt(JsonObject receipt, PackagedExportProvenance package, string? planHash)
-        => MatchesPackage(receipt, PackagedExportProvenance.ScriptId, package.PackageVersion,
+        => MatchesPackage(receipt, package.Id, package.PackageVersion,
             package.ManifestSha256, package.ScriptSha256, planHash);
 
     private static bool MatchesPackage(JsonObject receipt, string id, string version, string manifestSha256, string scriptSha256, string? planHash)
@@ -738,7 +739,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (package is null)
             return result;
         var body = result.ToJson();
-        body["scriptId"] = PackagedExportProvenance.ScriptId;
+        body["scriptId"] = package.Id;
         body["packageVersion"] = package.PackageVersion;
         body["manifestSha256"] = package.ManifestSha256;
         body["scriptSha256"] = package.ScriptSha256;
@@ -807,6 +808,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public ResolvedPackagedExport? PackagedExport { get; } = packagedExport;
         public PackagedExportProvenance? Provenance { get; } = provenance;
         public JsonElement Original { get; } = original;
+        public bool UsesPreferences => Provenance is { } package
+            ? package.Id == PackagedExportProvenance.PreferenceScriptId
+            : Export is not null && Original.TryGetProperty("code", out var code) && code.GetString()?.Trim() == ClosedStepPlan.PreferenceCode;
         public string? WorkerGeneration { get; } = workerGeneration;
         public CancellationTokenSource Cancellation { get; } = new();
         public WriteBoundaryIdentity? Boundary { get; set; }

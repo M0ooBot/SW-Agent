@@ -7,7 +7,7 @@ namespace SwAgent;
 /// The SW-Agent helper library (DESIGN.md §11.3). Queries (<c>sw_query</c>) see <see cref="Read"/>
 /// as <c>Kit.Read.X()</c>, <c>Read.X()</c> or plain <c>X()</c>.
 /// </summary>
-public static class Kit
+public static partial class Kit
 {
     /// <summary>
     /// The read-only query surface: open documents, references, feature tree, custom properties,
@@ -90,6 +90,25 @@ public static class Kit
     /// <summary>Open document lookups and approved export operations for scripts and snippets.</summary>
     public static class Docs
     {
+        /// <summary>Runs a synchronous edit of the approved closed standalone part on the worker's private copy.</summary>
+        /// <param name="source">The approved disk path.</param>
+        /// <param name="edit">The callback that borrows the editor until it returns.</param>
+        public static void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(edit);
+            EditRuntime().EditClosedPart(source, edit);
+        }
+
+        /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
+        /// <param name="document">The editor borrowed by the active closed-part callback.</param>
+        /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>
+        public static void Save(ClosedPartEditor document)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            EditRuntime().Save(document);
+        }
+
         /// <summary>Exports one approved closed standalone part to its approved STEP destination.</summary>
         /// <param name="source">The approved native part path.</param>
         /// <param name="destination">The approved STEP file path.</param>
@@ -131,6 +150,19 @@ public static class Kit
     /// <summary>Feature lookups for full-API scripts and snippets.</summary>
     public static class Features
     {
+        /// <summary>Sets an approved driving dimension in the current configuration during a closed-part batch.</summary>
+        /// <param name="document">The editor borrowed by the active closed-part callback.</param>
+        /// <param name="name">The fully qualified SolidWorks dimension name.</param>
+        /// <param name="metres">The finite dimension value in metres.</param>
+        public static void SetDrivingDimension(ClosedPartEditor document, string name, double metres)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (!double.IsFinite(metres))
+                throw new ArgumentOutOfRangeException(nameof(metres), "A driving dimension value must be finite.");
+            EditRuntime().SetDrivingDimension(document, name, metres);
+        }
+
         /// <summary>Finds a feature by exact, case-sensitive name, including sub-features in the bounded tree walk.</summary>
         /// <param name="document">A currently open model in the verified scope.</param>
         /// <param name="name">The feature's name as displayed by SolidWorks.</param>
@@ -144,6 +176,24 @@ public static class Kit
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             return ScopedRuntime().FindFeature(document, name);
         }
+    }
+
+    /// <summary>Defers redraw during approved edits and verifies rebuild issues when the scope is disposed.</summary>
+    /// <param name="document">The editor borrowed by the active closed-part callback.</param>
+    /// <returns>A synchronous scope that rebuilds the part once when disposed. Complete this scope before saving.</returns>
+    /// <entry id="curves-08-rebuild-once" />
+    [Entry("curves-08-rebuild-once")]
+    public static IDisposable Batch(ClosedPartEditor document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return EditRuntime().BeginBatch(document);
+    }
+
+    private static IClosedPartEditRuntime EditRuntime()
+    {
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return runtime as IClosedPartEditRuntime ?? throw new InvalidOperationException("This job has no closed-part edit grant.");
     }
 
     /// <summary>Temporary reference-plane selection for full-API scripts and snippets.</summary>

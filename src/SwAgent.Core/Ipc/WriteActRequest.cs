@@ -21,6 +21,13 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
 
+    /// <summary>Reviewed AP214 export body using the journal-backed preference scope.</summary>
+    public const string PreferenceCode =
+        """Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { """ + SupportedCode + " });";
+
+    /// <summary>Checks the complete body against the reviewed closed STEP routes.</summary>
+    public static bool SupportsCode(string? code) => code?.Trim() is SupportedCode or PreferenceCode;
+
     /// <summary>Hashes the exact approved plan, including the original code and resolved argument paths.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
         JsonSerializer.SerializeToUtf8Bytes(this, IpcJsonContext.Default.ClosedStepPlan)));
@@ -28,7 +35,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     internal void Validate()
     {
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
-            !string.Equals(Code?.Trim(), SupportedCode, StringComparison.Ordinal) ||
+            !SupportsCode(Code) ||
             string.IsNullOrWhiteSpace(Source) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(Source) || !Path.IsPathFullyQualified(OutputFolder) ||
             !string.Equals(Path.GetExtension(Source), ".sldprt", StringComparison.OrdinalIgnoreCase) ||
