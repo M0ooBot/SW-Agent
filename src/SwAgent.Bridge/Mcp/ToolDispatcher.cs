@@ -165,6 +165,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
                 if (packaged.Error is { } packageError)
                     return new(packageError);
+                if (packaged.InspectUpgradeTargets)
+                    return await RunJobAsync(services.Slots.User, session, UpgradeTargetInspection.Tool, JobKind.Tool,
+                        packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
                 if (packaged.Export is { } packagedExport)
                 {
                     if (services.Writes is not { } packageWrites)

@@ -14,7 +14,7 @@ internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, Pa
     string Code, string Title, int TimeoutMinutes);
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
-    PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null)
+    PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null, bool InspectUpgradeTargets = false)
 {
     internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
@@ -27,13 +27,16 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         if (script is null)
             return Failed(ErrorCode.NotFound, $"Package {package.Version} has no script '{id}'.");
         var write = script.Effects != "read-only";
+        var inspectUpgrade = script.Id == UpgradeTargetInspection.ScriptId &&
+            script.Effects == "modifies-models" && script.Irreversible && !script.OpenTargets &&
+            script.Sha256 == UpgradeTargetInspection.ScriptSha256;
         var expectedEffect = script.Id switch
         {
             PackageWriteBinding.SupportedId or PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => "writes-new-files",
             PackagedFileProvenance.NativeDimensionScriptId => "modifies-models",
             _ => null,
         };
-        if (write && (script.Effects != expectedEffect || script.Irreversible || script.OpenTargets))
+        if (write && !inspectUpgrade && (script.Effects != expectedEffect || script.Irreversible || script.OpenTargets))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
             return Failed(ErrorCode.PreflightFailed, $"Package {package.Version} has no verified installation manifest.");
@@ -51,6 +54,8 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
 
             CheckUtf8(metadataBytes);
             CheckUtf8(codeBytes);
+            if (inspectUpgrade)
+                return new(UpgradeTargetInspection.Bind(parameters, caller), 0, null, InspectUpgradeTargets: true);
             if (write)
             {
                 using var metadata = JsonDocument.Parse(metadataBytes);

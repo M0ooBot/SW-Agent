@@ -20,6 +20,38 @@ internal static class WritePreflight
 
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
 
+    internal static void RequireUpgradeTargetsClosed(IReadOnlyList<string> targets, AttachedInstance instance, CancellationToken cancel)
+    {
+        var app = (ISldWorks)instance.App;
+        var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var paths = targets.Select(path => ResolveDeclaredPath(path, "Target")).ToHashSet(PathIdentity.Comparer);
+        var identities = paths.Select(FileObjectIdentity.Read).ToHashSet();
+        var documents = host.OpenDocuments();
+        foreach (var row in documents.Where(row => row.Visible))
+            Check(row.Path, holder: null);
+        foreach (var (held, holder) in host.ReferencedByVisibleDocuments())
+            Check(held, holder);
+        foreach (var row in documents.Where(row => !row.Visible))
+            Check(row.Path, holder: null);
+        if (!host.OpenDocuments().SequenceEqual(documents))
+            throw new IOException("The SolidWorks inventory changed during upgrade target inspection.");
+        if (OtherProcesses(instance.Pid) is { Length: > 0 } others)
+            throw new IOException("Cannot establish ownership of the upgrade targets in other SolidWorks processes: " +
+                string.Join(", ", others) + ".");
+
+        void Check(string path, string? holder)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(path))
+                return;
+            var canonical = Resolve(path);
+            if (paths.Contains(canonical) || (File.Exists(canonical) && identities.Contains(FileObjectIdentity.Read(canonical))))
+                throw LoadedTarget(canonical, holder);
+        }
+    }
+
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
 
@@ -130,13 +162,15 @@ internal static class WritePreflight
                 }
             }
             if (affected)
-                throw new IOException(loadedBy is null
-                    ? $"'{canonical}' is open in SolidWorks. Close it first."
-                    : $"'{canonical}' is loaded by '{loadedBy}'. Close the owning document first.");
+                throw LoadedTarget(canonical, loadedBy);
             if (!string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 unverified.Add($"'{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
     }
+
+    private static IOException LoadedTarget(string candidate, string? holder) => new(holder is null
+        ? $"'{candidate}' is open in SolidWorks. Close it first."
+        : $"'{candidate}' is loaded by '{holder}'. Close the owning document first.");
 
     private static ClosedStepInputs ReadNativeInputs(string source, FileObjectIdentity expected,
         string parent, FileObjectIdentity parentIdentity, string leaf, CancellationToken cancel)

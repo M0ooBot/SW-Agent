@@ -98,6 +98,8 @@ internal sealed class JobRunner(JobRunnerServices services)
 #endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == UpgradeTargetInspection.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
                 () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunActRequest.Tool => await RunPackageDryRunAsync(run, total, findings, cancel).ConfigureAwait(false),
@@ -378,10 +380,22 @@ internal sealed class JobRunner(JobRunnerServices services)
         var instance = services.Connection.Instance;
         try
         {
+            if (run.Tool == UpgradeTargetInspection.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                WritePreflight.RequireUpgradeTargetsClosed(UpgradeTargetInspection.Parse(run.Payload), instance, cancel);
+                return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
+                    "The released upgrade-file-version script has no supported write executor."), clock.ElapsedMilliseconds);
+            }
             var request = WritePreflightRequest.Parse(run.Payload);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
             return new Outcome(WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel), null, clock.ElapsedMilliseconds, 0, null);
+        }
+        catch (WritePreflight.BusyException error) when (run.Tool == UpgradeTargetInspection.Tool)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.UserBusy, error.Message), clock.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
