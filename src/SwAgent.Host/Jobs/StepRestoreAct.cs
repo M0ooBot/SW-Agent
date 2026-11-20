@@ -14,7 +14,7 @@ internal static class StepRestoreAct
         Action<ChangeBoundary> acknowledge, CancellationToken cancel)
     {
         var plan = request.Plan;
-        ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, cancel);
+        ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
         var previousDirectory = Path.Combine(data.BackupsDir, plan.PriorChangeId);
         using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
@@ -34,22 +34,27 @@ internal static class StepRestoreAct
         var manifest = transaction.StageRestore(request.ChangeId, prior, previous, ClosedStepAct.ExistingState(plan.Current));
         cancel.ThrowIfCancellationRequested();
         acknowledge(ChangeBoundary.Acting);
-        manifest = transaction.Publish(manifest, () =>
-        {
-            cancel.ThrowIfCancellationRequested();
-            ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, cancel);
-            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
-        });
+        manifest = transaction.Publish(manifest,
+            () => CheckBeforePublication(plan.Current is not null),
+            () => CheckBeforePublication(destinationPresent: false));
         acknowledge(ChangeBoundary.Verifying);
         manifest = transaction.Verify(manifest, () =>
             ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Archived is not null));
         return transaction.Report(manifest);
+
+        void CheckBeforePublication(bool destinationPresent)
+        {
+            cancel.ThrowIfCancellationRequested();
+            ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
+            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, destinationPresent);
+        }
+
     }
 
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel)
     {
-        ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data, cancel);
+        ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
         using var output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
         using var work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));

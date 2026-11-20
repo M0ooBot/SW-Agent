@@ -154,7 +154,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                         new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
                         value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                     script.ExecuteScript(runtime, context);
-                }, cancel);
+                }, findings.Add, cancel);
         }, findings, cancel);
     }
 

@@ -143,6 +143,55 @@ public sealed class StepOutputChangeTests : IDisposable
         Assert.Equal("approved later file", File.ReadAllText(destination));
     }
 
+    [Fact]
+    public void Late_ownership_refusal_after_displacement_leaves_only_the_recoverable_original()
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        var path = Path.Combine(output.Path, name);
+        File.WriteAllText(path, "original");
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", ReadPinned(output, name));
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "staged");
+
+        Assert.Throws<IOException>(() => transaction.Publish(before,
+            () =>
+            {
+                Assert.True(File.Exists(path));
+                Assert.ThrowsAny<IOException>(() => File.WriteAllText(path, "late claimant"));
+            }, () =>
+            {
+                Assert.False(File.Exists(path));
+                Assert.Equal(OutputChangeStage.Displaced, transaction.Read().Stage);
+                throw new IOException("Another process can now own a scoped document.");
+            }));
+
+        Assert.False(File.Exists(path));
+        Assert.Equal("staged", File.ReadAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf)));
+        Assert.Equal(OutputChangeStage.Restored, transaction.Recover(transaction.Read()).Stage);
+        Assert.Equal("original", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void A_late_verification_failure_retains_the_publication_and_archived_files()
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        var path = Path.Combine(output.Path, name);
+        File.WriteAllText(path, "original");
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", ReadPinned(output, name));
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "exported");
+        var published = transaction.Publish(before, static () => { }, static () => { });
+        Assert.Throws<IOException>(() => transaction.Verify(published,
+            static () => throw new IOException("An unrelated interactive model changed.")));
+        Assert.Equal(OutputChangeStage.Published, transaction.Read().Stage);
+        Assert.Equal("exported", File.ReadAllText(path));
+        Assert.Equal("original", File.ReadAllText(Path.Combine(work.Path, StepOutputChange.DisplacedLeaf)));
+    }
+
     private static StepOutputManifest BackUp(StepOutputChange change, string id, OutputFileState? original) =>
         change.BackUp(id, "source", new(default, 1, "source-hash"), new(default, 1, "source-hash"), DateTime.UnixEpoch, original);
 

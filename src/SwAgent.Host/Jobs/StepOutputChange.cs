@@ -102,7 +102,7 @@ internal sealed class StepOutputChange
         return manifest;
     }
 
-    internal StepOutputManifest Publish(StepOutputManifest manifest, Action beforePublish)
+    internal StepOutputManifest Publish(StepOutputManifest manifest, Action beforePublish, Action? afterDisplacement = null)
     {
         RequireScope(manifest);
         if (manifest.Stage != OutputChangeStage.BackedUp)
@@ -112,16 +112,20 @@ internal sealed class StepOutputChange
             throw new IOException("The staged STEP is empty.");
         manifest = manifest with { Staged = staged?.State, Stage = OutputChangeStage.Staged };
         Save(manifest); // The file's exact identity and bytes are durable before any rename.
-        beforePublish();
         if (manifest.Original is not null)
         {
             using var original = _output.Open(_name);
             if (original.State != manifest.Original)
                 throw new IOException("The existing STEP changed before publication.");
+            beforePublish();
             original.MoveNoReplace(_work, DisplacedLeaf);
             manifest = manifest with { Stage = OutputChangeStage.Displaced };
             Save(manifest);
+            if (staged is not null)
+                afterDisplacement?.Invoke();
         }
+        else
+            beforePublish();
         staged?.MoveNoReplace(_output, _name);
         manifest = manifest with { Stage = OutputChangeStage.Published };
         Save(manifest);
