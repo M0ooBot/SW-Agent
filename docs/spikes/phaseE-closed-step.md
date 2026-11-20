@@ -193,3 +193,32 @@ Public change `c_01M7XJD8AR8SMV52D6HCB256VE` on the baseline refused a clean, cl
 On SolidWorks 2026 SP0, the exact linked package `2.2.0-e1.10` completed public change `c_01M7XKB45XHZFKR0YRHGVAG9VQ` through the real Windows shim, bridge and worker under the normal verified-package policy. The independent read found the local dimension at 25 mm instead of 20 mm and a volume of 28 instead of 24 cm³. It independently resolved the original dependency and confirmed its unchanged hash. The durable record lists both parts and their retained backups, offers undo, and has no confirmation stage. The independent-only script refused the same linked target as `c_01M7XKB3YE4XQ9FZEBJHEDDJXA`. The public transcript, independent reads, change record and backup manifests are under `C:\SwAgentSpikes\e1-clean-closure-public`.
 
 A separate private worker proof using disposable files and the exact executable script body exercised the native edit and confirmed-restore actors directly. The first restore recovered the original native hash, reference, dimension and volume. Undo of that restore republished the edited hash and geometry. A final restore returned the original. The dependency retained its identity and bytes throughout. The worker finished with zero documents open and no hidden-document findings. Evidence is under `C:\SwAgentSpikes\e1-clean-closure-transaction3`. Explicit public restore still requires confirmation.
+
+## Scoped C# file claims
+
+A public MCP regression used the Windows bridge, real worker and an isolated
+SolidWorks 34.0.0 generation. The test's approval presenter grants only the
+synthetic regression request. It stages a STEP via Kit and then calls
+`ctx.Failed`. Before reconciliation, change `c_01M7XN79GHBREDTZPVPTKSWK34`
+published the output and reported verified success.
+
+The same regression after the fix exercised the following cases.
+
+| Claim | Change | Observation |
+|---|---|---|
+| Explicit failure after private staging | `c_01M7XNBBV2FZEF2ATFMYQ818YW` | Failed with the supplied path and detail. Recovery verified the original absence. |
+| Creation of a different, undeclared name | `c_01M7XNBCS9AQPW0WH5VC3S2YWK` | Named the claim and verified the selected output was still absent. |
+| Approved creation and an independent skip note | `c_01M7XNBDDDT38NANVK3MSB22TF` | Published the verified STEP and retained the skip as a script report. |
+| Creation claimed for an occupied approved leaf | `c_01M7XNBE1JFNE0G0XEPS1GM4Y9` | Failed and preserved the existing output byte for byte. |
+| Modification claimed for the approved existing leaf | `c_01M7XNBEPJMS0Z13YH912J0V0J` | Verified replacement and retained the matching claim. |
+
+A claim is evidence about what the script reported. The actor must still
+establish the actual file outcome. Early script or claim failure can
+interrupt the normal post-body observation. Recovery then reports the
+attributable selected-file state within its recorded evidence. Trusted raw
+effects outside that evidence remain unverified.
+
+The source and all outputs were disposable. The test ended with zero
+documents open. The red and green logs are at
+`C:\SwAgentSpikes\e1-scoped-claims-red3.log` and
+`C:\SwAgentSpikes\e1-scoped-claims-final.log`.

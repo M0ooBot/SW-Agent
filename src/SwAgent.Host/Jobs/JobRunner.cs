@@ -5,6 +5,7 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
@@ -274,10 +275,53 @@ internal sealed class JobRunner(JobRunnerServices services)
             void Execute(IKitRuntime runtime, ScriptParams parameters)
             {
                 WaitForTestDelay(cancel);
+                var plan = request.Plan;
+                var outputs = plan.NativeBatch?.ToDictionary(
+                    file => Path.Combine(file.OutputFolder, file.FileName), file => file.ExistingOutput is not null, PathIdentity.Comparer)
+                    ?? new Dictionary<string, bool>(PathIdentity.Comparer)
+                    {
+                        [Path.Combine(plan.OutputFolder, plan.FileName)] = plan.ExistingOutput is not null,
+                    };
+                var claims = new VerifiedReadFindings(path => path, publish: null);
+                string? inconsistentClaim = null;
                 var context = new ScriptContext(app, parameters, dryRun: false, document: null,
-                    new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, ObserveClaim, distinguishFileClaims: true),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                script.ExecuteScript(runtime, context);
+                try
+                {
+                    script.ExecuteScript(runtime, context);
+                    if (inconsistentClaim is { } detail)
+                        throw new IOException(detail);
+                }
+                finally
+                {
+                    findings.AddRange(claims.Items.Take(Math.Max(0, SnippetWireLimits.MaxFindings - findings.Count))
+                        .Select(notice => new JobFinding(notice.Kind, notice.Identity, notice.Evidence)));
+                }
+
+                void ObserveClaim(VerifiedReadFinding notice)
+                {
+                    claims.Add(notice);
+                    // A matching claim describes the required gate operation. The actor must still
+                    // stage and verify that operation before publication and final success.
+                    var claimPath = SnippetWireLimits.Clip(notice.Identity, SnippetWireLimits.PathLength);
+                    var replaced = false;
+                    var scoped = !string.IsNullOrWhiteSpace(notice.Identity) &&
+                        outputs.TryGetValue(notice.Identity, out replaced);
+                    var problem = notice.Kind switch
+                    {
+                        "scriptFailed" => $"The script reported a failure at '{claimPath}': " +
+                            SnippetWireLimits.Clip(notice.Evidence, SnippetWireLimits.DetailLength),
+                        "reportedWrite" when !scoped || replaced =>
+                            $"The script claimed creation of '{claimPath}' outside its approved creation scope.",
+                        "reportedModification" when !scoped || !replaced =>
+                            $"The script claimed modification of '{claimPath}' outside its approved replacement scope.",
+                        "scriptSkipped" when scoped => $"The script reported skipping the approved output '{claimPath}'.",
+                        _ => null,
+                    };
+                    if (problem is not null)
+                        Interlocked.CompareExchange(ref inconsistentClaim, problem, null);
+                }
             }
         }, findings, cancel);
     }
