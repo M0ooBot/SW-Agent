@@ -30,9 +30,9 @@ public sealed class PackagedExportTests
     public async Task An_unverified_packaged_export_and_its_undo_each_bind_provenance_before_confirmation()
     {
         var presenter = new Presenter();
+        var actual = Environment.GetEnvironmentVariable("SWAGENT_TEST_CLOSED_STEP_PACKAGE");
         await using var bridge = await Start(presenter, data =>
         {
-            var actual = Environment.GetEnvironmentVariable("SWAGENT_TEST_CLOSED_STEP_PACKAGE");
             if (actual is null)
                 Install(data, []);
             else
@@ -68,6 +68,22 @@ public sealed class PackagedExportTests
         Assert.Equal(id, undo.Plan.PriorChangeId);
         undoApproval.SetResult(true);
         AssertReceipt(await Final(client, undoId), package, "restored");
+
+        if (actual is not null)
+        {
+            var (dryRun, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new
+            {
+                id = PackageWriteBinding.SupportedId,
+                @params = new { sourceFolder = @"C:\Work\incoming", outputFolder = Output },
+                dryRun = true,
+            });
+            Assert.False(error, dryRun.ToJsonString());
+            var dryId = (dryRun["id"] ?? dryRun["changeId"])!.GetValue<string>();
+            var report = await Final(client, dryId);
+            Assert.True(report["ok"]!.GetValue<bool>(), report.ToJsonString());
+            Assert.Equal(package.ManifestSha256, report["manifestSha256"]!.GetValue<string>());
+            Assert.Equal(PackageWriteBinding.SupportedScriptSha256, report["scriptSha256"]!.GetValue<string>());
+        }
     }
 
     [Fact]
@@ -82,11 +98,15 @@ public sealed class PackagedExportTests
         AssertReceipt(report, WriteActRequest.Parse(record.Approval!.Value).Plan.Package!, "ok");
     }
 
-    [Fact]
-    public async Task A_package_verified_only_on_another_major_still_requires_consent()
+    [Theory]
+    [InlineData(32, null)]
+    [InlineData(34, "missing-evidence")]
+    [InlineData(34, "partial-evidence")]
+    [InlineData(34, "contradictory-revision")]
+    public async Task A_claim_without_passing_evidence_on_the_attached_major_still_requires_consent(int major, string? fault)
     {
         var presenter = new Presenter();
-        await using var bridge = await Start(presenter, data => Install(data, [32]));
+        await using var bridge = await Start(presenter, data => Install(data, [major], fault));
         await using var client = await bridge.ConnectAsync();
         var id = await Submit(client);
         var (review, approve) = await presenter.Next();
@@ -110,6 +130,23 @@ public sealed class PackagedExportTests
         Assert.Equal("backup", receipt["undo"]!.GetValue<string>());
         Assert.True(bridge.Host.Changes.Find(id)!.UndoAvailable);
         Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
+    public async Task A_changed_linked_evidence_file_fails_integrity_before_any_admission()
+    {
+        await using var bridge = await Start(null, data => Install(data, [34]));
+        var path = Path.Combine(bridge.DataRoot.SkillsVersionDir("2.2.0"), "skills", "sw-macro-database", "evidence",
+            $"2026-11-20-{Script}-cs-34.json");
+        var bytes = File.ReadAllBytes(path);
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        await using var client = await bridge.ConnectAsync();
+        var (refused, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id = Script, @params = Args });
+        Assert.True(error, refused.ToJsonString());
+        Assert.Equal("preflight_failed", refused["error"]!["code"]!.GetValue<string>());
+        Assert.Contains("no longer matches", refused["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
     [Theory]
@@ -151,7 +188,7 @@ public sealed class PackagedExportTests
             BeforeStart = install,
             WriteApprovalPresenter = presenter,
             InlineWindow = TimeSpan.FromMilliseconds(100),
-            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-step-restore", .. flags],
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-step-restore", "--fake-package-dry-run", .. flags],
         });
         await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
             TimeSpan.FromSeconds(10), "the packaged export worker");
@@ -164,7 +201,23 @@ public sealed class PackagedExportTests
         var code = fault == "code" ? "ctx.Log(\"different code\");\n" : PackagedExportProvenance.SourceCode;
         var roles = fault == "roles" ? Roles.Replace("\"output\",\"type", "\"destination\",\"type", StringComparison.Ordinal) : Roles;
         builder.Scripts.Add(new TestScript(Script, "Export one closed part", "writes-new-files", false,
-            majors.Length == 0 ? "unverified" : "verified", roles, majors, code) { SupportsDryRun = false });
+            majors.Length == 0 ? "unverified" : "verified", roles, majors, code)
+        {
+            SupportsDryRun = false,
+            Evidence = fault == "missing-evidence" ? [] : [.. majors.Select(major => new JsonObject
+            {
+                ["id"] = $"2026-11-20-{Script}-cs-{major}",
+                ["subject"] = Script,
+                ["language"] = "csharp",
+                ["swRevision"] = fault == "contradictory-revision" ? "32.0.0" : $"{major}.0.0",
+                ["major"] = major,
+                ["date"] = "2026-11-20",
+                ["method"] = "smoke",
+                ["result"] = "pass",
+                ["scope"] = fault == "partial-evidence" ? "partial" : "full",
+                ["observed"] = "Test fixture for the bridge consent policy. No CAD writes are performed.",
+            })],
+        });
         using var temp = new TempFolder();
         var path = Path.Combine(temp.Path, "package.zip");
         builder.WriteZip(path);
