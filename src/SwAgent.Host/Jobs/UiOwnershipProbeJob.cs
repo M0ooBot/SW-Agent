@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SolidWorks.Interop.swcommands;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 
@@ -149,6 +150,25 @@ internal static class UiOwnershipProbeJob
                 UiDisposition.RestoreWorkerState && raw.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
                 "A worker selection installed over an empty list must be removed while ownership is provable.");
 
+            var views = UiPartViews.Capture(app, _scope, first.Identity, second.Identity) ??
+                throw new InvalidOperationException("The two original model windows could not be identified.");
+            Pick(first, planes, [2], [16]);
+            var installedBeforeSwitch = UiSelection.Capture(_scope, doc);
+            var switchCheckpoint = events.Read();
+            UiSelection? afterSwitch = null;
+            var switchedDuringReplay = cleanup.RestoreSelection(doc, baseline, installedBeforeSwitch, ref switchCheckpoint, _ =>
+            {
+                CheckIdle();
+                Require(_scope.Active(app) == first.Identity && !doc.GetSaveFlag() && doc.GetUpdateStamp() == first.Stamp,
+                    "The active disposable fixture changed before the window switch.");
+                Require(app.RunCommand((int)swCommands_e.swCommands_NewWindow, ""), "SolidWorks did not run New Window.");
+                afterSwitch = UiSelection.Capture(_scope, doc);
+            }, windowsMatch: () => views == UiPartViews.Capture(app, _scope, first.Identity, second.Identity));
+            Require(switchedDuringReplay == UiDisposition.Ambiguous && afterSwitch is not null &&
+                _scope.Active(app) == first.Identity && UiPartViews.Capture(app, _scope, first.Identity, second.Identity) is null &&
+                afterSwitch.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
+                "Selection replay must stop after a switch to another window for the same model.");
+
             return new JsonObject
             {
                 ["revision"] = app.RevisionNumber(),
@@ -165,6 +185,7 @@ internal static class UiOwnershipProbeJob
                 ["rawClear"] = ambiguity.ToString(),
                 ["rawClearPreserved"] = true,
                 ["restoredEmptySelection"] = true,
+                ["samePartWindowSwitchDuringReplay"] = switchedDuringReplay.ToString(),
             };
         }
 

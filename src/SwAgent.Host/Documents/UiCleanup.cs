@@ -8,7 +8,7 @@ namespace SwAgent.Host.Documents;
 internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, PartUiObservation events)
 {
     internal UiDisposition RestoreSelection(ModelDoc2 doc, UiSelection baseline, UiSelection? installed,
-        ref PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null)
+        ref PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null, Func<bool>? windowsMatch = null)
     {
         var disposition = InspectSelection(doc, baseline, installed, checkpoint);
         if (disposition != UiDisposition.RestoreWorkerState)
@@ -18,11 +18,11 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             // Clearing a selection is permitted only when the worker can still prove it owns
             // the installed list and SolidWorks is idle. A user or command may have taken it.
             if (!MayMutate(baseline.Document, checkpoint,
-                () => doc.Visible && installed!.Matches(scope, UiSelection.Capture(scope, doc), doc)))
+                () => doc.Visible && installed!.Matches(scope, UiSelection.Capture(scope, doc), doc), windowsMatch))
                 return SelectionInterruption(baseline.Document, checkpoint);
 
             doc.ClearSelection2(true);
-            return CheckSelection(doc, baseline, ref checkpoint);
+            return CheckSelection(doc, baseline, ref checkpoint, windowsMatch);
         }
         if (baseline.Picks.Any(pick => pick.Type != (int)swSelectType_e.swSelDATUMPLANES))
             return UiDisposition.Ambiguous;
@@ -41,7 +41,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             }
 
             return SelectPlanes(doc, installed!, baseline.Picks, entities,
-                ref checkpoint, betweenPicks);
+                ref checkpoint, betweenPicks, windowsMatch: windowsMatch);
         }
         finally
         {
@@ -53,7 +53,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
 
     internal UiDisposition SelectPlanes(ModelDoc2 doc, UiSelection installed, IReadOnlyList<UiPick> desired,
         IReadOnlyList<object> features, ref PartUiObservation.Sample checkpoint, Action<int>? betweenPicks = null,
-        Func<bool>? guard = null, Action? startingMutation = null)
+        Func<bool>? guard = null, Action? startingMutation = null, Func<bool>? windowsMatch = null)
     {
         var expected = installed;
         var prefix = new List<UiPick>(desired.Count);
@@ -65,7 +65,8 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             var mark = desired[index].Mark;
             if (!MayMutate(expected.Document, checkpoint,
                 () => doc.Visible && expected.Matches(scope, UiSelection.Capture(scope, doc), doc),
-                guard, throwIfBusy: startingMutation is not null))
+                () => (windowsMatch is null || windowsMatch()) && (guard is null || guard()),
+                throwIfBusy: startingMutation is not null))
                 return SelectionInterruption(expected.Document, checkpoint);
 
             startingMutation?.Invoke();
@@ -76,7 +77,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             // Any unexpected pick, activation, or interactive signal invalidates this sequence.
             prefix.Add(desired[index]);
             expected = new(installed.Document, prefix.ToArray());
-            var disposition = CheckSelection(doc, expected, ref checkpoint);
+            var disposition = CheckSelection(doc, expected, ref checkpoint, windowsMatch);
             if (disposition != UiDisposition.RestoreWorkerState)
                 return disposition;
         }
@@ -105,14 +106,15 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
         finally { ComObjects.Release(extension); }
     }
 
-    private UiDisposition CheckSelection(ModelDoc2 doc, UiSelection expected, ref PartUiObservation.Sample checkpoint)
+    private UiDisposition CheckSelection(ModelDoc2 doc, UiSelection expected, ref PartUiObservation.Sample checkpoint,
+        Func<bool>? windowsMatch)
     {
         var afterCall = events.Read();
         if (afterCall.Activation != checkpoint.Activation ||
             afterCall.UserSelection != checkpoint.UserSelection ||
             !expected.Matches(scope, UiSelection.Capture(scope, doc), doc) ||
-            scope.Active(app) != expected.Document ||
-            afterCall != events.Read())
+            (windowsMatch is not null && !windowsMatch()) ||
+            scope.Active(app) != expected.Document || afterCall != events.Read())
             return SelectionInterruption(expected.Document, checkpoint);
         checkpoint = afterCall;
         return UiDisposition.RestoreWorkerState;
@@ -157,11 +159,12 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
 
     internal bool TryActivate(UiDocument current, UiDocument destination,
         ref PartUiObservation.Sample checkpoint, Func<bool>? guard = null, Action? startingMutation = null,
-        PartUiObservation? otherPart = null)
+        PartUiObservation? otherPart = null, Func<bool>? windowsMatch = null)
     {
         var otherBefore = otherPart?.Read();
         if (!MayMutate(current, checkpoint, () => CanActivate(destination),
-            () => otherBefore == otherPart?.Read() && (guard is null || guard()), throwIfBusy: startingMutation is not null))
+            () => (windowsMatch is null || windowsMatch()) && otherBefore == otherPart?.Read() && (guard is null || guard()),
+            throwIfBusy: startingMutation is not null))
             return false;
 
         var errors = 0;
@@ -171,6 +174,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
         {
             var afterCall = events.Read();
             if (errors != 0 || activated is not ModelDoc2 model || scope.Identify(model) != destination ||
+                (windowsMatch is not null && !windowsMatch()) ||
                 scope.Active(app) != destination || afterCall.UserSelection != checkpoint.UserSelection ||
                 otherBefore?.UserSelection != otherPart?.Read().UserSelection ||
                 afterCall.ActivationNotices != checkpoint.ActivationNotices + 1 || afterCall != events.Read())
@@ -220,8 +224,8 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             return false;
         }
 
-        return scope.Active(app) == expectedActive &&
-            (guard is null || guard()) && checkpoint == events.Read();
+        return (guard is null || guard()) &&
+            scope.Active(app) == expectedActive && checkpoint == events.Read();
     }
 
     private UiDisposition SelectionInterruption(UiDocument document, PartUiObservation.Sample checkpoint) =>

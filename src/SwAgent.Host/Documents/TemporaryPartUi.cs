@@ -65,6 +65,8 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             throw new UserBusyException(busy);
         if (changeSelection && !UiCleanup.SupportsReplay(doc, baseline))
             throw new InvalidOperationException("Temporary selection requires an empty list or restorable reference-plane picks.");
+        var views = UiPartViews.Capture(app, scope, target, previous ?? target)
+            ?? throw new InvalidOperationException("Temporary UI requires exactly one identifiable model window for each affected part.");
         if (notices.Epoch != epoch || checkpoint != events.Read())
             throw new InvalidOperationException("SolidWorks UI changed while preparing temporary UI state.");
 
@@ -78,7 +80,8 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             {
                 cancel.ThrowIfCancellationRequested();
                 activationInstalled = cleanup.TryActivate(previous!, target, ref checkpoint,
-                    () => notices.Epoch == epoch && !cancel.IsCancellationRequested, () => certain = false, previousEvents);
+                    () => notices.Epoch == epoch && !cancel.IsCancellationRequested, () => certain = false, previousEvents,
+                    windowsMatch: WindowsMatch);
                 if (!activationInstalled)
                     throw new InvalidOperationException("The worker could not verify the temporary active window.");
                 certain = true;
@@ -88,7 +91,8 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             {
                 cancel.ThrowIfCancellationRequested();
                 var selected = cleanup.SelectPlanes(doc, baseline, requested!.Picks, [feature!], ref checkpoint,
-                    guard: () => !cancel.IsCancellationRequested, startingMutation: () => certain = false);
+                    guard: () => !cancel.IsCancellationRequested, startingMutation: () => certain = false,
+                    windowsMatch: WindowsMatch);
                 if (selected != UiDisposition.RestoreWorkerState)
                     throw new InvalidOperationException("The worker could not verify the temporary selection.");
                 selectionInstalled = true;
@@ -120,6 +124,8 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             return seen;
         }
 
+        bool WindowsMatch() => views == UiPartViews.Capture(app, scope, target, previous ?? target);
+
         void Restore()
         {
             if (certain && !selectionInstalled && !activationInstalled)
@@ -146,6 +152,12 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             if (positivePick)
                 Report("userSelection", active!, "Kept the user's ordered selection.");
 
+            if (!WindowsMatch())
+            {
+                Report("uiCleanupUnverified", target, "An affected part's model window changed or could not be identified.");
+                return;
+            }
+
             if (!certain)
             {
                 Report("uiCleanupUnverified", target, "The worker could not prove what its temporary UI action installed.");
@@ -158,7 +170,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
                     return;
 
                 var disposition = scope.Inventory(app).Contains(target)
-                    ? cleanup.RestoreSelection(doc, baseline, requested, ref checkpoint)
+                    ? cleanup.RestoreSelection(doc, baseline, requested, ref checkpoint, windowsMatch: WindowsMatch)
                     : UiDisposition.Ambiguous;
                 if (disposition == UiDisposition.UserTookOver)
                 {
@@ -177,7 +189,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
             var restoreEpoch = notices.Epoch;
             if (activationInstalled && !userWindow &&
                 !cleanup.TryActivate(target, previous!, ref checkpoint, () => notices.Epoch == restoreEpoch,
-                    otherPart: previousEvents))
+                    otherPart: previousEvents, windowsMatch: WindowsMatch))
                 Report("uiCleanupUnverified", target, "Could not restore the previous window with verified ownership.");
         }
     }

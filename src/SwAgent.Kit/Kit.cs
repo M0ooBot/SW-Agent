@@ -101,7 +101,7 @@ public static class Kit
             return ScopedRuntime().FindOpenDocument(titleSubstring);
         }
 
-        /// <summary>Runs a synchronous read with a verified, visible part active on the job STA. Returns to the previous part while Kit can verify that it still owns the temporary activation.</summary>
+        /// <summary>Runs a synchronous read with a verified, visible part active on the job STA. A switch requires one identifiable model window per affected part. Returns to the previous part while Kit can verify that it still owns the temporary activation.</summary>
         /// <param name="document">A currently open part in the verified scope.</param>
         /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
         /// <exception cref="InvalidOperationException">A required switch is unsafe, or a temporary UI scope is already active.</exception>
@@ -136,7 +136,7 @@ public static class Kit
     public static class Select
 #pragma warning restore CA1716
     {
-        /// <summary>Runs a synchronous read with a single marked reference plane selected, temporarily activating its visible part if needed. The original list must be empty or contain restorable reference-plane picks. Kit preserves an observed user takeover and withholds results when restoration cannot be verified.</summary>
+        /// <summary>Runs a synchronous read with a single marked reference plane selected, temporarily activating its visible part if needed. A selection change requires one identifiable model window per affected part. The original list must be empty or contain restorable reference-plane picks. Kit preserves an observed user takeover and withholds results when restoration cannot be verified.</summary>
         /// <param name="document">A currently open part in the verified scope.</param>
         /// <param name="feature">A reference plane borrowed from this part through Kit.Features.FindByName.</param>
         /// <param name="mark">The nonnegative selection mark.</param>
