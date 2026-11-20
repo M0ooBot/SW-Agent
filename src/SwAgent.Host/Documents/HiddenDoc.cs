@@ -118,8 +118,11 @@ internal sealed class HiddenDoc<TDoc>
         ScopedHiddenOpenEntry? openEntry = null;
         var attempted = false;
         var ownedTarget = false;
+        var immediateTargetTaken = false;
+        var identities = new Dictionary<string, IHiddenModelIdentity>(StringComparer.OrdinalIgnoreCase);
         var visibilityRestored = false;
         var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var immediateOutside = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var earlyOutside = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var handedOff = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         IHiddenOpenPresentation? presentation = null;
@@ -180,6 +183,7 @@ internal sealed class HiddenDoc<TDoc>
                     throw new HiddenOpenBusyException($"SolidWorks did not return a newly opened document for '{path}'.");
                 }
                 ownedTarget = true;
+                Observe(path, document);
             }
             catch (Exception ex)
             {
@@ -231,10 +235,12 @@ internal sealed class HiddenDoc<TDoc>
         // From here to the cleanup nothing may escape: whatever happens, the cleanup runs.
         try
         {
+            if (immediateTargetTaken && openEntry?.OwnedPaths is not null)
+                Handoff(path);
             if (failure is null)
             {
                 cancel.ThrowIfCancellationRequested();
-                if (!owned.Contains(path))
+                if (!owned.Contains(path) || identities.TryGetValue(path, out var initial) && !_host.Matches(path, initial))
                     throw new HiddenOpenBusyException($"'{path}' was not found in the immediate hidden-open inventory.");
                 result = work(document!);
             }
@@ -249,7 +255,7 @@ internal sealed class HiddenDoc<TDoc>
 #pragma warning disable CA1031 // The original error survives cleanup and remains the job's diagnosis.
         try
         {
-            left = Cleanup(document, path, userNames, earlier, owned, openEntry, failure, Handoff);
+            left = Cleanup(document, path, userNames, earlier, owned, openEntry, failure, Handoff, BeforeClose);
         }
         catch (Exception ex)
         {
@@ -268,7 +274,12 @@ internal sealed class HiddenDoc<TDoc>
         }
         finally
         {
-            presentation?.Dispose();
+            try { presentation?.Dispose(); }
+            finally
+            {
+                foreach (var identity in identities.Values)
+                    identity.Dispose();
+            }
         }
 #pragma warning restore CA1031
         if (failure is not null)
@@ -279,21 +290,32 @@ internal sealed class HiddenDoc<TDoc>
 
         void CaptureOwned(HiddenOpenLock gate, bool mayPresent)
         {
-            var immediate = mayPresent
-                ? _host.CaptureImmediate(d => Newcomer(d) && !d.Visible && !scope.Contains(d.Path), out presentation)
-                : _host.OpenDocuments();
+            var immediate = _host.CaptureImmediate(d => mayPresent && Newcomer(d) && !d.Visible && !scope.Contains(d.Path),
+                (row, model) =>
+                {
+                    if (ownedTarget && Newcomer(row) && scope.Contains(row.Path) && !row.Visible)
+                        Observe(row.Path, model);
+                }, out presentation);
             var newcomers = immediate.Where(Newcomer).ToList();
+            immediateOutside.UnionWith(newcomers.Where(doc => !scope.Contains(doc.Path)).Select(doc => doc.Path));
             var inScope = newcomers.Where(d => scope.Contains(d.Path)).ToList();
             var hidden = newcomers.Where(d => !d.Visible).ToList();
             var holders = hidden.Count > 0 ? HoldersByFileName() : null;
             if (ownedTarget)
             {
-                foreach (var doc in inScope.Where(d => !d.Visible))
+                foreach (var doc in inScope)
                 {
-                    if (holders!.TryGetValue(Path.GetFileName(doc.Path), out var holder))
-                        Note(doc.Path, "hidden.heldByVisible", $"was held by the visible document '{holder}' at capture");
-                    else
-                        owned.Add(doc.Path);
+                    if (doc.Visible || holders?.ContainsKey(Path.GetFileName(doc.Path)) == true)
+                    {
+                        immediateTargetTaken |= string.Equals(path, doc.Path, StringComparison.OrdinalIgnoreCase);
+                        Note(doc.Path, doc.Visible ? "hidden.skipVisible" : "hidden.heldByVisible",
+                            doc.Visible ? "was already visible at capture" : $"was held by the visible document '{holders![Path.GetFileName(doc.Path)]}' at capture");
+                        continue;
+                    }
+                    if (string.Equals(doc.Path, path, StringComparison.OrdinalIgnoreCase)
+                        && identities.TryGetValue(doc.Path, out var observed) && !_host.Matches(doc.Path, observed))
+                        continue;
+                    owned.Add(doc.Path);
                 }
             }
 
@@ -321,7 +343,7 @@ internal sealed class HiddenDoc<TDoc>
         void PresentOutside()
         {
             var accounted = new HashSet<string>(scope, StringComparer.OrdinalIgnoreCase);
-            accounted.UnionWith(earlyOutside);
+            accounted.UnionWith(immediateOutside);
             var late = Strays(accounted, userNames);
             foreach (var newcomer in late)
                 Report(new("lateOutsideScope", newcomer, "Left invisible after it appeared outside the immediate hidden-open inventory."));
@@ -330,36 +352,49 @@ internal sealed class HiddenDoc<TDoc>
                 return;
             foreach (var newcomer in earlyOutside)
             {
-                if (Find(_host.OpenDocuments(), newcomer) is { Visible: false }
-                    && !HoldersByFileName().ContainsKey(Path.GetFileName(newcomer)))
+                using var showingClaim = new HiddenOpenClaim();
+                try
                 {
-                    try
-                    {
-                        foreach (var finding in presentation.Show(newcomer))
-                            Report(finding);
-                    }
-                    catch (Exception ex) when (!ComErrors.IsDisconnect(ex) && ex is COMException or InvalidOperationException or ArgumentException)
-                    {
-                        Report(new("outsideScopeUncertain", newcomer, $"Could not confirm the outside document window: {ex.Message}"));
-                    }
+                    using (var gate = HiddenOpenLock.Enter(_host.SessionIdentity, message => _log.Event("hidden.mutex", message), CancellationToken.None))
+                        showingClaim.Acquire(gate, [newcomer]);
+
+                    if (Find(_host.OpenDocuments(), newcomer) is { Visible: false }
+                        && !HoldersByFileName().ContainsKey(Path.GetFileName(newcomer)))
+                        presentation.Show(newcomer, Report);
+                }
+                catch (Exception ex) when (!ComErrors.IsDisconnect(ex) && ex is COMException or InvalidOperationException
+                    or ArgumentException or IOException or HiddenOpenBusyException)
+                {
+                    Report(new("outsideScopeUncertain", newcomer, $"Could not confirm the outside document window: {ex.Message}"));
                 }
             }
+        }
+
+        void Observe(string candidate, TDoc model)
+        {
+            if (!identities.ContainsKey(candidate) && _host.Identify(model) is { } identity)
+                identities.Add(candidate, identity);
+        }
+
+        bool BeforeClose(string candidate)
+        {
+            if (!identities.TryGetValue(candidate, out var identity))
+                return true;
+            if (!_host.Matches(candidate, identity, requireInvisible: true))
+                return false;
+            identity.ReleaseForClose();
+            return true;
         }
 
         void Handoff(string candidate)
         {
             if (!handedOff.Add(candidate))
                 return;
-            owned.Remove(candidate);
-            if (openEntry?.OwnedPaths is not null)
-            {
-                var retained = openEntry with { OwnedPaths = [.. owned] };
-                _journal.Replace(retained);
-                openEntry = retained;
-            }
+            if (openEntry?.OwnedPaths is not null && owned.Contains(candidate))
+                Relinquish(openEntry, owned, candidate);
             try
             {
-                if (_host.ReturnWritable(candidate) is { } finding)
+                if (_host.ReturnWritable(candidate, identities.GetValueOrDefault(candidate)) is { } finding)
                     Report(finding);
             }
             catch (Exception ex) when (!ComErrors.IsDisconnect(ex) && ex is COMException or InvalidOperationException or IOException)
@@ -388,7 +423,10 @@ internal sealed class HiddenDoc<TDoc>
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(scope);
-        var left = Sweep(FileNames(entry.OpenBefore), new HashSet<string>(StringComparer.OrdinalIgnoreCase), scope);
+        var remaining = new HashSet<string>(scope, StringComparer.OrdinalIgnoreCase);
+        FlushExclusions(entry, remaining);
+        var left = Sweep(FileNames(entry.OpenBefore), new HashSet<string>(StringComparer.OrdinalIgnoreCase), remaining,
+            candidate => Relinquish(entry, remaining, candidate));
         if (left.Count > 0)
         {
             _leftovers.Add(entry.Id, left);
@@ -497,7 +535,7 @@ internal sealed class HiddenDoc<TDoc>
     /// is made whether or not the read failed, and even when the sweep itself fails; with a failure
     /// already in flight a cleanup failure is logged, never thrown over it.
     /// </summary>
-    private List<string> Cleanup(TDoc? document, string path, HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> owned, ScopedHiddenOpenEntry? openEntry, Exception? primary, Action<string> handoff)
+    private List<string> Cleanup(TDoc? document, string path, HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> owned, ScopedHiddenOpenEntry? openEntry, Exception? primary, Action<string> handoff, Func<string, bool> beforeClose)
     {
         List<string> left;
         try
@@ -507,7 +545,7 @@ internal sealed class HiddenDoc<TDoc>
                 _host.Release(document);
             if (openEntry?.OwnedPaths is null)
                 return [];
-            left = Sweep(userNames, earlier, owned, handoff);
+            left = Sweep(userNames, earlier, owned, handoff, beforeClose);
             if (left.Count == 0)
             {
                 _journal.Remove([openEntry.Id]);
@@ -551,7 +589,8 @@ internal sealed class HiddenDoc<TDoc>
     /// If a pass closes nothing, wrappers not yet released are let go once and the sweep goes on.
     /// </summary>
     /// <returns>The call's own documents that would not close.</returns>
-    private List<string> Sweep(HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> scope, Action<string>? handoff = null)
+    private List<string> Sweep(HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> scope, Action<string>? handoff = null,
+        Func<string, bool>? beforeClose = null)
     {
         var collected = false;
         for (var pass = 0; pass < MaxSweepPasses; pass++)
@@ -562,7 +601,7 @@ internal sealed class HiddenDoc<TDoc>
                 return [];
 
             var mine = new HashSet<string>(closable, StringComparer.OrdinalIgnoreCase);
-            var settled = closable.Count(p => CloseOne(p, mine, handoff) != CloseOutcome.StillOpen);
+            var settled = closable.Count(p => CloseOne(p, mine, handoff, beforeClose) != CloseOutcome.StillOpen);
             if (settled > 0)
                 continue;
             if (!collected)
@@ -633,7 +672,9 @@ internal sealed class HiddenDoc<TDoc>
     /// <param name="path">The document to close.</param>
     /// <param name="mine">The documents being closed; the names of every other listed document, of every visible one and of every held one are protected.</param>
     /// <param name="handoff">Receives the paths taken over by the user during a live open.</param>
-    private CloseOutcome CloseOne(string path, HashSet<string> mine, Action<string>? handoff = null)
+    /// <param name="beforeClose">Validates the original live document and releases its retained identity for quitting.</param>
+    private CloseOutcome CloseOne(string path, HashSet<string> mine, Action<string>? handoff = null,
+        Func<string, bool>? beforeClose = null)
     {
         var listing = _host.OpenDocuments();
         foreach (var useTitle in new[] { false, true })
@@ -659,6 +700,12 @@ internal sealed class HiddenDoc<TDoc>
             var protectedNames = ProtectedNames(listing.Where(d => d.Visible || !mine.Contains(d.Path) || holders.ContainsKey(Path.GetFileName(d.Path))));
             if (name.Length == 0 || AnswerKeys(name).Any(protectedNames.Contains))
                 continue;
+            if (beforeClose?.Invoke(path) == false)
+            {
+                mine.Remove(path);
+                handoff?.Invoke(path);
+                return CloseOutcome.TakenByUser;
+            }
             _host.QuitDoc(name);
             listing = _host.OpenDocuments();
         }
@@ -676,25 +723,70 @@ internal sealed class HiddenDoc<TDoc>
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var (entryId, paths) in _leftovers.Entries)
         {
-            var settled = new List<string>();
+            var remaining = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+            var entry = _journal.FindHiddenOpen(entryId);
+            if (entry is not null)
+                FlushExclusions(entry, remaining);
+            mine.ExceptWith(paths.Where(path => !remaining.Contains(path)));
             foreach (var path in paths)
             {
-                // CloseOne settles the rest: gone, visible (the user's) or held by a visible document.
+                if (!remaining.Contains(path))
+                    continue;
                 if (active.Contains(Path.GetFileName(path)))
                 {
                     _log.Event("hidden.leftoverClaimed", $"'{path}' is claimed by another hidden read; prior ownership is relinquished");
-                    settled.Add(path);
+                    Exclude(path);
                     continue;
                 }
-                var outcome = CloseOne(path, mine);
+                var outcome = CloseOne(path, mine, Exclude);
                 if (outcome == CloseOutcome.Closed)
+                {
                     _log.Event("hidden.leftoverClosed", $"'{path}'");
-                if (outcome != CloseOutcome.StillOpen)
-                    settled.Add(path);
+                    Exclude(path);
+                }
             }
-            if (_leftovers.Forget(entryId, settled))
+            if (_leftovers.Forget(entryId, paths.Where(path => !remaining.Contains(path))))
                 _journal.Remove([entryId]);
+
+            void Exclude(string path)
+            {
+                if (entry is not null)
+                    Relinquish(entry, remaining, path);
+                else
+                    remaining.Remove(path);
+                mine.Remove(path);
+            }
         }
+    }
+
+    private void Relinquish(HiddenOpenEntry entry, HashSet<string> remaining, string path)
+    {
+        _leftovers.RememberExclusion(entry.Id, path);
+        FlushExclusions(entry, remaining);
+    }
+
+    private void FlushExclusions(HiddenOpenEntry entry, HashSet<string> remaining)
+    {
+        var persisted = _journal.HiddenOpenExclusions(entry.Id);
+        var exclusions = new HashSet<string>(_leftovers.PendingExclusions(entry.Id), StringComparer.OrdinalIgnoreCase);
+        exclusions.UnionWith(persisted);
+        if (exclusions.Count == 0)
+            return;
+        var originalScope = entry is ScopedHiddenOpenEntry prior ? prior.Scope : [.. remaining];
+        remaining.ExceptWith(exclusions);
+        try
+        {
+            _journal.Replace(new ScopedHiddenOpenEntry(entry.Id, entry.At, entry.Path, entry.OpenBefore,
+                originalScope, [.. remaining]));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _journal.SaveHiddenOpenExclusions(entry.Id, exclusions);
+            throw;
+        }
+        _leftovers.ExclusionsSaved(entry.Id);
+        if (persisted.Count > 0)
+            _journal.ClearHiddenOpenExclusions(entry.Id);
     }
 
     /// <summary>What visible documents hold in memory, by file name, with the holder's path.</summary>

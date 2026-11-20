@@ -7,6 +7,11 @@ namespace SwAgent.Host.Documents;
 /// <param name="Visible">Whether it has a window (<c>IModelDoc2.Visible</c>).</param>
 internal readonly record struct OpenDocument(string Path, string Title, bool Visible);
 
+internal interface IHiddenModelIdentity : IDisposable
+{
+    void ReleaseForClose();
+}
+
 /// <summary>
 /// The SolidWorks calls <see cref="HiddenDoc{TDoc}"/> makes, behind an interface so its rules (journal
 /// before change, close only what is provably its own) are tested without SolidWorks. The real one
@@ -25,13 +30,17 @@ internal interface IHiddenDocHost<TDoc>
     int? ExternalReferencesSetting() => null;
 
     IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
-        out IHiddenOpenPresentation? presentation)
+        Action<OpenDocument, TDoc> observe, out IHiddenOpenPresentation? presentation)
     {
         presentation = null;
         return OpenDocuments();
     }
 
-    JobFinding? ReturnWritable(string path) => null;
+    IHiddenModelIdentity? Identify(TDoc document) => null;
+
+    bool Matches(string path, IHiddenModelIdentity identity, bool requireInvisible = false) => true;
+
+    JobFinding? ReturnWritable(string path, IHiddenModelIdentity? expected) => null;
 
     /// <summary><c>ISldWorks.GetDocumentVisible</c>.</summary>
     bool GetDocumentVisible(int type);

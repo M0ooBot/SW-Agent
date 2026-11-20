@@ -30,10 +30,33 @@ public sealed class HiddenWritableHandoffTests
             return model;
         }));
 
-        var finding = new SldWorksHiddenDocHost(app, 1, DateTimeOffset.UnixEpoch).ReturnWritable(path);
+        var host = new SldWorksHiddenDocHost(app, 1, DateTimeOffset.UnixEpoch);
+        using var original = host.Identify(model);
+        var finding = host.ReturnWritable(path, original);
 
         Assert.NotNull(finding);
         Assert.Equal(kind, finding.Kind);
         Assert.Equal(2, reads);
     }
+    [Fact]
+    public void A_same_path_replacement_is_never_made_writable()
+    {
+        const string path = @"C:\Work\part.SLDPRT";
+        var originalModel = StandIn.Create<ModelDoc2>();
+        var replacement = StandIn.Create<ModelDoc2>(
+            ("GetPathName", _ => path),
+            ("get_Visible", _ => true),
+            ("IsOpenedReadOnly", _ => true),
+            ("SetReadOnlyState", _ => throw new InvalidOperationException("A replacement must not be modified.")));
+        var app = StandIn.Create<ISldWorks>(("GetOpenDocumentByName", _ => replacement));
+        var host = new SldWorksHiddenDocHost(app, 1, DateTimeOffset.UnixEpoch);
+        using var original = host.Identify(originalModel);
+
+        Assert.False(host.Matches(path, original));
+        var finding = host.ReturnWritable(path, original);
+
+        Assert.Equal("leftReadOnly", finding!.Kind);
+        Assert.Contains("original hidden document", finding.Detail, StringComparison.Ordinal);
+    }
+
 }

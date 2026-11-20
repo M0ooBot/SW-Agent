@@ -214,6 +214,26 @@ internal static class Program
         });
         Check(reopening.Ok && !session.Has(A) && journal.Entries.Count == 0, "The replacement document or original journal entry remained.");
 
+        const string trigger = @"C:\Probe\trigger.SLDPRT";
+        session.Scope[A] = [Dep, trigger];
+        session.OnOpen = () =>
+        {
+            session.Add(trigger);
+            session.Add(Dep);
+        };
+        session.OnQuit = name =>
+        {
+            if (name == trigger)
+                session.Held.Clear();
+        };
+        var managerHandoff = ManagerDoc.RunOwned(session, () => session.Identity, A, 2, _ =>
+        {
+            session.Held.Add(Dep);
+            return 42;
+        });
+        Check(managerHandoff.Ok && session.Has(Dep) && !session.Has(A) && !session.Has(trigger),
+            "File Manager reconsidered a taken-over document after its holder released it.");
+
         Console.WriteLine("PASS both product helpers: independent overlap, same target, shared dependency, foreign and late newcomers, visibility suppression, rebuild takeover and stale leftover.");
     }
 
@@ -247,6 +267,7 @@ internal sealed class ProbeHost : IHiddenDocHost<ProbeDocument>, IHiddenOpenHost
     public int IgnoreHideType { get; set; }
     public int FailRestoreType { get; set; }
     public Action? OnOpen { get; set; }
+    public Action<string>? OnQuit { get; set; }
     public Action? AfterInventory { get; set; }
     public Action? AfterHolders { get; set; }
     public Action<int>? OnSuppress { get; set; }
@@ -314,6 +335,7 @@ internal sealed class ProbeHost : IHiddenDocHost<ProbeDocument>, IHiddenOpenHost
     public void Release(ProbeDocument document) { }
     public void Quit(string name)
     {
+        OnQuit?.Invoke(name);
         var doc = _docs.FirstOrDefault(d => d.Path == name || Path.GetFileName(d.Path) == name);
         if (doc is null)
             return;
@@ -336,6 +358,8 @@ internal sealed class ProbeJournal : IWorkerJournal
         foreach (var entry in entries)
             Entries.Add(entry.Id, entry);
     }
+
+    public HiddenOpenEntry? FindHiddenOpen(string id) => Entries.GetValueOrDefault(id) as HiddenOpenEntry;
 
     public void Replace(JournalEntry entry) => Entries[entry.Id] = entry;
 

@@ -24,7 +24,16 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
 
     public int? ExternalReferencesSetting() => app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swLoadExternalReferences);
 
-    public JobFinding? ReturnWritable(string path)
+    public IHiddenModelIdentity Identify(ModelDoc2 document) => new HiddenModelIdentity(document);
+
+    public bool Matches(string path, IHiddenModelIdentity identity, bool requireInvisible = false)
+    {
+        var item = app.GetOpenDocumentByName(path);
+        try { return item is ModelDoc2 model && ((HiddenModelIdentity)identity).Matches(model) && (!requireInvisible || !model.Visible); }
+        finally { ComObjects.Release(item); }
+    }
+
+    public JobFinding? ReturnWritable(string path, IHiddenModelIdentity? expected)
     {
         var candidate = app.GetOpenDocumentByName(path);
         try
@@ -33,6 +42,8 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
                 || !model.Visible && !ReferencedByVisibleDocuments().Any(reference => string.Equals(reference.Held, path, StringComparison.OrdinalIgnoreCase))
                 || !model.IsOpenedReadOnly())
                 return null;
+            if (expected is not HiddenModelIdentity { HoldsReference: true } identity || !identity.Matches(model))
+                return new("leftReadOnly", path, "The read-only window could not be matched to the original hidden document.");
             var changed = model.SetReadOnlyState(false);
             return model.IsOpenedReadOnly()
                 ? new("leftReadOnly", path, changed ? "SolidWorks still reports the document as read-only."
@@ -61,12 +72,14 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     /// one document open, when it arrives as the bare document; missing that case leaks the last
     /// reference a read pulled in.
     /// </remarks>
-    public IReadOnlyList<OpenDocument> OpenDocuments() => ReadDocuments(null, out _);
+    public IReadOnlyList<OpenDocument> OpenDocuments() => ReadDocuments(null, null, out _);
 
     public IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
-        out IHiddenOpenPresentation? presentation) => ReadDocuments(outside, out presentation);
+        Action<OpenDocument, ModelDoc2> observe, out IHiddenOpenPresentation? presentation) =>
+        ReadDocuments(outside, observe, out presentation);
 
-    private List<OpenDocument> ReadDocuments(Func<OpenDocument, bool>? outside, out IHiddenOpenPresentation? presentation)
+    private List<OpenDocument> ReadDocuments(Func<OpenDocument, bool>? outside,
+        Action<OpenDocument, ModelDoc2>? observe, out IHiddenOpenPresentation? presentation)
     {
         var documents = new List<OpenDocument>();
         HiddenOpenPresentation? observed = null;
@@ -80,6 +93,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
                         continue;
                     var snapshot = new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty, model.Visible);
                     documents.Add(snapshot);
+                    observe?.Invoke(snapshot, model);
                     if (outside?.Invoke(snapshot) == true)
                     {
                         observed ??= new HiddenOpenPresentation(app, pid);
@@ -223,4 +237,45 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         GC.WaitForPendingFinalizers();
         Marshal.CleanupUnusedObjectsInCurrentContext();
     }
+    private sealed class HiddenModelIdentity : IHiddenModelIdentity
+    {
+        private readonly nint _address;
+        private ModelDoc2? _managed;
+        private bool _held = true;
+
+        internal HiddenModelIdentity(ModelDoc2 model)
+        {
+            if (Marshal.IsComObject(model))
+                _address = Marshal.GetIUnknownForObject(model);
+            else
+                _managed = model;
+        }
+
+        internal bool HoldsReference => _held;
+
+        internal bool Matches(ModelDoc2 model)
+        {
+            if (_address == 0)
+                return ReferenceEquals(_managed, model);
+            var current = Marshal.GetIUnknownForObject(model);
+            try { return _address == current; }
+            finally { Marshal.Release(current); }
+        }
+
+        public void ReleaseForClose()
+        {
+            if (!_held)
+                return;
+            _held = false;
+            if (_address != 0)
+                Marshal.Release(_address);
+        }
+
+        public void Dispose()
+        {
+            ReleaseForClose();
+            _managed = null;
+        }
+    }
+
 }

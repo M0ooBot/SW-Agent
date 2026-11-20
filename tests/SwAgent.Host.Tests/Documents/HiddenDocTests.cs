@@ -93,8 +93,146 @@ public sealed class HiddenDocTests
     private sealed class FakePresentation(Func<string, IReadOnlyList<JobFinding>> show) : IHiddenOpenPresentation
     {
         public bool Disposed { get; private set; }
-        public IReadOnlyList<JobFinding> Show(string path) => show(path);
+        public void Show(string path, Action<JobFinding> report)
+        {
+            foreach (var finding in show(path))
+                report(finding);
+        }
         public void Dispose() => Disposed = true;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Immediate_target_takeover_is_handed_off_after_durable_close_exclusion(bool visible)
+    {
+        var findings = new List<JobFinding>();
+        _host.AfterOpen = document =>
+        {
+            if (visible)
+                document.Visible = true;
+            else
+                _host.Holds[User] = [document.Path];
+        };
+        _host.WritableHandoff = path =>
+        {
+            var entry = Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries));
+            Assert.Empty(entry.OwnedPaths!);
+            return new("madeWritable", path, "Writable.");
+        };
+
+        Assert.Throws<SwHiddenOpen.HiddenOpenBusyException>(() => HiddenDoc(findings.Add)
+            .With<int>(Assembly, _ => throw new InvalidOperationException("The callback must not consume user ownership."), CancellationToken.None));
+
+        Assert.Equal("madeWritable", Assert.Single(findings).Kind);
+        Assert.DoesNotContain(_events, line => line.StartsWith("quit ", StringComparison.Ordinal));
+        Assert.Empty(_journal.Entries);
+    }
+
+    [Fact]
+    public void A_held_immediate_outside_document_released_during_work_is_neither_shown_nor_late()
+    {
+        const string outside = @"C:\Work\held.SLDPRT";
+        _host.Drags[Assembly] = [new FakeDoc(outside)];
+        _host.Deps[Assembly] = [];
+        _host.Holds[User] = [outside];
+        _host.PreparePresentation = _ => new FakePresentation(_ => throw new InvalidOperationException("Formerly held window must not be shown."));
+        var findings = new List<JobFinding>();
+
+        HiddenDoc(findings.Add).With(Assembly, _ =>
+        {
+            _host.Holds.Remove(User);
+            return 0;
+        }, CancellationToken.None);
+
+        Assert.Empty(findings);
+        Assert.Contains(_host.Documents, doc => doc.Path == outside);
+    }
+
+    [Fact]
+    public void A_peer_claim_created_after_capture_prevents_showing_the_document()
+    {
+        const string outside = @"C:\Work\claimed.SLDPRT";
+        var identity = (Environment.ProcessId, DateTimeOffset.UtcNow);
+        _host.SessionIdentity = identity;
+        _host.Drags[Assembly] = [new FakeDoc(outside)];
+        _host.Deps[Assembly] = [];
+        var attempted = false;
+        _host.PreparePresentation = _ => new FakePresentation(_ =>
+        {
+            attempted = true;
+            return [];
+        });
+        var findings = new List<JobFinding>();
+        using var peer = new SwHiddenOpen.HiddenOpenClaim();
+
+        HiddenDoc(findings.Add).With(Assembly, _ =>
+        {
+            using var gate = SwHiddenOpen.HiddenOpenLock.Enter(identity, _ => { }, TestContext.Current.CancellationToken);
+            peer.Acquire(gate, [outside]);
+            return 0;
+        }, CancellationToken.None);
+
+        Assert.False(attempted);
+        Assert.Equal("outsideScopeUncertain", Assert.Single(findings).Kind);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Partial_replay_keeps_a_takeover_exclusion_when_the_retained_document_goes_hidden(bool failJournal)
+    {
+        const string taken = @"C:\Work\taken.SLDPRT";
+        var scoped = new ScopedHiddenOpenEntry("scope", DateTimeOffset.UtcNow, Assembly, [User], [Assembly, taken], [Assembly, taken]);
+        _journal.Append([scoped]);
+        var userModel = new FakeDoc(taken) { Visible = true };
+        _host.AddDocument(userModel);
+        _host.AddDocument(new FakeDoc(Assembly) { Stuck = true });
+        var scope = new HashSet<string>(scoped.OwnedPaths!, StringComparer.OrdinalIgnoreCase);
+        _journal.FailReplacement = failJournal;
+        if (failJournal)
+            Assert.Throws<IOException>(() => HiddenDoc().Replay(scoped, scope));
+        else
+            Assert.Equal([Assembly], HiddenDoc().Replay(scoped, scope));
+
+        userModel.Visible = false;
+        _journal.FailReplacement = false;
+        var recorded = Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries));
+        var afterRestart = HiddenDoc(leftovers: new LeftoverDocuments());
+        Assert.Equal([Assembly], afterRestart.Replay(recorded,
+            new HashSet<string>(recorded.OwnedPaths!, StringComparer.OrdinalIgnoreCase)));
+        Assert.Contains(_host.Documents, doc => doc.Path == taken);
+        Assert.DoesNotContain("quit " + taken, _events);
+        Assert.Equal([Assembly], Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries)).OwnedPaths);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Partial_leftover_retry_persists_a_takeover_before_trying_another_doc(bool failJournal)
+    {
+        const string other = @"C:\Work\other.SLDPRT";
+        var taken = new FakeDoc(@"C:\Work\taken.SLDPRT") { Stuck = true };
+        var blocked = new FakeDoc(@"C:\Work\retained.SLDPRT") { Stuck = true };
+        _host.Drags[Assembly] = [taken, blocked];
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+        var id = Assert.Single(_journal.Entries).Id;
+        taken.Visible = true;
+        _journal.FailReplacement = failJournal;
+        if (failJournal)
+            Assert.Throws<IOException>(() => HiddenDoc().With(other, _ => 0, CancellationToken.None));
+        else
+            HiddenDoc().With(other, _ => 0, CancellationToken.None);
+
+        taken.Visible = false;
+        taken.Stuck = false;
+        _journal.FailReplacement = false;
+        _events.Clear();
+        HiddenDoc().With(@"C:\Work\next.SLDPRT", _ => 0, CancellationToken.None);
+
+        Assert.Contains(_host.Documents, doc => doc.Path == taken.Path);
+        Assert.DoesNotContain("quit " + taken.Path, _events);
+        Assert.Equal([blocked.Path], Assert.IsType<ScopedHiddenOpenEntry>(_journal.FindHiddenOpen(id)).OwnedPaths);
     }
 
     [Fact]
@@ -686,8 +824,8 @@ public sealed class HiddenDocTests
         Assert.Empty(_events);
     }
 
-    private HiddenDoc<FakeDoc> HiddenDoc(Action<JobFinding>? onFinding = null) =>
-        new(_host, _journal, _leftovers, _unrestored, _log, TimeProvider.System, new HiddenDocOptions(opening =>
+    private HiddenDoc<FakeDoc> HiddenDoc(Action<JobFinding>? onFinding = null, LeftoverDocuments? leftovers = null) =>
+        new(_host, _journal, leftovers ?? _leftovers, _unrestored, _log, TimeProvider.System, new HiddenDocOptions(opening =>
         {
             _events.Add(opening ? "phase opening" : "phase running");
             if (opening)

@@ -126,8 +126,19 @@ internal sealed class RecordingJournal(List<string> events) : IWorkerJournal
     /// <summary>Removing visibility entries throws this (a guard against what a store might throw).</summary>
     public Exception? VisibleEntryRemovalThrows { get; set; }
 
+    private readonly Dictionary<string, string[]> _hiddenExclusions = new(StringComparer.Ordinal);
+    public bool FailReplacement { get; set; }
+
+    public IReadOnlyList<string> HiddenOpenExclusions(string id) => _hiddenExclusions.GetValueOrDefault(id) ?? [];
+    public void SaveHiddenOpenExclusions(string id, IEnumerable<string> paths) => _hiddenExclusions[id] = [.. paths];
+    public void ClearHiddenOpenExclusions(string id) => _hiddenExclusions.Remove(id);
+
+    public HiddenOpenEntry? FindHiddenOpen(string id) => Entries.OfType<HiddenOpenEntry>().FirstOrDefault(entry => entry.Id == id);
+
     public void Replace(JournalEntry entry)
     {
+        if (FailReplacement)
+            throw new IOException("Could not write the journal.");
         var index = Entries.FindIndex(e => e.Id == entry.Id);
         Entries[index] = entry;
         events.Add("journal.replace " + Describe(entry));

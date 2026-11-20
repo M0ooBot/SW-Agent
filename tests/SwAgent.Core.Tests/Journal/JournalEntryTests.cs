@@ -58,6 +58,23 @@ public sealed class JournalEntryTests : IDisposable
         Assert.Throws<JournalCorruptException>(() => store.Load());
     }
 
+    [Fact]
+    public void A_takeover_exclusion_is_durable_independently_of_the_primary_journal()
+    {
+        var store = new JournalStore(Path.Combine(_dir, "journal", "user.json"));
+        const string document = @"C:\Work\taken.SLDPRT";
+        var entry = new ScopedHiddenOpenEntry("owned", Start, document, [], [document], [document]);
+        store.Save(JournalDocument.Empty.WithEntry(42, Start, entry));
+        using (var held = new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            store.SaveHiddenOpenExclusions(entry.Id, [document]);
+
+        var successor = new JournalStore(store.Path);
+        Assert.Equal([document], successor.HiddenOpenExclusions(entry.Id));
+        Assert.Equal([document], Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(successor.Load()!.EntriesFor(42, Start))).OwnedPaths);
+        successor.ClearHiddenOpenExclusions(entry.Id);
+        Assert.Empty(successor.HiddenOpenExclusions(entry.Id));
+    }
+
     [Theory]
     [InlineData(PreferenceType.Toggle, "true", true)]
     [InlineData(PreferenceType.Toggle, "1", false)]
