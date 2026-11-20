@@ -21,6 +21,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Reference Include="SolidWorks.Interop.swcommands">
+      <HintPath>$(SwInteropDir)SolidWorks.Interop.swcommands.dll</HintPath>
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+      <Private>true</Private>
+    </Reference>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
     <ProjectReference Include="..\SwAgent.Kit\SwAgent.Kit.csproj" />
     <!-- The dialog rule replay holds for and the process reads of the instances scan (SPEC/02 §5.2, §9.1). -->
@@ -29,6 +34,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SwAgent.Host.Tests" />
+    <InternalsVisibleTo Include="HiddenOpenCooperationProbe" />
     <!-- Smoke reuses the STA runner and the Running Object Table reader for its own SolidWorks. -->
     <InternalsVisibleTo Include="SwAgent.Smoke" />
   </ItemGroup>
@@ -39,5 +45,10 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Basic.Reference.Assemblies.Net100" />
     <EmbeddedResource Include="Query\allowlist.txt" LogicalName="SwAgent.Host.Query.allowlist.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Query/ScriptWrapper.cs.template" LogicalName="SwAgent.ScriptWrapper.cs" WithCulture="false" />
+    <None Update="Query/ScriptWrapper.cs.template" TargetPath="ScriptWrapper.cs.template"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

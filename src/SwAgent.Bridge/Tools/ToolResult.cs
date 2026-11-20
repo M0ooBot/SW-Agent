@@ -43,6 +43,13 @@ internal sealed class ToolResult
     /// <inheritdoc/>
     public override string ToString() => ToJsonString();
 
+    internal ToolResult WithField(string name, JsonNode value)
+    {
+        var body = ToJson();
+        body.Add(name, value);
+        return new ToolResult(body, Error);
+    }
+
     /// <summary>A success: <c>{ok: true, summary, …fields}</c>.</summary>
     /// <param name="summary">One line saying what the result holds.</param>
     /// <param name="fields">The tool's fields, in order, as (name, value); names must not be <c>ok</c>, <c>summary</c> or <c>error</c>.</param>

@@ -1,5 +1,8 @@
 namespace SwAgent.Host.Documents;
 
+internal sealed class UserBusyException(string evidence)
+    : InvalidOperationException($"SolidWorks is busy: {evidence}. Finish or close it, then retry.");
+
 /// <summary>
 /// A document with the same file name as the one to open hidden is open. SolidWorks holds one
 /// document per file name (GOTCHAS §99): opening would hand back, and closing could close, that
@@ -62,12 +65,10 @@ internal sealed class VisibilityNotRestoredException : InvalidOperationException
     /// <summary>Creates the exception.</summary>
     /// <param name="path">The document that was being read.</param>
     /// <param name="cause">Why the restore failed.</param>
-    /// <param name="alsoFailed">What else failed in the same read, if anything.</param>
-    public VisibilityNotRestoredException(string path, Exception cause, Exception? alsoFailed)
+    public VisibilityNotRestoredException(string path, Exception cause)
         : base($"Reading '{path}': SolidWorks' setting that gives newly opened documents a window could not be set back " +
                $"({cause.GetType().Name} 0x{cause.HResult:X8}: {cause.Message}); documents opened in SolidWorks may come up without a window until it is. " +
-               "The worker sets it back before its next hidden read and when it next attaches; restarting SolidWorks clears it." +
-               (alsoFailed is null ? string.Empty : $" The read had also failed: {alsoFailed.GetType().Name}: {alsoFailed.Message}"),
+               "The worker sets it back before its next hidden read and when it next attaches; restarting SolidWorks clears it.",
                cause)
     {
     }

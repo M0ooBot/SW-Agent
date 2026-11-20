@@ -42,6 +42,35 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(message);
+        var result = FromWorkerValue(job, message, drives, notRunningReason);
+        return WithFindings(result, message.Findings ?? job.Findings, job.Request.Caller, drives);
+    }
+
+    internal static ToolResult WithFindings(ToolResult result, IReadOnlyList<JobFinding> findings, CallerInfo caller, IPathSystem? drives)
+    {
+        if (findings.Count == 0)
+            return result;
+        var rows = new JsonArray();
+        foreach (var finding in findings)
+            rows.Add(new JsonObject
+            {
+                ["kind"] = finding.Kind,
+                ["path"] = FindingIdentity(finding.Path, caller, drives),
+                ["detail"] = finding.Detail,
+            });
+        return result.WithField("findings", rows);
+    }
+
+    private static string? FindingIdentity(string identity, CallerInfo caller, IPathSystem? drives)
+    {
+        if (identity.Length == 0)
+            return null;
+        try { return PathTranslator.ToCaller(identity, caller, drives); }
+        catch (PathFormatException) { return identity; }
+    }
+
+    private static ToolResult FromWorkerValue(Job job, ResultMessage message, IPathSystem? drives, string? notRunningReason)
+    {
         if (!message.Ok)
         {
             var error = message.Error!;
@@ -64,14 +93,20 @@ internal static class JobResults
             summary = OneLine(toolSummary.GetString()!);
             foreach (var property in value.EnumerateObject())
             {
-                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath"))
+                if (property.Name is not ("summary" or "ok" or "error" or "truncated" or "fullResultPath" or "findings"))
                     fields.Add((property.Name, JsonNode.Parse(property.Value.GetRawText())));
             }
         }
         else
         {
-            summary = Describe(value, cut: message.FullResultPath is not null);
+            summary = job.Request.Tool == VerifiedScriptRequest.PackageTool
+                ? "The packaged script finished and the read passed verification."
+                : job.Request.Kind == JobKind.Snippet
+                    ? "The snippet finished and the read passed verification."
+                    : Describe(value, cut: message.FullResultPath is not null);
             fields.Add(("value", JsonNode.Parse(value.GetRawText())));
+            if (job.Request.Kind == JobKind.Snippet && job.Request.Tool != VerifiedScriptRequest.PackageTool)
+                fields.Add(("contributable", true));
         }
 
         if (message.FullResultPath is { } path)
@@ -91,10 +126,18 @@ internal static class JobResults
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(end);
+        var expiredPriorPhase = job.ExpiredPriorSnippetPhase;
+        if (job.IsVerifying && (end.Kind != WorkerEndKind.DeadlineKill || expiredPriorPhase is null))
+        {
+            if (job.CallbackError is { } error)
+                return ToolResult.Failure(error.Code, error.Message);
+            return ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                $"The script returned, but the worker ended during verification ({end.Reason}). Check sw_status before retrying.");
+        }
         if (end.Kind == WorkerEndKind.DeadlineKill)
         {
             return ToolResult.Failure(ErrorCode.Timeout,
-                $"{Capitalised(job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
+                $"{Capitalised(expiredPriorPhase ?? job.DeadlineWhat ?? "the call ran past its deadline")}: SW-Agent stopped the worker and is starting a new one, " +
                 "which restores SolidWorks first. Check sw_status before retrying; a query that loops needs fixing.");
         }
         if (end.Kind == WorkerEndKind.StoppedFromTray)

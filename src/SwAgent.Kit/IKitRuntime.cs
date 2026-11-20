@@ -29,3 +29,19 @@ public interface IKitRuntime
     /// <returns>What <paramref name="read"/> returned.</returns>
     T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read);
 }
+
+/// <summary>The document reads of a full-API job are limited to its verified scope.</summary>
+internal interface IScopedKitRuntime : IKitRuntime
+{
+    ModelDoc2? FindOpenDocument(string titleSubstring);
+
+    Feature? FindFeature(ModelDoc2 document, string name);
+
+    void WithTemporaryUi(ModelDoc2 document, Feature? feature, int mark, Action read);
+
+    T WithDocument<T>(SwPath path, Func<ModelDoc2, T> read);
+
+    IReadOnlyList<DocInfo> OpenDocuments();
+
+    IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search);
+}

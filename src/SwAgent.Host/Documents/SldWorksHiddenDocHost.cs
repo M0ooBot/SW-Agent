@@ -1,3 +1,5 @@
+using SwAgent.Host.Connection;
+using SwAgent.Core.Ipc;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -11,15 +13,62 @@ namespace SwAgent.Host.Documents;
 /// names. STA thread only.
 /// </summary>
 /// <param name="app">The attached SolidWorks.</param>
-internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<ModelDoc2>
+/// <param name="pid">The SolidWorks process identifier.</param>
+/// <param name="started">The process generation.</param>
+internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffset started) : IHiddenDocHost<ModelDoc2>
 {
+    public (int Pid, DateTimeOffset Started)? SessionIdentity => (pid, started);
+
+    public string? FindOpenFailureDialog() => InteractivePrecheck.FindOpenFailureDialog(pid);
+
+    public string? FindHiddenOpenBusy() => InteractivePrecheck.FindBusy(app, pid, hiddenOpen: true);
+
+    public int? ExternalReferencesSetting() => app.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swLoadExternalReferences);
+
+    public IHiddenModelIdentity Identify(ModelDoc2 document) => new HiddenModelIdentity(document);
+
+    public bool Matches(string path, IHiddenModelIdentity identity, bool requireInvisible = false)
+    {
+        var item = app.GetOpenDocumentByName(path);
+        try { return item is ModelDoc2 model && ((HiddenModelIdentity)identity).Matches(model) && (!requireInvisible || !model.Visible); }
+        finally { ComObjects.Release(item); }
+    }
+
+    public JobFinding? ReturnWritable(string path, IHiddenModelIdentity? expected)
+    {
+        var candidate = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (candidate is not ModelDoc2 model || !string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase)
+                || expected is not HiddenModelIdentity { HoldsReference: true } identity || !identity.Matches(model))
+                return new("leftReadOnly", path, "The window could not be matched to the original hidden document.");
+            if (!model.Visible && !ReferencedByVisibleDocuments().Any(reference => string.Equals(reference.Held, path, StringComparison.OrdinalIgnoreCase)))
+                return new("leftReadOnly", path, "The original document was no longer visible or held when writable handoff was checked.");
+            if (!model.IsOpenedReadOnly())
+                return null;
+            if (identity.InitiallyReadOnly != true)
+                return new("leftReadOnly", path, "The initial hidden load was not confirmed read-only.");
+            var changed = model.SetReadOnlyState(false);
+            return model.IsOpenedReadOnly()
+                ? new("leftReadOnly", path, changed ? "SolidWorks still reports the document as read-only."
+                    : "SolidWorks refused to make the document writable.")
+                : new("madeWritable", path, "Returned the document writable in SolidWorks.");
+        }
+        finally { ComObjects.Release(candidate); }
+    }
+
     private const int OpenOptions = (int)swOpenDocOptions_e.swOpenDocOptions_Silent | (int)swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
 
     /// <inheritdoc/>
     public bool GetDocumentVisible(int type) => app.GetDocumentVisible(type);
 
     /// <inheritdoc/>
-    public void SetDocumentVisible(bool visible, int type) => app.DocumentVisible(visible, type);
+    public void SetDocumentVisible(bool visible, int type)
+    {
+        app.DocumentVisible(visible, type);
+        if (app.GetDocumentVisible(type) != visible)
+            throw new IOException($"SolidWorks did not set the visibility default for document type {type}.");
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -27,22 +76,44 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
     /// one document open, when it arrives as the bare document; missing that case leaks the last
     /// reference a read pulled in.
     /// </remarks>
-    public IReadOnlyList<OpenDocument> OpenDocuments()
+    public IReadOnlyList<OpenDocument> OpenDocuments() => ReadDocuments(null, null, out _);
+
+    public IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
+        Action<OpenDocument, ModelDoc2> observe, out IHiddenOpenPresentation? presentation) =>
+        ReadDocuments(outside, observe, out presentation);
+
+    private List<OpenDocument> ReadDocuments(Func<OpenDocument, bool>? outside,
+        Action<OpenDocument, ModelDoc2>? observe, out IHiddenOpenPresentation? presentation)
     {
         var documents = new List<OpenDocument>();
-        foreach (var item in ComObjects.AsArray(app.GetDocuments()))
+        HiddenOpenPresentation? observed = null;
+        try
         {
-            try
+            foreach (var item in ComObjects.AsArray(app.GetDocuments()))
             {
-                if (item is ModelDoc2 model)
-                    documents.Add(new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty, model.Visible));
+                try
+                {
+                    if (item is not ModelDoc2 model)
+                        continue;
+                    var snapshot = new OpenDocument(model.GetPathName() ?? string.Empty, model.GetTitle() ?? string.Empty, model.Visible);
+                    documents.Add(snapshot);
+                    observe?.Invoke(snapshot, model);
+                    if (outside?.Invoke(snapshot) == true)
+                    {
+                        observed ??= new HiddenOpenPresentation(app, pid);
+                        observed.Capture(snapshot.Path, model);
+                    }
+                }
+                finally { ComObjects.Release(item); }
             }
-            finally
-            {
-                ComObjects.Release(item);
-            }
+            presentation = observed;
+            return documents;
         }
-        return documents;
+        catch
+        {
+            observed?.Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc/>
@@ -170,4 +241,50 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app) : IHiddenDocHost<Mode
         GC.WaitForPendingFinalizers();
         Marshal.CleanupUnusedObjectsInCurrentContext();
     }
+    private sealed class HiddenModelIdentity : IHiddenModelIdentity
+    {
+        private readonly nint _address;
+        private ModelDoc2? _managed;
+        private bool _held = true;
+
+        internal HiddenModelIdentity(ModelDoc2 model)
+        {
+            try { InitiallyReadOnly = model.IsOpenedReadOnly(); }
+            catch (COMException ex) when (!ComErrors.IsDisconnect(ex)) { }
+
+            if (Marshal.IsComObject(model))
+                _address = Marshal.GetIUnknownForObject(model);
+            else
+                _managed = model;
+        }
+
+        internal bool HoldsReference => _held;
+
+        internal bool? InitiallyReadOnly { get; }
+
+        internal bool Matches(ModelDoc2 model)
+        {
+            if (_address == 0)
+                return ReferenceEquals(_managed, model);
+            var current = Marshal.GetIUnknownForObject(model);
+            try { return _address == current; }
+            finally { Marshal.Release(current); }
+        }
+
+        public void ReleaseForClose()
+        {
+            if (!_held)
+                return;
+            _held = false;
+            if (_address != 0)
+                Marshal.Release(_address);
+        }
+
+        public void Dispose()
+        {
+            ReleaseForClose();
+            _managed = null;
+        }
+    }
+
 }

@@ -67,7 +67,7 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
         }
 
         var note = string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {capCharacters}-character cap; the whole result is at fullResultPath.");
-        return Build(summary + note, [], fullPath);
+        return Build(summary + note, fields.Where(field => field.Key == "contributable"), fullPath);
     }
 
     private static string Suffix(int kept, int total, string noun) =>

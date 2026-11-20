@@ -59,8 +59,44 @@ public sealed class JournalStore(string path)
 
         if (document is null)
             throw new JournalCorruptException($"'{Path}' holds JSON null, not a journal.");
+        if (document.Instances.SelectMany(instance => instance.Entries).OfType<ScopedHiddenOpenEntry>()
+            .Any(entry => entry.Scope is null || entry.Scope.Count == 0))
+            throw new JournalCorruptException($"'{Path}' holds a scoped hidden open without its scope.");
         return document;
     }
+
+    /// <summary>Reads takeover exclusions saved independently when the main journal could not be replaced.</summary>
+    public IReadOnlyList<string> HiddenOpenExclusions(string entryId)
+    {
+        var path = ExclusionPath(entryId);
+        try { return File.ReadAllLines(path); }
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+    }
+
+    /// <summary>Writes independent exclusion evidence through a flushed atomic replacement.</summary>
+    public void SaveHiddenOpenExclusions(string entryId, IEnumerable<string> paths)
+    {
+        var path = ExclusionPath(entryId);
+        var temporary = path + ".tmp";
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            using (var writer = new StreamWriter(stream, leaveOpen: true))
+            {
+                foreach (var excluded in paths)
+                    writer.WriteLine(excluded);
+            }
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    /// <summary>Removes fallback exclusions after the primary journal has durably recorded them.</summary>
+    public void ClearHiddenOpenExclusions(string entryId) => File.Delete(ExclusionPath(entryId));
+
+    private string ExclusionPath(string entryId) => Path + ".exclude-" +
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(entryId)));
 
     // The top-level "version" number, or null when the bytes are not a JSON object that has one.
     private static int? ReadVersion(byte[] bytes)

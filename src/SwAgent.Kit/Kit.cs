@@ -1,3 +1,4 @@
+using SolidWorks.Interop.sldworks;
 using SwAgent.Internal;
 
 namespace SwAgent;
@@ -10,7 +11,7 @@ public static class Kit
 {
     /// <summary>
     /// The read-only query surface: open documents, references, feature tree, custom properties,
-    /// configurations. Returns plain data with <see cref="SwPath"/> paths. An open document is read
+    /// configurations and whole-part measurements. Returns plain data with <see cref="SwPath"/> paths. An open document is read
     /// in place; a closed one is opened hidden for the call and closed again. Every call checks
     /// the job's cancellation.
     /// </summary>
@@ -62,5 +63,95 @@ public static class Kit
         /// <exception cref="FileNotFoundException">The document is not open and its file does not exist.</exception>
         /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
         public static IReadOnlyList<ConfigInfo> Configurations(SwPath path) => KitReader.Configurations(path);
+
+        /// <summary>Measures mass, volume and center of mass for all solid bodies in the part's active configuration. Includes hidden bodies and ignores the user's selection.</summary>
+        /// <param name="path">The part to measure.</param>
+        /// <returns>A <see cref="MassPropertiesInfo"/> with kilograms, cubic metres and metres.</returns>
+        /// <exception cref="ArgumentException">The path is invalid or the document is unsupported for part measurements.</exception>
+        /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
+        /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure the part.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <entry id="reading-10-mass-properties-as-an-oracle" />
+        [Entry("reading-10-mass-properties-as-an-oracle")]
+        public static MassPropertiesInfo MassProperties(SwPath path) => KitReader.MassProperties(path);
+
+        /// <summary>Measures the approximate model-axis-aligned bounds of all solid bodies in the part's active configuration. Includes hidden bodies and ignores the user's selection.</summary>
+        /// <param name="path">The part to measure.</param>
+        /// <returns>A <see cref="BoundingBoxInfo"/> with minimum and maximum XYZ coordinates in metres.</returns>
+        /// <exception cref="ArgumentException">The path is invalid or the document is unsupported for part measurements.</exception>
+        /// <exception cref="FileNotFoundException">The part is closed and its file does not exist.</exception>
+        /// <exception cref="InvalidOperationException">The active configuration has no solid bodies or SolidWorks could not measure the part.</exception>
+        /// <exception cref="OperationCanceledException">The job was cancelled (<c>sw_cancel</c>).</exception>
+        /// <entry id="reading-09-bounding-box" />
+        [Entry("reading-09-bounding-box")]
+        public static BoundingBoxInfo BoundingBox(SwPath path) => KitReader.BoundingBox(path);
     }
+
+    /// <summary>Open document lookups for full-API scripts and snippets.</summary>
+    public static class Docs
+    {
+        /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
+        /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
+        /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
+        /// <entry id="connect-07-find-open-document" />
+        [Entry("connect-07-find-open-document")]
+        public static ModelDoc2? FindOpenDocument(string titleSubstring)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(titleSubstring);
+            return ScopedRuntime().FindOpenDocument(titleSubstring);
+        }
+
+        /// <summary>Runs a synchronous read with a verified, visible part active on the job STA. A switch requires one identifiable model window per affected part. Returns to the previous part while Kit can verify that it still owns the temporary activation.</summary>
+        /// <param name="document">A currently open part in the verified scope.</param>
+        /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
+        /// <exception cref="InvalidOperationException">A required switch is unsafe, or a temporary UI scope is already active.</exception>
+        public static void WithActiveDocument(ModelDoc2 document, Action read)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentNullException.ThrowIfNull(read);
+            ScopedRuntime().WithTemporaryUi(document, null, 0, read);
+        }
+    }
+
+    /// <summary>Feature lookups for full-API scripts and snippets.</summary>
+    public static class Features
+    {
+        /// <summary>Finds a feature by exact, case-sensitive name, including sub-features in the bounded tree walk.</summary>
+        /// <param name="document">A currently open model in the verified scope.</param>
+        /// <param name="name">The feature's name as displayed by SolidWorks.</param>
+        /// <returns>The matching feature, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>
+        /// <exception cref="InvalidOperationException">The document is outside the verified scope, or the feature walk exceeded its entry limit.</exception>
+        /// <entry id="connect-08-find-feature-by-name" />
+        [Entry("connect-08-find-feature-by-name")]
+        public static Feature? FindByName(ModelDoc2 document, string name)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            return ScopedRuntime().FindFeature(document, name);
+        }
+    }
+
+    /// <summary>Temporary reference-plane selection for full-API scripts and snippets.</summary>
+#pragma warning disable CA1716 // The published script language and Kit.Select API are C#.
+    public static class Select
+#pragma warning restore CA1716
+    {
+        /// <summary>Runs a synchronous read with a single marked reference plane selected, temporarily activating its visible part if needed. A selection change requires one identifiable model window per affected part. The original list must be empty or contain restorable reference-plane picks. Kit preserves an observed user takeover and withholds results when restoration cannot be verified.</summary>
+        /// <param name="document">A currently open part in the verified scope.</param>
+        /// <param name="feature">A reference plane borrowed from this part through Kit.Features.FindByName.</param>
+        /// <param name="mark">The nonnegative selection mark.</param>
+        /// <param name="read">The synchronous read. Leave the active window and selections to SolidWorks and Kit.</param>
+        /// <exception cref="InvalidOperationException">Activation or selection cannot be safely performed, or a temporary UI scope is already active.</exception>
+        public static void WithFeature(ModelDoc2 document, Feature feature, int mark, Action read)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentNullException.ThrowIfNull(feature);
+            ArgumentOutOfRangeException.ThrowIfNegative(mark);
+            ArgumentNullException.ThrowIfNull(read);
+            ScopedRuntime().WithTemporaryUi(document, feature, mark, read);
+        }
+    }
+
+    private static IScopedKitRuntime ScopedRuntime() => KitRuntime.Required as IScopedKitRuntime
+        ?? throw new InvalidOperationException("This Kit method requires a full-API job with verified targets.");
 }

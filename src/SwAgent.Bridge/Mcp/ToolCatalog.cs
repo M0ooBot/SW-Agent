@@ -147,8 +147,8 @@ internal sealed class ToolCatalog
             {
               "type": "object",
               "properties": {
-                "what": { "type": "string", "enum": ["setPreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall"], "description": "The test job (SPEC/02 §7.3)." },
-                "args": { "type": "object", "description": "Its arguments: setPreference {kind, id, value, holdMs}, setGraphics {path, kind, holdMs}, setCommandInProgress {holdMs}, messageBox {text}, busyCall {path}." },
+                "what": { "type": "string", "enum": ["setPreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall", "measurementFixture", "assemblyTiming"], "description": "The test job (SPEC/02 §7.3, SPEC/04 §8)." },
+                "args": { "type": "object", "description": "Its arguments: setPreference {kind, id, value, holdMs}, setGraphics {path, kind, holdMs}, setCommandInProgress {holdMs}, messageBox {text}, busyCall {path}, measurementFixture {action, pid, started, library}, assemblyTiming {action, pid, started, path}." },
                 "timeoutSeconds": { "type": "integer", "default": 30, "minimum": 1, "maximum": 3600, "description": "Compute deadline in seconds; default 30." }
               },
               "required": ["what"]

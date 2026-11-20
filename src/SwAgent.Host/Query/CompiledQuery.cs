@@ -17,10 +17,10 @@ internal sealed class CompiledQuery
 {
     private readonly Lock _gate = new();
     private QueryLoadContext? _context;
-    private Func<object?>? _run;
+    private Delegate? _run;
     private int _holds = 1;
 
-    internal CompiledQuery(string key, QueryLoadContext context, Func<object?> run, long imageBytes)
+    internal CompiledQuery(string key, QueryLoadContext context, Delegate run, long imageBytes)
     {
         Key = key;
         ImageBytes = imageBytes;
@@ -65,7 +65,7 @@ internal sealed class CompiledQuery
         ArgumentNullException.ThrowIfNull(materialize);
         Func<object?> run;
         lock (_gate)
-            run = _run ?? throw new ObjectDisposedException(nameof(CompiledQuery), "The compiled query was unloaded.");
+            run = GetRun<Func<object?>>();
         T value;
         using (KitRuntime.Install(runtime))
             value = materialize(run());
@@ -79,8 +79,30 @@ internal sealed class CompiledQuery
     {
         Func<object?> run;
         lock (_gate)
-            run = _run ?? throw new ObjectDisposedException(nameof(CompiledQuery), "The compiled query was unloaded.");
+            run = GetRun<Func<object?>>();
         return run();
+    }
+
+    /// <summary>Executes a trusted script on the worker's STA with its per-job Kit runtime.</summary>
+    internal void ExecuteScript(IKitRuntime runtime, ScriptContext scriptContext)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(scriptContext);
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            throw new InvalidOperationException("A script must run on the worker's STA thread.");
+        Action<ScriptContext> run;
+        lock (_gate)
+            run = GetRun<Action<ScriptContext>>();
+        runtime.Cancel.ThrowIfCancellationRequested();
+        using (KitRuntime.Install(runtime))
+            run(scriptContext);
+        scriptContext.ValidateResult();
+    }
+
+    private T GetRun<T>() where T : Delegate
+    {
+        ObjectDisposedException.ThrowIf(_run is null, this);
+        return _run as T ?? throw new InvalidOperationException("The compiled body uses the other execution contract.");
     }
 
     /// <summary>Adds a hold (the cache's, or a further result's).</summary>

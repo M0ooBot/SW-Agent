@@ -25,7 +25,7 @@
     {
       "name": "sw_query",
       "title": "Read SolidWorks with C#",
-      "description": "Run a read-only C# snippet against the running SolidWorks and get its value as JSON. Use it for every read the other tools do not cover. The code is a method body (statements ending in return, or one expression) with System, System.Linq, System.Collections.Generic and SwAgent in scope. Read through Kit.Read, callable as Kit.Read.X(), Read.X() or X(): OpenDocuments(), References(path), FeatureTree(path, filter), Properties(path, configuration), Configurations(path); kit_help documents them. Paths may be Windows paths or, from WSL, POSIX paths. Only allow-listed members compile: compile_error gives diagnostics, rejected_symbol names the member refused. Each call is self-contained. Deadline: timeoutSeconds (default 30, at most 300). A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
+      "description": "Run a read-only C# snippet against the running SolidWorks and get its value as JSON. Use it for every read the other tools do not cover. The code is a method body (statements ending in return, or one expression) with System, System.Linq, System.Collections.Generic and SwAgent in scope. Read through Kit.Read, callable as Kit.Read.X(), Read.X() or X(): OpenDocuments(), References(path), FeatureTree(path, filter), Properties(path, configuration), Configurations(path), MassProperties(path), BoundingBox(path); kit_help documents them. Paths may be Windows paths or, from WSL, POSIX paths. Only allow-listed members compile: compile_error gives diagnostics, rejected_symbol names the member refused. Each call is self-contained. Deadline: timeoutSeconds (default 30, at most 300). A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -43,6 +43,108 @@
         },
         "required": [
           "code"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_run_snippet",
+      "title": "Run a verified SolidWorks read",
+      "description": "Run trusted synchronous C# with ctx.Sw, ctx.Params, and Kit. Declare read-only effects and name every model target. Targets must already be open. Kit reads use only live verified inputs. Return one plain JSON value with ctx.SetResult; ctx.Log sends progress. Results are released after verification. Poll sw_change(id) if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "description": "Synchronous C# statements. Use ctx.SetResult to return one JSON-compatible value.",
+            "type": "string",
+            "maxLength": 65536
+          },
+          "purpose": {
+            "description": "Explain why this SolidWorks read is needed.",
+            "type": "string",
+            "maxLength": 4096
+          },
+          "effects": {
+            "description": "Declare read-only effects.",
+            "type": "string",
+            "enum": [
+              "read-only"
+            ]
+          },
+          "targets": {
+            "description": "Explicit open model paths, or doc:Title for an untitled open model.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 32767
+            }
+          },
+          "outputFolder": {
+            "description": "Unavailable for read-only snippets. Omit it.",
+            "type": "string"
+          },
+          "params": {
+            "description": "Named primitive values or string arrays. The names targets and output are reserved.",
+            "type": "object"
+          },
+          "newDocument": {
+            "description": "Unavailable for read-only snippets. Omit it.",
+            "type": "object"
+          },
+          "activeConfiguration": {
+            "description": "Keep the baseline configuration. The only supported value is restore.",
+            "type": "string",
+            "enum": [
+              "restore"
+            ],
+            "default": "restore"
+          },
+          "timeoutMinutes": {
+            "description": "Execution deadline in minutes. Default 10, at most 120.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120,
+            "default": 10
+          }
+        },
+        "required": [
+          "code",
+          "purpose",
+          "effects",
+          "targets"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "sw_run_script",
+      "title": "Run an installed SolidWorks read script",
+      "description": "Run a verified read with a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Choose a read-only script with an explicit targets parameter and openTargets enabled. Targets must already be open for verified execution. Returns JSON and findings once verification passes. Poll sw_change(id) if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The installed script ID, as listed by scripts_list.",
+            "maxLength": 150
+          },
+          "params": {
+            "type": "object",
+            "description": "Declared parameters by name, including the explicit model target or targets. Use Windows or WSL paths."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Set ctx.DryRun for scripts that declare support.",
+            "default": false
+          }
+        },
+        "required": [
+          "id",
+          "params"
         ]
       },
       "annotations": {
@@ -121,8 +223,8 @@
     },
     {
       "name": "kit_help",
-      "title": "Kit.Read reference",
-      "description": "The reference for Kit.Read, the read API that sw_query code calls, from its XML documentation. With no name: the list of types and members. With a name (a type such as FeatureInfo, or a member such as References or Kit.Read.FeatureTree): its signature and documentation.",
+      "title": "Kit reference",
+      "description": "The Kit reference with query and full-API availability and recipe status from the active knowledge package. Omit name for the index or give a type or member such as Kit.Read.FeatureTree or Kit.Docs.FindOpenDocument for its documentation.",
       "inputSchema": {
         "type": "object",
         "properties": {

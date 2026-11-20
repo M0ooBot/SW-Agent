@@ -1,0 +1,138 @@
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Verification;
+
+/// <summary>The live comparison for a model. All reads use the current configuration.</summary>
+internal sealed record ReadModelState(int Stamp, bool Dirty, string? Configuration, ReadModelContent? Content)
+{
+    internal static ReadModelState Capture(ModelDoc2 model, bool full, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var type = DocTypes.FromSolidWorks(model.GetType());
+        var stamp = model.GetUpdateStamp();
+        var dirty = model.GetSaveFlag();
+        var configuration = KitReader.ActiveConfigurationOf(model, type);
+        if (type != DocType.Drawing && string.IsNullOrEmpty(configuration))
+            throw new InvalidOperationException("The model did not report its active configuration.");
+
+        var content = full || dirty ? ReadModelContent.Capture(model, configuration, cancel) : null;
+        if (stamp != model.GetUpdateStamp() || dirty != model.GetSaveFlag() ||
+            configuration != KitReader.ActiveConfigurationOf(model, type))
+            throw new InvalidOperationException("The model changed while its comparison was captured.");
+        return new(stamp, dirty, configuration, content);
+    }
+
+    internal bool SameAs(ReadModelState other) =>
+        Stamp == other.Stamp && Dirty == other.Dirty && Configuration == other.Configuration &&
+        (Content is null || other.Content is not null && Content.SameAs(other.Content));
+}
+
+internal sealed record ReadModelContent(string[] Features, ReadModelContent.ReadDimension[] Dimensions, ReadModelContent.ReadProperty[] Properties)
+{
+    internal readonly record struct ReadDimension(string Name, double Value);
+    internal readonly record struct ReadProperty(string Configuration, string Name, string Value, int Type, bool Linked);
+
+    internal bool SameAs(ReadModelContent other) =>
+        Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
+        Dimensions.SequenceEqual(other.Dimensions) && Properties.SequenceEqual(other.Properties);
+
+    internal static ReadModelContent Capture(ModelDoc2 model, string? configuration, CancellationToken cancel)
+    {
+        var features = new List<string>();
+        var dimensions = new List<ReadDimension>();
+        WalkFeatures(model.FirstFeature(), subfeatures: false);
+        var properties = ReadProperties(model, configuration, cancel);
+        return new(features.Order(StringComparer.Ordinal).ToArray(),
+            dimensions.OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value).ToArray(), properties);
+
+        void WalkFeatures(object? first, bool subfeatures, int depth = 0)
+        {
+            var current = first;
+            while (current is not null)
+            {
+                object? next;
+                try
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (current is not Feature feature || depth >= 64 || features.Count >= 1_000_000)
+                        throw new InvalidOperationException("SolidWorks did not return a complete feature inventory.");
+
+                    features.Add(feature.Name ?? throw new InvalidOperationException("A feature has no name."));
+                    ReadDimensions(feature, dimensions, cancel);
+                    WalkFeatures(feature.GetFirstSubFeature(), subfeatures: true, depth + 1);
+                    next = subfeatures ? feature.GetNextSubFeature() : feature.GetNextFeature();
+                }
+                finally { ComObjects.Release(current); }
+                current = next;
+            }
+        }
+    }
+
+    private static void ReadDimensions(Feature feature, List<ReadDimension> dimensions, CancellationToken cancel)
+    {
+        var current = feature.GetFirstDisplayDimension();
+        while (current is not null)
+        {
+            object? next;
+            object? parameter = null;
+            try
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (current is not DisplayDimension display || dimensions.Count >= 1_000_000)
+                    throw new InvalidOperationException("SolidWorks did not return a complete dimension inventory.");
+                parameter = display.GetDimension();
+                if (parameter is not Dimension dimension || string.IsNullOrEmpty(dimension.FullName) ||
+                    dimension.GetSystemValue3((int)swInConfigurationOpts_e.swThisConfiguration, null)
+                        is not double[] { Length: 1 } values || !double.IsFinite(values[0]))
+                    throw new InvalidOperationException($"A dimension of '{feature.Name}' could not be read.");
+                dimensions.Add(new(dimension.FullName, values[0]));
+                next = feature.GetNextDisplayDimension(display);
+            }
+            finally
+            {
+                ComObjects.Release(parameter);
+                ComObjects.Release(current);
+            }
+            current = next;
+        }
+    }
+
+    private static ReadProperty[] ReadProperties(ModelDoc2 model, string? configuration, CancellationToken cancel)
+    {
+        var extension = model.Extension;
+        try
+        {
+            var rows = new List<ReadProperty>();
+            AddScope(string.Empty);
+            if (configuration is not null)
+                AddScope(configuration);
+            return rows.OrderBy(row => row.Configuration, StringComparer.Ordinal)
+                .ThenBy(row => row.Name, StringComparer.Ordinal).ToArray();
+
+            void AddScope(string scope)
+            {
+                var manager = extension.get_CustomPropertyManager(scope);
+                if (manager is null)
+                    throw new InvalidOperationException("SolidWorks did not return a custom property manager.");
+                try
+                {
+                    var names = ComObjects.AsStrings(manager.GetNames());
+                    if (names.Length != manager.Count)
+                        throw new InvalidOperationException("SolidWorks did not return a complete custom property inventory.");
+                    foreach (var name in names)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        var status = manager.Get6(name, true, out var value, out _, out _, out var linked);
+                        if (status == (int)swCustomInfoGetResult_e.swCustomInfoGetResult_NotPresent)
+                            throw new InvalidOperationException($"Custom property '{name}' disappeared during the comparison.");
+                        rows.Add(new(scope, name, value ?? string.Empty, manager.GetType2(name), linked));
+                    }
+                }
+                finally { ComObjects.Release(manager); }
+            }
+        }
+        finally { ComObjects.Release(extension); }
+    }
+}

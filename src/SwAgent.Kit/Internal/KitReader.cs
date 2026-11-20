@@ -13,7 +13,7 @@ namespace SwAgent.Internal;
 /// SolidWorks call. Every method returns a list it built for this call (SPEC/01 §8.1: never a
 /// cached one), so a query that downcasts and changes it changes nothing the next call sees.
 /// </summary>
-internal static class KitReader
+internal static partial class KitReader
 {
     private const string FolderType = "FtrFolder";
     private const string FolderEndTag = "___EndTag___";
@@ -25,6 +25,8 @@ internal static class KitReader
     public static IReadOnlyList<DocInfo> OpenDocuments()
     {
         var runtime = KitRuntime.Required;
+        if (runtime is IScopedKitRuntime scoped)
+            return scoped.OpenDocuments();
         var cancel = runtime.Cancel;
         var app = runtime.App;
 
@@ -50,17 +52,8 @@ internal static class KitReader
                 cancel.ThrowIfCancellationRequested();
                 if (item is not ModelDoc2 doc)
                     continue;
-                var pathName = doc.GetPathName() ?? string.Empty;
-                var title = doc.GetTitle() ?? string.Empty;
-                var type = DocTypes.FromSolidWorks(doc.GetType());
-                rows.Add(new DocInfo(
-                    KitPaths.FromSolidWorks(pathName),
-                    title,
-                    type,
-                    doc.Visible,
-                    doc.GetSaveFlag(),
-                    ActiveConfigurationOf(doc, type),
-                    activeKey is not null && string.Equals(KeyOf(pathName, title), activeKey, StringComparison.OrdinalIgnoreCase)));
+                rows.Add(DocumentInfo(doc, (path, title) =>
+                    activeKey is not null && string.Equals(KeyOf(path, title), activeKey, StringComparison.OrdinalIgnoreCase)));
             }
             finally
             {
@@ -70,10 +63,21 @@ internal static class KitReader
         return rows;
     }
 
+    internal static DocInfo DocumentInfo(ModelDoc2 doc, Func<string, string, bool> active)
+    {
+        var path = doc.GetPathName() ?? string.Empty;
+        var title = doc.GetTitle() ?? string.Empty;
+        var type = DocTypes.FromSolidWorks(doc.GetType());
+        return new(KitPaths.FromSolidWorks(path), title, type, doc.Visible, doc.GetSaveFlag(),
+            ActiveConfigurationOf(doc, type), active(path, title));
+    }
+
     public static IReadOnlyList<RefInfo> References(SwPath path, Traverse traverse, bool search)
     {
         ArgumentNullException.ThrowIfNull(path);
         var runtime = KitRuntime.Required;
+        if (runtime is IScopedKitRuntime scoped)
+            return scoped.References(path, traverse, search);
         var file = RequireDocumentPath(path, runtime);
         if (!File.Exists(file))
             throw new KitFileNotFoundException($"'{path.ToString(runtime.Caller)}' does not exist.", file);
@@ -179,6 +183,8 @@ internal static class KitReader
     {
         ArgumentNullException.ThrowIfNull(path);
         var runtime = KitRuntime.Required;
+        if (runtime is IScopedKitRuntime scoped)
+            return scoped.WithDocument(path, doc => read(doc, runtime));
         var file = RequireDocumentPath(path, runtime);
 
         runtime.Cancel.ThrowIfCancellationRequested();
@@ -226,8 +232,12 @@ internal static class KitReader
                     continue;
                 if (docPath.Length > 0 && KitPaths.FromSolidWorks(docPath) == path)
                 {
-                    match = doc;
-                    keep = true;
+                    // Only visible documents are safe to read outside the shared hidden-open gate.
+                    if (doc.Visible)
+                    {
+                        match = doc;
+                        keep = true;
+                    }
                 }
                 else
                 {

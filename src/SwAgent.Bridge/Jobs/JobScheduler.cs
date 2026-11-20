@@ -67,6 +67,7 @@ internal sealed class JobScheduler : IDisposable
         _port.ResultReceived += OnResult;
         _port.WorkerEnded += OnWorkerEnded;
         _port.ProgressReceived += OnProgress;
+        _port.FindingReceived += OnFinding;
         _deadlineTimer = _time.CreateTimer(_ => CheckDeadline(), null, _options.DeadlineCheck, _options.DeadlineCheck);
     }
 
@@ -181,7 +182,10 @@ internal sealed class JobScheduler : IDisposable
         }
         if (sendCancel)
             _ = _port.CancelAsync(id);
-        return ToolResult.Success($"Cancel sent to call {id}; it ends with cancelled as soon as it stops (poll sw_change).", ("id", id.Value));
+        var summary = job.Request.Kind == JobKind.Snippet
+            ? $"Cancellation requested for call {id}. Poll sw_change for the final result."
+            : $"Cancel sent to call {id}; it ends with cancelled as soon as it stops (poll sw_change).";
+        return ToolResult.Success(summary, ("id", id.Value));
     }
 
     public void Dispose()
@@ -198,6 +202,7 @@ internal sealed class JobScheduler : IDisposable
         _port.ResultReceived -= OnResult;
         _port.WorkerEnded -= OnWorkerEnded;
         _port.ProgressReceived -= OnProgress;
+        _port.FindingReceived -= OnFinding;
     }
 
     // What a call gets when the slot cannot take it: sw_modal_dialog while a dialog holds a call or recovery, else sw_busy.
@@ -327,7 +332,7 @@ internal sealed class JobScheduler : IDisposable
         {
             if (_running is { } job && job.Id == message.JobId && !job.IsDone)
             {
-                job.EnterPhase(message.Phase, _time.GetUtcNow());
+                job.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
                 return;
             }
         }
@@ -343,6 +348,15 @@ internal sealed class JobScheduler : IDisposable
         }
     }
 
+    private void OnFinding(FindingMessage message)
+    {
+        lock (_gate)
+        {
+            if (_running is { Request.Kind: JobKind.Snippet } job && job.Id == message.JobId && !job.IsDone)
+                job.AddFinding(message.Finding);
+        }
+    }
+
     private void OnResult(ResultMessage message)
     {
         Job job;
@@ -354,6 +368,14 @@ internal sealed class JobScheduler : IDisposable
                 return;
             }
             job = running;
+            var expired = job.IsPastDeadline(_time.GetUtcNow(), out var deadline);
+            if (message.Ok && job.Request.Kind == JobKind.Snippet && (job.DeadlinePassed || expired))
+            {
+                job.DeadlineWhat ??= deadline;
+                message = ResultMessage.Failure(job.Id,
+                    new JobError(ErrorCode.Timeout, job.DeadlineWhat ?? "The snippet ran past its deadline."),
+                    message.Timing) with { Findings = message.Findings };
+            }
             _running = null; // off the worker: the next job can go while this result is shaped
         }
 
@@ -374,9 +396,16 @@ internal sealed class JobScheduler : IDisposable
             job = _running;
             _running = null;
             if (job is not null && !job.IsDone)
-                job.Complete(JobResults.FromWorkerEnd(job, end), null, _time.GetUtcNow());
+            {
+                if (job.IsVerifying)
+                    job.AddFinding(new("comparisonInterrupted", "(session)", "The worker ended before confirming verification."));
+                job.Complete(JobResults.WithFindings(JobResults.FromWorkerEnd(job, end), job.Findings,
+                    job.Request.Caller, _drives), null, _time.GetUtcNow());
+            }
             else
+            {
                 job = null;
+            }
         }
         if (job is null)
             return;

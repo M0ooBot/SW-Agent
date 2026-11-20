@@ -26,6 +26,9 @@ T:SwAgent.RefInfo
 T:SwAgent.FeatureInfo
 T:SwAgent.PropInfo
 T:SwAgent.ConfigInfo
+T:SwAgent.MassPropertiesInfo
+T:SwAgent.BoundingBoxInfo
+T:SwAgent.PointMetres
 T:SwAgent.DocType
 T:SwAgent.Traverse
 T:SwAgent.SwPath

@@ -1,0 +1,363 @@
+#if DEBUG
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Internal;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+/// <summary>The Phase D hand-undo probe. Each call runs on the attached worker's STA.</summary>
+internal static class UndoProbeJob
+{
+    private const string OriginalFeature = "Boss-Extrude1";
+    private const string RenamedFeature = "PhaseDUndoRename";
+    private const string SpikeRoot = @"C:\SwAgentSpikes";
+    private static string? _folder;
+    private static PreparedFixtureAuthority? _authority;
+
+    internal static JsonObject Run(ISldWorks app, JsonElement payload)
+    {
+        var args = new Payload(payload, "undoProbe");
+        var action = args.RequiredString("action");
+        if (action == "prepare")
+        {
+            var fixtureRun = args.RequiredString("fixtureRun");
+            var pid = args.RequiredInt("pid", 1, int.MaxValue);
+            args.RejectUnknown();
+            if (pid != app.GetProcessID())
+                throw new InvalidOperationException($"The pinned SolidWorks PID is not {pid}.");
+            return Prepare(app, fixtureRun, FixtureGeneration.Read(app));
+        }
+
+        var fixture = args.OptionalChoice("fixture", "", "dimension", "rename");
+        args.RejectUnknown();
+        if (_folder is null || fixture.Length == 0)
+            throw new InvalidOperationException("Prepare the undo probe on this instance first and name its fixture.");
+        var path = Path.Combine(_folder, fixture + ".SLDPRT");
+        RequirePreparedPath(app, path);
+        return action switch
+        {
+            "open" => ReadOpened(app, path, readOnly: false, close: false),
+            "openAdditional" => InspectPrepared(app, path, open: true),
+            "closeFixture" => InspectPrepared(app, path, open: false),
+            "sample" => ReadActive(app, path, close: false),
+            "reopen" => Reopen(app, path),
+            "close" => ReadActive(app, path, close: true),
+            _ => throw new InvalidOperationException($"Unknown undo probe action {action}."),
+        };
+    }
+
+    private static PreparedFixtureAuthority Authority => _authority ??
+        throw new InvalidOperationException("Prepare the complete fixture set before using it.");
+
+    internal static void RequirePreparedPath(ISldWorks app, string path) =>
+        Authority.RequirePath(FixtureGeneration.Read(app), path, FileObjectIdentity.Read);
+
+    internal static T ActOnPrepared<T>(ISldWorks app, string path, ModelDoc2 model, Func<T> action) =>
+        Authority.Act(FixtureGeneration.Read(app), path, model, action);
+
+    private static ModelDoc2 OpenPrepared(ISldWorks app, string path, bool readOnly)
+    {
+        var existing = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (existing is not null)
+                throw new InvalidOperationException("The prepared fixture must be closed before opening it.");
+        }
+        finally { ComObjects.Release(existing); }
+
+        RequirePreparedPath(app, path);
+        var model = Open(app, path, readOnly);
+        try
+        {
+            Authority.RecordOpen(FixtureGeneration.Read(app), path, model);
+            return model;
+        }
+        catch
+        {
+            ComObjects.Release(model);
+            throw;
+        }
+    }
+
+    private static void ClosePrepared(ISldWorks app, string path, ModelDoc2 model)
+    {
+        ActOnPrepared(app, path, model, () =>
+        {
+            app.QuitDoc(path);
+            return true;
+        });
+        var remaining = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (remaining is ModelDoc2 open &&
+                string.Equals(open.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"The prepared fixture '{path}' did not close.");
+            Authority.ForgetOpen(path);
+        }
+        finally { ComObjects.Release(remaining); }
+    }
+
+    private static JsonObject InspectPrepared(ISldWorks app, string path, bool open)
+    {
+        RequirePreparedPath(app, path);
+        var inventory = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            foreach (var item in inventory)
+            {
+                if (item is not ModelDoc2 model)
+                    throw new InvalidOperationException("The fixture inventory could not be read.");
+                ActOnPrepared(app, model.GetPathName(), model, static () => true);
+            }
+
+            if (open)
+            {
+                var model = OpenPrepared(app, path, readOnly: false);
+                try { return Read(model); }
+                finally { ComObjects.Release(model); }
+            }
+
+            var existing = inventory.OfType<ModelDoc2>().SingleOrDefault(model =>
+                string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase));
+            if (existing is null)
+                throw new InvalidOperationException($"The prepared fixture '{path}' is not open.");
+            var result = Read(existing);
+            ClosePrepared(app, path, existing);
+            return result;
+        }
+        finally
+        {
+            foreach (var item in inventory)
+                ComObjects.Release(item);
+        }
+    }
+
+    private static JsonObject Prepare(ISldWorks app, string fixtureRun, FixtureGeneration generation)
+    {
+        _folder = null;
+        _authority?.Dispose();
+        _authority = null;
+        if (app.GetDocumentCount() != 0)
+            throw new InvalidOperationException("The pinned SolidWorks instance must have no open documents before preparing fixtures.");
+        var fixtures = Path.Combine(SpikeRoot, "fixtures");
+        var source = ResolveSpikePart(fixtures, fixtureRun);
+        var folder = Path.Combine(fixtures, "phaseD-undo-" + Guid.NewGuid().ToString("N"));
+        if (Directory.Exists(folder))
+            throw new IOException("The disposable fixture folder already exists.");
+        Directory.CreateDirectory(folder);
+        var sourceBefore = DiskStat(source);
+        var sourceIdentity = FileObjectIdentity.Read(source);
+        var created = new Dictionary<string, FileObjectIdentity>(StringComparer.OrdinalIgnoreCase);
+        var model = Open(app, source, readOnly: true);
+        try
+        {
+            var baseline = Read(model);
+            if (model.GetSaveFlag() || baseline["depthMetres"] is null)
+                throw new InvalidOperationException("The source must be clean and have D1@Boss-Extrude1.");
+            var extension = model.Extension;
+            try
+            {
+                foreach (var label in new[] { "dimension", "rename" })
+                {
+                    var path = Path.Combine(folder, label + ".SLDPRT");
+                    RequirePlainPath(folder, directory: true);
+                    if (File.Exists(path))
+                        throw new IOException($"Undo fixture unexpectedly exists: {path}.");
+                    int errors = 0, warnings = 0;
+                    var saved = extension.SaveAs3(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                        (int)(swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent),
+                        null, null, ref errors, ref warnings);
+                    if (!saved || errors != 0 || warnings != 0 || !File.Exists(path))
+                        throw new IOException($"SaveAs Copy failed for {path} (errors {errors}, warnings {warnings}).");
+                    created.Add(path, FileObjectIdentity.Read(path));
+                }
+            }
+            finally
+            {
+                ComObjects.Release(extension);
+            }
+            if (!string.Equals(model.GetPathName(), source, StringComparison.OrdinalIgnoreCase) || model.GetSaveFlag())
+                throw new InvalidOperationException("SaveAs Copy changed the open source identity or dirty state.");
+            if (FixtureGeneration.Read(app) != generation || FileObjectIdentity.Read(source) != sourceIdentity)
+                throw new InvalidOperationException("The original fixture changed while preparing copies.");
+            CloseOriginal(app, model, source);
+        }
+        finally
+        {
+            ComObjects.Release(model);
+        }
+        if (DiskStat(source) != sourceBefore || FileObjectIdentity.Read(source) != sourceIdentity)
+            throw new InvalidOperationException("The source file metadata changed while preparing the copies.");
+        if (FixtureGeneration.Read(app) != generation || created.Count != 2 ||
+            created.Any(file => FileObjectIdentity.Read(file.Key) != file.Value))
+            throw new InvalidOperationException("The complete fixture identities could not be verified.");
+        _authority = new PreparedFixtureAuthority(generation, created);
+        _folder = folder;
+        return new JsonObject
+        {
+            ["summary"] = "Prepared two disposable SaveAs copies",
+            ["folder"] = folder,
+            ["pid"] = generation.Pid,
+            ["fixtureRun"] = fixtureRun,
+            ["sourceLastWriteUtc"] = sourceBefore.LastWriteUtc,
+            ["sourceBytes"] = sourceBefore.Bytes,
+        };
+    }
+
+    private static string ResolveSpikePart(string fixtures, string fixtureRun)
+    {
+        if (!DateTime.TryParseExact(fixtureRun, "yyyyMMdd-HHmmss'-spike02'", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            throw new InvalidOperationException("Use a Spike 02 fixture run ID in yyyyMMdd-HHmmss-spike02 format.");
+
+        RequirePlainPath(SpikeRoot, directory: true);
+        var marker = Path.Combine(SpikeRoot, ".swagent-spikes-root");
+        RequirePlainPath(marker, directory: false);
+        if (!File.ReadAllText(marker).StartsWith("SW-Agent spikes root, claimed ", StringComparison.Ordinal))
+            throw new InvalidOperationException("The SW-Agent spikes root marker is invalid.");
+
+        RequirePlainPath(fixtures, directory: true);
+        var run = Path.Combine(fixtures, fixtureRun);
+        RequirePlainPath(run, directory: true);
+        var manifest = Path.Combine(run, "fixtures.json");
+        RequirePlainPath(manifest, directory: false);
+        var source = Path.Combine(run, "part.SLDPRT");
+        using var json = JsonDocument.Parse(File.ReadAllText(manifest));
+        if (!string.Equals(json.RootElement.GetProperty("folder").GetString(), run, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(json.RootElement.GetProperty("part").GetString(), source, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The fixture manifest does not identify the expected part in the selected spike run.");
+        RequirePlainPath(source, directory: false);
+        return source;
+    }
+
+    private static void RequirePlainPath(string path, bool directory)
+    {
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0 || ((attributes & FileAttributes.Directory) != 0) != directory)
+            throw new IOException($"The spike fixture path has the wrong type or is a reparse point: {path}.");
+    }
+
+    private static JsonObject Reopen(ISldWorks app, string path)
+    {
+        ReadActive(app, path, close: true);
+        return ReadOpened(app, path, readOnly: true, close: true);
+    }
+
+    private static JsonObject ReadOpened(ISldWorks app, string path, bool readOnly, bool close)
+    {
+        if (app.GetDocumentCount() != 0)
+            throw new InvalidOperationException("The pinned SolidWorks instance already has a document open.");
+        var model = OpenPrepared(app, path, readOnly);
+        try
+        {
+            var sample = ActOnPrepared(app, path, model, () => Read(model));
+            if (close)
+                ClosePrepared(app, path, model);
+            return sample;
+        }
+        finally { ComObjects.Release(model); }
+    }
+
+    private static ModelDoc2 Open(ISldWorks app, string path, bool readOnly)
+    {
+        var options = swOpenDocOptions_e.swOpenDocOptions_Silent;
+        if (readOnly)
+            options |= swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
+        int errors = 0, warnings = 0;
+        var model = app.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)options, "", ref errors, ref warnings);
+        if (model is not null && errors == 0 && warnings == 0 &&
+            string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+            return model;
+        ComObjects.Release(model);
+        throw new IOException($"OpenDoc6 failed for {path} (errors {errors}, warnings {warnings}).");
+    }
+
+    private static JsonObject ReadActive(ISldWorks app, string path, bool close)
+    {
+        var active = app.ActiveDoc;
+        try
+        {
+            if (active is not ModelDoc2 model || !string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Make the disposable part {path} active before sampling.");
+            var sample = ActOnPrepared(app, path, model, () => Read(model));
+            if (close)
+                ClosePrepared(app, path, model);
+            return sample;
+        }
+        finally
+        {
+            ComObjects.Release(active);
+        }
+    }
+
+    private static void CloseOriginal(ISldWorks app, ModelDoc2 model, string path)
+    {
+        if (app.GetDocumentCount() != 1 || !string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Expected {path} as the only open document before closing.");
+        var current = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (current is not ModelDoc2 active || !SameDocument(model, active))
+                throw new InvalidOperationException("The original fixture model changed before closing.");
+            app.QuitDoc(path);
+        }
+        finally { ComObjects.Release(current); }
+        if (app.GetDocumentCount() != 0)
+            throw new InvalidOperationException($"The SolidWorks document did not close cleanly: {path}.");
+    }
+
+    private static bool SameDocument(ModelDoc2 expected, ModelDoc2 actual)
+    {
+        var left = Marshal.GetIUnknownForObject(expected);
+        try
+        {
+            var right = Marshal.GetIUnknownForObject(actual);
+            try { return left == right; }
+            finally { Marshal.Release(right); }
+        }
+        finally { Marshal.Release(left); }
+    }
+
+    private static (DateTime LastWriteUtc, long Bytes) DiskStat(string path)
+    {
+        var file = new FileInfo(path);
+        return (file.LastWriteTimeUtc, file.Length);
+    }
+
+    private static JsonObject Read(ModelDoc2 model)
+    {
+        var path = model.GetPathName();
+        var part = (PartDoc)model;
+        var feature = part.FeatureByName(OriginalFeature) as Feature ?? part.FeatureByName(RenamedFeature) as Feature;
+        var file = DiskStat(path);
+        try
+        {
+            string? name = feature?.Name;
+            var dimension = name is null ? null : model.Parameter("D1@" + name);
+            try
+            {
+                double? depth = (dimension as Dimension)?.GetSystemValue3((int)swInConfigurationOpts_e.swThisConfiguration, null)
+                    is double[] { Length: > 0 } values ? values[0] : null;
+                return new JsonObject
+                {
+                    ["summary"] = "Sampled the undo fixture",
+                    ["path"] = path,
+                    ["featureName"] = name,
+                    ["configuration"] = KitReader.ActiveConfigurationOf(model, DocType.Part),
+                    ["depthMetres"] = depth,
+                    ["updateStamp"] = model.GetUpdateStamp(),
+                    ["saveFlag"] = model.GetSaveFlag(),
+                    ["lastWriteUtc"] = file.LastWriteUtc,
+                    ["fileBytes"] = file.Bytes,
+                };
+            }
+            finally { ComObjects.Release(dimension); }
+        }
+        finally { ComObjects.Release(feature); }
+    }
+}
+#endif

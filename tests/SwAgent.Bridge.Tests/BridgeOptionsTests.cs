@@ -46,6 +46,16 @@ public sealed class BridgeOptionsTests
     }
 
     [Fact]
+    public void Outside_gate_work_delay_is_forwarded_independently()
+    {
+        var options = BridgeOptions.Parse(["--test-delay-open", "2", "--test-delay-work", "3.5"], testSwitchesAllowed: true);
+
+        Assert.Equal(TimeSpan.FromSeconds(2), options.TestDelayOpen);
+        Assert.Equal(TimeSpan.FromSeconds(3.5), options.TestDelayWork);
+        Assert.Equal(["--test-delay-open", "2", "--test-delay-work", "3.5"], options.WorkerArguments());
+    }
+
+    [Fact]
     public void Headless_is_the_bridges_own_switch_not_the_workers()
     {
         var options = BridgeOptions.Parse(["--instance", "e2e-1", "--test-headless"], testSwitchesAllowed: true);
@@ -69,6 +79,7 @@ public sealed class BridgeOptionsTests
     [InlineData("--instance", "Smoke")]
     [InlineData("--sw-pid", "0")]
     [InlineData("--test-delay-open", "-1")]
+    [InlineData("--test-delay-work", "-1")]
     [InlineData("--frobnicate", null)]
     [InlineData("--dump-tools", null)]
     public void Bad_arguments_are_refused(string name, string? value)

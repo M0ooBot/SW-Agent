@@ -17,7 +17,7 @@ namespace SwAgent.Host;
 /// <param name="Instance">The test instance name: its data root is <c>SwAgentData-&lt;name&gt;</c>.</param>
 /// <param name="SwPid">The only SolidWorks process to attach to, overriding the ranking (tests start their own).</param>
 /// <param name="TestCrashAtStart">Exit at once with <see cref="ExitCodes.TestCrash"/>, before connecting.</param>
-/// <param name="TestDelayOpen">Hold each hidden open this long once <c>OpenDoc6</c> has returned (inside the open, before visibility is set back), so a kill lands inside it.</param>
+/// <param name="TestDelayOpen">Hold each hidden open this long once visibility and the immediate ownership inventory are recorded, to exercise worker recovery.</param>
 /// <param name="TestSleepJob">Offer the <c>test_sleep</c> tool.</param>
 /// <param name="Recovering">
 /// The predecessor was killed or crashed while running a job or a replay (SPEC/01 §5.4): the worker
@@ -34,6 +34,9 @@ internal sealed record WorkerOptions(
     bool Recovering = false,
     (int Pid, DateTimeOffset Start)? RecoveringInstance = null)
 {
+    /// <summary>The Debug acceptance delay before hidden model work, after releasing the visibility mutex.</summary>
+    public TimeSpan TestDelayWork { get; init; }
+
     /// <summary>The instance slot the worker serves (<c>--slot</c>, required).</summary>
     public SlotId Slot { get; init; } = SlotId.User;
 
@@ -43,7 +46,7 @@ internal sealed record WorkerOptions(
     /// <summary>The usage text.</summary>
     public const string Usage =
         "Usage: SwAgent.Host --pipe SwAgent-worker-<guid> --slot <user|test-n> [--selection <json>] [--recovering [--recovering-instance <pid>@<start ticks>]]\n" +
-        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job]\n" +
+        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-delay-work <seconds>] [--test-sleep-job]\n" +
         "The worker is started by SwAgent.Bridge; it is not meant to be run by hand.";
 
     /// <summary>Whether this build takes the test switches: Debug builds only (SPEC/01 §2).</summary>
@@ -66,6 +69,7 @@ internal sealed record WorkerOptions(
         int? swPid = null;
         var crash = false;
         TimeSpan delay = default;
+        TimeSpan workDelay = default;
         var sleep = false;
         var recovering = false;
         (int Pid, DateTimeOffset Start)? recoveringInstance = null;
@@ -123,10 +127,14 @@ internal sealed record WorkerOptions(
                     crash = true;
                     break;
                 case "--test-delay-open":
+                case "--test-delay-work":
                     var secondsText = Value(args, ref i, name);
                     if (!double.TryParse(secondsText, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds is <= 0 or > 3600)
-                        throw new ArgumentException($"--test-delay-open must be more than 0 and at most 3600 seconds (got '{secondsText}').");
-                    delay = TimeSpan.FromSeconds(seconds);
+                        throw new ArgumentException($"{name} must be more than 0 and at most 3600 seconds (got '{secondsText}').");
+                    if (name == "--test-delay-open")
+                        delay = TimeSpan.FromSeconds(seconds);
+                    else
+                        workDelay = TimeSpan.FromSeconds(seconds);
                     break;
                 case "--test-sleep-job":
                     sleep = true;
@@ -154,6 +162,7 @@ internal sealed record WorkerOptions(
         return new WorkerOptions(pipe, instance, swPid, crash, delay, sleep, recovering, recoveringInstance)
         {
             Slot = slot.Value,
+            TestDelayWork = workDelay,
             Selection = selection ?? SelectionMessage.None,
         };
     }

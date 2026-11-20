@@ -431,6 +431,13 @@ public sealed class KnowledgeUpdaterTests
         Assert.Equal(new CurrentState("2.1.0", "2.0.0", []).ToString(), rig.Current!.ToString());
         Assert.Equal(KnowledgeOutcomeKind.NothingToDo, (await rig.Updater.InstallZipAsync(zip, Ct)).Kind);
 
+        // A pre-execution installation can regain its verified manifest from the original ZIP.
+        var installed = rig.Current!;
+        Assert.NotNull(installed.CurrentManifestSha256);
+        (installed with { CurrentManifestSha256 = null }).Write(rig.Root.CurrentJsonPath);
+        Assert.Equal(KnowledgeOutcomeKind.NothingToDo, (await rig.Updater.InstallZipAsync(zip, Ct)).Kind);
+        Assert.Equal(installed.CurrentManifestSha256, rig.Current!.CurrentManifestSha256);
+
         var other = Path.Combine(temp.Path, "other.zip");
         KnowledgeRig.Release("2.1.0").WriteZip(other);
         Assert.Equal(KnowledgeOutcomeKind.Refused, (await rig.Updater.InstallZipAsync(other, Ct)).Kind);
@@ -522,8 +529,9 @@ public sealed class KnowledgeUpdaterTests
 
         rig.Updater.Start();
 
-        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Service.PackageVersion == "2.1.0", TimeSpan.FromSeconds(30), "the scheduled check");
-        Assert.NotNull(rig.Cache.LastCheck);
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(
+            () => rig.Service.PackageVersion == "2.1.0" && rig.Cache.LastCheck is not null,
+            TimeSpan.FromSeconds(30), "the scheduled check to install the release and record its completion");
         Assert.Equal(1, rig.Feed.Requests.Count(r => r.Path == "/releases/latest")); // the next is a day later
     }
 
@@ -636,6 +644,26 @@ public sealed class KnowledgeUpdaterTests
         Assert.Equal(KnowledgeOutcomeKind.Failed, (await rig.CheckAsync()).Kind);
         Assert.Null(rig.Cache.Refused);
         Assert.NotNull(rig.Cache.RetryAfter);
+    }
+
+    [Fact]
+    public async Task An_oversized_pending_listing_preserves_the_update_failure_and_last_status()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        var previousStatus = rig.Updater.Status;
+        var pending = rig.Root.SkillsPendingDir;
+        Directory.CreateDirectory(pending);
+        var limit = VerifierLimits.Default.MaxEntries;
+        for (var i = 0; i <= limit; i++)
+            File.Create(Path.Combine(pending, i.ToString(System.Globalization.CultureInfo.InvariantCulture))).Dispose();
+
+        var outcome = await rig.CheckAsync();
+
+        Assert.Equal(KnowledgeOutcomeKind.Failed, outcome.Kind);
+        Assert.Contains($"The pending folder exceeds the {limit}-entry limit.", outcome.Text, StringComparison.Ordinal);
+        Assert.Equal(previousStatus, rig.Updater.Status);
+        Assert.True(rig.Log.Has("knowledge.statusNotRead"));
+        Assert.Equal("2.0.0", rig.Service.PackageVersion);
     }
 
     [Fact]

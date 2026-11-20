@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
@@ -95,12 +96,55 @@ public sealed class QueryJobTests : IDisposable
     }
 
     [Fact]
+    public async Task A_disconnect_in_the_final_stamp_retains_the_query_error_and_releases_the_connection()
+    {
+        var reads = 0;
+        var app = StandIn.Create<SolidWorks.Interop.sldworks.ISldWorks>(
+            ("GetDocumentCount", _ => ++reads == 1 ? 0 : throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!),
+            ("get_ActiveDoc", _ => null),
+            ("GetDocuments", _ => throw new FormatException("primary query failure")));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(QueryJob("Read.OpenDocuments().Count"), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.Contains("primary query failure", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal("readStampUnavailable", Assert.Single(result.Findings!).Kind);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+    }
+
+    [Fact]
     public async Task A_compile_error_is_compile_error_and_nothing_runs()
     {
         var result = await Run(QueryJob("return 1 +;"), Ct);
         Assert.Equal(ErrorCode.CompileError, result.Error?.Code);
         Assert.Equal([JobPhase.Compiling], Phases());
     }
+
+    [Theory]
+    [InlineData("relative")]
+    [InlineData("doc: ")]
+    [InlineData("C:/Temp/sample.txt")]
+    public async Task Invalid_snippet_targets_are_refused_before_the_compile_server(string target)
+    {
+        var result = await Run(SnippetJob(target), Ct);
+        Assert.Equal(ErrorCode.InvalidArgument, result.Error?.Code);
+        Assert.Empty(Phases());
+    }
+
+    [Fact]
+    public async Task A_valid_untitled_identifier_leaves_the_code_to_the_compiler()
+    {
+        var result = await Run(SnippetJob("doc:Part1"), Ct);
+        Assert.Equal(ErrorCode.CompileError, result.Error?.Code);
+        Assert.Equal([JobPhase.Compiling], Phases());
+    }
+
+    private static RunMessage SnippetJob(string target) => new(JobId.New(), JobKind.Snippet,
+        JsonSerializer.SerializeToElement(new { code = "ctx.SetResult(,);", purpose = "Inspect a part",
+            effects = "read-only", targets = new[] { target } }), CallerInfo.Windows, new JobDeadlines(60_000, 600_000));
 
     [Fact]
     public async Task A_member_outside_the_allowlist_is_rejected_symbol_naming_it()

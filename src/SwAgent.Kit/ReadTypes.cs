@@ -62,3 +62,25 @@ public sealed record PropInfo(string Name, string Value, string Evaluated, strin
 /// <param name="IsActive">Whether it is the active configuration.</param>
 /// <param name="Parent">The parent configuration of a derived configuration; otherwise null.</param>
 public sealed record ConfigInfo(string Name, bool IsActive, string? Parent);
+
+/// <summary>A point in model coordinates, in metres.</summary>
+/// <param name="X">The X coordinate in metres.</param>
+/// <param name="Y">The Y coordinate in metres.</param>
+/// <param name="Z">The Z coordinate in metres.</param>
+public sealed record PointMetres(double X, double Y, double Z);
+
+/// <summary>Mass properties of all solid bodies, including hidden bodies.</summary>
+/// <param name="Path">The measured part.</param>
+/// <param name="Configuration">The active configuration.</param>
+/// <param name="MassKg">Mass in kilograms.</param>
+/// <param name="VolumeM3">Volume in cubic metres.</param>
+/// <param name="CenterOfMassMetres">Center of mass in model coordinates, in metres.</param>
+public sealed record MassPropertiesInfo(SwPath Path, string Configuration, double MassKg, double VolumeM3, PointMetres CenterOfMassMetres);
+
+/// <summary>The axis-aligned bounds of all solid bodies, including hidden bodies.</summary>
+/// <param name="Path">The measured part.</param>
+/// <param name="Configuration">The active configuration.</param>
+/// <param name="MinMetres">The minimum XYZ corner in model coordinates, in metres.</param>
+/// <param name="MaxMetres">The maximum XYZ corner in model coordinates, in metres.</param>
+/// <param name="Approximate">True because SolidWorks returns approximate bounds.</param>
+public sealed record BoundingBoxInfo(SwPath Path, string Configuration, PointMetres MinMetres, PointMetres MaxMetres, bool Approximate);

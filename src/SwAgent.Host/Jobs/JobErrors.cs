@@ -1,3 +1,4 @@
+using SwHiddenOpen;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.swconst;
@@ -56,7 +57,10 @@ internal static class JobErrors
             return new(ErrorCode.SwRejected, $"SolidWorks kept refusing the call ({ComErrors.Hex(com.HResult)}); it may be busy, showing a dialog, or the user is in a command. Retry shortly.");
         return ex switch
         {
+            UserBusyException => new(ErrorCode.UserBusy, ex.Message),
+            HiddenOpenBusyException => new(ErrorCode.SwBusy, ex.Message),
             SolidWorksNotAttachedException => new(ErrorCode.SwNotRunning, ex.Message),
+            ReadCleanupVerificationException => new(ErrorCode.VerifyFailed, ex.Message),
 
             // Only arguments Kit or the worker refused itself, and files SolidWorks says are not for
             // it: an ArgumentException or FileNotFoundException the interop raises for a SolidWorks

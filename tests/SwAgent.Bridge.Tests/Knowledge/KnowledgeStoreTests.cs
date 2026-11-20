@@ -327,10 +327,16 @@ public sealed class KnowledgeStoreTests : IDisposable
         var state = new CurrentState("2.0.0", null, []);
         state.Write(_root.CurrentJsonPath);
         var source = fromPending ? _root.PendingVersionDir("2.1.0") : Path.Combine(_root.SkillsStagingDir, "2.1.0");
+        var package = KnowledgePackage.Load(TestPackageBuilder.Standard("2.1.0").WriteFolder(source));
         if (fromPending)
-            Pending("2.1.0");
-        else
-            TestPackageBuilder.Standard("2.1.0").WriteFolder(source);
+        {
+            new PendingRelease("2.1.0", new ReleaseInfo("v2.1.0", null, null, []),
+                new ReleaseAsset("asset.zip", "uploaded", 1, null, "https://example.invalid/asset.zip"), package.PackageJsonSha256)
+                .Write(_root.PendingReleasePath("2.1.0"));
+            var approved = _store.ReadPendingPackage("2.1.0", package.PackageJsonSha256);
+            Assert.NotNull(approved);
+            source = _store.StagePendingInstall(approved);
+        }
         var interrupted = new KnowledgeStore(_root, Pin, Kit, _log)
         {
             Move = (from, to) =>
@@ -346,7 +352,10 @@ public sealed class KnowledgeStoreTests : IDisposable
         var repair = Repair();
         Assert.Equal("2.0.0", repair.Current?.Version);
         Assert.False(Directory.Exists(_root.SkillsVersionDir("2.1.0")));
-        Assert.Empty(Entries(_root.SkillsPendingDir));
+        if (fromPending)
+            Assert.Equal(["2.1.0", "2.1.0.release.json"], Entries(_root.SkillsPendingDir));
+        else
+            Assert.Empty(Entries(_root.SkillsPendingDir));
     }
 
     [Theory]

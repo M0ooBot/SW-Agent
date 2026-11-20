@@ -14,25 +14,46 @@ internal sealed class JobKitRuntime : IKitRuntime
 {
     private readonly Func<ISldWorks> _app;
     private readonly Func<ISldWorks, HiddenDoc<ModelDoc2>> _hiddenDoc;
+    private readonly CheapReadStamp? _stamp;
 
     /// <summary>Creates the runtime.</summary>
     /// <param name="app">The attached SolidWorks, read when Kit first asks for it.</param>
     /// <param name="caller">The job's caller.</param>
     /// <param name="hiddenDoc">Makes the hidden-open helper for the attached SolidWorks.</param>
     /// <param name="cancel">The job's cancellation, set by <c>sw_cancel</c>.</param>
-    public JobKitRuntime(Func<ISldWorks> app, CallerContext caller, Func<ISldWorks, HiddenDoc<ModelDoc2>> hiddenDoc, CancellationToken cancel)
+    /// <param name="stamp">Optional session observation for ordinary Kit reads.</param>
+    public JobKitRuntime(Func<ISldWorks> app, CallerContext caller, Func<ISldWorks, HiddenDoc<ModelDoc2>> hiddenDoc, CancellationToken cancel,
+        CheapReadStamp? stamp = null)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(caller);
         ArgumentNullException.ThrowIfNull(hiddenDoc);
         _app = app;
         _hiddenDoc = hiddenDoc;
+        _stamp = stamp;
         Cancel = cancel;
         Caller = caller;
     }
 
     /// <inheritdoc/>
-    public ISldWorks App => _app();
+    public ISldWorks App
+    {
+        get
+        {
+            var app = _app();
+            _stamp?.Begin();
+            return app;
+        }
+    }
+
+    internal bool ReadVerificationLostConnection => _stamp?.Disconnected == true;
+
+    internal void VerifyRead(bool workSucceeded)
+    {
+        _stamp?.Verify(workSucceeded && !Cancel.IsCancellationRequested, Cancel);
+        if (workSucceeded)
+            Cancel.ThrowIfCancellationRequested();
+    }
 
     /// <inheritdoc/>
     public CancellationToken Cancel { get; }

@@ -426,3 +426,22 @@ the invalid one:
 9. **A hidden open of an in-context part does not load its context assembly**, at this session's
    external-reference settings. `GetDocumentDependencies2` of that part lists nothing.
    `ListExternalFileReferencesCount` said 5, but `ListExternalFileReferences` gave the spike no model paths.
+
+
+## Phase D worker acceptance
+
+On November 20, 2026, the worker was pinned to a reserved SolidWorks 2026 session, revision 34.0.0. The worker verified the process generation and an empty document inventory. All SolidWorks calls for this proof ran on its STA.
+
+- On three disposable SaveAs copies, a worker-only probe inserted an invisible outside-scope open during the production hidden-open interval. After the hidden target was cleaned up, the worker showed the outside document, reported `shownForUser`, and restored the previous active window. A second read simulated takeover of the read-only target. The worker reported `madeWritable` and an independent read-back confirmed the visible model was writable. The reserved session ended empty. Evidence is in `C:/SwAgentBuild/phaseD-takeover-live/takeover-live.log`.
+- The worker read the marked `20261119-012618-spike05` in-context part and assembly under both `swLoadExternalReferences_None` and `swLoadExternalReferences_All`. The part loaded only itself in both modes. The assembly loaded the assembly plus `part.SLDPRT`, `part-b.SLDPRT`, and `in-context.SLDPRT` in both modes. The loaded inventory matched the recorded and search-resolved scope. All four reads ended with zero documents. The original `All` preference was restored and read back, and the fixture lengths and modification times were unchanged. Evidence is in `C:/SwAgentBuild/phaseD-takeover-live/external-references-live.log`.
+
+Before takeover is observed, a same-scope user open can be indistinguishable from the worker's own open if both occur invisibly during the visibility interval. A crash before the worker durably captures its owned inventory can leave an invisible orphan. Recovery restores the visibility defaults and reports disputed documents without closing them. The interactive Measure check remains open.
+
+
+### Real File Manager overlap and path spelling
+
+On November 20, 2026, the normal File Manager scan indexed three disposable files using a Windows root written with forward slashes. SolidWorks returned the same files with backslashes. The hidden-open identity check rejected the returned rename part and verification assembly and left them invisible. The assembly also loaded the dimension part as a dependency. A fresh, pinned worker STA observed exactly those three invisible models, all clean, read-only, and held by no visible document. It rechecked and closed only those scratch documents. A second pinned worker reported an empty inventory with all three visibility defaults true. The earlier bridge status had been sampled before cleanup and was insufficient evidence.
+
+After normalization at the File Manager COM boundary, the real SW-Agent shim and bridge read a disjoint part while the normal File Manager `--deep-scan` ran on the same forward-slash indexed root. The Debug `--test-delay-work 18` held the Agent's model and scope claim after it released the visibility mutex. The older `--test-delay-open` still holds inside the gate for crash tests. File Manager read three files with zero skips and zero failures, and completed while the Agent's ownership entry remained recorded. The Agent returned 35 features. Fresh worker-STA inventory before and after was empty, with visibility true for parts, assemblies, and drawings in both samples.
+
+Evidence is in `C:/SwAgentBuild/d-overlap-f006d011ae` for the initial run and `C:/SwAgentBuild/d-overlap-bc8fae8daf` for the fixed run. The revised operator script is `C:/SwAgentBuild/verify-d-overlap-canonical.ps1`. The reserved SolidWorks PID was 14944 with revision 34.0.0. The normal File Manager connector does not take a pinned PID, so the operator first verified that the reserved process was the only running instance.

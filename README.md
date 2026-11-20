@@ -54,6 +54,28 @@ Point these at empty directories or scratch homes the installer previously marke
 Codex CLI with `codex plugin marketplace add` and `codex plugin add`.
 Use `-KnowledgeZip <path>` to install a schema-2 knowledge package into a test instance.
 
+## Phase D recipe smoke
+
+Build Smoke in Debug on Windows. Start a dedicated, empty SolidWorks session with the
+English part template and its stock material library. Use the checkout that built the local
+candidate ZIP. The smoke installs it into a fresh bridge instance and exercises both Windows
+and standard WSL caller contexts through the shim.
+
+```powershell
+dotnet build src/SwAgent.Smoke/SwAgent.Smoke.csproj -c Debug -p:Platform=x64
+$smoke = 'src/SwAgent.Smoke/bin/x64/Debug/net10.0-windows/win-x64/SwAgent.Smoke.exe'
+$started = (Get-Process -Id $solidWorksPid).StartTime.ToUniversalTime().ToString('O')
+$digest = (Get-FileHash -LiteralPath $candidateZip).Hash
+& $smoke recipe-evidence $solidWorksPid $started $materialLibrary $wslDistro $databaseCheckout `
+    $candidateZip $packageVersion $digest $newEvidenceDirectory
+```
+
+Pass the dedicated session's PID, the absolute path to its `solidworks materials.sldmat` library,
+and a directory that does not exist for the five redacted records. Smoke creates a temporary
+two-solid part and closes it through the pinned worker. It publishes the records together after
+all checks and cleanup pass. When applying the records changes script metadata, rebuild the
+package from the updated database and rerun the command on that final ZIP.
+
 ## What it will do
 
 - **Own the SolidWorks connection.** All COM calls run on one dedicated STA thread, in a worker

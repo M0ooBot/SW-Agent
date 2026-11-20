@@ -109,6 +109,7 @@ public sealed record JournalInstance(
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
 [JsonDerivedType(typeof(DocumentVisibleEntry), "documentVisible")]
 [JsonDerivedType(typeof(HiddenOpenEntry), "hiddenOpen")]
+[JsonDerivedType(typeof(ScopedHiddenOpenEntry), "scopedHiddenOpen")]
 [JsonDerivedType(typeof(GraphicsEntry), "graphics")]
 [JsonDerivedType(typeof(CommandInProgressEntry), "commandInProgress")]
 [JsonDerivedType(typeof(PreferenceEntry), "preference")]
@@ -137,7 +138,17 @@ public sealed record DocumentVisibleEntry(string Id, DateTimeOffset At, int Type
 /// <param name="At">When it was written.</param>
 /// <param name="Path">The Windows path being opened.</param>
 /// <param name="OpenBefore">The Windows paths of the documents open before the open, other than ones the worker itself left open hidden.</param>
-public sealed record HiddenOpenEntry(string Id, DateTimeOffset At, string Path, IReadOnlyList<string> OpenBefore) : JournalEntry(Id, At);
+public record HiddenOpenEntry(string Id, DateTimeOffset At, string Path, IReadOnlyList<string> OpenBefore) : JournalEntry(Id, At);
+
+/// <summary>A hidden open whose cleanup is limited to its proven file scope and observed inventory.</summary>
+/// <param name="Id">The transaction id, shared with the visibility record.</param>
+/// <param name="At">When the open was dispatched.</param>
+/// <param name="Path">The target's Windows path.</param>
+/// <param name="OpenBefore">The paths already open before the open.</param>
+/// <param name="Scope">The recorded and search-resolved dependencies plus the target.</param>
+/// <param name="OwnedPaths">The observed newcomers within scope, or null while the call is in flight.</param>
+public sealed record ScopedHiddenOpenEntry(string Id, DateTimeOffset At, string Path, IReadOnlyList<string> OpenBefore,
+    IReadOnlyList<string> Scope, IReadOnlyList<string>? OwnedPaths = null) : HiddenOpenEntry(Id, At, Path, OpenBefore);
 
 /// <summary>
 /// Written before a graphics or FeatureManager update setting is turned off on a document (SPEC/02 §7.2;

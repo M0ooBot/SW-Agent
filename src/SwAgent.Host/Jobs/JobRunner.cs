@@ -11,6 +11,7 @@ using SwAgent.Host.Journal;
 using SwAgent.Host.Logging;
 using SwAgent.Host.Query;
 using SwAgent.Host.Sta;
+using SwAgent.Host.Verification;
 
 namespace SwAgent.Host.Jobs;
 
@@ -35,6 +36,9 @@ internal sealed record JobRunnerServices(
     Action<IpcMessage> Send,
     TimeSpan TestDelayOpen = default)
 {
+    /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
+    public TimeSpan TestDelayWork { get; init; }
+
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 
@@ -80,13 +84,15 @@ internal sealed class JobRunner(JobRunnerServices services)
     {
         ArgumentNullException.ThrowIfNull(run);
         var total = Stopwatch.StartNew();
-        return run.Kind switch
+        var findings = new List<JobFinding>();
+        var result = run.Kind switch
         {
-            JobKind.Query => await RunQueryAsync(run, total, cancel).ConfigureAwait(false),
+            JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
-            _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, cancel)).ConfigureAwait(false),
+            _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
+        return findings.Count > 0 ? result with { Findings = findings } : result;
     }
 
     private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
@@ -118,6 +124,45 @@ internal sealed class JobRunner(JobRunnerServices services)
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
         try
         {
+#if DEBUG
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
+                verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
+            {
+                var app = (ISldWorks)instance.App;
+                var caller = CallerContext.FromCallerInfo(run.Caller);
+                var executor = new Verification.VerifiedReadExecutor(app, caller, cancel);
+                var result = VerifiedReadProbeJob.Run(executor, app, run.Payload.GetProperty("args"), cancel);
+                if (result.Error is { } error)
+                {
+                    var details = string.Join(" ", result.Findings.Select(finding => $"{finding.Identity}: {finding.Evidence}"));
+                    return Outcome.Failed(new JobError(error, details), clock.ElapsedMilliseconds);
+                }
+                return new Outcome(result.ToJson(), null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var probe) && probe.ValueKind == JsonValueKind.String && probe.GetString() == "uiOwnershipProbe")
+            {
+                var sample = UiOwnershipProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var measurement) &&
+                measurement.ValueKind == JsonValueKind.String && measurement.GetString() == "measurementFixture")
+            {
+                var sample = MeasurementFixtureJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var timing) &&
+                timing.ValueKind == JsonValueKind.String && timing.GetString() == "assemblyTiming")
+            {
+                var sample = AssemblyTimingJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
+                what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
+            {
+                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
             var value = TestJobs.Run(run.Payload, services.SettingsFor(instance), services.StateFor(instance).Journal, cancel);
             return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
         }
@@ -131,17 +176,22 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
-    private async Task<ResultMessage> RunQueryAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    private async Task<ResultMessage> RunCompiledAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
+        var isScript = run.Kind == JobKind.Snippet;
+        VerifiedScriptRequest? request = null;
         string code;
         try
         {
-            code = QueryArguments(run.Payload);
+            if (isScript)
+                request = VerifiedScriptRequest.Parse(run.Payload, run.Caller);
+            code = request?.Code ?? QueryArguments(run.Payload);
         }
         catch (ArgumentException ex)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, ex.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
+        var subject = request?.PackageVersion is not null ? "packaged script" : isScript ? "snippet" : "query";
         if (services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.QueryFailed, "This worker has no query compiler."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
 
@@ -151,11 +201,12 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
             // Off the STA thread, on the thread pool: QueryCompiler.Compile refuses an STA caller.
-            compiled = await Task.Run(() => queries.GetOrCompile(code, cancel), CancellationToken.None).ConfigureAwait(false);
+            compiled = await Task.Run(() => isScript ? queries.GetOrCompileScript(code, cancel) :
+                queries.GetOrCompile(code, cancel), CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            return Failed(run, new JobError(ErrorCode.Cancelled, "The query was cancelled while it compiled."), new JobTiming(compileClock.ElapsedMilliseconds, 0, 0, total.ElapsedMilliseconds));
+            return Failed(run, new JobError(ErrorCode.Cancelled, $"The {subject} was cancelled while it compiled."), new JobTiming(compileClock.ElapsedMilliseconds, 0, 0, total.ElapsedMilliseconds));
         }
         catch (ObjectDisposedException)
         {
@@ -168,29 +219,134 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             if (!compiled.Succeeded)
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
-            services.Log.Event("query.compiled", $"{run.JobId} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms{(compiled.ServerElapsed is { } server ? $" (server {server.TotalMilliseconds:0} ms)" : "")}");
+            services.Log.Event(request?.PackageVersion is not null ? "script.compiled" : $"{subject}.compiled", $"{run.JobId} {(compiled.FromCache ? "cached" : "compiled")} in {compileMs} ms{(compiled.ServerElapsed is { } server ? $" (server {server.TotalMilliseconds:0} ms)" : "")}");
             if (cancel.IsCancellationRequested)
-                return Failed(run, new JobError(ErrorCode.Cancelled, "The query was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
+                return Failed(run, new JobError(ErrorCode.Cancelled, $"The {subject} was cancelled before it ran."), new JobTiming(compileMs, 0, 0, total.ElapsedMilliseconds));
 
-            services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
+            if (!isScript)
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
-            outcome = await OnStaAsync(() => ExecuteQuery(run, query, cancel)).ConfigureAwait(false);
+            outcome = await OnStaAsync(() => request is null ? ExecuteQuery(run, query, findings, cancel) :
+                ExecuteVerifiedScript(run, request, query, findings, cancel)).ConfigureAwait(false);
         }
         ReportLost(outcome);
         if (outcome.Error is { } error)
             return Failed(run, error, new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds));
 
+        var timing = new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
+        if (isScript)
+        {
+            // The bounded, verified JSON travels to the bridge, where the final envelope and
+            // findings can be cut together. Only the bridge writes a script full-result file.
+            services.Log.Event("job.done", $"{run.JobId} {subject} compile={compileMs}ms run={outcome.RunMs}ms total={timing.TotalMs}ms");
+            return ResultMessage.Success(run.JobId, ToElement(outcome.Value), timing);
+        }
+
         var shaped = ResultShaper.ShapeQuery(outcome.Value);
         string? fullPath = null;
         if (shaped.Truncated)
             fullPath = await WriteFullResultAsync(run, ToText(outcome.Value)).ConfigureAwait(false);
-        var timing = new JobTiming(compileMs, outcome.RunMs, outcome.SerialiseMs, total.ElapsedMilliseconds);
-        services.Log.Event("job.done", $"{run.JobId} query compile={compileMs}ms run={outcome.RunMs}ms serialise={outcome.SerialiseMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
+        services.Log.Event("job.done", $"{run.JobId} {subject} compile={compileMs}ms run={outcome.RunMs}ms serialise={outcome.SerialiseMs}ms total={timing.TotalMs}ms truncated={shaped.Truncated}");
         return ResultMessage.Success(run.JobId, ToElement(shaped.Value), timing, fullPath);
     }
 
+    // The script and its verification run synchronously on the worker STA.
+    private Outcome ExecuteVerifiedScript(RunMessage run, VerifiedScriptRequest request, CompiledQuery script,
+        List<JobFinding> findings, CancellationToken cancel)
+    {
+        var clock = Stopwatch.StartNew();
+        var instance = services.Connection.Instance;
+        if (instance is null)
+            return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
+        var verifying = false;
+        JobError? callbackFailure = null;
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+        try
+        {
+            var caller = CallerContext.FromCallerInfo(run.Caller);
+            var app = (ISldWorks)instance.App;
+            var executor = new VerifiedReadExecutor(app, caller, cancel);
+            services.Log.Event("script.purpose", $"{run.JobId} {request.Purpose}");
+            var outcome = executor.Execute(request.Targets, scope =>
+            {
+                var parameters = new Dictionary<string, object?>(request.Parameters, StringComparer.Ordinal)
+                {
+                    [request.TargetParameter] = request.SingleTarget ? scope.Targets.Keys.Single() : Array.AsReadOnly(scope.Targets.Keys.ToArray()),
+                };
+                var context = new ScriptContext(app, new ScriptParams(parameters), request.DryRun, null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, scope.ReportFinding),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                using var runtime = new VerifiedScriptRuntime(app, instance.Pid, caller, scope, scope.ReportFinding, cancel);
+                script.ExecuteScript(runtime, context);
+                context.TryGetResult(out var value);
+                return value;
+            }, () => services.Send(new PhaseMessage(run.JobId, JobPhase.Acting)), error =>
+            {
+                verifying = true;
+                if (error is not null)
+                    callbackFailure = CallbackError(error, cancel);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Verifying, callbackFailure));
+            }, RecordFinding, request.OpenTargets);
+            verifying = false;
+            if (outcome.Error is { } error)
+            {
+                var known = error switch
+                {
+                    ErrorCode.QueryFailed => callbackFailure,
+                    ErrorCode.PreflightFailed when outcome.Cause is { } cause =>
+                        JobErrors.ClassifyKnown(cause, cancel.IsCancellationRequested, false),
+                    _ => null,
+                };
+                return Outcome.Failed(known ?? new JobError(error, VerifiedReadMessage(error, outcome.Findings)), clock.ElapsedMilliseconds);
+            }
+
+            services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
+            return new(outcome.Value, null, clock.ElapsedMilliseconds, 0, null);
+        }
+#pragma warning disable CA1031 // Errors from the job's COM connection and execution become its result.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            var lost = Lost(instance, error);
+            services.Log.Event("job.exception", $"{run.JobId} {error.GetType().FullName} {ComErrors.Hex(error.HResult)}: {VerifiedReadFindings.Diagnosis(error)}");
+            var diagnosis = JobErrors.Classify(error, cancel.IsCancellationRequested, lost);
+            if (verifying)
+            {
+                RecordFinding(new(lost ? "connectionLost" : "comparisonInterrupted", "(session)", VerifiedReadFindings.Diagnosis(error)));
+                diagnosis = callbackFailure ??
+                    new(ErrorCode.VerifyIncomplete, "The script returned, but final verification was interrupted.");
+            }
+            return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
+        }
+
+        void RecordFinding(VerifiedReadFinding finding)
+        {
+            var row = new JobFinding(finding.Kind, finding.Identity, finding.Evidence);
+            if (findings.Contains(row))
+                return;
+            findings.Add(row);
+            services.Send(new FindingMessage(run.JobId, row));
+        }
+    }
+
+    private static JobError CallbackError(Exception error, CancellationToken cancel)
+    {
+        var known = JobErrors.ClassifyKnown(error, cancel.IsCancellationRequested, false);
+        return known is null ? new(ErrorCode.QueryFailed, VerifiedReadFindings.Diagnosis(error))
+            : known with { Message = SnippetWireLimits.Clip(known.Message, SnippetWireLimits.DetailLength) };
+    }
+
+    private static string VerifiedReadMessage(ErrorCode error, IReadOnlyList<VerifiedReadFinding> findings) => error switch
+    {
+        ErrorCode.PreflightFailed => findings.Last(finding => finding.Kind == "preflight").Evidence,
+        ErrorCode.VerifyFailed => "The read failed verification. See findings for the observed changes or missing evidence.",
+        ErrorCode.VerifyIncomplete => "The script returned, but final verification was interrupted.",
+        ErrorCode.Cancelled => "The read was cancelled.",
+        _ => findings.LastOrDefault(finding => finding.Kind == "callbackFailed")?.Evidence ?? "The script failed.",
+    };
+
     // On the STA thread. Never throws: every failure becomes the job's error.
-    private Outcome ExecuteTool(RunMessage run, CancellationToken cancel)
+    private Outcome ExecuteTool(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
         if (run.Tool is null || !services.Tools.TryGetValue(run.Tool, out var tool))
@@ -209,28 +365,31 @@ internal sealed class JobRunner(JobRunnerServices services)
             return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, ex.Message), 0);
         }
 
+        var runtime = Runtime(run, instance, caller, findings, cancel);
         try
         {
-            using (KitRuntime.Install(Runtime(run, instance, caller, cancel)))
-            {
-                var value = tool.Run(run.Payload, new ToolContext(caller, cancel));
-                return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
-            }
+            JsonObject value;
+            using (KitRuntime.Install(runtime))
+                value = tool.Run(run.Payload, new ToolContext(caller, cancel));
+            runtime.VerifyRead(workSucceeded: true);
+            return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
         }
 #pragma warning disable CA1031 // Every failure of the job's code is the job's result, classified for the agent.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
             var lost = Lost(instance, ex);
+            runtime.VerifyRead(workSucceeded: false);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
-            return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+            return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds,
+                lost || runtime.ReadVerificationLostConnection ? instance : null);
         }
     }
 
     // On the STA thread. Never throws. A query that never calls Kit runs without SolidWorks; one that
     // does gets sw_not_running from the runtime. The value is walked into JSON inside Execute, with
     // the runtime still installed, so a lazy sequence that calls Kit.Read finds it.
-    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, CancellationToken cancel)
+    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -245,15 +404,18 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
 
         long runMs = -1;
+        var runtime = Runtime(run, instance, caller, findings, cancel);
         try
         {
-            var value = query.Execute(Runtime(run, instance, caller, cancel), result =>
+            var value = query.Execute(runtime, result =>
             {
                 runMs = clock.ElapsedMilliseconds;
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
                 return QueryResultWalker.ToJson(result, caller, cancel);
             });
-            return new Outcome(value, null, runMs, clock.ElapsedMilliseconds - runMs, null);
+            var serialiseMs = clock.ElapsedMilliseconds - runMs;
+            runtime.VerifyRead(workSucceeded: true);
+            return new Outcome(value, null, clock.ElapsedMilliseconds - serialiseMs, serialiseMs, null);
         }
 #pragma warning disable CA1031 // Every failure of the query is the job's result, classified for the agent.
         catch (Exception ex)
@@ -261,8 +423,9 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             var lost = Lost(instance, ex);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
+            runtime.VerifyRead(workSucceeded: false);
             var (ran, serialised) = runMs < 0 ? (clock.ElapsedMilliseconds, 0L) : (runMs, clock.ElapsedMilliseconds - runMs);
-            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost ? instance : null, serialised);
+            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost || runtime.ReadVerificationLostConnection ? instance : null, serialised);
         }
     }
 
@@ -291,22 +454,27 @@ internal sealed class JobRunner(JobRunnerServices services)
         return code;
     }
 
-    private JobKitRuntime Runtime(RunMessage run, AttachedInstance? instance, CallerContext caller, CancellationToken cancel) => new(
+    private JobKitRuntime Runtime(RunMessage run, AttachedInstance? instance, CallerContext caller, List<JobFinding> findings, CancellationToken cancel) => new(
         () => instance?.App as ISldWorks ?? throw new SolidWorksNotAttachedException(NoSolidWorks),
         caller,
         app =>
         {
             var state = services.StateFor(instance!);
             return new HiddenDoc<ModelDoc2>(
-                new SldWorksHiddenDocHost(app),
+                new SldWorksHiddenDocHost(app, instance!.Pid, instance.Started),
                 state.Journal,
                 state.Leftovers,
                 state.Unrestored,
                 services.Log,
                 services.Time,
-                new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen));
+                new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen, finding =>
+                {
+                    if (!findings.Contains(finding))
+                        findings.Add(finding);
+                }, services.TestDelayWork));
         },
-        cancel);
+        cancel,
+        instance?.App is ISldWorks stampApp ? new CheapReadStamp(() => ReadSessionStamp.Capture(stampApp), findings) : null);
 
     private bool Lost(AttachedInstance? instance, Exception ex) =>
         instance is not null && (ComErrors.IsDisconnect(ex) || !ReferenceEquals(services.Connection.Instance, instance));
@@ -333,6 +501,11 @@ internal sealed class JobRunner(JobRunnerServices services)
 
     private ResultMessage Failed(RunMessage run, JobError error, JobTiming timing)
     {
+        if (run.Kind == JobKind.Snippet)
+        {
+            error = error with { Message = string.IsNullOrWhiteSpace(error.Message) ? error.Code.ToWire() :
+                SnippetWireLimits.Clip(error.Message, 4096) };
+        }
         services.Log.Event("job.failed", $"{run.JobId} {run.Tool ?? run.Kind.ToString()}: {error.Code.ToWire()}: {error.Message}");
         return ResultMessage.Failure(run.JobId, error, timing);
     }

@@ -21,13 +21,16 @@ internal static class ForbiddenConstructs
     /// <summary>The namespace whose types make a lambda an expression tree.</summary>
     internal const string ExpressionsNamespace = "System.Linq.Expressions";
 
+    private const string CompilerOnlyNamespace = "System.Runtime.CompilerServices";
+    private const string CompilerOnlyName = "DefaultInterpolatedStringHandler";
+
     /// <summary>
     /// The handler the compiler builds a <c>$"…"</c> string with. A copyable ref struct over an
     /// <c>ArrayPool</c> buffer: a copy returns the same buffer to the pool twice and corrupts every
     /// later formatted string in the worker. A query may never name it, so no variable, parameter
     /// or copy of one can exist; the compiler's own use of it is let through by the walker.
     /// </summary>
-    internal const string CompilerOnlyType = "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler";
+    internal const string CompilerOnlyType = CompilerOnlyNamespace + "." + CompilerOnlyName;
 
     /// <summary>Finds the constructs the syntax alone shows.</summary>
     /// <param name="body">The body of the wrapper's <c>Run()</c>.</param>
@@ -117,7 +120,9 @@ internal static class ForbiddenConstructs
     /// <param name="symbol">A symbol; null is not.</param>
     /// <returns>Whether it is.</returns>
     internal static bool IsCompilerOnly(ISymbol? symbol) =>
-        symbol is ITypeSymbol type && type.OriginalDefinition.ToDisplayString() == CompilerOnlyType;
+        // A display string can expand an arbitrarily large inferred type during the syntax walk.
+        symbol is INamedTypeSymbol { Name: CompilerOnlyName, Arity: 0, ContainingType: null } type
+        && type.ContainingNamespace.ToDisplayString() == CompilerOnlyNamespace;
 
     private static bool IsDynamic(IdentifierNameSyntax name, SemanticModel model, CancellationToken cancellationToken) =>
         (model.GetSymbolInfo(name, cancellationToken).Symbol as ITypeSymbol ?? model.GetTypeInfo(name, cancellationToken).Type)

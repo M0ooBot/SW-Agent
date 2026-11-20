@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <ProtocolSource Condition="'$(ProtocolSource)' == ''">../../src/SwAgent.Host/Documents/HiddenOpenLock.cs</ProtocolSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(ProtocolSource)" Link="HiddenOpenLock.cs" />
+  </ItemGroup>
+</Project>

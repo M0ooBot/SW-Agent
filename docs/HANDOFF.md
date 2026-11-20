@@ -1,12 +1,96 @@
-# Handoff for the next session (2026-11-19, evening)
+# SW-Agent handoff
 
 ## Current work
 
-Phase C is accepted and merged into `main`. The bridge and pinned knowledge package v2.0.0
-are installed for Windows and Ubuntu WSL, with both Claude Code and Codex verified on each.
-The next planned implementation phase is D. See the
-[acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
+At Phase C acceptance, the bridge and knowledge package v2.0.0 were installed for
+Windows and Ubuntu WSL, with both Claude Code and Codex verified on each.
+The owner accepted Phase D's verified reads and moved the remaining latency work to
+follow-up during everyday CAD use. Phase E1 covers the file-change gate. See the
+[Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
 The Codex file guard still needs the user's trust decision on each platform.
+
+**Phase D batch 1.** The [UI ownership investigation](spikes/phaseD-ui-ownership.md)
+and reviewed worker foundation merged at `664aec2`. The live worker saw an interactive-only
+selection event when the user picked Right Plane. Programmatic picks and a raw clear produced
+generic notifications. A subsequent automated run interrupted a two-pick restoration after
+the first pick. The worker preserved the changed selection and closed its fixtures. The
+original hand run and the revised automatic guard exercised separate paths. Production
+integration and the later hands-on checks are recorded in the Phase D UI ownership report.
+The reviewed compiler fix that cleared the Windows Host suite merged at `6bfca7e`.
+
+**Phase D hidden-open recovery.** Both applications now journal the original visibility
+defaults under the shared mutex. Recovery can restore the defaults after a worker crash.
+Closing a document requires a durable record that the worker opened it. A crash before
+that record commits leaves disputed documents open and reports them. The reviewed changes
+are on `codex/phase-d` in SW-Agent (`30c8cf6`) and SW File Manager (`2c7a00d`).
+See the [hidden-open evidence](spikes/05-hidden-docs.md).
+
+The takeover and two-application checks merged through `e2d6133` in SW-Agent and
+`d6f15b9` in SW File Manager. A live run exposed a File Manager path comparison that
+left three disposable documents hidden after an open. The corrected run read all
+three through the normal File Manager scanner while SW-Agent read a different part.
+A fresh worker confirmed an empty session and the original visibility defaults.
+
+**Phase D file observation.** The reviewed Windows observer merged at `6db2b7e`. It
+covers ordinary files on local fixed NTFS volumes on supported Windows builds and refuses
+preflight when it cannot establish coverage. The verification pass waits for pending write
+notifications before declaring a watched file clean. The [observer tests and timing
+samples](spikes/09-file-observation.md) cover ordinary files and the first hidden-open
+failure on a real model. Keep coverage active across loading. A closed target refuses
+preflight whenever that coverage is unavailable.
+
+**Phase D read-in-place verification.** The Debug worker verifier merged at `818f905`.
+The [SolidWorks run](spikes/phaseD-read-in-place.md) returned 0.020 m after an unrelated
+unsaved edit. It withheld the value after a save, an edit to the target, and an edit to a
+loaded dependency. A nested assembly and an edit reversed during the final comparison
+were also exercised. Drawing inputs and references whose measured configuration cannot
+be established refuse preflight.
+
+**Phase D public reads.** `sw_run_snippet` and `sw_run_script` now execute trusted read-only
+C# on the verified worker. A real hand undo during a public snippet withheld the measured
+value even when SolidWorks left the update stamp and save flag unchanged. Separate public
+jobs returned the shaft measurement and named an unsaved edit to the unrelated bracket.
+Saving the bracket or changing the shaft withheld the result. See the
+[hand-undo record](spikes/02-undo.md) and [concurrent edit runs](spikes/phaseD-read-in-place.md).
+The [measurement report](spikes/phaseD-whole-part-measurements.md) records the known geometry,
+SI units and tolerance checks. Ordinary Kit reads support closed parts. Full-API jobs refuse
+a closed target on the tested system because SolidWorks breaks continuous file observation
+during its hidden open.
+
+**Release verification.** The reproducible [recipe-evidence smoke](../README.md) runs four
+exact recipe bodies and the installed `measure-part` script on the reserved test instance.
+The database candidate records passing C# evidence on SolidWorks 2026 revision 34.0.0.
+The owner authorized publication after local review. The public
+[Kit 0.2.0 release](https://github.com/M0ooBot/SW-Agent-Releases/releases/tag/kit-v0.2.0)
+contains the verified reference assembly, wrapper and checksums. The published
+[database 2.1.0 ZIP](https://github.com/M0ooBot/SW-Macro-Database/releases/tag/v2.1.0)
+matched the tested archive byte for byte. Live SolidWorks 2024
+acceptance is due before the Phase G team release.
+
+**Client and recovery acceptance on November 20.** The reviewed integration at `9423897`
+ran the final local 2.1.0 ZIP through Claude Code and Codex on Windows and Ubuntu WSL.
+Each native client read the Kit help, measured the selected two-body part through the
+installed script and a snippet, polled the snippet to completion, and received the
+expected refusal for all three write/export scripts. Measurements returned 0.0702 kg,
+0.000009 m³, the expected approximate box, and the caller's own path spelling. The
+Claude CLI tests used a loopback model fixture to issue the tool calls. The Codex runs
+used the app-server MCP client interface. Both ran under isolated profiles.
+
+A separate client polled the live job stage while the snippet staged a measurement.
+The harness terminated only the isolated bridge's child worker during `verifying`. The
+public result was `verify_incomplete`, included `comparisonInterrupted`, and withheld the
+measurement. A replacement worker attached and completed the next read. The fixture
+owner confirmed the selected smaller body, original save flag and stamp, then closed the
+part. The final inventory showed zero open documents and three enabled visibility defaults.
+Local evidence is under `C:/SwAgentBuild/phaseD-local-review/final/`.
+
+**Latency follow-up.** On the final 274-occurrence assembly repeat, the first query took
+150.84 ms at p95. Cached-query overhead was 115.60 ms against a 20 ms target, and ordinary
+reference-read overhead was 61.22 ms against a 50 ms target. The owner chose to assess the
+wait during real workflows before setting further performance priorities.
+The merged code preserves the read checks and per-job status behavior. See the
+[timing report and individual samples](spikes/phaseD-large-assembly-timing.md) and the
+[supplemental negative acceptance runs](spikes/phaseD-negative-acceptance.md).
 
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.
@@ -27,10 +111,10 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
   was the initial client. The current scope includes Codex.
 - **Tray (merged 2026-11-19):** the icon showed all along (under ^); now the SW-Agent icon (design C, light
   tile), diagnostics, tooltip and elevation status line.
-- **Flaky test to fix:** `QueryCompilerLimitsTests.A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(anon, 20)`
-  failed 4 in 70 full Host runs (0 in 40 alone): the compile server binds the whole body before the type-size
-  check, about 874 MB against its 768 MB heap limit, so it depends on the shared server's heap. Fix: check type
-  sizes before the full semantic walk (Host query compiler).
+- **Host compiler diagnostic (fixed):** The compiler-only interpolation handler check now compares symbol
+  identity without formatting unrelated inferred types. The existing anonymous-type doubling case allocated
+  about 6.82 GB during the semantic checks before the fix and about 270 KB after, on Windows. The type-size
+  diagnostic, compiler limits and process isolation are preserved.
 - **Tray follow-ups** (docs/reviews/2026-11-19-tray-code-review-opus.md, last section): with no taskbar yet,
   skip the re-add and log it truthfully; the tray line when SolidWorks runs but none is reachable; the elevation
   line cut at 120/127 characters (instruction first); record which path the live tray test took on CI.
@@ -83,12 +167,12 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
 - The real `tools/dev-install.ps1` into their Claude Code configs (adds the deny hook in every
   project and a logon entry that starts the bridge), then the `claude -p` acceptance runs.
 - Creating the public `SW-Agent-Releases` repo (Phase A step 9).
-- Small hands-on follow-ups, none blocking Phase B (DESIGN §19 follow-up rows): spike 2 hand Ctrl+Z
-  after saving an undoable edit (P2-4); spike 6 tray Stop, z-order, stalled hold-off thread,
+- Spike 2’s hand-undo follow-up is complete. [Results and Phase D snapshot rule](spikes/02-undo.md#hand-undo-after-saving-a-dimension).
+- Remaining hands-on follow-ups include spike 6 tray Stop, z-order, stalled hold-off thread,
   `CommandInProgress` clearing, floating PropertyManager; spike 4 a floating layout before the team
   release.
 
 ## Open decisions (DESIGN §20)
 
 P8-4 (`\\wsl$` support, not adopted), P3-5 (mates not re-solving, for the E2 spec), P5-7 and P5-8
-(proposed), the read-profile question for the Phase D spec (a user's hand edit during a read).
+(Phase D dispositions in SPEC/04 §5). The read-profile hand-edit rule and undo check are recorded in SPEC/04 §§2–3.

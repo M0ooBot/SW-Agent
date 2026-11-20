@@ -23,6 +23,7 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
 [JsonDerivedType(typeof(HeartbeatMessage), "heartbeat")]
 [JsonDerivedType(typeof(ProgressMessage), "progress")]
+[JsonDerivedType(typeof(FindingMessage), "finding")]
 [JsonDerivedType(typeof(InstancesMessage), "instances")]
 [JsonDerivedType(typeof(SelectionMessage), "selection")]
 [JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
@@ -185,13 +186,21 @@ public sealed record CancelMessage(JobId JobId) : IpcMessage
 /// <summary>Worker → bridge: the job entered a phase (deadline accounting).</summary>
 /// <param name="JobId">The job.</param>
 /// <param name="Phase">The phase.</param>
-public sealed record PhaseMessage(JobId JobId, JobPhase Phase) : IpcMessage
+/// <param name="CallbackError">The diagnosis if comparison follows a failed snippet callback.</param>
+public sealed record PhaseMessage(JobId JobId, JobPhase Phase, JobError? CallbackError = null) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Assigned(JobId, "phase");
         Wire.Defined(Phase, "phase.phase");
+        if (CallbackError is { } error)
+        {
+            Wire.Require(Phase == JobPhase.Verifying, "phase: a callback error requires verification.");
+            Wire.Defined(error.Code, "phase.callbackError.code");
+            Wire.Require(!string.IsNullOrWhiteSpace(error.Message) && error.Message.Length <= SnippetWireLimits.DetailLength,
+                "phase: callback error text is invalid.");
+        }
     }
 }
 
@@ -216,6 +225,9 @@ public sealed record ResultMessage(
     bool Truncated = false,
     string? FullResultPath = null) : IpcMessage
 {
+    /// <summary>Observed changes or unresolved state from the job's cleanup.</summary>
+    public IReadOnlyList<JobFinding>? Findings { get; init; }
+
     /// <summary>A successful result.</summary>
     /// <param name="jobId">The job.</param>
     /// <param name="value">The value (a JSON <c>null</c> is a valid value).</param>
@@ -255,6 +267,12 @@ public sealed record ResultMessage(
         Wire.Require(Truncated == (FullResultPath is not null), "result: truncated and fullResultPath go together.");
     }
 }
+
+/// <summary>One observed cleanup outcome from SolidWorks.</summary>
+/// <param name="Kind">The stable outcome name.</param>
+/// <param name="Path">The affected Windows document path, if saved.</param>
+/// <param name="Detail">What the worker observed.</param>
+public sealed record JobFinding(string Kind, string Path, string Detail);
 
 /// <summary>A job's error: a D§10.5 code and a message for the agent.</summary>
 /// <param name="Code">The code.</param>
@@ -308,6 +326,21 @@ public sealed record ProgressMessage(JobId JobId, string Line) : IpcMessage
         Wire.Require(!string.IsNullOrWhiteSpace(Line), "progress: line is empty.");
         Wire.Require(Line.Length <= MaxLine, $"progress: line is longer than {MaxLine} characters.");
         Wire.Require(Line.AsSpan().IndexOfAny('\r', '\n') < 0, "progress: line holds a line break.");
+    }
+}
+
+/// <summary>Worker → bridge: evidence available even if verification is interrupted.</summary>
+/// <param name="JobId">The running job.</param>
+/// <param name="Finding">One observed finding.</param>
+public sealed record FindingMessage(JobId JobId, JobFinding Finding) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "finding");
+        Wire.Require(Finding is { Path.Length: <= SnippetWireLimits.PathLength, Kind.Length: > 0 and <= 40,
+                Detail.Length: <= SnippetWireLimits.DetailLength },
+            "finding: evidence is missing or malformed.");
     }
 }
 
@@ -534,6 +567,10 @@ public enum JobKind
     [JsonStringEnumMemberName("query")]
     Query,
 
+    /// <summary>A trusted verified read from a snippet or an installed script.</summary>
+    [JsonStringEnumMemberName("snippet")]
+    Snippet,
+
     /// <summary>
     /// A Debug-only test job (SPEC/02 §7.3): the payload is <c>{what, args}</c>; a Release worker answers
     /// <c>invalid_argument</c>.
@@ -561,6 +598,18 @@ public enum JobPhase
     /// <summary>Converting the value to JSON.</summary>
     [JsonStringEnumMemberName("serialising")]
     Serialising,
+
+    /// <summary>Capturing the verified read baseline.</summary>
+    [JsonStringEnumMemberName("preflighting")]
+    Preflighting,
+
+    /// <summary>Executing a verified script callback.</summary>
+    [JsonStringEnumMemberName("acting")]
+    Acting,
+
+    /// <summary>The script returned and verification is in progress.</summary>
+    [JsonStringEnumMemberName("verifying")]
+    Verifying,
 }
 
 /// <summary>A SolidWorks document type, as the bridge sees it.</summary>

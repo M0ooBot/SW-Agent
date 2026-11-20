@@ -137,7 +137,7 @@ internal static class CompileServer
         try
         {
             using var budget = new CancellationTokenSource(request.Limits.CompileBudget);
-            var outcome = emitter.Emit(request.Code, request.Key, request.Limits, budget.Token);
+            var outcome = emitter.Emit(request.Code, request.Key, request.Limits, request.Contract, budget.Token);
             response = outcome.Error is { } error
                 ? new CompileResponse.Refused(error)
                 : new CompileResponse.Compiled(outcome.Image!, outcome.Symbols!);

@@ -42,6 +42,9 @@ internal sealed record WorkerServices(
     /// <summary>How often status is sent while idle (SPEC/01 §5.1: at most every 5 s; while not attached it carries only the recycle inputs, SPEC/02 §8).</summary>
     public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
+    public TimeSpan TestDelayWork { get; init; }
+
     /// <summary>How long shutdown waits for the job in flight to end after cancelling it.</summary>
     public TimeSpan ShutdownJobWait { get; init; } = TimeSpan.FromSeconds(20);
 
@@ -168,7 +171,7 @@ internal sealed class WorkerHost
         ArgumentNullException.ThrowIfNull(services);
         _services = services;
         _replayer = services.Replayer ?? new JournalReplayer<ModelDoc2>(
-            services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
+            services.States, i => new SldWorksHiddenDocHost((ISldWorks)i.App, i.Pid, i.Started), services.Log, services.Time, settingsFor: i => new SldWorksSettings((ISldWorks)i.App));
     }
 
     /// <summary>Serves the bridge on <paramref name="pipe"/> until shutdown or the pipe closes.</summary>
@@ -560,6 +563,7 @@ internal sealed class WorkerHost
             _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
         {
             Queries = _services.Queries,
+            TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
         });

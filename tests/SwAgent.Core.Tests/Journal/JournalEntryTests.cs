@@ -38,6 +38,43 @@ public sealed class JournalEntryTests : IDisposable
         Assert.Equal(0.5, Assert.IsType<PreferenceEntry>(back[3]).Old.GetDouble());
     }
 
+    [Fact]
+    public void Scoped_and_legacy_hidden_opens_have_distinct_recovery_contracts()
+    {
+        var store = new JournalStore(Path.Combine(_dir, "journal", "user.json"));
+        const string target = @"C:\Work\target.SLDASM";
+        const string part = @"C:\Work\dep.SLDPRT";
+        store.Save(JournalDocument.Empty
+            .WithEntry(42, Start, new HiddenOpenEntry("legacy", Start, target, []))
+            .WithEntry(42, Start, new ScopedHiddenOpenEntry("scoped", Start, target, [], [target, part], [target])));
+
+        var text = File.ReadAllText(store.Path);
+        var entries = store.Load()!.EntriesFor(42, Start);
+        Assert.IsType<HiddenOpenEntry>(entries[0]);
+        var scoped = Assert.IsType<ScopedHiddenOpenEntry>(entries[1]);
+        Assert.Equal([target, part], scoped.Scope);
+        Assert.Equal([target], scoped.OwnedPaths);
+        File.WriteAllText(store.Path, text.Replace("scopedHiddenOpen", "unrecognizedHiddenOpen", StringComparison.Ordinal));
+        Assert.Throws<JournalCorruptException>(() => store.Load());
+    }
+
+    [Fact]
+    public void A_takeover_exclusion_is_durable_independently_of_the_primary_journal()
+    {
+        var store = new JournalStore(Path.Combine(_dir, "journal", "user.json"));
+        const string document = @"C:\Work\taken.SLDPRT";
+        var entry = new ScopedHiddenOpenEntry("owned", Start, document, [], [document], [document]);
+        store.Save(JournalDocument.Empty.WithEntry(42, Start, entry));
+        using (var held = new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            store.SaveHiddenOpenExclusions(entry.Id, [document]);
+
+        var successor = new JournalStore(store.Path);
+        Assert.Equal([document], successor.HiddenOpenExclusions(entry.Id));
+        Assert.Equal([document], Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(successor.Load()!.EntriesFor(42, Start))).OwnedPaths);
+        successor.ClearHiddenOpenExclusions(entry.Id);
+        Assert.Empty(successor.HiddenOpenExclusions(entry.Id));
+    }
+
     [Theory]
     [InlineData(PreferenceType.Toggle, "true", true)]
     [InlineData(PreferenceType.Toggle, "1", false)]

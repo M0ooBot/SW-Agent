@@ -52,11 +52,23 @@ public sealed class WorkerOptionsTests
         Assert.Equal(new WorkerOptions(Pipe, "smoke", 4242, true, TimeSpan.FromSeconds(2.5), true), options);
     }
 
+    [Fact]
+    public void Work_delay_does_not_change_the_inside_gate_recovery_delay()
+    {
+        var options = WorkerOptions.Parse(
+            ["--pipe", Pipe, "--slot", "user", "--test-delay-open", "2.5", "--test-delay-work", "4"],
+            testSwitchesAllowed: true);
+
+        Assert.Equal(TimeSpan.FromSeconds(2.5), options.TestDelayOpen);
+        Assert.Equal(TimeSpan.FromSeconds(4), options.TestDelayWork);
+    }
+
     [Theory]
     [InlineData("--sw-pid", "4242")]
     [InlineData("--instance", "smoke")]
     [InlineData("--test-crash-at-start", null)]
     [InlineData("--test-delay-open", "5")]
+    [InlineData("--test-delay-work", "5")]
     [InlineData("--test-sleep-job", null)]
     public void Release_builds_refuse_every_test_switch(string name, string? value)
     {

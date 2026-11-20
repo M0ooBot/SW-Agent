@@ -1,3 +1,5 @@
+using System.IO;
+using SwAgent.Core.Errors;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
@@ -299,6 +301,9 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
     /// <inheritdoc/>
     public event Action<ProgressMessage>? ProgressReceived;
+
+    /// <inheritdoc/>
+    public event Action<FindingMessage>? FindingReceived;
 
     /// <summary>Raised with a line for the user's tray balloon: a dialog holding a call, a kill waiting for a dialog (SPEC/02 §5.3, §6).</summary>
     public event Action<string>? Notice;
@@ -1571,6 +1576,11 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                 if (noticeCleared)
                     RaiseChanged(); // the tray drops the "past its deadline" notice
                 ResultReceived?.Invoke(result);
+                if (result.Findings is { Count: > 0 } findings)
+                    Tell(string.Join(Environment.NewLine, findings.Select(finding =>
+                        $"{(finding.Path.Length == 0 ? "" : Path.GetFileName(finding.Path) + ": ")}{finding.Detail}")));
+                else if (result.Error is { Code: ErrorCode.UserBusy } busy)
+                    Tell(busy.Message);
                 if (recycleDue)
                     _commands.Writer.TryWrite(Command.Wake); // the recycle waited for this job
                 RefreshHold(); // no call, no hold
@@ -1593,6 +1603,10 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                         _heartbeat = new Heartbeat(heartbeat.JobId, _time.GetUtcNow(), heartbeat.InComCallSince);
                 }
                 RefreshHold();
+                break;
+
+            case FindingMessage finding:
+                Raise(FindingReceived, finding, "finding");
                 break;
 
             case ProgressMessage progress:
