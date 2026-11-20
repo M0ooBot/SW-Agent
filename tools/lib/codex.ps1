@@ -64,17 +64,40 @@ function New-CodexMarketplace {
     Write-Note "Generated $Target."
 }
 
+# Node's Windows npm shim is a .cmd file; launch its JavaScript entry point directly
+# so ProcessStartInfo retains exact arguments without a command-shell round trip.
+function Find-WindowsCodex {
+    foreach ($command in @(Get-Command codex -CommandType Application -ErrorAction SilentlyContinue)) {
+        if ($command.Source.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) {
+            return @{ Exe = $command.Source; Arguments = @() }
+        }
+        if ($command.Source.EndsWith('.cmd', [StringComparison]::OrdinalIgnoreCase)) {
+            $entry = Join-Path (Split-Path -Parent $command.Source) 'node_modules\@openai\codex\bin\codex.js'
+            $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($node -and (Test-Path -LiteralPath $entry -PathType Leaf)) {
+                return @{ Exe = $node.Source; Arguments = @($entry) }
+            }
+        }
+    }
+}
+
 function Register-CodexPlugin($Side, [string] $PluginId) {
     $commands = @(
         ,@('plugin', 'marketplace', 'add', $Side.Dir)
         ,@('plugin', 'add', $PluginId, '--json')
     )
     foreach ($arguments in $commands) {
-        $result = if ($Side['Distro']) {
-            Invoke-Wsl $Side.Distro ($Side.Prefix + @('codex') + $arguments)
+        try {
+            $result = if ($Side['Distro']) {
+                Invoke-Wsl $Side.Distro ($Side.Prefix + @('codex') + $arguments)
+            }
+            else {
+                Invoke-Process -FilePath $Side.Exe -Arguments ($Side.Arguments + $arguments) -Environment $Side.Environment
+            }
         }
-        else {
-            Invoke-Process -FilePath $Side.Exe -Arguments $arguments -Environment $Side.Environment
+        catch {
+            Add-InstallWarning "$($Side.Name): could not run 'codex $($arguments -join ' ')': $($_.Exception.Message)"
+            return
         }
         if ($result.ExitCode -ne 0) {
             Add-InstallWarning "$($Side.Name): 'codex $($arguments -join ' ')' failed (exit $($result.ExitCode)): $(Format-ProcessOutput $result)"

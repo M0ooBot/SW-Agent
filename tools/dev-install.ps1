@@ -407,6 +407,15 @@ function Test-SameMarketplacePath($Side, [string] $Listed) {
 }
 
 # Registers the side's marketplace and installs the plugin from it, through its claude CLI.
+function Register-ClaudePlugin($Side) {
+    try {
+        Register-Plugin $Side
+    }
+    catch {
+        Add-InstallWarning "$($Side.Name): Claude Code plugin registration failed: $($_.Exception.Message)"
+    }
+}
+
 function Register-Plugin($Side) {
     $name = $Side.Name
     $dir = $Side.Dir
@@ -632,7 +641,7 @@ if ($registerWindows) {
         Write-Note "Windows: claude is $claudeExe"
         $environment = @{}
         if ($ClaudeConfigDir) { $environment.CLAUDE_CONFIG_DIR = $ClaudeConfigDir }
-        Register-Plugin @{ Name = 'Windows'; Exe = $claudeExe; Environment = $environment; Dir = $windowsMarketplace }
+        Register-ClaudePlugin @{ Name = 'Windows'; Exe = $claudeExe; Environment = $environment; Dir = $windowsMarketplace }
     }
 }
 elseif ($SkipWindowsClaude) {
@@ -659,7 +668,7 @@ foreach ($distro in $distros) {
         }
         else {
             Write-Note "${distro}: claude is $($located.StdOut.Trim())"
-            Register-Plugin @{ Name = $distro; Distro = $distro; Prefix = $prefix; Dir = "$root/plugin/wsl" }
+            Register-ClaudePlugin @{ Name = $distro; Distro = $distro; Prefix = $prefix; Dir = "$root/plugin/wsl" }
         }
     }
 }
@@ -671,7 +680,7 @@ if ($registerWindowsCodex -or $registerWslCodex) {
     $sharedSkill = Join-Path $repoRoot 'plugin\common\sw-agent\skills\sw-agent\SKILL.md'
     $instanceArgs = if ($Instance) { @('--instance', $Instance) } else { @() }
     if ($registerWindowsCodex) {
-        $codex = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        $codex = Find-WindowsCodex
         if ($null -eq $codex) { Write-Note 'Windows: Codex is not on PATH. Skipping its plugin.' }
         else {
             # Codex can run a hook through PowerShell or cmd.exe. The encoded command runs under
@@ -683,7 +692,7 @@ if ($registerWindowsCodex -or $registerWslCodex) {
                 -SharedSkill $sharedSkill -Command $shimPath -CommandArgs (@('--caller', 'windows') + $instanceArgs) -HookCommand $hook
             $environment = @{}
             if ($CodexHome) { $environment.CODEX_HOME = $CodexHome }
-            Register-CodexPlugin @{ Name = 'Windows'; Exe = $codex.Source; Environment = $environment; Dir = $codexWindows } $codexPluginId
+            Register-CodexPlugin @{ Name = 'Windows'; Exe = $codex.Exe; Arguments = $codex.Arguments; Environment = $environment; Dir = $codexWindows } $codexPluginId
         }
     }
     if ($registerWslCodex) {
