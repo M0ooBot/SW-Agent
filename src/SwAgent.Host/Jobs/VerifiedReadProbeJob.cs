@@ -60,12 +60,20 @@ internal static class VerifiedReadProbeJob
                 throw new InvalidOperationException("The prepared extrusion feature could not be identified.");
             try
             {
-                feature.Name = feature.Name == "Boss-Extrude1" ? "PhaseDReadEditOne" : "PhaseDReadEditTwo";
+                UndoProbeJob.ActOnPrepared(app, path, model, () =>
+                {
+                    feature.Name = feature.Name == "Boss-Extrude1" ? "PhaseDReadEditOne" : "PhaseDReadEditTwo";
+                    return true;
+                });
                 if (save)
                 {
-                    int errors = 0, warnings = 0;
-                    if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) || errors != 0)
-                        throw new InvalidOperationException($"SolidWorks could not save the disposable fixture ({errors}, {warnings}).");
+                    UndoProbeJob.ActOnPrepared(app, path, model, () =>
+                    {
+                        int errors = 0, warnings = 0;
+                        if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) || errors != 0)
+                            throw new InvalidOperationException($"SolidWorks could not save the disposable fixture ({errors}, {warnings}).");
+                        return true;
+                    });
                 }
             }
             finally { ComObjects.Release(feature); }

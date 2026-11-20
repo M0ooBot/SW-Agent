@@ -1,17 +1,22 @@
-using System.Collections.Concurrent;
-using SolidWorks.Interop.sldworks;
-using SwAgent.Host.Documents;
 using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Host.Documents;
 
 namespace SwAgent.Host.Verification;
 
-/// <summary>Epochs invalidate a live-state pass when SolidWorks delivers a notice during it.
-/// A missing notice never substitutes for a required comparison.</summary>
+internal enum ReadNoticeKind { Content, Configuration, Save, Closed, Opened }
+
+internal sealed record ReadNotice(Guid? Model, string Identity, ReadNoticeKind Kind);
+
+/// <summary>Specific content and inventory notices are sticky. Generic modification and selection
+/// notices only invalidate an in-flight comparison. Snapshots remain required.</summary>
 internal sealed class ReadSessionNotices : IDisposable
 {
     private readonly List<Action> _detach = [];
     private readonly Dictionary<Guid, PartUiObservation> _parts = [];
-    private readonly ConcurrentQueue<string> _saves = new();
+    private readonly object _gate = new();
+    private readonly HashSet<ReadNotice> _notices = [];
     private long _epoch;
 
     internal ReadSessionNotices(ISldWorks app)
@@ -26,25 +31,29 @@ internal sealed class ReadSessionNotices : IDisposable
         }
     }
 
-    internal long Epoch => Interlocked.Read(ref _epoch);
-    internal string[] Saves => _saves.ToArray();
+    internal long Epoch { get { lock (_gate) return _epoch; } }
+    internal ReadNotice[] Notices { get { lock (_gate) return [.. _notices]; } }
 
     internal PartUiObservation.Sample? PartSample(Guid identity) =>
         _parts.TryGetValue(identity, out var part) ? part.Read() : null;
 
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity)
     {
+        var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         switch (model)
         {
             case DPartDocEvents_Event events:
                 Add(() => events.ModifyNotify += Changed, () => events.ModifyNotify -= Changed);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
-                Add(() => events.ActiveConfigChangePostNotify += Changed, () => events.ActiveConfigChangePostNotify -= Changed);
-                Add(() => events.UndoPostNotify += Changed, () => events.UndoPostNotify -= Changed);
-                Add(() => events.RedoPostNotify += Changed, () => events.RedoPostNotify -= Changed);
+                Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
+                Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
+                Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
                 Add(() => events.ChangeCustomPropertyNotify += PropertyChanged, () => events.ChangeCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.AddCustomPropertyNotify += PropertyChanged, () => events.AddCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.DeleteCustomPropertyNotify += PropertyChanged, () => events.DeleteCustomPropertyNotify -= PropertyChanged);
+                Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
+                Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
+                Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
+                Add(() => events.AddItemNotify += ItemAddedOrDeleted, () => events.AddItemNotify -= ItemAddedOrDeleted);
+                Add(() => events.DeleteItemNotify += ItemAddedOrDeleted, () => events.DeleteItemNotify -= ItemAddedOrDeleted);
                 Add(() => events.FileSavePostNotify += Saved, () => events.FileSavePostNotify -= Saved);
                 Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
                 Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
@@ -52,25 +61,32 @@ internal sealed class ReadSessionNotices : IDisposable
             case DAssemblyDocEvents_Event events:
                 Add(() => events.ModifyNotify += Changed, () => events.ModifyNotify -= Changed);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
-                Add(() => events.ActiveConfigChangePostNotify += Changed, () => events.ActiveConfigChangePostNotify -= Changed);
-                Add(() => events.UndoPostNotify += Changed, () => events.UndoPostNotify -= Changed);
-                Add(() => events.RedoPostNotify += Changed, () => events.RedoPostNotify -= Changed);
+                Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
+                Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
+                Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
                 Add(() => events.ChangeCustomPropertyNotify += PropertyChanged, () => events.ChangeCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.AddCustomPropertyNotify += PropertyChanged, () => events.AddCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.DeleteCustomPropertyNotify += PropertyChanged, () => events.DeleteCustomPropertyNotify -= PropertyChanged);
+                Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
+                Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
+                Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
+                Add(() => events.AddItemNotify += ItemAddedOrDeleted, () => events.AddItemNotify -= ItemAddedOrDeleted);
+                Add(() => events.DeleteItemNotify += ItemAddedOrDeleted, () => events.DeleteItemNotify -= ItemAddedOrDeleted);
                 Add(() => events.FileSavePostNotify += Saved, () => events.FileSavePostNotify -= Saved);
                 Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
                 Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
+                Add(() => events.ComponentConfigurationChangeNotify += ComponentConfigurationChanged, () => events.ComponentConfigurationChangeNotify -= ComponentConfigurationChanged);
                 break;
             case DDrawingDocEvents_Event events:
                 Add(() => events.ModifyNotify += Changed, () => events.ModifyNotify -= Changed);
                 Add(() => events.DimensionChangeNotify += DimensionChanged, () => events.DimensionChangeNotify -= DimensionChanged);
-                Add(() => events.ActiveConfigChangePostNotify += Changed, () => events.ActiveConfigChangePostNotify -= Changed);
-                Add(() => events.UndoPostNotify += Changed, () => events.UndoPostNotify -= Changed);
-                Add(() => events.RedoPostNotify += Changed, () => events.RedoPostNotify -= Changed);
+                Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
+                Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
+                Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
                 Add(() => events.ChangeCustomPropertyNotify += PropertyChanged, () => events.ChangeCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.AddCustomPropertyNotify += PropertyChanged, () => events.AddCustomPropertyNotify -= PropertyChanged);
-                Add(() => events.DeleteCustomPropertyNotify += PropertyChanged, () => events.DeleteCustomPropertyNotify -= PropertyChanged);
+                Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
+                Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
+                Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
+                Add(() => events.AddItemNotify += ItemAddedOrDeleted, () => events.AddItemNotify -= ItemAddedOrDeleted);
+                Add(() => events.DeleteItemNotify += ItemAddedOrDeleted, () => events.DeleteItemNotify -= ItemAddedOrDeleted);
                 Add(() => events.FileSavePostNotify += Saved, () => events.FileSavePostNotify -= Saved);
                 Add(() => events.NewSelectionNotify += Changed, () => events.NewSelectionNotify -= Changed);
                 Add(() => events.DestroyNotify2 += Destroyed, () => events.DestroyNotify2 -= Destroyed);
@@ -86,13 +102,25 @@ internal sealed class ReadSessionNotices : IDisposable
             _parts.Add(identity.Identity, observer);
         }
 
-        int Saved(int _, string fileName)
+        int Attributed(ReadNoticeKind kind) => Record(new(identity.Identity, key, kind));
+        int ContentChanged() => Attributed(ReadNoticeKind.Content);
+        int ConfigurationChanged() => Attributed(ReadNoticeKind.Configuration);
+        int DimensionChanged(object _) => ContentChanged();
+        int PropertyChanged(string _, string _configuration, string _oldValue, string _newValue, int _type) => ContentChanged();
+        int PropertyAddedOrDeleted(string _, string _configuration, string _value, int _type) => ContentChanged();
+        int ComponentConfigurationChanged(string _, string _oldValue, string _newValue) => ConfigurationChanged();
+        int ItemRenamed(int entity, string _, string _newValue) => ItemAddedOrDeleted(entity, _newValue);
+        int ItemAddedOrDeleted(int entity, string _) => (swNotifyEntityType_e)entity switch
         {
-            _saves.Enqueue(string.IsNullOrEmpty(fileName)
-                ? string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path
-                : fileName);
-            return Changed();
-        }
+            swNotifyEntityType_e.swNotifyFeature or swNotifyEntityType_e.swNotifyComponent or
+                swNotifyEntityType_e.swNotifyComponentInternal => ContentChanged(),
+            swNotifyEntityType_e.swNotifyConfiguration or swNotifyEntityType_e.swNotifyDerivedConfiguration =>
+                ConfigurationChanged(),
+            _ => Changed(),
+        };
+        int Destroyed(int _) => Attributed(ReadNoticeKind.Closed);
+        int Saved(int _, string fileName) =>
+            Record(new(identity.Identity, string.IsNullOrEmpty(fileName) ? key : fileName, ReadNoticeKind.Save));
     }
 
     private void Add(Action attach, Action detach)
@@ -101,14 +129,22 @@ internal sealed class ReadSessionNotices : IDisposable
         _detach.Add(detach);
     }
 
-    private int Destroyed(int _) => Changed();
-    private int Opened(string _) => Changed();
-    private int DimensionChanged(object _) => Changed();
-    private int PropertyChanged(string _, string _configuration, string _value, int _type) => Changed();
-    private int PropertyChanged(string _, string _configuration, string _oldValue, string _newValue, int _type) => Changed();
+    private int Opened(string path) => Record(new(null, path, ReadNoticeKind.Opened));
+
+    private int Record(ReadNotice notice)
+    {
+        lock (_gate)
+        {
+            _notices.Add(notice);
+            _epoch++;
+        }
+        return 0;
+    }
+
     private int Changed()
     {
-        Interlocked.Increment(ref _epoch);
+        lock (_gate)
+            _epoch++;
         return 0;
     }
 

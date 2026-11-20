@@ -7,10 +7,10 @@ namespace SwAgent.Host.Verification;
 
 internal sealed record ReadTarget(string Identity, string? File, Guid? OpenIdentity);
 internal sealed record ReadReference(string Source, string Name, string Recorded, string Resolved);
-internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, ReadReference[] References)
+internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, ReadReference[] References, LiveOccurrence[] Occurrences)
 {
     internal static ReadScope Resolve(ISldWorks app, IReadOnlyList<string> targets, UiDocument[] inventory,
-        CallerContext caller, CancellationToken cancel)
+        UiDocumentScope identities, CallerContext caller, CancellationToken cancel)
     {
         if (targets.Count == 0)
             throw new InvalidOperationException("Supply at least one explicit target.");
@@ -42,48 +42,68 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
         var inputs = new HashSet<string>(PathIdentity.Comparer);
         var references = new List<ReadReference>();
         var pending = new Queue<string>(distinct.Select(target => target.File).OfType<string>());
-        VisitOpenTargets();
-        while (pending.TryDequeue(out var file))
+        var occurrences = new List<LiveOccurrence>();
+        var open = ComObjects.AsArray(app.GetDocuments());
+        try
         {
-            cancel.ThrowIfCancellationRequested();
-            if (!inputs.Add(file))
-                continue;
-            if (inputs.Count > 100_000)
-                throw new InvalidOperationException("The input reference inventory exceeded 100,000 files.");
-            var recorded = ReadPairs(app.GetDocumentDependencies2(file, false, false, false), file);
-            var found = ReadPairs(Search(file), file);
-            if (recorded.Length == 0 && found.Length == 0 &&
-                ComObjects.AsStrings(app.VersionHistory(file)).Length == 0)
-                throw new InvalidOperationException($"SolidWorks could not validate the dependency inventory of '{file}'.");
-            ResolvePairs(file, recorded, found);
+            var openByPath = open.Select(item =>
+            {
+                if (item is not ModelDoc2 model)
+                    throw new InvalidOperationException("An open document could not be inspected for dependencies.");
+                var identity = identities.Identify(model);
+                var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : Canonical(identity.Path);
+                return (Identity: identity, Key: key, Model: model);
+            }).ToLookup(entry => entry.Key, PathIdentity.Comparer);
+            foreach (var target in distinct.Where(target => target.File is null))
+                VisitLive(target.Identity);
+            while (pending.TryDequeue(out var file))
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (!inputs.Add(file))
+                    continue;
+                if (inputs.Count > 100_000)
+                    throw new InvalidOperationException("The input reference inventory exceeded 100,000 files.");
+                VisitLive(file);
+                var recorded = ReadPairs(app.GetDocumentDependencies2(file, false, false, false), file);
+                var found = ReadPairs(Search(file), file);
+                if (recorded.Length == 0 && found.Length == 0 &&
+                    ReadStrings(app.VersionHistory(file), file).Length == 0)
+                    throw new InvalidOperationException($"SolidWorks could not validate the dependency inventory of '{file}'.");
+                ResolvePairs(file, recorded, found);
+            }
+            LiveReferenceInventory.RequireComparable(occurrences, inventory.Select(doc => doc.Identity).ToHashSet());
+
+            void VisitLive(string file)
+            {
+                var matches = openByPath[file].ToArray();
+                if (matches.Length > 1)
+                    throw new InvalidOperationException($"Multiple loaded documents identify '{file}'.");
+                if (matches.Length == 0)
+                    return;
+                var model = matches[0].Model;
+                ResolvePairs(file, ReadLivePairs(model, file), []);
+                if (model is not AssemblyDoc)
+                    return;
+                var tree = LiveReferenceInventory.Read(model, file, identities, cancel);
+                occurrences.AddRange(tree);
+                foreach (var occurrence in tree)
+                    pending.Enqueue(occurrence.Path);
+            }
+        }
+        finally
+        {
+            foreach (var item in open)
+                ComObjects.Release(item);
         }
 
         return new(distinct, inputs, references.OrderBy(row => row.Source, StringComparer.OrdinalIgnoreCase)
             .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(row => row.Recorded, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(row => row.Resolved, StringComparer.OrdinalIgnoreCase).ToArray());
-
-        void VisitOpenTargets()
-        {
-            var open = ComObjects.AsArray(app.GetDocuments());
-            try
-            {
-                foreach (var item in open)
-                {
-                    if (item is not ModelDoc2 model)
-                        throw new InvalidOperationException("An open document could not be inspected for dependencies.");
-                    var path = model.GetPathName();
-                    var identity = string.IsNullOrEmpty(path) ? "doc:" + model.GetTitle() : Canonical(path);
-                    if (distinct.Any(target => PathIdentity.Comparer.Equals(target.Identity, identity)))
-                        ResolvePairs(identity, ReadLivePairs(model, identity), []);
-                }
-            }
-            finally
-            {
-                foreach (var item in open)
-                    ComObjects.Release(item);
-            }
-        }
+            .ThenBy(row => row.Resolved, StringComparer.OrdinalIgnoreCase).ToArray(),
+            occurrences.OrderBy(row => row.Owner, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Path, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(row => row.Configuration, StringComparer.Ordinal).ThenBy(row => row.Model)
+                .ThenBy(row => row.Suppression).ToArray());
 
         object? Search(string file)
         {
@@ -134,10 +154,10 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
         finally { ComObjects.Release(extension); }
     }
 
-    private static (string Name, string Path)[] ReadPairs(object? raw, string source)
+    internal static (string Name, string Path)[] ReadPairs(object? raw, string source)
     {
-        var values = ComObjects.AsStrings(raw);
-        if ((values.Length & 1) != 0 || raw is not null && raw is not Array)
+        var values = ReadStrings(raw, source);
+        if ((values.Length & 1) != 0)
             throw new InvalidOperationException($"SolidWorks returned an incomplete dependency inventory for '{source}'.");
         var pairs = new List<(string Name, string Path)>(values.Length / 2);
         for (var index = 0; index < values.Length; index += 2)
@@ -150,6 +170,17 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
         }
         return pairs.ToArray();
     }
+
+    private static string[] ReadStrings(object? raw, string source) => raw switch
+    {
+        null => [],
+        object[] array when array.All(value => value is string) => array.Cast<string>().ToArray(),
+        _ => throw new InvalidOperationException($"SolidWorks returned a malformed string array for '{source}'."),
+    };
+
+    internal bool SameTopology(ReadScope other) =>
+        Inputs.SetEquals(other.Inputs) && References.SequenceEqual(other.References) &&
+        Occurrences.SequenceEqual(other.Occurrences);
 
     internal static string Canonical(string path)
     {

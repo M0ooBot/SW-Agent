@@ -67,8 +67,43 @@ evidence of continuous observation. The executor refuses closed declared targets
 gap is resolved.
 
 Before public dispatch, the worker still needs the verified hidden-open boundary and a
-fresh per-owned-input comparison at each release, embedded ownership, conservative handling
-of unsaved reference topology across loaded descendants, and the corresponding live
-acceptance. The D1 evidence is used for positive part selection and window takeover. Other
+fresh per-owned-input comparison at each release, embedded ownership, support for loaded component configurations other than the available active fingerprint,
+and the corresponding live acceptance. The D1 evidence is used for positive part selection and window takeover. Other
 unattributed UI changes fail verification. This slice does not restore script-installed UI
 state or publish structured findings on the external failure wire.
+
+## Independent review checks
+
+The worker traverses each loaded assembly through its active root and the children on each
+component occurrence. The occurrence's referenced configuration and actual loaded model identity
+are part of the topology. A loaded occurrence whose configuration differs from the available
+active fingerprint, or whose model lacks a matching live baseline, refuses preflight. No
+configuration is switched for verification. Non-string dependency payloads fail closed.
+
+The nested live control on revision 34.0.0 used two new scratch assemblies and the prepared
+part copies. The top assembly referenced a subassembly. After both assemblies were saved, the
+worker inserted the shaft into the subassembly without saving it. A read declaring just the top
+assembly succeeded. A later read declaring the same top assembly and renaming the newly added
+shaft rejected the result and named the shaft as an input. The log is
+`C:/SwAgentBuild/phaseD-verification/review-nested-evidence.log`.
+
+A second pinned test made the shaft dirty, left a changed extrusion name in the first final
+comparison, then restored the original name before the disk cutoff. An instrumented scratch
+worker switched between its two fixture windows and back to force the verification epoch to
+advance. Pass 0 observed the edit across epoch 0 to 2. Pass 1 was coherent at epoch 2 and the
+earlier input finding still withheld the value. Logs
+`C:/SwAgentBuild/phaseD-verification/review-cutoff-evidence.log` and
+`C:/SwAgentBuild/phaseD-verification/review-cutoff-epochs.log` record the result and pass trace.
+Both assemblies and parts were closed and the instance returned to an empty inventory.
+
+Direct API renaming and restoring the same already-dirty feature entirely within the callback
+did not emit an attributable notice on this revision and left the checked fingerprint unchanged.
+This remains within SPEC/04's limitation for transient changes without an observed signal.
+Generic modification, selection and activation notices prompt resampling without attributing a
+content edit. Specific content, configuration and save notices survive verification retries.
+
+The Debug fixtures are authorized only after preparation completes. Each mutating hook checks
+the recorded SolidWorks PID and start time, the originally created native file identity and the
+open model's COM identity as applicable. File identity queries refuse reparse objects. Tests
+exercise denial before the Save3 and QuitDoc callbacks, including a real file replacement and
+a symbolic-link control when the Windows account permits creating one.
