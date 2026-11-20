@@ -52,7 +52,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a verified SolidWorks snippet",
-      "description": "For read-only C#, name every open target and return JSON through ctx.SetResult. A compatible worker can request user confirmation for one guarded closed-part STEP export with effects writes-new-files. Supply outputFolder and params.fileName, a single STEP filename. The supported body is Kit.Docs.Export(ctx.Params.GetFiles(\"targets\")[0], Path.Combine(ctx.Params.GetFolder(\"output\"), ctx.Params.GetString(\"fileName\"))); Poll sw_change(id) if pending.",
+      "description": "Run a verified read on explicit open targets, or request one guarded closed-part STEP export on a compatible worker. Use writes-new-files, outputFolder and params.fileName for export. The server instructions give the supported C# body. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {

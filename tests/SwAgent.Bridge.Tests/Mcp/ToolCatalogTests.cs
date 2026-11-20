@@ -27,7 +27,13 @@ public sealed class ToolCatalogTests
         foreach (var tool in catalog.List.Tools)
         {
             Assert.True(tool.Description!.Length < 2048, tool.Name);
-            Assert.True(tool.Annotations?.ReadOnlyHint, tool.Name);
+            if (tool.Name == "sw_run_snippet")
+            {
+                Assert.False(tool.Annotations?.ReadOnlyHint, tool.Name);
+                Assert.True(tool.Annotations?.DestructiveHint, tool.Name);
+            }
+            else
+                Assert.True(tool.Annotations?.ReadOnlyHint, tool.Name);
         }
         Assert.True(ToolCatalog.Instructions.Length < 2048);
     }
