@@ -30,7 +30,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
             throw Invalid("A file export cannot create a visible SolidWorks document.");
         var parameters = SnippetRequest.ParseParameters(fields.GetValueOrDefault("params"));
         var output = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
-        var stepFileName = string.Equals(code.Trim(), ClosedStepPlan.SupportedCode, StringComparison.Ordinal) ? ReadStepFileName() : null;
+        var stepFileName = ClosedStepPlan.SupportsCode(code) ? ReadStepFileName() : null;
         return new(null, paths, AsWindows(output, caller, "outputFolder"), stepFileName);
 
         string ReadStepFileName()

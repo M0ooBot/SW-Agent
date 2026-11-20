@@ -1,10 +1,14 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Journal;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Journal;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -15,7 +19,7 @@ namespace SwAgent.Host.Jobs;
 internal static class ClosedStepAct
 {
     internal static JsonObject Run(WriteActRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
-        HiddenDoc<ModelDoc2> hidden, Action<ChangeBoundary> acknowledge, Action<IDocumentExportRuntime, ScriptParams> execute,
+        HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<ChangeBoundary> acknowledge, Action<IDocumentExportRuntime, ScriptParams> execute,
         Action<JobFinding> reportFinding, CancellationToken cancel)
     {
         var plan = request.Plan;
@@ -48,7 +52,8 @@ internal static class ClosedStepAct
         CheckTree(plan.ExistingOutput is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
 
-        var runtime = new ExportRuntime(app, caller, plan, snapshot, hidden, work, cancel);
+        var runtime = new ExportRuntime(app, caller, plan, snapshot, hidden, work,
+            new JournaledPreferences(new SldWorksSettings(app), journal), cancel);
         var parameters = new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["targets"] = Array.AsReadOnly(new[] { plan.Source }),
@@ -123,7 +128,7 @@ internal static class ClosedStepAct
     {
         if (package is null)
             return;
-        report["scriptId"] = PackagedExportProvenance.ScriptId;
+        report["scriptId"] = package.Id;
         report["packageVersion"] = package.PackageVersion;
         report["manifestSha256"] = package.ManifestSha256;
         report["scriptSha256"] = package.ScriptSha256;
@@ -228,7 +233,8 @@ internal static class ClosedStepAct
         _ = CaptureSession(app, ui, cancel, expected);
 
     private sealed class ExportRuntime(ISldWorks app, CallerContext caller, ClosedStepPlan plan,
-        ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, string work, CancellationToken cancel) : IDocumentExportRuntime
+        ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, string work, JournaledPreferences preferences,
+        CancellationToken cancel) : IDocumentExportRuntime, IPreferenceRuntime
     {
         public ISldWorks App => app;
         public CallerContext Caller => caller;
@@ -237,6 +243,14 @@ internal static class ClosedStepAct
 
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
             throw new InvalidOperationException("This write grant only allows the approved export.");
+
+        public void WithPreference(PreferenceType type, int id, JsonElement value, Action action)
+        {
+            if (plan.Code.Trim() != ClosedStepPlan.PreferenceCode || type != PreferenceType.IntegerValue ||
+                id != (int)swUserPreferenceIntegerValue_e.swStepAP || !value.TryGetInt32(out var protocol) || protocol != 214)
+                throw new InvalidOperationException("This write grant does not allow the requested application preference.");
+            preferences.With(type, id, value, action, cancel);
+        }
 
         public void Export(SwPath source, SwPath destination)
         {

@@ -223,6 +223,23 @@ public sealed class BridgeHostTests
     }
 
     [Fact]
+    public async Task Kit_help_reports_the_required_grant_for_journaled_preferences()
+    {
+        const string KitXml = """
+            <doc><members>
+            <member name="T:SwAgent.Kit.Prefs"><summary>Temporary application preferences.</summary></member>
+            <member name="M:SwAgent.Kit.Prefs.With(SolidWorks.Interop.swconst.swUserPreferenceIntegerValue_e,System.Int32,System.Action)"><summary>Runs under the temporary value and restores the original.</summary></member>
+            </members></doc>
+            """;
+        await using var bridge = await BridgeUnderTest.StartAsync(kitXml: KitXml);
+        await using var client = await bridge.ConnectAsync();
+        var (report, _) = await client.CallAsync("kit_help", new { name = "Kit.Prefs.With" });
+        var text = report["text"]!.GetValue<string>();
+        Assert.Contains("with an approved preference grant", text, StringComparison.Ordinal);
+        Assert.Contains("restores the original", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Kit_help_without_the_reference_installed_says_so()
     {
         await using var bridge = await BridgeUnderTest.StartAsync();
