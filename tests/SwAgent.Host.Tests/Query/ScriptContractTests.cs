@@ -54,15 +54,14 @@ public sealed class ScriptContractTests
         });
     }
 
-    [Fact]
-    public async Task The_native_edit_facade_compiles_but_a_read_context_has_no_grant()
+    [Theory]
+    [InlineData("""Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres"));""")]
+    [InlineData("""Kit.Features.Rename(part, ctx.Params.GetString("feature"), ctx.Params.GetString("newName"));""")]
+    [InlineData("""Kit.Features.GroupInFolder(part, ctx.Params.GetString("feature"), ctx.Params.GetString("folder"));""")]
+    public async Task The_native_edit_facade_compiles_but_a_read_context_has_no_grant(string operation)
     {
-        const string body = """
-            Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => {
-                using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); }
-                Kit.Docs.Save(part);
-            });
-            """;
+        var body = """Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { """
+            + operation + " } Kit.Docs.Save(part); });";
         using var cache = new QueryCache(Queries.Compiler);
         var cancel = TestContext.Current.CancellationToken;
         using var approved = cache.GetOrCompileScript(body, cancel);

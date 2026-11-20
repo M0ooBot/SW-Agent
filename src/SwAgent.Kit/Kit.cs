@@ -150,6 +150,34 @@ public static partial class Kit
     /// <summary>Feature lookups for full-API scripts and snippets.</summary>
     public static class Features
     {
+        /// <summary>Renames the unique approved top-level feature and verifies the exact name SolidWorks kept.</summary>
+        /// <param name="document">The borrowed editor of the privately owned closed part.</param>
+        /// <param name="currentName">The exact existing feature name.</param>
+        /// <param name="newName">The approved unoccupied name.</param>
+        /// <entry id="curves-07-rename-a-feature" />
+        [Entry("curves-07-rename-a-feature")]
+        public static void Rename(ClosedPartEditor document, string currentName, string newName)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(currentName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(newName);
+            FeatureEditRuntime().Rename(document, currentName, newName);
+        }
+
+        /// <summary>Wraps the approved top-level feature in a new folder and verifies the exact name and membership.</summary>
+        /// <param name="document">The borrowed editor of the privately owned closed part.</param>
+        /// <param name="featureName">The exact feature name.</param>
+        /// <param name="folderName">The approved unoccupied folder name.</param>
+        /// <entry id="curves-11-feature-tree-folders" />
+        [Entry("curves-11-feature-tree-folders")]
+        public static void GroupInFolder(ClosedPartEditor document, string featureName, string folderName)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(featureName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(folderName);
+            FeatureEditRuntime().GroupInFolder(document, featureName, folderName);
+        }
+
         /// <summary>Sets an approved driving dimension in the current configuration during a closed-part batch.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <param name="name">The fully qualified SolidWorks dimension name.</param>
@@ -194,6 +222,13 @@ public static partial class Kit
         var runtime = KitRuntime.Required;
         runtime.Cancel.ThrowIfCancellationRequested();
         return runtime as IClosedPartEditRuntime ?? throw new InvalidOperationException("This job has no closed-part edit grant.");
+    }
+
+    private static IClosedPartFeatureEditRuntime FeatureEditRuntime()
+    {
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return runtime as IClosedPartFeatureEditRuntime ?? throw new InvalidOperationException("This job has no closed-part feature edit grant.");
     }
 
     /// <summary>Temporary reference-plane selection for full-API scripts and snippets.</summary>

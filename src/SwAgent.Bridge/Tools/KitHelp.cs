@@ -187,7 +187,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         private string? DatabaseId { get; }
 
         public string Availability => FullName is "SwAgent.Kit.Batch" or "SwAgent.Kit.Docs.EditClosedPart" or "SwAgent.Kit.Docs.Save" or
-            "SwAgent.Kit.Features.SetDrivingDimension" or "SwAgent.ClosedPartEditor"
+            "SwAgent.Kit.Features.SetDrivingDimension" or "SwAgent.Kit.Features.Rename" or "SwAgent.Kit.Features.GroupInFolder" or
+            "SwAgent.ClosedPartEditor"
             ? "Available in full-API calls with an approved closed-part edit grant."
             : TypeName switch
             {

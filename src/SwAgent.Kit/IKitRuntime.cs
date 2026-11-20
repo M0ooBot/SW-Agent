@@ -68,3 +68,10 @@ internal interface IClosedPartEditRuntime : IKitRuntime
     void SetDrivingDimension(ClosedPartEditor document, string name, double metres);
     void Save(ClosedPartEditor document);
 }
+
+/// <summary>Additional checked feature-tree operations for approved, privately owned closed parts.</summary>
+internal interface IClosedPartFeatureEditRuntime : IKitRuntime
+{
+    void Rename(ClosedPartEditor document, string currentName, string newName);
+    void GroupInFolder(ClosedPartEditor document, string featureName, string folderName);
+}
