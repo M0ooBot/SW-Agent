@@ -1,0 +1,223 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Tools;
+using SwAgent.Core;
+using SwAgent.Core.Errors;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests;
+
+public sealed class ChangeHistoryTests
+{
+    [Fact]
+    public async Task Another_session_polls_and_lists_active_and_final_changes_across_bridge_restarts()
+    {
+        using var folder = new TempFolder();
+        var setup = new BridgeSetup { ExistingDataRoot = new DataRoot(Path.Combine(folder.Path, "data")) };
+        string id;
+        JsonObject terminal;
+        var owner = new ChangeOwner("owner", "test agent");
+        var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
+        var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
+        await using (var first = await BridgeUnderTest.StartAsync(setup))
+        {
+            await using var other = await first.ConnectAsync();
+            var (empty, emptyError) = await other.CallAsync("sw_changes_list");
+            Assert.False(emptyError);
+            Assert.Empty(empty["rows"]!.AsArray());
+
+            Assert.True(first.Host.Changes.TryAdmit(owner, instance, "sw_run_snippet", "Export STEP", request, out var admitted));
+            id = admitted.Id;
+            Assert.StartsWith("c_", id);
+            first.Host.Changes.Advance(id, ChangeStage.Queued, ChangeStage.Preflight);
+            first.Host.Changes.Advance(id, ChangeStage.Preflight, ChangeStage.Backup);
+            first.Host.Changes.Advance(id, ChangeStage.Backup, ChangeStage.Acting);
+            var (pending, pendingError) = await other.CallAsync("sw_change", new { id, waitSeconds = 0 });
+            Assert.False(pendingError);
+            Assert.True(pending["pending"]!.GetValue<bool>());
+            Assert.Equal("acting", pending["stage"]!.GetValue<string>());
+        }
+
+        await using (var second = await BridgeUnderTest.StartAsync(setup))
+        {
+            await using var other = await second.ConnectAsync();
+            Assert.False(second.Host.Changes.TryAdmit(new ChangeOwner("different", "different agent"),
+                instance, "sw_run_script", "Other export", request, out var incumbent));
+            Assert.Equal(id, incumbent.Id);
+            Assert.Equal(owner, incumbent.Owner);
+            Assert.Equal("writes-new-files", incumbent.Request.GetProperty("effect").GetString());
+            Assert.Equal(new[] { ChangeStage.Queued, ChangeStage.Preflight, ChangeStage.Backup, ChangeStage.Acting },
+                incumbent.Stages.Select(step => step.Stage));
+
+            var (afterRestart, _) = await other.CallAsync("sw_change", new { id, waitSeconds = 0 });
+            Assert.Equal("acting", afterRestart["stage"]!.GetValue<string>());
+            second.Host.Changes.Advance(id, ChangeStage.Acting, ChangeStage.Verifying);
+            var final = second.Host.Changes.Finish(id, ChangeStage.Verifying, "verify_failed", undoAvailable: true,
+                ToolResult.Failure(ErrorCode.VerifyFailed, "The output differed.").WithField("backupDir", "C:/test-backup"));
+            terminal = final.Report!;
+            Assert.True(second.Host.Changes.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out _));
+        }
+
+        await using (var third = await BridgeUnderTest.StartAsync(setup))
+        {
+            await using var other = await third.ConnectAsync();
+            var (replayed, replayError) = await other.CallAsync("sw_change", new { id });
+            Assert.True(replayError);
+            Assert.True(JsonNode.DeepEquals(terminal, replayed));
+            Assert.Equal(id, replayed["changeId"]!.GetValue<string>());
+            var (history, historyError) = await other.CallAsync("sw_changes_list", new { limit = 2 });
+            Assert.False(historyError);
+            var rows = history["rows"]!.AsArray();
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("Second export", rows[0]![3]!.GetValue<string>());
+            Assert.Equal(id, rows[1]![0]!.GetValue<string>());
+            Assert.Equal("owner", rows[1]![1]!["sessionId"]!.GetValue<string>());
+            Assert.Equal("done", rows[1]![5]!.GetValue<string>());
+            Assert.Equal("verify_failed", rows[1]![6]!.GetValue<string>());
+            Assert.True(rows[1]![7]!.GetValue<bool>());
+
+            var (unknown, unknownError) = await other.CallAsync("sw_change", new { id = "c_01JD0000000000000000000000" });
+            Assert.True(unknownError);
+            Assert.Equal("not_found", unknown["error"]!["code"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
+    public async Task History_does_not_admit_write_snippets()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync();
+        await using var client = await bridge.ConnectAsync();
+        var (refused, isError) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "ctx.SetResult(1);",
+            purpose = "Attempt a write before the write gate is enabled",
+            effects = "writes-new-files",
+            targets = Array.Empty<string>(),
+        });
+        Assert.True(isError);
+        Assert.NotNull(refused["error"]);
+        var (history, _) = await client.CallAsync("sw_changes_list");
+        Assert.Empty(history["rows"]!.AsArray());
+    }
+
+    [Theory]
+    [InlineData((int)ChangeStage.Preflight, "preflight_failed")]
+    [InlineData((int)ChangeStage.Backup, "preflight_failed")]
+    [InlineData((int)ChangeStage.RestorePending, "partial")]
+    public void Final_write_failure_keeps_the_durable_slot(int stageValue, string outcome)
+    {
+        var stage = (ChangeStage)stageValue;
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
+        var owner = new ChangeOwner("test", "test agent");
+        var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
+        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "Export", request, out var record));
+        history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        if (stage is ChangeStage.Backup or ChangeStage.RestorePending)
+        {
+            var confirming = history.Advance(record.Id, ChangeStage.Preflight, ChangeStage.Confirming);
+            Assert.Equal("confirming", ChangeHistory.StageName(confirming.Stage));
+            history.Advance(record.Id, ChangeStage.Confirming, ChangeStage.Backup);
+        }
+        if (stage == ChangeStage.RestorePending)
+        {
+            history.Advance(record.Id, ChangeStage.Backup, ChangeStage.Acting);
+            history.Advance(record.Id, ChangeStage.Acting, ChangeStage.NeedsRecovery);
+            history.Advance(record.Id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
+        }
+
+        // A reference to the existing record that disallows deletion forces atomic publication to fail.
+        var report = ToolResult.Failure(ErrorCode.PreflightFailed, "The attempt ended.");
+        var path = Path.Combine(folder.Path, record.Id + ".json");
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var error = Record.Exception(() => history.Finish(record.Id, stage, outcome, undoAvailable: false, report));
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        }
+        Assert.Equal(stage, history.Active()!.Stage);
+        Assert.False(history.TryAdmit(owner, instance, "sw_run_script", "Competing export", request, out _));
+
+        // Reconstruct the store to verify restart preserves the held slot and its recovery boundary.
+        var restarted = new ChangeHistory(folder.Path, TimeProvider.System);
+        Assert.Equal(stage, restarted.Active()!.Stage);
+        Assert.Equal(outcome, restarted.Finish(record.Id, stage, outcome, undoAvailable: false, report).Outcome);
+        Assert.Null(restarted.Active());
+        Assert.True(restarted.TryAdmit(owner, instance, "sw_run_script", "Independent export", request, out _));
+    }
+    [Fact]
+    public void Restart_refuses_admissions_when_two_records_claim_the_slot()
+    {
+        using var folder = new TempFolder();
+        using var otherFolder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        var otherHistory = new ChangeHistory(otherFolder.Path, TimeProvider.System);
+        var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
+        var owner = new ChangeOwner("test", "test agent");
+        var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
+        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "First export", request, out _));
+        Assert.True(otherHistory.TryAdmit(owner, instance, "sw_run_script", "Second export", request, out var second));
+        var name = second.Id + ".json";
+        File.Copy(Path.Combine(otherFolder.Path, name), Path.Combine(folder.Path, name));
+
+        var restarted = new ChangeHistory(folder.Path, TimeProvider.System);
+        Assert.Throws<JsonException>(() => restarted.TryAdmit(owner, instance, "sw_run_script", "Third export", request, out _));
+        Assert.Equal(2, restarted.Recent(10).Count);
+    }
+    [Fact]
+    public async Task Pollers_wake_for_durable_transitions_finish_timeout_and_cancellation()
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
+        var owner = new ChangeOwner("test", "test agent");
+        var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
+        Assert.True(history.TryAdmit(owner, instance, "sw_run_script", "Export", request, out var record));
+        var testToken = TestContext.Current.CancellationToken;
+        var longPoll = TimeSpan.FromSeconds(2);
+        var first = history.WaitAsync(record.Id, longPoll, testToken);
+        var second = history.WaitAsync(record.Id, longPoll, testToken);
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        history.Advance(record.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        Assert.Equal(ChangeStage.Preflight, (await first)!.Stage);
+        Assert.Equal(ChangeStage.Preflight, (await second)!.Stage);
+
+        var timed = await history.WaitAsync(record.Id, TimeSpan.FromMilliseconds(10), testToken);
+        Assert.Equal(ChangeStage.Preflight, timed!.Stage);
+        var immediate = history.WaitAsync(record.Id, TimeSpan.Zero, testToken);
+        Assert.True(immediate.IsCompletedSuccessfully);
+        Assert.Equal(ChangeStage.Preflight, (await immediate)!.Stage);
+
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+        var cancelled = history.WaitAsync(record.Id, longPoll, cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        var final = history.WaitAsync(record.Id, longPoll, testToken);
+        var report = ToolResult.Failure(ErrorCode.PreflightFailed, "The attempt ended.");
+        history.Finish(record.Id, ChangeStage.Preflight, "preflight_failed", undoAvailable: false, report);
+        Assert.Equal("preflight_failed", (await final)!.Outcome);
+        Assert.True(history.WaitAsync(record.Id, longPoll, testToken).IsCompletedSuccessfully);
+    }
+    [Fact]
+    public async Task Concurrent_admissions_share_one_durable_slot()
+    {
+        using var folder = new TempFolder();
+        var history = new ChangeHistory(folder.Path, TimeProvider.System);
+        var request = JsonSerializer.SerializeToElement(new { effect = "writes-new-files" });
+        var instance = new ChangeInstance(4242, DateTimeOffset.UtcNow);
+        var admissions = await Task.WhenAll(Enumerable.Range(0, 10).Select(i => Task.Run(() =>
+        {
+            var admitted = history.TryAdmit(new ChangeOwner(i.ToString(CultureInfo.InvariantCulture), "test agent"), instance,
+                "sw_run_script", "Export", request, out var record);
+            return (admitted, record.Id);
+        }, TestContext.Current.CancellationToken)));
+
+        Assert.Single(admissions, admission => admission.admitted);
+        Assert.Single(admissions.Select(admission => admission.Id).Distinct());
+        Assert.Single(history.Recent(10));
+    }
+}

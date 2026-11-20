@@ -71,6 +71,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         var versions = BridgeVersions.Current();
         Versions = versions;
         Sessions = new SessionRegistry(_log, config.Time);
+        Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
         var dispatcher = new ToolDispatcher(new DispatcherServices(
             config.Catalog,
             Slots,
@@ -83,6 +84,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             _log,
             config.Dispatcher)
         {
+            Changes = Changes,
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
             Called = OnCall,
@@ -118,6 +120,8 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     /// <summary>The settings (the pin, the recycle thresholds).</summary>
     public BridgeSettings Settings { get; }
+
+    public ChangeHistory Changes { get; }
 
     /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3): it then cannot see a SolidWorks started normally.</summary>
     public bool BridgeElevated { get; }

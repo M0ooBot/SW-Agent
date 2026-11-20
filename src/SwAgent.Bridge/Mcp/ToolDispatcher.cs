@@ -1,5 +1,8 @@
+using System.IO;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ModelContextProtocol.Protocol;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Knowledge;
@@ -48,6 +51,8 @@ internal sealed record DispatcherServices(
     IBridgeLog Log,
     DispatcherOptions Options)
 {
+    public ChangeHistory? Changes { get; init; }
+
     /// <summary>How many agent sessions are connected (for <c>sw_status</c>).</summary>
     public Func<int> Sessions { get; init; } = () => 0;
 
@@ -158,6 +163,10 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 // SPEC/02 §7.3: run {kind: "test", tool: null, payload: {what, args}}, queued and deadlined as any job.
                 var testTimeout = args.Int("timeoutSeconds", DefaultQueryTimeoutSeconds);
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
+            case "sw_changes_list":
+                return await OffThread(() => ReadHistory(() => ListChanges(args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
+            case "sw_change" when ChangeHistory.IsId(args.String("id")!.Trim()):
+                return await PollChangeAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, cancellationToken).ConfigureAwait(false);
             case "sw_change":
                 return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
@@ -196,6 +205,54 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         await using (following.ConfigureAwait(false))
             await WaitAsync(job, services.Options.InlineWindow, untilDone: true, cancellationToken).ConfigureAwait(false);
         return Outcome(job, string.Create(CultureInfo.InvariantCulture, $" after {services.Options.InlineWindow.TotalSeconds:0} s"), jobTool: null) with { Slot = slot.Id };
+    }
+
+    private async Task<Answer> PollChangeAsync(string id, int waitSeconds, AgentSession session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var change = services.Changes is { } changes
+                ? await Task.Run(() => changes.WaitAsync(id, TimeSpan.FromSeconds(waitSeconds), cancellationToken), cancellationToken).ConfigureAwait(false)
+                : null;
+            if (change is null)
+                return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
+            if (change.Report is { } report)
+                return new(services.Cut.Apply(ToolResult.FromPersisted(report, change.ReportError), id, session.Caller));
+            var stage = ChangeHistory.StageName(change.Stage);
+            return new(ToolResult.Success($"Change {id} is at {stage}.", ("pending", true), ("id", id), ("stage", stage)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new(HistoryUnavailable(error));
+        }
+    }
+
+    private ToolResult ListChanges(int limit)
+    {
+        var changes = services.Changes?.Recent(limit) ?? [];
+        return ToolResult.List($"Found {changes.Count} recent changes.",
+            ["id", "owner", "tool", "summary", "started", "stage", "outcome", "undoAvailable"],
+            changes.Select(change => new JsonNode?[]
+            {
+                change.Id, new JsonObject { ["sessionId"] = change.Owner.SessionId, ["client"] = change.Owner.Client },
+                change.Tool, change.Summary, change.Started, ChangeHistory.StageName(change.Stage),
+                change.Outcome, change.UndoAvailable,
+            }));
+    }
+
+    private ToolResult ReadHistory(Func<ToolResult> read)
+    {
+        try { return read(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return HistoryUnavailable(error);
+        }
+    }
+
+    private ToolResult HistoryUnavailable(Exception error)
+    {
+        services.Log.Event("changes.read_failed", error.Message);
+        return ToolResult.Failure(ErrorCode.BridgeUnavailable, "The durable change history could not be read.");
     }
 
     private async Task<Answer> ChangeAsync(string id, int waitSeconds, IProgressSink? progress, CancellationToken cancellationToken)

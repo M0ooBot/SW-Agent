@@ -43,6 +43,9 @@ internal sealed class ToolResult
     /// <inheritdoc/>
     public override string ToString() => ToJsonString();
 
+    internal static ToolResult FromPersisted(JsonObject report, ErrorCode? error) =>
+        new((JsonObject)report.DeepClone(), error);
+
     internal ToolResult WithField(string name, JsonNode value)
     {
         var body = ToJson();

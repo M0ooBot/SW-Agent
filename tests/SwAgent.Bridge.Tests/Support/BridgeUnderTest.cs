@@ -29,6 +29,8 @@ internal sealed record BridgeSetup
     /// <summary>Runs before the bridge starts, with its data root (files a start finds).</summary>
     public Action<DataRoot>? BeforeStart { get; init; }
 
+    public DataRoot? ExistingDataRoot { get; init; }
+
     /// <summary>The user slot's fake worker arguments.</summary>
     public IReadOnlyList<string> WorkerArgs { get; init; } = [];
 
@@ -73,7 +75,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
 
     private BridgeUnderTest(BridgeSetup setup)
     {
-        DataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
+        DataRoot = setup.ExistingDataRoot ?? new DataRoot(Path.Combine(_temp.Path, "data"));
         if (setup.InstallPackage)
             TestPackages.Install(DataRoot);
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");

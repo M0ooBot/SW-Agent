@@ -240,15 +240,35 @@
       }
     },
     {
+      "name": "sw_changes_list",
+      "title": "List recent changes",
+      "description": "List recent durable write changes across sessions, including their stage, outcome and undo availability. Use sw_change(id) for an individual change.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of recent changes. Defaults to 10.",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
       "name": "sw_change",
-      "title": "Wait for a pending call",
-      "description": "The state or final result of a call that returned {pending: true, id}. Waits up to waitSeconds (default 45, at most 300) for it to finish, then answers the final result or its current stage (queued, compiling, opening-document, running, serialising). Finished results are kept for an hour.",
+      "title": "Read change status or wait for a pending call",
+      "description": "Read a durable change by its c_ ID, including after restart, or poll a call with its j_ ID. An active change or job waits up to waitSeconds (default 45, at most 300) for a stage change or the final report. Finished job results are kept for an hour.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "The job id from the pending answer.",
+            "description": "The durable change ID or job ID from the pending answer.",
             "maxLength": 64
           },
           "waitSeconds": {
