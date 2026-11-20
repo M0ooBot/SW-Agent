@@ -27,7 +27,7 @@ internal static class ClosedStepAct
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var app = (ISldWorks)instance.App;
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
-            throw new IOException("Closed STEP export is verified only on SolidWorks 2026 SP0.");
+            throw new IOException("The closed STEP file gate is verified only on SolidWorks 2026 SP0.");
         Recheck(verifyClosedDependencies: !plan.ImportsPart, cancel);
         if (plan.OutputTree is null)
             RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
@@ -74,12 +74,8 @@ internal static class ClosedStepAct
         snapshot.VerifyCopies();
         CheckSession(cancel);
         RequireOriginal(snapshot, cancel);
-        if (scriptObservation?.Verify(cancel) is { Count: > 0 } scriptFindings)
-        {
-            foreach (var finding in scriptFindings)
-                reportFinding(new("unexpectedScriptWrite", finding.Path, finding.Evidence));
-            throw new IOException($"The C# body could not verify unchanged output scope at '{scriptFindings[0].Path}' before publication.");
-        }
+        if (scriptObservation is not null)
+            RequireCompleteScriptObservation(scriptObservation.Verify(cancel), reportFinding);
         manifest = transaction.Publish(manifest,
             () => CheckBeforePublication(plan.ExistingOutput is not null),
             () => CheckBeforePublication(destinationPresent: false));
@@ -166,6 +162,17 @@ internal static class ClosedStepAct
             observer.Dispose();
             throw;
         }
+    }
+
+    internal static void RequireCompleteScriptObservation(IReadOnlyList<FileObservationFinding> findings, Action<JobFinding> report)
+    {
+        if (findings.Count == 0)
+            return;
+        foreach (var finding in findings)
+            report(new(finding.Kind == FileObservationFindingKind.CoverageLost ? "outputCoverageLost" : "changedDuringJob",
+                finding.Path, finding.Evidence));
+        throw new IOException($"Required evidence of unchanged output scope at '{findings[0].Path}' was lost before publication. " +
+            "The filesystem observation does not identify the writer.");
     }
 
     internal static void AddPackageProvenance(JsonObject report, PackagedFileProvenance? package, string planHash)
@@ -306,7 +313,7 @@ internal static class ClosedStepAct
         }
 
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
-            throw Reject("This write grant only allows the approved export.");
+            throw Reject("This write grant only allows the approved file operation.");
 
         public void WithPreference(PreferenceType type, int id, JsonElement value, Action action)
         {

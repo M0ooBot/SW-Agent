@@ -66,6 +66,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     var provenance = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
                         StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, metadata.RootElement), code);
                     var title = provenance.Validate(code);
+                    provenance = provenance.PreserveHistoricalWire(code);
                     var scope = WritePreflightRequest.FromPackage(provenance, parameters, caller);
                     if ((scope.NativeEdit is null ? "writes-new-files" : "modifies-models") != script.Effects ||
                         provenance.Irreversible != script.Irreversible)

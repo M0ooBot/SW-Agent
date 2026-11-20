@@ -1,15 +1,15 @@
 SW-Agent connects you to the SolidWorks running on your Windows desktop. Start with sw_status. Use sw_query with Kit.Read for reads, or sw_feature_tree and sw_references. See kit_help for the C# wrapper. Before writing SolidWorks API code, use db_search, db_entry, api_status and gotchas_for. Never read or edit native model files directly.
 
-Use scripts_list for installed scripts and parameters. Compatible workers support read-only scripts with explicit targets, convert-step dry runs, and the reviewed export-closed-step, export-closed-step-ap214, set-closed-part-dimension, set-linked-part-dimension, rename-closed-part-feature and group-closed-part-feature writes when installed.
+Use scripts_list for installed scripts and parameters. Compatible workers run read-only scripts, convert-step dry runs, and reviewed closed-file writes.
 
-For a writes-new-files STEP snippet, supply one independent closed part in targets, an existing outputFolder and params.fileName as one STEP filename. Use this exact body.
+For a writes-new-files STEP snippet, supply one independent closed part in targets, an existing outputFolder and one STEP filename in params.fileName. This body exports it.
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-To request AP214 explicitly, wrap that body in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... }); on a compatible worker. The approval lists the output tree that is backed up. The export publishes the selected STEP.
+To request AP214, set params.stepProtocol to 214 and wrap the export in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... });.
 
-A native modifies-models snippet can set one driving length in multiple independent closed parts on the backup volume. Supply their ordered paths in targets, the full dimension name in params.dimension and a positive length in metres in params.metres. Omit outputFolder. For two or more parts use this exact body.
+For modifies-models, omit outputFolder. Supply closed parts on the backup volume, params.dimension and params.metres. For rename or grouping of one feature use params.feature with params.newName or params.folder. This body sets a dimension in each target.
 
     foreach (var target in ctx.Params.GetFiles("targets")) { Kit.Docs.EditClosedPart(target, part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); }); }
 
-One approval lists every part. Poll a pending change with sw_change(id) or cancel with sw_cancel(id). Use sw_undo_change to review and confirm an eligible backup restore.
+Snippets require approval and run trusted C#. Verification covers the approved files. Poll with sw_change(id), cancel with sw_cancel(id), or review a backup restore with sw_undo_change.

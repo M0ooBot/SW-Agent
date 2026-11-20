@@ -10,6 +10,34 @@ public sealed class StepOutputBackupTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("swagent-output-tree-");
 
     [Fact]
+    public async Task A_concurrent_transient_namespace_change_is_reported_without_attributing_it_to_the_script()
+    {
+        using var output = CreateRoot("output");
+        var selected = Path.Combine(output.Path, "selected.step");
+        var temporary = Path.Combine(output.Path, "unrelated");
+        using var observed = FileWriteObservation.ArmDirectories([output.Path], TestContext.Current.CancellationToken);
+        observed.CaptureBaseline(TestContext.Current.CancellationToken);
+        await Task.Run(() =>
+        {
+            Directory.CreateDirectory(temporary);
+            Directory.Delete(temporary);
+        }, TestContext.Current.CancellationToken);
+
+        var notices = new List<JobFinding>();
+        var error = Assert.Throws<IOException>(() => ClosedStepAct.RequireCompleteScriptObservation(
+            observed.Verify(TestContext.Current.CancellationToken), notices.Add));
+        Assert.Contains("does not identify the writer", error.Message, StringComparison.Ordinal);
+        Assert.NotEmpty(notices);
+        Assert.All(notices, notice =>
+        {
+            Assert.Equal("changedDuringJob", notice.Kind);
+            Assert.Equal(output.Path, notice.Path);
+        });
+        Assert.False(File.Exists(selected));
+        Assert.False(Directory.Exists(temporary));
+    }
+
+    [Fact]
     public void Tree_backup_records_independently_copied_nested_files_and_reports_unrelated_edits()
     {
         using var output = CreateRoot("output");

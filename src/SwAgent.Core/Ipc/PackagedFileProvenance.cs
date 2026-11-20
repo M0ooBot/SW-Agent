@@ -75,6 +75,32 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     [JsonIgnore]
     public bool ModifiesModels => Id != ImportPartScriptId && ReadDeclaration().Native;
 
+    /// <summary>Omits redundant archived code only when an older worker can reconstruct the same exact grant.</summary>
+    public PackagedFileProvenance PreserveHistoricalWire(string code)
+    {
+        var id = Id;
+        if (code != (id switch
+            {
+                ScriptId => SourceCode,
+                PreferenceScriptId => PreferenceSourceCode,
+                ImportPartScriptId => ImportPartSourceCode,
+                NativeDimensionScriptId or LinkedDimensionScriptId => NativeDimensionSourceCode,
+                RenameScriptId => RenameSourceCode,
+                GroupScriptId => GroupSourceCode,
+                _ => null,
+            }) || Irreversible)
+            return this;
+        if (id == ImportPartScriptId)
+            return this with { Code = null };
+        var declaration = ReadDeclaration();
+        var expected = new WriteScriptRoles("targets", false, declaration.Native ? null : "output",
+            id == PreferenceScriptId ? 214 : null);
+        if (declaration.Roles != expected || declaration.Parameters.Contains("stepProtocol"))
+            return this;
+        using var document = JsonDocument.Parse(Metadata);
+        return document.RootElement.GetProperty("supportsDryRun").GetBoolean() ? this : this with { Code = null };
+    }
+
     /// <summary>Checks the executable body, bound file hash and expected package parameter roles.</summary>
     public string Validate(string? code)
     {

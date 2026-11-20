@@ -52,7 +52,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a verified SolidWorks snippet",
-      "description": "Run a verified read on explicit open targets, request a guarded closed-part STEP export, or edit independent closed parts. Use writes-new-files for export or modifies-models for supported edits. The server instructions give the exact C# bodies and scope. Poll sw_change(id) if pending.",
+      "description": "Run a verified read on explicit open targets, request a guarded closed-part STEP export, or edit closed parts. Use writes-new-files for export or modifies-models for supported edits. The server instructions give example C# bodies and parameter scope. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {

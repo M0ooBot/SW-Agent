@@ -49,7 +49,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
                 throw Invalid("Feature rename and grouping require exactly one part.");
             var part = paths[0];
             return new(null, paths, Path.GetDirectoryName(part)!, Path.GetFileName(part), edit, batch,
-                code.Trim() == (batch ? ClosedPartEdit.BatchCode : edit.SupportedCode) && edit.Feature is null
+                ScriptRoles: code.Trim() == (batch ? ClosedPartEdit.BatchCode : edit.SupportedCode) && edit.Feature is null
                     ? null : new("targets", false, null));
         }
         var output = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
@@ -78,6 +78,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         }
         var declaration = package.ReadDeclaration();
         var roles = declaration.Roles;
+        var wireRoles = package.Code is null ? null : roles;
         if (!declaration.Parameters.SetEquals(fields.Keys) || !fields.Remove(roles.Targets, out var targets))
             throw new ArgumentException($"{tool}: Supply exactly the declared scoped file parameters.");
         var targetValue = roles.SingleTarget ? targets :
@@ -93,11 +94,11 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
             var leaf = ReadStepFileName(scalar, tool);
             if (scalar.ContainsKey("stepProtocol"))
                 _ = ReadStepProtocol(scalar, string.Empty, tool);
-            return new(null, [target], output, leaf, ScriptRoles: roles);
+            return new(null, [target], output, leaf, ScriptRoles: wireRoles);
         }
         var edit = ReadNativeEdit(SnippetRequest.BindParameterFields(fields), tool);
         edit.Validate();
-        return new(null, [target], Path.GetDirectoryName(target)!, Path.GetFileName(target), edit, ScriptRoles: roles);
+        return new(null, [target], Path.GetDirectoryName(target)!, Path.GetFileName(target), edit, ScriptRoles: wireRoles);
     }
 
     /// <summary>Send only the inspection scope to the worker.</summary>
