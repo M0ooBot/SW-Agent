@@ -1,4 +1,4 @@
-Start with sw_status. Use sw_query with Kit.Read for reads, or sw_feature_tree and sw_references. See kit_help for the C# wrapper. Before writing SolidWorks API code, use db_search, db_entry, api_status and gotchas_for. Never read or edit native model files directly.
+SW-Agent connects you to the SolidWorks running on your Windows desktop. Start with sw_status. Use sw_query with Kit.Read for reads, or sw_feature_tree and sw_references. See kit_help for the C# wrapper. Before writing SolidWorks API code, use db_search, db_entry, api_status and gotchas_for. Never read or edit native model files directly.
 
 Use scripts_list for installed scripts and parameters. Compatible workers support read-only scripts with explicit targets, convert-step dry runs, and the reviewed export-closed-step, export-closed-step-ap214, set-closed-part-dimension, rename-closed-part-feature and group-closed-part-feature writes when installed.
 
