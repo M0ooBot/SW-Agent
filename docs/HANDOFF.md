@@ -44,8 +44,10 @@ AP214 export ran with the user's original STEP preference restored and produced
 one independently measured solid. These cases used worker-owned private fixtures.
 The public packaged edit also passed. A test-owned second SolidWorks process,
 two-file restart recovery and a late takeover have since passed live checks.
-The remaining E1 work includes attended batch approval, tray Stop now and the
-dirty, suppressed, lightweight and elevated ownership cases.
+The user approved one two-part native edit through the tray. Both parts measured
+25 mm afterward and retained their individual backups. The remaining E1 work
+includes tray Stop now and the dirty, suppressed, lightweight and elevated
+ownership cases.
 [Native edit and AP214 measurements](spikes/phaseE-packaged-writes.md#closed-native-dimension-and-ap214-recipes)
 · [Multi-file and process-loss evidence](spikes/phaseE-closed-step.md#multi-file-recovery-and-solidworks-process-loss)
 
