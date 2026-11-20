@@ -108,7 +108,9 @@ internal static class AssemblyTimingSmoke
                     var verifiedClock = Stopwatch.StartNew();
                     var verifiedReply = await Call(shim, "sw_run_snippet", verified).ConfigureAwait(false);
                     verifiedMcpMs = verifiedClock.Elapsed.TotalMilliseconds;
-                    Require(JsonNode.DeepEquals(verifiedReply["value"], configRows), "The verified snippet changed the baseline result.");
+                    Require(JsonNode.DeepEquals(verifiedReply["value"], configRows)
+                        && verifiedReply["findings"] is null or JsonArray { Count: 0 },
+                        "The verified snippet changed the baseline result or reported findings.");
                 }
 
                 Require(JsonNode.DeepEquals(fixture, await Fixture(shim, "inspect").ConfigureAwait(false)), "A timing action changed the fixture.");
@@ -165,8 +167,10 @@ internal static class AssemblyTimingSmoke
             var warmStats = Stats.Maybe(warm.Select(pair => pair.OverheadMs));
             var ordinaryStats = Stats.Maybe(ordinary.Select(pair => pair.OverheadMs));
             var snapshotStats = Stats.Maybe(snapshots);
-            var meetsReadTargets = coldStats is { P95Ms: < 1000 } && warmStats is { P95Ms: < 20 } && ordinaryStats is { P95Ms: < 50 };
-            var passed = !readsOnly && failure is null && meetsReadTargets;
+            var meetsReadTargets = coldStats is { Count: ColdRuns, P95Ms: < 1000 }
+                && warmStats is { Count: Pairs, P95Ms: < 20 } && ordinaryStats is { Count: Pairs, P95Ms: < 50 };
+            var passed = !readsOnly && pairGapMs == 0 && failure is null && meetsReadTargets
+                && snapshotStats is { Count: SnapshotRuns } && verifiedMcpMs is not null;
             var report = new
             {
                 timestamp = DateTimeOffset.UtcNow, generation, fixture, cleanup, passed, readsOnly, pairGapMs, meetsReadTargets,
@@ -182,6 +186,7 @@ internal static class AssemblyTimingSmoke
                 {
                     twoStamps = Stats.Maybe(breakdown.Select(sample => (double)sample!["twoStampsMs"]!)),
                     status = Stats.Maybe(breakdown.Select(sample => (double)sample!["statusMs"]!)),
+                    configurationByPath = Stats.Maybe(breakdown.Select(sample => (double)sample!["configurationByPathMs"]!)),
                     samples = breakdown,
                 },
             };

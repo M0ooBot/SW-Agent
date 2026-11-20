@@ -62,8 +62,14 @@ internal static class AssemblyTimingJob
         _ = ReadSessionStamp.Capture(app);
         var stampMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         start = Stopwatch.GetTimestamp();
-        _ = StatusReader.Read(app, TimeProvider.System);
-        return new JsonObject { ["twoStampsMs"] = stampMs, ["statusMs"] = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
+        var status = StatusReader.Read(app, TimeProvider.System);
+        var statusMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        var active = status.ActiveDocument ?? throw new InvalidOperationException("The assembly must remain active during timing.");
+        start = Stopwatch.GetTimestamp();
+        var byPath = app.GetActiveConfigurationName(active.Path);
+        var configurationByPathMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        Require(byPath == active.Configuration, "The two live configuration APIs disagree.");
+        return new JsonObject { ["twoStampsMs"] = stampMs, ["statusMs"] = statusMs, ["configurationByPathMs"] = configurationByPathMs };
     }
 
     private static JsonObject Snapshot(ISldWorks app, string path, CancellationToken cancel)
