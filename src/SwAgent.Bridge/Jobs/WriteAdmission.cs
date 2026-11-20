@@ -34,6 +34,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new RestoreSubmission(original, id), inlineWindow, clientCancel);
 
+    public Task<ToolResult> RunPackageAsync(AgentSession session, PackageWriteBinding binding, int timeoutMinutes,
+        JsonElement original, TimeSpan inlineWindow, CancellationToken clientCancel) =>
+        RunSubmissionAsync(session, new PackageSubmission(original, binding, timeoutMinutes), inlineWindow, clientCancel);
+
     private async Task<ToolResult> RunSubmissionAsync(AgentSession session, Submission request,
         TimeSpan inlineWindow, CancellationToken clientCancel)
     {
@@ -273,6 +277,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 if (active is { Stage: ChangeStage.Queued or ChangeStage.Preflight or ChangeStage.Confirming or ChangeStage.Backup } change)
                     changes.Finish(change.Id, change.Stage, "cancelled", undoAvailable: false,
                         ToolResult.Failure(ErrorCode.Cancelled, "The bridge restarted before any write was dispatched."));
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } dryRun && IsPackagedDryRun(dryRun))
+                    changes.Finish(dryRun.Id, dryRun.Stage, "verify_incomplete", undoAvailable: false,
+                        WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                            "The bridge restarted before the packaged dry run was verified. Its backups were retained."), dryRun.Id));
                 else if (active is { Stage: ChangeStage.Acting } acting)
                     changes.Advance(acting.Id, ChangeStage.Acting, ChangeStage.NeedsRecovery);
                 else if (active is { Stage: ChangeStage.Verifying } verifying)
@@ -304,6 +312,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
                 WritePreflightRequest? export = null;
                 WriteRecoveryRequest? previous = null;
+                PackageSubmission? package = null;
                 string preflightTool, publicTool, summary;
                 JsonElement preflight;
                 if (request is ExportSubmission snippet)
@@ -311,6 +320,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     export = snippet.Scope with { Instance = instance };
                     preflight = export.ToPayload();
                     (preflightTool, publicTool, summary) = (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope");
+                }
+                else if (request is PackageSubmission script)
+                {
+                    if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackageStepDryRun))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot verify the convert-step dry run."));
+                    package = script;
+                    preflight = new PackageDryRunPreflightRequest(instance, script.Binding).ToPayload();
+                    (preflightTool, publicTool, summary) = (PackageDryRunPreflightRequest.Tool,
+                        VerifiedScriptRequest.PackageTool, "Inspect convert-step dry-run scope");
                 }
                 else
                 {
@@ -336,7 +354,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
-                var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, request.Original, supervisor.WorkerGeneration);
+                var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package, request.Original, supervisor.WorkerGeneration);
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -366,8 +384,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return Finish(running, ChangeStage.Preflight, Cancelled());
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight, check);
-            var capability = running.PreviousOutput is null ? WriteCapabilities.ClosedStep : WriteCapabilities.ClosedStepRestore;
-            if (presenter is null || !HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, capability))
+            var capability = running.Package is not null ? WriteCapabilities.PackageStepDryRun :
+                running.PreviousOutput is null ? WriteCapabilities.ClosedStep : WriteCapabilities.ClosedStepRestore;
+            if ((running.Package is null && presenter is null) ||
+                !HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, capability))
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.BridgeUnavailable,
                     "The closed export checks completed. A confirmed write executor is unavailable; no snippet was executed.")
                     .WithField("preflight", check.ToJson()));
@@ -375,34 +395,44 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             try
             {
                 var observed = check.ToJson();
-                prepared = running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
+                prepared = running.Package is { } package ? PreparePackage(running, package, observed) :
+                    running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
             }
             catch (ArgumentException error)
             {
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed, error.Message));
             }
-            lock (_gate)
+            var expected = ChangeStage.Preflight;
+            if (prepared.Display is { } display)
             {
-                if (running.Cancellation.IsCancellationRequested)
-                    return Finish(running, ChangeStage.Preflight, Cancelled());
-                changes.Advance(running.Id, ChangeStage.Preflight, ChangeStage.Confirming, prepared.Payload);
+                lock (_gate)
+                {
+                    if (running.Cancellation.IsCancellationRequested)
+                        return Finish(running, expected, Cancelled());
+                    changes.Advance(running.Id, expected, ChangeStage.Confirming, prepared.Payload);
+                    expected = ChangeStage.Confirming;
+                }
+                if (await RequestApprovalAsync(running, display).ConfigureAwait(false) is { } dismissed)
+                    return Finish(running, expected, dismissed);
             }
-            if (await RequestApprovalAsync(running, prepared.Display).ConfigureAwait(false) is { } dismissed)
-                return Finish(running, ChangeStage.Confirming, dismissed);
 
             Job actJob;
             lock (_gate)
             {
                 if (running.Cancellation.IsCancellationRequested)
-                    return Finish(running, ChangeStage.Confirming, Cancelled());
+                    return Finish(running, expected, Cancelled());
                 if (!HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, capability))
-                    return Finish(running, ChangeStage.Confirming,
-                        ToolResult.Failure(ErrorCode.SwLost, "The bound SolidWorks generation or executable capability changed after approval."));
-                changes.Advance(running.Id, ChangeStage.Confirming, ChangeStage.Backup);
+                    return Finish(running, expected,
+                        ToolResult.Failure(ErrorCode.SwLost, "The bound SolidWorks generation or executable capability changed after preflight."));
+                changes.Advance(running.Id, expected, ChangeStage.Backup,
+                    approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
+                    var deadlines = running.Package is { } script
+                        ? new JobDeadlines(checked(script.TimeoutMinutes * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
+                        : ToolDispatcher.ReadToolDeadlines;
                     actJob = slot.Scheduler.Submit(new JobRequest(running.Session.SessionId, prepared.Tool, JobKind.Tool,
-                        prepared.Payload, running.Session.Caller, ToolDispatcher.ReadToolDeadlines));
+                        prepared.Payload, running.Session.Caller, deadlines));
                 }
                 catch (ObjectDisposedException)
                 {
@@ -468,6 +498,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var review = Approval(running, "writes-new-files", running.Original.GetProperty("purpose").GetString()!,
             plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
+    private static PreparedWrite PreparePackage(RunningWrite running, PackageSubmission package, JsonObject observed)
+    {
+        if (observed["packageDryRunScope"] is not JsonObject scope || observed["truncated"] is not null)
+            throw new ArgumentException("The worker did not establish a complete convert-step dry-run scope.");
+        var plan = new PackageDryRunPlan(running.Instance, package.Binding, JsonSerializer.SerializeToElement(scope));
+        var nonce = Guid.NewGuid();
+        var request = new PackageDryRunActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        return new(PackageDryRunActRequest.Tool, request.ToPayload(), nonce, request.PlanHash, Display: null);
     }
 
     private PreparedWrite PrepareRestore(RunningWrite running, WriteRecoveryRequest previous, JsonObject observed)
@@ -566,6 +606,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
+        if (running.Package is { Binding.DryRun: true })
+            return FinishDryRun(running, stage, result);
         if (stage == ChangeStage.Acting)
         {
             return changes.Advance(running.Id, stage, ChangeStage.NeedsRecovery, interruption: result).ToResult();
@@ -587,6 +629,43 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         return Finish(running, stage, result);
     }
+
+    private ToolResult FinishDryRun(RunningWrite running, ChangeStage stage, ToolResult result)
+    {
+        var body = result.ToJson();
+        if (stage == ChangeStage.Acting || (result.Ok && (stage != ChangeStage.Verifying || !HasDryRunSeal(body))))
+        {
+            var report = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The packaged dry run did not complete verification.")
+                .WithField("interruption", result.ToJson())
+                .WithField("dryRun", JsonValue.Create(true)!);
+            return Finish(running, stage, WithBackupDirectory(report, running.Id));
+        }
+        if (stage == ChangeStage.Verifying)
+        {
+            if (!result.Ok && result.Error != ErrorCode.VerifyFailed &&
+                !(result.Error == ErrorCode.Cancelled && HasVerifiedCancellation(body)))
+                result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "Verification of the packaged dry run was interrupted.")
+                    .WithField("interruption", result.ToJson());
+            result = WithBackupDirectory(result, running.Id);
+        }
+        return Finish(running, stage, result.ToJson()["dryRun"] is null
+            ? result.WithField("dryRun", JsonValue.Create(true)!) : result);
+    }
+
+    private static bool HasDryRunSeal(JsonObject receipt) =>
+        receipt["dryRun"] is JsonValue dry && dry.TryGetValue<bool>(out var isDry) && isDry &&
+        receipt["stage"] is JsonValue stage && stage.TryGetValue<string>(out var name) && name == "verified" &&
+        receipt["verification"] is JsonObject verification && verification["expectedDiff"] is JsonValue diff &&
+        diff.TryGetValue<string>(out var expected) && expected == "empty";
+
+    private static bool HasVerifiedCancellation(JsonObject receipt) => receipt["findings"] is JsonArray findings &&
+        findings.OfType<JsonObject>().Any(finding =>
+            finding["kind"] is JsonValue kind && kind.TryGetValue<string>(out var value) && value == "dryRunVerified");
+
+    private static bool IsPackagedDryRun(ChangeRecord record) => record.Tool == VerifiedScriptRequest.PackageTool &&
+        record.Approval is { ValueKind: JsonValueKind.Object } approval && approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
+        plan.TryGetProperty("package", out var package) && package.ValueKind == JsonValueKind.Object &&
+        package.TryGetProperty("dryRun", out var dryRun) && dryRun.ValueKind == JsonValueKind.True;
 
     private ToolResult Finish(RunningWrite running, ChangeStage stage, ToolResult report) =>
         changes.Finish(running.Id, stage, report.Error?.ToWire() ?? "ok", undoAvailable: false, report).ToResult();
@@ -631,14 +710,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return id is null ? result : result.WithField("changeId", JsonValue.Create(id)!);
     }
 
-    private sealed record PreparedWrite(string Tool, JsonElement Payload, Guid Nonce, string PlanHash, WriteApproval Display);
+    private sealed record PreparedWrite(string Tool, JsonElement Payload, Guid Nonce, string PlanHash, WriteApproval? Display);
 
     private abstract record Submission(JsonElement Original);
     private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
+    private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
 
     private sealed class RunningWrite(string id, Job job, AgentSession session, InstanceRef instance, WritePreflightRequest? export,
-        WriteRecoveryRequest? previousOutput, JsonElement original, string? workerGeneration)
+        WriteRecoveryRequest? previousOutput, PackageSubmission? package, JsonElement original, string? workerGeneration)
     {
         public string Id { get; } = id;
         public Job Job { get; set; } = job;
@@ -646,6 +726,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public InstanceRef Instance { get; } = instance;
         public WritePreflightRequest? Export { get; } = export;
         public WriteRecoveryRequest? PreviousOutput { get; } = previousOutput;
+        public PackageSubmission? Package { get; } = package;
         public JsonElement Original { get; } = original;
         public string? WorkerGeneration { get; } = workerGeneration;
         public CancellationTokenSource Cancellation { get; } = new();

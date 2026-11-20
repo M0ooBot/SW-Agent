@@ -124,8 +124,8 @@
     },
     {
       "name": "sw_run_script",
-      "title": "Run an installed SolidWorks read script",
-      "description": "Run a verified read with a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Choose a read-only script with an explicit targets parameter and openTargets enabled. Targets must already be open for verified execution. Returns JSON and findings once verification passes. Poll sw_change(id) if pending.",
+      "title": "Run an installed SolidWorks script",
+      "description": "Run a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Verified read-only scripts require explicit, already-open targets and openTargets enabled. The pinned convert-step script supports a backed-up, verified dry run on a compatible worker with dryRun: true. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -136,7 +136,7 @@
           },
           "params": {
             "type": "object",
-            "description": "Declared parameters by name, including the explicit model target or targets. Use Windows or WSL paths."
+            "description": "Declared parameters by name. Use Windows or WSL paths."
           },
           "dryRun": {
             "type": "boolean",

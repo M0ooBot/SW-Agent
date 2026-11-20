@@ -1,0 +1,149 @@
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Knowledge;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Knowledge;
+
+public sealed class PackagedDryRunTests
+{
+    private const string Source = @"C:\Work\incoming";
+    private const string Output = @"C:\Work\converted";
+    private static readonly object Args = new { sourceFolder = Source, outputFolder = Output };
+
+    [Fact]
+    public async Task A_real_package_dry_run_holds_the_write_slot_and_binds_its_exact_scope_without_confirmation()
+    {
+        await using var bridge = await Start("--fake-package-dry-run");
+        await using var owner = await bridge.ConnectAsync();
+        await using var peer = await bridge.ConnectAsync();
+        var (result, isError) = await owner.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = "convert-step", @params = Args, dryRun = true });
+        Assert.False(isError, result.ToJsonString());
+        var id = result["id"]!.GetValue<string>();
+        var (status, _) = await peer.CallAsync("sw_status", new { });
+        Assert.Equal(id, status["writeChange"]!["changeId"]!.GetValue<string>());
+        var (busy, busyError) = await peer.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = "convert-step", @params = Args, dryRun = true });
+        Assert.True(busyError);
+        Assert.Equal("write_busy", busy["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(id, busy["busy"]!["changeId"]!.GetValue<string>());
+        Assert.Equal(status["writeChange"]!["session"]!.GetValue<string>(), busy["busy"]!["session"]!.GetValue<string>());
+        var (denied, cancelError) = await peer.CallAsync("sw_cancel", new { id });
+        Assert.True(cancelError);
+        Assert.Equal("not_owner", denied["error"]!["code"]!.GetValue<string>());
+
+        var terminal = await Final(owner, id);
+        Assert.True(terminal["ok"]!.GetValue<bool>(), terminal.ToJsonString());
+        Assert.True(terminal["dryRun"]!.GetValue<bool>());
+        Assert.Equal("ok", terminal["outcome"]!.GetValue<string>());
+        Assert.Equal(Path.Combine(bridge.DataRoot.BackupsDir, id), terminal["backupDir"]!.GetValue<string>());
+        Assert.Equal(Source, terminal["parameters"]!["sourceFolder"]!.GetValue<string>());
+        Assert.Equal(Output, terminal["parameters"]!["outputFolder"]!.GetValue<string>());
+        Assert.True(terminal["parameters"]!["recurse"]!.GetValue<bool>());
+        Assert.Equal(CurrentState.Read(bridge.DataRoot.CurrentJsonPath)!.CurrentManifestSha256,
+            terminal["manifestSha256"]!.GetValue<string>());
+        Assert.Equal(PackageWriteBinding.SupportedScriptSha256, terminal["scriptSha256"]!.GetValue<string>());
+        var durable = bridge.Host.Changes.Find(id)!;
+        Assert.Equal(VerifiedScriptRequest.PackageTool, durable.Tool);
+        Assert.Equal([ChangeStage.Queued, ChangeStage.Preflight, ChangeStage.Backup, ChangeStage.Acting, ChangeStage.Verifying, ChangeStage.Done],
+            durable.Stages.Select(step => step.Stage));
+        Assert.Equal(terminal["planHash"]!.GetValue<string>(), PackageDryRunActRequest.Parse(durable.Approval!.Value).PlanHash);
+        Assert.False(durable.UndoAvailable);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Theory]
+    [InlineData("--fake-package-dry-run-writes", "verify_failed", "Unexpected write")]
+    [InlineData("--fake-package-dry-run", "verify_incomplete", "did not complete verification")]
+    [InlineData("--fake-package-dry-run-unsealed", "verify_incomplete", "did not complete verification")]
+    [InlineData("--fake-package-dry-run-cancelled", "cancelled", "was cancelled")]
+    public async Task A_changed_or_interrupted_dry_run_reports_failure_and_keeps_its_backup(string mode, string code, string detail)
+    {
+        var flags = mode == "--fake-package-dry-run" ? new[] { mode, "--fake-stop-after-acting" } : [mode];
+        await using var bridge = await Start(flags);
+        await using var client = await bridge.ConnectAsync();
+        var (pending, _) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = "convert-step", @params = Args, dryRun = true });
+        var id = (pending["id"] ?? pending["changeId"])!.GetValue<string>();
+        var result = await Final(client, id);
+        Assert.Equal(code, result["error"]!["code"]!.GetValue<string>());
+        Assert.Contains(detail, result["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.True(result["dryRun"]!.GetValue<bool>());
+        Assert.NotNull(result["backupDir"]);
+        Assert.False(bridge.Host.Changes.Find(id)!.UndoAvailable);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
+    public async Task Non_dry_and_incomplete_parameters_refuse_before_admission()
+    {
+        await using var bridge = await Start("--fake-package-dry-run");
+        await using var client = await bridge.ConnectAsync();
+        var (live, liveError) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = "convert-step", @params = Args, dryRun = false });
+        Assert.True(liveError);
+        Assert.Contains("dryRun: true", live["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        var (bad, badError) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = "convert-step", @params = new { sourceFolder = Source }, dryRun = true });
+        Assert.True(badError);
+        Assert.Contains("outputFolder", bad["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    [Fact]
+    public async Task A_worker_without_the_capability_refuses_the_valid_package_and_a_tampered_file_fails_hash_validation()
+    {
+        await using var bridge = await Start();
+        await using var client = await bridge.ConnectAsync();
+        var request = new { id = "convert-step", @params = Args, dryRun = true };
+        var (missing, _) = await client.CallAsync(VerifiedScriptRequest.PackageTool, request);
+        Assert.Equal("bridge_unavailable", missing["error"]!["code"]!.GetValue<string>());
+        var path = Path.Combine(bridge.DataRoot.SkillsVersionDir(KnowledgePin.Compiled.Version.ToString()),
+            "scripts", "convert-step", "script.csx");
+        var bytes = File.ReadAllBytes(path);
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(path, bytes);
+        var (tampered, _) = await client.CallAsync(VerifiedScriptRequest.PackageTool, request);
+        Assert.Equal("preflight_failed", tampered["error"]!["code"]!.GetValue<string>());
+        Assert.Contains("no longer matches", tampered["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Empty(bridge.Host.Changes.Recent(10));
+    }
+
+    private static async Task<BridgeUnderTest> Start(params string[] flags)
+    {
+        var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            BeforeStart = InstallPinned,
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WorkerArgs = ["--fake-attached", "4242", .. flags],
+        });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+            TimeSpan.FromSeconds(10), "the packaged dry-run test worker");
+        return bridge;
+    }
+
+    private static void InstallPinned(DataRoot data)
+    {
+        var pin = KnowledgePin.Compiled;
+        var verified = PackageVerifier.Verify(data, RealPackageFixture.PinnedZip(pin), pin.Version, BuiltKit.Version, VerifierLimits.Default);
+        var store = new KnowledgeStore(data, pin, BuiltKit.Version, new MemoryLog());
+        store.Install(verified.Folder, pin.Version.ToString(), CurrentState.Empty, null, verified.Package.PackageJsonSha256);
+    }
+
+    private static async Task<JsonObject> Final(BridgeUnderTest.Client client, string id)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var (result, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
+            if (result["pending"] is null)
+                return result;
+        }
+        throw new TimeoutException("The packaged dry run did not finish.");
+    }
+}

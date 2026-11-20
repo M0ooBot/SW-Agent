@@ -10,20 +10,23 @@ using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Knowledge;
 
-internal sealed record PackagedRead(JsonElement Payload, int TimeoutMinutes, ToolResult? Error)
+internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
+    PackageWriteBinding? Write = null)
 {
-    internal static PackagedRead Failed(ErrorCode code, string message) =>
+    internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
 
     // Called with a lease on package. Only the checked bytes travel to the worker.
-    internal static PackagedRead Resolve(KnowledgePackage package, string? verifiedManifestSha256, string id,
+    internal static PackagedScriptResolution Resolve(KnowledgePackage package, string? verifiedManifestSha256, string id,
         JsonElement parameters, bool dryRun, CallerInfo caller)
     {
         var script = package.Scripts.FirstOrDefault(candidate => candidate.Id == id);
         if (script is null)
             return Failed(ErrorCode.NotFound, $"Package {package.Version} has no script '{id}'.");
-        if (script.Effects != "read-only")
-            return Failed(ErrorCode.InvalidArgument, $"Script '{id}' declares '{script.Effects}'. Only read-only packaged scripts can run.");
+        var write = script.Effects != "read-only";
+        if (write && (script.Id != PackageWriteBinding.SupportedId || script.Effects != "writes-new-files" ||
+            script.Irreversible || script.OpenTargets))
+            return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
             return Failed(ErrorCode.PreflightFailed, $"Package {package.Version} has no verified installation manifest.");
 
@@ -40,6 +43,20 @@ internal sealed record PackagedRead(JsonElement Payload, int TimeoutMinutes, Too
 
             CheckUtf8(metadataBytes);
             CheckUtf8(codeBytes);
+            if (write)
+            {
+                if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)
+                    return Failed(ErrorCode.PreflightFailed, $"The installed package does not match the supported convert-step script.");
+                if (!dryRun)
+                    return Failed(ErrorCode.InvalidArgument, "convert-step currently supports dryRun: true only. Native import and publication are unavailable.");
+                var binding = new PackageWriteBinding(package.Version, verifiedManifestSha256, script.Sha256,
+                    StrictUtf8.GetString(codeBytes), StrictUtf8.GetString(metadataBytes),
+                    PackageWriteBinding.BindParameters(parameters, caller), dryRun);
+                binding.Validate();
+                using var metadata = JsonDocument.Parse(metadataBytes);
+                return new(default, metadata.RootElement.GetProperty("timeoutMinutes").GetInt32(), null, binding);
+            }
+
             var buffer = new ArrayBufferWriter<byte>();
             using (var writer = new Utf8JsonWriter(buffer))
             {

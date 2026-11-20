@@ -129,6 +129,7 @@ internal static class JobResults
             WriteActRequest.Tool => "Verified the STEP export.",
             WriteRestoreRequest.Tool => "Verified the STEP restore.",
             WriteRecoveryRequest.Tool => "Inspected the interrupted STEP change.",
+            PackageDryRunActRequest.Tool => "Verified the packaged dry run.",
             _ => null,
         };
     }

@@ -11,10 +11,6 @@ public sealed record PackageWriteBinding(string PackageVersion, string ManifestS
 {
     /// <summary>The supported script identifier from the reviewed manifest.</summary>
     public const string SupportedId = "convert-step";
-    /// <summary>The release version of the supported script.</summary>
-    public const string SupportedVersion = "2.0.0";
-    /// <summary>The expected SHA-256 of the installed release manifest.</summary>
-    public const string SupportedManifestSha256 = "bcf00cd57071df560db3a5cb66d2977d24c26e05a00be2874f3738902dfeefb6";
     /// <summary>The expected SHA-256 of metadata followed by source bytes.</summary>
     public const string SupportedScriptSha256 = "5734b9ecd4c0597655ecb8d99c8dfa20dd0c60437a93cdb127a7f12a4f57e32e";
     private const string CodeSha256 = "62f460d0e05436e857b2ea3a24a1a7e02580f91f60df068ac5ad2938b28ed451";
@@ -23,7 +19,8 @@ public sealed record PackageWriteBinding(string PackageVersion, string ManifestS
     /// <summary>Requires the exact reviewed files and fully bound dry-run arguments.</summary>
     public void Validate()
     {
-        if (!DryRun || PackageVersion != SupportedVersion || ManifestSha256 != SupportedManifestSha256 ||
+        if (!DryRun || string.IsNullOrWhiteSpace(PackageVersion) || ManifestSha256 is not { Length: 64 } manifest ||
+            !manifest.All(char.IsAsciiHexDigit) ||
             ScriptSha256 != SupportedScriptSha256 || Code is null || Metadata is null ||
             Digest(Code) != CodeSha256 || Digest(Metadata) != MetadataSha256)
             throw new ArgumentException("Only the pinned convert-step script and metadata are supported for this dry run.");
