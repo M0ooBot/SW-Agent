@@ -272,6 +272,20 @@ On the other copy the user renamed `Boss-Extrude1` to `PhaseDUndoRename` with F2
 
 **Phase D consequence.** An ordinary hand undo can change a clean target's dimension with no stamp or save-flag change. Compare live dimension values across every full-API read for the target and its loaded dependencies. A dimension comparison across a job also cannot reconstruct an in-memory state that already differed from disk before the job began. Revisit the dirty-only backup assumption before Phase E2 document writes.
 
+The public `sw_run_snippet` path reproduced this case on 2026-11-20 with
+SolidWorks 34.0.0. A fresh disposable `dimension.SLDPRT` started at 20 mm.
+The user changed the depth to 25 mm and saved. A separate worker measured the
+live dimension, staged its value, and signalled that the job was waiting.
+The user pressed Ctrl+Z once before verification. The live depth was 20 mm.
+Both samples had update stamp 148, a clear save flag, and the same file size
+(112741 bytes) and write time. Polling returned `verify_failed` with two
+`inputChanged` findings naming the part, one from the live comparison and
+one from a SolidWorks edit notification. The response carried neither the
+staged value nor a full-result path. The fixture worker closed the copy
+without saving again. A fresh worker found zero open documents and all three
+visibility settings enabled. The local run is
+`C:/SwAgentBuild/d4-hand-2bd5681/run.log`.
+
 The raw probe transcript is at `C:\SwAgentSpikes\runs\20261119-233851-phaseD-handundo\probe.log`.
 
 ## Evidence
