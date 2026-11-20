@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
@@ -649,6 +651,37 @@ public sealed class KnowledgeUpdaterTests
         Assert.Equal(KnowledgeOutcomeKind.Refused, outcome.Kind);
         Assert.Contains("entries, more than 1", outcome.Text, StringComparison.Ordinal);
         AssertNothingInstalled(rig);
+    }
+
+    [Fact]
+    public async Task A_redirect_to_another_https_origin_is_followed()
+    {
+        var pin = KnowledgePin.Compiled;
+        var source = KnowledgeSource.For(null, null, pin)!;
+        var redirect = new Uri("https://release-mirror.invalid/asset.zip");
+        using var handler = new HttpsRedirectHandler(source.PinnedUrl, redirect);
+        using var client = new ReleaseClient(source, handler, KnowledgeRig.BridgeVersion);
+        using var temp = new TempFolder();
+        var content = "fixture"u8.ToArray();
+
+        var download = await client.DownloadAsync(source.PinnedUrl, content.Length, 1024, temp.Path, Ct);
+
+        Assert.Equal([source.PinnedUrl, redirect], handler.Requests);
+        Assert.Equal(content, File.ReadAllBytes(download.Path));
+    }
+
+    private sealed class HttpsRedirectHandler(Uri first, Uri redirect) : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!);
+            var response = request.RequestUri == first
+                ? new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = redirect } }
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("fixture"u8.ToArray()) };
+            return Task.FromResult(response);
+        }
     }
 
     private static void AssertNothingInstalled(KnowledgeRig rig)

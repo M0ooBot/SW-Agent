@@ -186,8 +186,14 @@ internal sealed class KnowledgeIndex : IDisposable
     /// </summary>
     private static bool IsCurrent(string path, KnowledgePackage package)
     {
-        if (!File.Exists(path))
+        try
+        {
+            _ = File.GetAttributes(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
             return false;
+        }
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = path,
@@ -204,9 +210,9 @@ internal sealed class KnowledgeIndex : IDisposable
                 && Scalar(connection, "SELECT count(*) FROM entries") == package.Entries.Count
                 && Scalar(connection, "SELECT count(*) FROM gotchas") == package.Gotchas.Count;
         }
-        catch (SqliteException)
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 1 or 11 or 26)
         {
-            // Not a database, a missing table, a locked file: rebuild it.
+            // A missing table, a corrupt database, or a file that is not a database: rebuild it.
             return false;
         }
     }
