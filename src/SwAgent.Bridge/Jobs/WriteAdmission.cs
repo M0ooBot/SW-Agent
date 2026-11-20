@@ -286,7 +286,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } dryRun && IsPackagedDryRun(dryRun))
                     changes.Finish(dryRun.Id, dryRun.Stage, "verify_incomplete", undoAvailable: false,
                         WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
-                            "The bridge restarted before the packaged dry run was verified. Its backups were retained."), dryRun.Id));
+                            "The bridge restarted before the packaged dry run was verified. Its backups were retained.")
+                            .WithField("dryRun", JsonValue.Create(true)!), dryRun.Id));
                 else if (active is { Stage: ChangeStage.Acting } acting)
                     changes.Advance(acting.Id, ChangeStage.Acting, ChangeStage.NeedsRecovery);
                 else if (active is { Stage: ChangeStage.Verifying } verifying)
@@ -365,8 +366,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     preflight = previous.ToPayload();
                     (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect STEP backup restore scope");
                 }
-                var owner = new ChangeOwner(session.SessionId, session.Client);
-                var frozen = JsonSerializer.SerializeToElement(new { original = request.Original, scope = preflight, package = provenance });
+                var owner = new ChangeOwner(session.SessionId, session.DisplayClient);
+                var frozen = JsonSerializer.SerializeToElement(new
+                {
+                    original = request.Original,
+                    scope = preflight,
+                    package = provenance,
+                    code = packagedExport?.Code,
+                });
                 if (!changes.TryAdmit(owner, new ChangeInstance(instance.Pid, instance.Start), publicTool,
                         summary, frozen, out var admitted))
                     return (null, Busy(HeldWrite.From(admitted)));
@@ -616,7 +623,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         string? code, IEnumerable<WriteApprovalPath> paths, string outputFolder, string planHash)
     {
         var caller = running.Session.Caller.Kind == CallerPlatform.Wsl ? $"WSL · {running.Session.Caller.Distro}" : "Windows";
-        return new(running.Id, running.Session.Client, caller, effect, purpose, action, destination,
+        return new(running.Id, running.Session.DisplayClient, caller, effect, purpose, action, destination,
             code, [.. paths], outputFolder, Path.Combine(backupsDirectory, running.Id), planHash);
     }
 
@@ -645,8 +652,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
-        if (running.Package is { Binding.DryRun: true })
-            return FinishDryRun(running, stage, result);
+        if (running.Package is { Binding: { DryRun: true } binding })
+            return FinishDryRun(running, stage, result, binding);
         if (stage == ChangeStage.Acting)
         {
             return changes.Advance(running.Id, stage, ChangeStage.NeedsRecovery, interruption: result).ToResult();
@@ -662,6 +669,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         if (stage == ChangeStage.Verifying)
         {
+            if (result.Ok && running.Provenance is { } package &&
+                !MatchesPackagedReceipt(result.ToJson(), package, running.Boundary?.PlanSha256))
+                result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the bound packaged STEP plan.")
+                    .WithField("interruption", result.ToJson());
             var report = WithPackage(WithUndoRoute(result, running.Id), running.Provenance);
             return changes.Finish(running.Id, stage, report.Error?.ToWire() ?? (running.PreviousOutput is null ? "ok" : "restored"),
                 undoAvailable: true, report).ToResult();
@@ -669,10 +680,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return Finish(running, stage, result);
     }
 
-    private ToolResult FinishDryRun(RunningWrite running, ChangeStage stage, ToolResult result)
+    private ToolResult FinishDryRun(RunningWrite running, ChangeStage stage, ToolResult result, PackageWriteBinding binding)
     {
         var body = result.ToJson();
-        if (stage == ChangeStage.Acting || (result.Ok && (stage != ChangeStage.Verifying || !HasDryRunSeal(body))))
+        if (stage == ChangeStage.Acting || (result.Ok && (stage != ChangeStage.Verifying ||
+            !HasDryRunSeal(body, binding, running.Boundary?.PlanSha256))))
         {
             var report = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The packaged dry run did not complete verification.")
                 .WithField("interruption", result.ToJson())
@@ -691,15 +703,27 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             ? result.WithField("dryRun", JsonValue.Create(true)!) : result);
     }
 
-    private static bool HasDryRunSeal(JsonObject receipt) =>
+    private static bool HasDryRunSeal(JsonObject receipt, PackageWriteBinding binding, string? planHash) =>
         receipt["dryRun"] is JsonValue dry && dry.TryGetValue<bool>(out var isDry) && isDry &&
-        receipt["stage"] is JsonValue stage && stage.TryGetValue<string>(out var name) && name == "verified" &&
-        receipt["verification"] is JsonObject verification && verification["expectedDiff"] is JsonValue diff &&
-        diff.TryGetValue<string>(out var expected) && expected == "empty";
+        receipt["verification"] is JsonObject verification && ReceiptText(verification, "expectedDiff") == "empty" &&
+        MatchesPackage(receipt, PackageWriteBinding.SupportedId, binding.PackageVersion,
+            binding.ManifestSha256, binding.ScriptSha256, planHash);
 
     private static bool HasVerifiedCancellation(JsonObject receipt) => receipt["findings"] is JsonArray findings &&
         findings.OfType<JsonObject>().Any(finding =>
             finding["kind"] is JsonValue kind && kind.TryGetValue<string>(out var value) && value == "dryRunVerified");
+
+    private static bool MatchesPackagedReceipt(JsonObject receipt, PackagedExportProvenance package, string? planHash)
+        => MatchesPackage(receipt, PackagedExportProvenance.ScriptId, package.PackageVersion,
+            package.ManifestSha256, package.ScriptSha256, planHash);
+
+    private static bool MatchesPackage(JsonObject receipt, string id, string version, string manifestSha256, string scriptSha256, string? planHash)
+        => planHash is not null && ReceiptText(receipt, "stage") == "verified" && ReceiptText(receipt, "planHash") == planHash &&
+            ReceiptText(receipt, "scriptId") == id && ReceiptText(receipt, "packageVersion") == version &&
+            ReceiptText(receipt, "manifestSha256") == manifestSha256 && ReceiptText(receipt, "scriptSha256") == scriptSha256;
+
+    private static string? ReceiptText(JsonObject receipt, string key) =>
+        receipt[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     private static bool IsPackagedDryRun(ChangeRecord record) => record.Tool == VerifiedScriptRequest.PackageTool &&
         record.Approval is { ValueKind: JsonValueKind.Object } approval && approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&

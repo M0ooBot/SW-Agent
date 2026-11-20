@@ -1,3 +1,4 @@
+using System.Globalization;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Mcp;
@@ -6,4 +7,14 @@ namespace SwAgent.Bridge.Mcp;
 /// <param name="SessionId">The shim's session id: it owns the jobs the session starts.</param>
 /// <param name="Caller">Where the agent runs, for reading and rendering paths.</param>
 /// <param name="Client">The shim's version.</param>
-internal sealed record AgentSession(string SessionId, CallerInfo Caller, string Client);
+/// <param name="McpClientName">Optional name from the initialized MCP client. It is a display label.</param>
+internal sealed record AgentSession(string SessionId, CallerInfo Caller, string Client, string? McpClientName = null)
+{
+    public string DisplayClient => SafeLabel(McpClientName) is { Length: > 0 } name ? name :
+        $"SW-Agent shim {SafeLabel(Client)} · session {SafeLabel(SessionId)}";
+
+    private static string SafeLabel(string? value) => value is null ? string.Empty :
+        new string(value.Where(character => !char.IsControl(character) &&
+            char.GetUnicodeCategory(character) is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
+            .Take(120).ToArray()).Trim();
+}

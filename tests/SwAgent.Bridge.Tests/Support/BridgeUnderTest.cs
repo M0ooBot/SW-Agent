@@ -195,11 +195,13 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     }
 
     /// <summary>Connects a fake shim and opens an MCP client session over the pipe.</summary>
-    public async Task<Client> ConnectAsync(string? sessionId = null, bool? resumed = null)
+    public async Task<Client> ConnectAsync(string? sessionId = null, bool? resumed = null, string? clientName = null)
     {
         var ct = TestContext.Current.CancellationToken;
         var pipe = await HelloAsync(FakeShim.Hello(sessionId) with { Resumed = resumed });
-        var mcp = await McpClient.CreateAsync(new StreamClientTransport(pipe, pipe), cancellationToken: ct);
+        var options = clientName is null ? null :
+            new McpClientOptions { ClientInfo = new Implementation { Name = clientName, Version = "1" } };
+        var mcp = await McpClient.CreateAsync(new StreamClientTransport(pipe, pipe), options, cancellationToken: ct);
         return new Client(pipe, mcp);
     }
 

@@ -1,8 +1,10 @@
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -10,6 +12,18 @@ namespace SwAgent.Bridge.Tests;
 public sealed class WriteConfirmationTests
 {
     private static readonly string[] ExportTargets = [@"C:\Work\sample.SLDPRT"];
+
+    [Theory]
+    [InlineData(null, "SW-Agent shim 0.1.0 · session owner")]
+    [InlineData(" \r\n\u202E ", "SW-Agent shim 0.1.0 · session owner")]
+    [InlineData("Claude\r\n Code\u2028\u2029\u202E", "Claude Code")]
+    public void Approval_labels_use_initialized_client_names_and_keep_the_hello_session_owner(string? name, string expected)
+    {
+        var session = new AgentSession("owner", CallerInfo.Windows, "0.1.0", name);
+        Assert.Equal(expected, session.DisplayClient);
+        Assert.Equal("owner", session.SessionId);
+    }
+
     [Fact]
     public async Task One_approval_carries_exact_code_paths_and_one_durable_ack_per_stage()
     {

@@ -38,16 +38,18 @@ public sealed class PackagedExportTests
             else
                 InstallZip(data, actual);
         });
-        await using var client = await bridge.ConnectAsync();
+        await using var client = await bridge.ConnectAsync(clientName: "packaged export test client");
         var id = await Submit(client);
         var (review, approve) = await presenter.Next();
         Assert.Equal(id, review.ChangeId);
+        Assert.Equal("packaged export test client", review.Owner);
         Assert.Contains(Script, review.Purpose, StringComparison.Ordinal);
         Assert.Equal(PackagedExportProvenance.SourceCode, review.Code);
         Assert.Equal(Path.Combine(Output, FileName), review.Destination);
         Assert.Contains(review.Paths, path => path.Role == "Closed source" && path.Path == Source);
         var waiting = bridge.Host.Changes.Find(id)!;
         Assert.Equal(ChangeStage.Confirming, waiting.Stage);
+        Assert.Equal(review.Owner, waiting.Owner.Client);
         var authorized = WriteActRequest.Parse(waiting.Approval!.Value);
         var package = Assert.IsType<PackagedExportProvenance>(authorized.Plan.Package);
         Assert.Equal(CurrentState.Read(bridge.DataRoot.CurrentJsonPath)!.CurrentManifestSha256, package.ManifestSha256);
@@ -96,6 +98,20 @@ public sealed class PackagedExportTests
         Assert.DoesNotContain(bridge.Host.Changes.Find(id)!.Stages, stage => stage.Stage == ChangeStage.Acting);
     }
 
+    [Fact]
+    public async Task A_successful_worker_reply_without_matching_provenance_cannot_verify_a_published_export()
+    {
+        await using var bridge = await Start(null, data => Install(data, [34]), wrongReceipt: true);
+        await using var client = await bridge.ConnectAsync();
+        var (started, _) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id = Script, @params = Args });
+        var id = (started["id"] ?? started["changeId"])!.GetValue<string>();
+        var receipt = await Final(client, id);
+        Assert.Equal("verify_incomplete", receipt["error"]!["code"]!.GetValue<string>());
+        Assert.Equal("backup", receipt["undo"]!.GetValue<string>());
+        Assert.True(bridge.Host.Changes.Find(id)!.UndoAvailable);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
     [Theory]
     [InlineData("code")]
     [InlineData("roles")]
@@ -123,9 +139,12 @@ public sealed class PackagedExportTests
         Assert.Equal("backup", receipt["undo"]!.GetValue<string>());
     }
 
-    private static async Task<BridgeUnderTest> Start(Presenter? presenter, Action<DataRoot> install, bool capability = true)
+    private static async Task<BridgeUnderTest> Start(Presenter? presenter, Action<DataRoot> install,
+        bool capability = true, bool wrongReceipt = false)
     {
         string[] flags = capability ? ["--fake-packaged-step-export"] : [];
+        if (wrongReceipt)
+            flags = [.. flags, "--fake-wrong-packaged-receipt"];
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
