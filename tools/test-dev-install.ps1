@@ -112,6 +112,15 @@ try {
     Check 'Claude validation follows the current generation' ((Get-ClaudeGenerationName $side) -ceq 'sw-agent-12')
     Write-TextFile (Join-Path $marketDir 'marketplace.json') '{"plugins":[{"source":"../someone-else"}]}'
     Check 'a displaced generation is refused' ($null -ne (Get-Failure { Get-ClaudeGenerationName $side }))
+    $generate = Join-Path $side 'generate.json'
+    Write-PluginGenerationConfig $generate ([ordered] @{ windows = $true; wsl = $null })
+    $locked = Lock-File $generate
+    try { $failure = Get-Failure { Write-PluginGenerationConfig $generate ([ordered] @{ windows = $false; wsl = $null }) } }
+    finally { $locked.Dispose() }
+    Check 'a locked generation config preserves the previous file' ($failure -and (Read-JsonFile $generate).windows)
+    Check 'failed config replace leaves no temporary file' (@(Get-ChildItem -LiteralPath $side -Filter 'generate.json.new-*').Count -eq 0)
+    Write-PluginGenerationConfig $generate ([ordered] @{ windows = $false; wsl = $null })
+    Check 'valid config can be written again' (-not (Read-JsonFile $generate).windows)
 
     $legacy = Join-Path $root 'cache\SW-Macro-Database'
     New-Folder $legacy 'local data'
@@ -128,7 +137,16 @@ try {
         $remote = Invoke-Process $git.Source @('-C', $legacy, 'remote', 'set-url', 'origin', 'https://github.com/MoZ200701/SW-Macro-Database.git')
         if ($remote.ExitCode -ne 0) { throw (Format-ProcessOutput $remote) }
         Remove-LegacyKnowledgeClone $root
-        Check 'legacy cleanup removes the old clone at the expected origin' (-not (Test-Path -LiteralPath $legacy))
+        Check 'legacy cleanup preserves working-tree entries at the expected origin' ((Get-FolderText $legacy) -ceq 'local data')
+        Remove-Item -LiteralPath (Join-Path $legacy 'content.txt') -Force
+        $commit = Invoke-Process $git.Source @('-C', $legacy, '-c', 'user.name=Scratch', '-c', 'user.email=scratch@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Local scratch commit')
+        if ($commit.ExitCode -ne 0) { throw (Format-ProcessOutput $commit) }
+        Remove-LegacyKnowledgeClone $root
+        Check 'legacy cleanup preserves local-only Git history' (Test-Path -LiteralPath $legacy)
+        $remoteRef = Invoke-Process $git.Source @('-C', $legacy, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        if ($remoteRef.ExitCode -ne 0) { throw (Format-ProcessOutput $remoteRef) }
+        Remove-LegacyKnowledgeClone $root
+        Check 'legacy cleanup removes the old no-checkout cache at the expected origin' (-not (Test-Path -LiteralPath $legacy))
     }
 
     # ------------------------------------------------------------ Install-Folder

@@ -108,7 +108,7 @@
     to be quit from its tray icon). Default 60.
 
 .PARAMETER SkipTask
-    Do not register the scheduled task, and do not disable it around the swap.
+    Do not register a scheduled task. An existing enabled task is paused during the swap.
 
 .PARAMETER RemoveTask
     Only remove this instance's scheduled task, then exit (tests' cleanup). Nothing else is done.
@@ -491,11 +491,9 @@ try {
 
     Write-Step 'Stopping SW-Agent'
     $bridgeWasRunning = Test-BridgeRunning
-    if (-not $SkipTask) {
-        # So no session's shim starts the old bridge while its files are swapped (SPEC/02 section 15).
-        $taskWasDisabled = Disable-BridgeTask $taskName
-        if ($taskWasDisabled) { Write-Note "Disabled the scheduled task $taskName for the swap." }
-    }
+    # Even without registration, an existing task could let a shim start the bridge mid-swap.
+    $taskWasDisabled = Disable-BridgeTask $taskName
+    if ($taskWasDisabled) { Write-Note "Disabled the scheduled task $taskName for the swap." }
     Wait-BridgeQuit
 
     Write-Step 'Installing the app and the shim'
@@ -541,7 +539,7 @@ try {
     $codex = if ($registerWindowsCodex) { Find-WindowsCodex }
     $wslGeneration = if ($hookRoot) { [ordered] @{ dataRoot = $hookRoot } }
     New-Item -ItemType Directory -Path $pluginRoot -Force | Out-Null
-    Write-JsonFile (Join-Path $pluginRoot 'generate.json') ([ordered] @{
+    Write-PluginGenerationConfig (Join-Path $pluginRoot 'generate.json') ([ordered] @{
         windows = $true
         wsl = $wslGeneration
         codexWindows = $null -ne $codex
@@ -623,7 +621,7 @@ try {
     }
 
     if ($SkipTask) {
-        Write-Note 'No scheduled task (-SkipTask).'
+        Write-Note 'No task registration (-SkipTask).'
     }
     else {
         $description = if ($Instance) { "Starts SW-Agent test instance '$Instance' on demand (dev install; remove with tools\dev-install.ps1 -Instance $Instance -RemoveTask)." }
@@ -635,9 +633,8 @@ try {
     }
 }
 finally {
-    # The task is enabled whatever happened, also when an earlier run was killed between its disable and here
-    # A disabled task makes each shim say "being updated".
-    if (-not $SkipTask -and (Enable-BridgeTask $taskName)) {
+    # Restore an existing task we paused. A regular install also repairs a disabled task left by an interrupted run.
+    if ((-not $SkipTask -or $taskWasDisabled) -and (Enable-BridgeTask $taskName)) {
         Write-Note "Enabled the scheduled task $taskName again."
     }
     # The staging folder never outlives a run, whether it ends here or fails.

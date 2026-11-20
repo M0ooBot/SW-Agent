@@ -785,10 +785,12 @@ code (§16).
   `--install-knowledge-zip <path> --instance <name>`; without it the instance gets no package and the
   install says so.
 - `-Python` and `-ForceKnowledge` are removed; `tools/build-knowledge-package.ps1` and its test are
-  deleted; the old `cache\SW-Macro-Database\` clone is deleted when it is a git repository whose
-  `origin` is the SW-Macro-Database URL (the only way it came there; it carries no ownership marker),
-  with `Remove-Item -Recurse -Force` (`.git\objects` files are read-only).
+  deleted. The old `cache\SW-Macro-Database\` no-checkout cache is removed only when its Git `origin`
+  matches SW-Macro-Database and it has no working-tree entries, local-only history, linked worktrees
+  or redirected paths. Removal uses `Remove-Item -Recurse -Force` for read-only Git objects.
 - The PowerShell plugin generation is deleted; registration keeps both client CLIs, the platform skip flags and test-home isolation from D§14.5.
+  Claude Code validates the plugin generation named by the marketplace. An existing scheduled task
+  is paused during the swap even when `-SkipTask` skips registration.
 - `tools/test-dev-install.ps1` keeps its helper checks (`Expand-WslTemplate` stays for the launcher) and
   adds the clone-deletion rule and the `-KnowledgeZip` path.
 

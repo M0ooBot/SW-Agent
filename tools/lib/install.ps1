@@ -51,11 +51,25 @@ function Get-DevKnowledgeArguments([string] $Instance, [string] $KnowledgeZip) {
     @('--install-knowledge-zip', $path, '--instance', $Instance)
 }
 
-# Phase B cloned this exact repository under cache. A missing, foreign, or redirected folder is left alone.
+# Atomically replace the bridge's generation configuration while the bridge is stopped.
+function Write-PluginGenerationConfig([string] $Path, $Configuration) {
+    $temporary = "$Path.new-" + [Guid]::NewGuid().ToString('N')
+    try {
+        Write-JsonFile $temporary $Configuration
+        if ([System.IO.File]::Exists($Path)) { [System.IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+        else { [System.IO.File]::Move($temporary, $Path) }
+    }
+    finally {
+        if ([System.IO.File]::Exists($temporary)) { [System.IO.File]::Delete($temporary) }
+    }
+}
+
+# Phase B used --no-checkout at this exact origin. Keep any worktree entries or local-only history.
 function Remove-LegacyKnowledgeClone([string] $DataRoot) {
-    $legacy = Join-Path ([System.IO.Path]::GetFullPath($DataRoot)) 'cache\SW-Macro-Database'
+    $rootPath = [System.IO.Path]::GetFullPath($DataRoot)
+    $legacy = Join-Path $rootPath 'cache\SW-Macro-Database'
     if (-not (Test-Path -LiteralPath $legacy -PathType Container)) { return }
-    foreach ($path in @((Split-Path -Parent $legacy), $legacy, (Join-Path $legacy '.git'))) {
+    foreach ($path in @($rootPath, (Split-Path -Parent $legacy), $legacy, (Join-Path $legacy '.git'))) {
         $directory = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         if (-not $directory -or -not $directory.PSIsContainer -or
             ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return }
@@ -66,8 +80,18 @@ function Remove-LegacyKnowledgeClone([string] $DataRoot) {
     $origin = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'config', '--local', '--get', 'remote.origin.url')
     if ($origin.ExitCode -ne 0 -or $origin.StdOut.Trim() -cne 'https://github.com/MoZ200701/SW-Macro-Database.git') { return }
 
-    Remove-Item -LiteralPath $legacy -Recurse -Force
-    if (Test-Path -LiteralPath $legacy) { throw "Could not remove the old knowledge cache at $legacy." }
+    if (@(Get-ChildItem -LiteralPath $legacy -Force | Where-Object { $_.Name -cne '.git' }).Count -gt 0) { return }
+    $local = Invoke-Process -FilePath $git.Source -Arguments @('-C', $legacy, 'rev-list', '--max-count=1', '--all', '--not', '--remotes=origin')
+    if ($local.ExitCode -ne 0 -or $local.StdOut.Trim()) { return }
+    foreach ($entry in @('.git\worktrees', '.git\objects\info\alternates')) {
+        if (Test-Path -LiteralPath (Join-Path $legacy $entry)) { return }
+    }
+    if (@(Get-ChildItem -LiteralPath $legacy -Recurse -Force -Attributes ReparsePoint).Count -gt 0) { return }
+
+    $retired = "$legacy.retired-" + [Guid]::NewGuid().ToString('N')
+    [System.IO.Directory]::Move($legacy, $retired)
+    Remove-Item -LiteralPath $retired -Recurse -Force
+    if (Test-Path -LiteralPath $retired) { throw "Could not remove the old knowledge cache at $retired." }
     Write-Note "Removed the old SW-Macro-Database clone at $legacy."
 }
 

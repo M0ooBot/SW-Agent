@@ -49,6 +49,7 @@ clients. Use `-SkipWsl` to skip WSL entirely, or `-WslDistro <name>` to pick ano
 test instance, Codex registration requires `-CodexHome` or `-WslCodexHome` on each tested side.
 Point these at empty directories or scratch homes the installer previously marked. Use a current
 Codex CLI with `codex plugin marketplace add` and `codex plugin add`.
+Use `-KnowledgeZip <path>` to install a schema-2 knowledge package into a test instance.
 
 ## What it will do
 
