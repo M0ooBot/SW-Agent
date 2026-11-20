@@ -15,6 +15,8 @@ internal sealed class PartUiObservation : IDisposable
     private long _activation;
     private long _selection;
     private long _userSelection;
+    private long _selectionNotices;
+    private long _userSelectionNotices;
 
     internal PartUiObservation(ISldWorks app, PartDoc part)
     {
@@ -38,7 +40,8 @@ internal sealed class PartUiObservation : IDisposable
         }
     }
 
-    internal readonly record struct Sample(long Activation, long Selection, long UserSelection)
+    internal readonly record struct Sample(long Activation, long Selection, long UserSelection,
+        long SelectionNotices, long UserSelectionNotices)
     {
         // A generic notification after an interactive pick might represent a raw mutation.
         internal bool ShowsInteractivePickAfter(Sample checkpoint) =>
@@ -52,17 +55,27 @@ internal sealed class PartUiObservation : IDisposable
     internal Sample Read()
     {
         lock (_gate)
-            return new(_activation, _selection, _userSelection);
+            return new(_activation, _selection, _userSelection, _selectionNotices, _userSelectionNotices);
     }
 
     private int OnActivation() => Record(ref _activation);
-    private int OnSelection() => Record(ref _selection);
-    private int OnUserSelection() => Record(ref _userSelection);
+    private int OnSelection() => RecordSelection(ref _selection, ref _selectionNotices);
+    private int OnUserSelection() => RecordSelection(ref _userSelection, ref _userSelectionNotices);
 
     private int Record(ref long signal)
     {
         lock (_gate)
             signal = ++_sequence;
+        return 0;
+    }
+
+    private int RecordSelection(ref long signal, ref long notices)
+    {
+        lock (_gate)
+        {
+            signal = ++_sequence;
+            notices++;
+        }
         return 0;
     }
 

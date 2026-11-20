@@ -11,7 +11,7 @@ internal static class UiOwnershipProbe
     {
         if (args.Length is < 2 or > 3 || args.Length == 3 && args[2] != "--hand" || !int.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
         {
-            Console.Error.WriteLine("Usage: SwAgent.Smoke ui-ownership-probe <sw-pid> <worker-exe>");
+            Console.Error.WriteLine("Usage: SwAgent.Smoke ui-ownership-probe <sw-pid> <worker-exe> [--hand]");
             return 2;
         }
 
@@ -33,17 +33,30 @@ internal static class UiOwnershipProbe
         var prepared = await SendAsync(driver, pid, "prepareHand", timeout).ConfigureAwait(false);
         if (!prepared.Ok)
             return 1;
+        var takeover = false;
+        var failed = false;
         try
         {
             Console.WriteLine("Perform the named hand action in SolidWorks, then press Enter to sample. Type done to close fixtures.");
             while (Console.ReadLine() is { } line && line != "done")
-                await SendAsync(driver, pid, "sampleHand", timeout).ConfigureAwait(false);
+            {
+                var sample = await SendAsync(driver, pid, "sampleHand", timeout).ConfigureAwait(false);
+                failed |= !sample.Ok;
+                takeover |= sample.Ok && sample.Value is { } value &&
+                    value.GetProperty("coherent").GetBoolean() && value.GetProperty("preserved").GetBoolean() &&
+                    value.GetProperty("selectionChanged").GetBoolean() &&
+                    value.GetProperty("selectionDisposition").GetString() == "UserTookOver" &&
+                    value.GetProperty("activationDisposition").GetString() == "UserTookOver";
+            }
         }
         finally
         {
-            await SendAsync(driver, pid, "closeHand", timeout).ConfigureAwait(false);
+            var closed = await SendAsync(driver, pid, "closeHand", timeout).ConfigureAwait(false);
+            failed |= !closed.Ok;
         }
-        return 0;
+        if (!takeover)
+            Console.Error.WriteLine("The hand probe did not observe a coherent, preserved takeover.");
+        return takeover && !failed ? 0 : 1;
     }
 
     private static async Task<ResultMessage> SendAsync(WorkerDriver driver, int pid, string action, TimeSpan timeout)

@@ -1,4 +1,5 @@
 #if DEBUG
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -8,10 +9,10 @@ using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
-/// <summary>Disposable selection and activation evidence, collected through the real worker on its STA.</summary>
+/// <summary>Disposable selection and activation evidence through the real worker STA.</summary>
 internal static class UiOwnershipProbeJob
 {
-    private static HandProbe? _hand;
+    private static Probe? _hand;
 
     internal static JsonObject Run(ISldWorks app, JsonElement payload)
     {
@@ -20,85 +21,124 @@ internal static class UiOwnershipProbeJob
         var action = args.OptionalChoice("action", "automatic", "automatic", "prepareHand", "sampleHand", "closeHand");
         args.RejectUnknown();
         Require(pid == app.GetProcessID(), "The worker is attached to the wrong process.");
-        if (action == "prepareHand")
-            return PrepareHand(app, pid);
         if (action == "sampleHand")
-            return SampleHand(app);
+            return (_hand ?? throw new InvalidOperationException("The hand probe is not armed.")).SampleHand();
         if (action == "closeHand")
-            return CloseHand(app);
-        Require(pid == app.GetProcessID() && app.GetDocumentCount() == 0 && UiDocument.Active(app) is null,
-            "The pinned SolidWorks instance must be empty.");
-        CheckIdle(app, pid);
-        var template = app.GetDocumentTemplate((int)swDocumentTypes_e.swDocPART, "", 0, 0, 0);
-        Require(!string.IsNullOrEmpty(template), "No part template is available.");
-        ModelDoc2? first = null, second = null;
-        try
         {
-            first = NewPart(app, template);
-            using var events = new PartUiObservation(app, (PartDoc)first);
-            var beforeApiSelection = events.Read();
-            var planes = PlaneNames(first);
-            Pick(app, pid, first, planes, [0, 1], [2, 4]);
-            var baseline = UiSelection.Capture(first);
+            var hand = _hand ?? throw new InvalidOperationException("The hand probe is not armed.");
+            _hand = null;
+            return hand.Close();
+        }
 
-            Pick(app, pid, first, planes, [0, 2], [2, 4]);
-            var installed = UiSelection.Capture(first);
-            var afterApiSelection = events.Read();
-            Require(afterApiSelection.UserSelection == beforeApiSelection.UserSelection,
-                 $"Programmatic selection changed evidence from {beforeApiSelection} to {afterApiSelection}.");
-            Require(baseline.Picks.Count == 2 && installed.Picks.Count == 2 && !baseline.Matches(installed, first),
-                "Equal counts must preserve the difference between the ordered entities.");
+        Require(_hand is null && app.GetDocumentCount() == 0, "The pinned SolidWorks instance must be empty.");
+        var probe = new Probe(app, pid);
+        return probe.Run(action == "prepareHand");
+    }
 
-            Pick(app, pid, first, planes, [1, 0], [4, 2]);
-            var reversed = UiSelection.Capture(first);
-            Require(reversed.Picks.Count == 2 && !baseline.Matches(reversed, first), "Selection order must matter.");
+    private sealed record Fixture(ModelDoc2 Model, UiDocument Identity, int Stamp);
 
-            Pick(app, pid, first, planes, [0, 1], [4, 2]);
-            var differentMarks = UiSelection.Capture(first);
-            Require(differentMarks.Picks.Count == 2 && !baseline.Matches(differentMarks, first), "Selection marks must matter.");
+    // Close releases the scope and observers on the STA and returns the cleanup outcome.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable")]
+    private sealed class Probe(ISldWorks app, int pid)
+    {
+        private readonly UiDocumentScope _scope = new();
+        private readonly List<Fixture> _owned = [];
+        private PartUiObservation? _events;
+        private UiCleanup? _cleanup;
+        private UiSelection? _baseline;
+        private PartUiObservation.Sample _handCheckpoint;
 
-            Pick(app, pid, first, planes, [0, 2], [2, 4]);
-            var checkpoint = events.Read();
-            var beforeCleanup = UiSelection.Capture(first);
-            Require(UiOwnership.Decide(baseline.Matches(beforeCleanup, first), installed.Matches(beforeCleanup, first),
-                checkpoint == events.Read() ? UiEvidence.UninterruptedWorkerAction : UiEvidence.Unattributed)
-                == UiDisposition.RestoreWorkerState, "The worker pick should be restorable.");
-            RestoreFeatures(app, pid, first, baseline, installed, events, checkpoint);
-            Require(baseline.Matches(UiSelection.Capture(first), first), "The original ordered selection did not return.");
+        internal JsonObject Run(bool hand)
+        {
+            Exception? fault = null;
+            JsonObject? result = null;
+            try
+            {
+                var template = app.GetDocumentTemplate((int)swDocumentTypes_e.swDocPART, "", 0, 0, 0);
+                Require(template.Length > 0 && _scope.Active(app) is null, "The probe requires a part template and no active document.");
+                var first = NewPart(template, null, null);
+                _events = new(app, (PartDoc)first.Model);
+                _cleanup = new(app, pid, _scope, _events);
+                var planes = PlaneNames(first.Model);
+                Pick(first, planes, [0, 1], [2, 4]);
+                _baseline = UiSelection.Capture(_scope, first.Model);
+                if (hand)
+                {
+                    var second = NewPart(template, first.Identity, _events.Read());
+                    _handCheckpoint = _events.Read();
+                    _hand = this;
+                    return new JsonObject
+                    {
+                        ["active"] = second.Identity.Title,
+                        ["switchTo"] = first.Identity.Title,
+                        ["selectPlane"] = planes[2],
+                    };
+                }
 
-            second = NewPart(app, template);
-            var secondDocument = UiDocument.Of(second);
+                result = Automatic(template, first, planes, _baseline);
+            }
+#pragma warning disable CA1031 // Report the original failure and all independent cleanup failures.
+            catch (Exception ex) { fault = ex; }
+#pragma warning restore CA1031
+            var closed = Close(fault);
+            result!["openDocuments"] = closed["openDocuments"]!.DeepClone();
+            return result;
+        }
+
+        private JsonObject Automatic(string template, Fixture first, string[] planes, UiSelection baseline)
+        {
+            var doc = first.Model;
+            var events = _events!;
+            var cleanup = _cleanup!;
+            var beforeApi = events.Read();
+            Pick(first, planes, [0, 2], [2, 4]);
+            var installed = UiSelection.Capture(_scope, doc);
+            var afterApi = events.Read();
+            Require(afterApi.UserSelection == beforeApi.UserSelection && afterApi.Selection > beforeApi.Selection,
+                "Programmatic selection did not produce the expected generic-only evidence.");
+            Require(baseline.Picks.Count == 2 && installed.Picks.Count == 2 && !baseline.Matches(_scope, installed, doc),
+                "Equal counts must preserve the difference between ordered entities.");
+
+            Pick(first, planes, [1, 0], [4, 2]);
+            Require(!baseline.Matches(_scope, UiSelection.Capture(_scope, doc), doc), "Selection order must matter.");
+            Pick(first, planes, [0, 1], [4, 2]);
+            Require(!baseline.Matches(_scope, UiSelection.Capture(_scope, doc), doc), "Selection marks must matter.");
+
+            Pick(first, planes, [0, 2], [2, 4]);
+            Require(cleanup.RestoreSelection(doc, baseline, installed, events.Read()) == UiDisposition.RestoreWorkerState &&
+                baseline.Matches(_scope, UiSelection.Capture(_scope, doc), doc), "The original ordered selection did not return.");
+
+            Pick(first, planes, [0, 2], [2, 4]);
+            UiSelection? interference = null;
+            var interrupted = cleanup.RestoreSelection(doc, baseline, installed, events.Read(), _ =>
+            {
+                RawClear(first);
+                interference = UiSelection.Capture(_scope, doc);
+            });
+            Require(interrupted == UiDisposition.Ambiguous && interference is not null &&
+                interference.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
+                "The second restore pick must stop and preserve an intervening raw change.");
+            Pick(first, planes, [0, 1], [2, 4]);
+
+            var second = NewPart(template, first.Identity, events.Read());
             var activationCheckpoint = events.Read();
-            Require(UiDocument.Active(app) == secondDocument, "The second part should now be active.");
-            var snapshot = UiSessionSnapshot.Capture(app);
-            var inactive = snapshot.Documents.Single(state => state.Selection.Document == baseline.Document).Selection;
-            Require(snapshot.Active == secondDocument && baseline.Matches(inactive, first) && UiDocument.Active(app) == secondDocument,
-                "Reading the inactive selection must preserve the active window and selection.");
+            var snapshot = UiSessionSnapshot.Capture(app, _scope);
+            var inactive = snapshot.Documents.Single(state => state.Selection.Document == first.Identity).Selection;
+            Require(snapshot.Active == second.Identity && baseline.Matches(_scope, inactive, doc) && _scope.Active(app) == second.Identity,
+                "Reading the inactive selection must preserve both the active window and the selection.");
 
-            var activeNow = UiDocument.Active(app);
-            var activation = UiOwnership.DecideActivation(baseline.Document, secondDocument, activeNow,
-                activationCheckpoint == events.Read() ? UiEvidence.UninterruptedWorkerAction : UiEvidence.Unattributed);
-            Require(activation == UiDisposition.RestoreWorkerState, "The worker activation should be restorable.");
-            CheckIdle(app, pid);
-            Require(UiDocument.Active(app) == secondDocument && activationCheckpoint == events.Read(),
-                "The active-window checkpoint was superseded.");
-            Activate(app, first);
-            var noPriorActive = UiOwnership.DecideActivation(null, baseline.Document, UiDocument.Active(app),
-                UiEvidence.UninterruptedWorkerAction, shownForUser: true);
-            Require(noPriorActive == UiDisposition.KeepShownWindow, "A legitimately shown window should remain active.");
-            Require(baseline.Matches(UiSelection.Capture(first), first), "Reactivation changed the baseline selection.");
+            Require(cleanup.RestoreActivation(first.Identity, second.Identity, activationCheckpoint, null) ==
+                UiDisposition.RestoreWorkerState && baseline.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
+                "The worker activation should restore the previous active document and preserve its picks.");
 
-            CheckIdle(app, pid);
-            first.ClearSelection2(true); // Deliberately untracked/raw mutation on the disposable fixture only.
-            var raw = UiSelection.Capture(first);
+            var beforeRaw = events.Read();
+            RawClear(first);
+            var raw = UiSelection.Capture(_scope, doc);
             var afterRaw = events.Read();
-            Require(afterRaw.UserSelection == beforeApiSelection.UserSelection,
-                "Raw clearing must not generate interactive selection evidence.");
-            var ambiguity = UiOwnership.Decide(baseline.Matches(raw, first), installed.Matches(raw, first), UiEvidence.Unattributed);
-            Require(ambiguity == UiDisposition.Ambiguous && raw.Picks.Count == 0 &&
-                raw.Matches(UiSelection.Capture(first), first), "Raw clearing must be diagnosed and left alone.");
-            Require(UiOwnership.Decide(false, true, UiEvidence.Unattributed) == UiDisposition.Ambiguous,
-                "An exact match alone must not re-establish ownership.");
+            var ambiguity = cleanup.RestoreSelection(doc, baseline, installed, beforeRaw);
+            Require(afterRaw.UserSelection == beforeRaw.UserSelection && raw.Picks.Count == 0 &&
+                ambiguity == UiDisposition.Ambiguous && raw.Matches(_scope, UiSelection.Capture(_scope, doc), doc),
+                "Raw clearing must be diagnosed and left alone.");
 
             return new JsonObject
             {
@@ -107,122 +147,146 @@ internal static class UiOwnershipProbeJob
                 ["equalCountOrderChanged"] = true,
                 ["equalCountMarksChanged"] = true,
                 ["restoredMarks"] = new JsonArray(baseline.Picks.Select(pick => (JsonNode?)JsonValue.Create(pick.Mark)).ToArray()),
+                ["interveningRawChange"] = interrupted.ToString(),
                 ["inactiveSelectionObserved"] = true,
                 ["workerActivationRestored"] = true,
-                ["apiSelectionNotices"] = afterApiSelection.Selection,
-                ["rawClearNotices"] = afterRaw.Selection,
-                ["interactiveNotices"] = afterRaw.UserSelection,
-                ["activationNotices"] = afterRaw.Activation,
+                ["apiSelectionNoticeDelta"] = afterApi.SelectionNotices - beforeApi.SelectionNotices,
+                ["rawClearNoticeDelta"] = afterRaw.SelectionNotices - beforeRaw.SelectionNotices,
+                ["rawClearInteractiveNoticeDelta"] = afterRaw.UserSelectionNotices - beforeRaw.UserSelectionNotices,
                 ["rawClear"] = ambiguity.ToString(),
                 ["rawClearPreserved"] = true,
-                ["matchingInstalledWithoutAttribution"] = UiDisposition.Ambiguous.ToString(),
-                ["noPriorActiveDisposition"] = noPriorActive.ToString(),
             };
         }
-        finally
-        {
-            CloseFixture(app, second);
-            CloseFixture(app, first);
-            Require(app.GetDocumentCount() == 0 && UiDocument.Active(app) is null, "A probe fixture remained open.");
-        }
-    }
 
-    private sealed record HandProbe(ModelDoc2 First, ModelDoc2 Second, UiSelection Baseline,
-        UiDocument WorkerActive, PartUiObservation Events, PartUiObservation.Sample Checkpoint);
-
-    private static JsonObject PrepareHand(ISldWorks app, int pid)
-    {
-        Require(_hand is null && app.GetDocumentCount() == 0 && UiDocument.Active(app) is null,
-            "The pinned SolidWorks instance must be empty.");
-        CheckIdle(app, pid);
-        var template = app.GetDocumentTemplate((int)swDocumentTypes_e.swDocPART, "", 0, 0, 0);
-        ModelDoc2? first = null, second = null;
-        PartUiObservation? observation = null;
-        try
+        internal JsonObject SampleHand()
         {
-            first = NewPart(app, template);
-            var planes = PlaneNames(first);
-            Pick(app, pid, first, planes, [0, 1], [2, 4]);
-            var baseline = UiSelection.Capture(first);
-            second = NewPart(app, template);
-            var workerActive = UiDocument.Of(second);
-            Require(UiDocument.Active(app) == workerActive, "The worker fixture is not active.");
-            observation = new PartUiObservation(app, (PartDoc)first);
-            _hand = new(first, second, baseline, workerActive, observation, observation.Read());
+            var first = _owned[0];
+            var second = _owned[1];
+            var baseline = _baseline!;
+            var cleanup = _cleanup!;
+            var before = _events!.Read();
+            var active = _scope.Active(app);
+            var selected = UiSelection.Capture(_scope, first.Model);
+            var selection = cleanup.RestoreSelection(first.Model, baseline, null, _handCheckpoint);
+            var activation = cleanup.RestoreActivation(first.Identity, second.Identity, _handCheckpoint, first.Identity, restoreOwned: false);
+            var preserved = selected.Matches(_scope, UiSelection.Capture(_scope, first.Model), first.Model) &&
+                active == _scope.Active(app);
+            var after = _events.Read();
             return new JsonObject
             {
-                ["active"] = workerActive.Title,
-                ["switchTo"] = baseline.Document.Title,
-                ["selectPlane"] = planes[2],
+                ["active"] = active?.Title,
+                ["selectionChanged"] = !baseline.Matches(_scope, selected, first.Model),
+                ["selectionCount"] = selected.Picks.Count,
+                ["selectionDisposition"] = selection.ToString(),
+                ["activationDisposition"] = activation.ToString(),
+                ["activationSignal"] = after.Activation,
+                ["selectionSignal"] = after.Selection,
+                ["interactiveSelectionSignal"] = after.UserSelection,
+                ["coherent"] = before == after,
+                ["preserved"] = preserved,
             };
         }
-        catch
+
+        private Fixture NewPart(string template, UiDocument? expectedActive, PartUiObservation.Sample? checkpoint)
         {
-            observation?.Dispose();
-            try { CloseFixture(app, second); }
-            finally { CloseFixture(app, first); }
-            throw;
+            CheckIdle();
+            Require(_scope.Active(app) == expectedActive && checkpoint == _events?.Read(), "The active window changed before fixture creation.");
+            var created = app.NewDocument(template, 0, 0, 0);
+            try
+            {
+                Require(created is ModelDoc2, "SolidWorks did not create the disposable part.");
+                var model = (ModelDoc2)created;
+                var fixture = new Fixture(model, _scope.Identify(model), model.GetUpdateStamp());
+                _owned.Add(fixture);
+                created = null;
+                Require(_scope.Active(app) == fixture.Identity, "The new fixture was superseded.");
+                return fixture;
+            }
+            finally { ComObjects.Release(created); }
         }
-    }
 
-    private static JsonObject SampleHand(ISldWorks app)
-    {
-        var hand = _hand ?? throw new InvalidOperationException("The hand probe is not armed.");
-        var before = hand.Events.Read();
-        var active = UiDocument.Active(app);
-        var selected = UiSelection.Capture(hand.First);
-        var changed = !hand.Baseline.Matches(selected, hand.First);
-        var activeAgain = UiDocument.Active(app);
-        var after = hand.Events.Read();
-        var coherent = before == after && active == activeAgain;
-        var selectionEvidence = coherent && after.ShowsInteractivePickAfter(hand.Checkpoint)
-            ? UiEvidence.PositiveUserAction : UiEvidence.Unattributed;
-        var activationEvidence = coherent && active == hand.Baseline.Document && after.ShowsActiveTakeoverAfter(hand.Checkpoint)
-            ? UiEvidence.PositiveUserAction : UiEvidence.Unattributed;
-        return new JsonObject
+        private void Pick(Fixture part, string[] planes, int[] order, int[] marks)
         {
-            ["active"] = active?.Title,
-            ["selectionChanged"] = changed,
-            ["selectionCount"] = selected.Picks.Count,
-            ["selectionDisposition"] = UiOwnership.Decide(!changed, false, selectionEvidence).ToString(),
-            ["activationDisposition"] = UiOwnership.DecideActivation(hand.Baseline.Document, hand.WorkerActive, active, activationEvidence).ToString(),
-            ["activationSignal"] = after.Activation,
-            ["selectionSignal"] = after.Selection,
-            ["interactiveSelectionSignal"] = after.UserSelection,
-            ["coherent"] = coherent,
-        };
-    }
-
-    private static JsonObject CloseHand(ISldWorks app)
-    {
-        var hand = _hand ?? throw new InvalidOperationException("The hand probe is not armed.");
-        _hand = null;
-        try { hand.Events.Dispose(); }
-        finally
-        {
-            try { CloseFixture(app, hand.Second); }
-            finally { CloseFixture(app, hand.First); }
+            var extension = part.Model.Extension;
+            var entities = new List<object>();
+            try
+            {
+                var desired = new List<UiPick>(order.Length);
+                for (var index = 0; index < order.Length; index++)
+                {
+                    var feature = ((PartDoc)part.Model).FeatureByName(planes[order[index]]) as Feature ??
+                        throw new InvalidOperationException("A fixture plane was unavailable.");
+                    entities.Add(feature);
+                    desired.Add(new((int)swSelectType_e.swSelDATUMPLANES, marks[index],
+                        UiSelection.Reference(feature, extension, part.Model, index + 1)));
+                }
+                var checkpoint = _events!.Read();
+                var current = UiSelection.Capture(_scope, part.Model);
+                Require(_cleanup!.SelectPlanes(part.Model, current, desired, entities, checkpoint) == UiDisposition.RestoreWorkerState,
+                    "The plane selection was interrupted or could not be installed.");
+            }
+            finally
+            {
+                foreach (var entity in entities)
+                    ComObjects.Release(entity);
+                ComObjects.Release(extension);
+            }
         }
-        Require(app.GetDocumentCount() == 0, "A hand probe fixture remained open.");
-        return new JsonObject { ["openDocuments"] = 0 };
-    }
 
-    private static ModelDoc2 NewPart(ISldWorks app, string template) =>
-        app.NewDocument(template, 0, 0, 0) as ModelDoc2 ??
-        throw new InvalidOperationException("SolidWorks did not create the disposable part.");
-
-    private static void CloseFixture(ISldWorks app, ModelDoc2? model)
-    {
-        if (model is null)
-            return;
-        try
+        private void RawClear(Fixture part)
         {
-            if (model.GetPathName().Length == 0 && !model.GetSaveFlag())
-                app.QuitDoc(model.GetTitle());
-            else
-                throw new InvalidOperationException("The disposable part changed outside the probe and was left open.");
+            var checkpoint = _events!.Read();
+            Require(_cleanup!.MayMutate(part.Identity, checkpoint), "The raw control must run on an idle fixture.");
+            part.Model.ClearSelection2(true);
         }
-        finally { ComObjects.Release(model); }
+
+        internal JsonObject Close(Exception? original = null)
+        {
+            var failures = new List<Exception>();
+            if (original is not null)
+                failures.Add(original);
+            Attempt(() => _events?.Dispose(), failures);
+            foreach (var part in Enumerable.Reverse(_owned))
+            {
+                Attempt(() => CloseFixture(part), failures);
+                Attempt(() => ComObjects.Release(part.Model), failures);
+            }
+            Attempt(_scope.Dispose, failures);
+            if (failures.Count == 1)
+                ExceptionDispatchInfo.Throw(failures[0]);
+            if (failures.Count > 1)
+                throw new AggregateException("The UI probe reported multiple failures.", failures);
+            return new JsonObject { ["openDocuments"] = app.GetDocumentCount() };
+        }
+
+        private void CloseFixture(Fixture part)
+        {
+            var inventory = _scope.Inventory(app);
+            if (!inventory.Any(doc => doc.Identity == part.Identity.Identity))
+                return;
+            var title = part.Identity.Title;
+            Require(inventory.Contains(part.Identity) && part.Identity.Path.Length == 0 &&
+                inventory.Count(doc => SameDocumentName(doc, title)) == 1,
+                $"The disposable part '{title}' can no longer be uniquely identified and was left open.");
+            CheckIdle();
+            Require(!part.Model.GetSaveFlag() && part.Model.GetUpdateStamp() == part.Stamp &&
+                _scope.Inventory(app).Where(doc => SameDocumentName(doc, title))
+                    .SequenceEqual([part.Identity]),
+                $"The disposable part '{title}' changed and was left open.");
+            app.QuitDoc(title);
+            Require(!_scope.Inventory(app).Any(doc => doc.Identity == part.Identity.Identity),
+                $"The disposable part '{title}' remained open.");
+        }
+
+        private static bool SameDocumentName(UiDocument doc, string title) =>
+            StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileNameWithoutExtension(doc.Title), title) ||
+            StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileNameWithoutExtension(doc.Path), title);
+
+        private void CheckIdle()
+        {
+            if (InteractivePrecheck.FindBusy(app, pid) is { } busy)
+                throw new InvalidOperationException($"SolidWorks is busy: {busy}.");
+        }
     }
 
     private static string[] PlaneNames(ModelDoc2 doc)
@@ -245,59 +309,12 @@ internal static class UiOwnershipProbeJob
         throw new InvalidOperationException("The disposable part has fewer than three reference planes.");
     }
 
-    private static void Pick(ISldWorks app, int pid, ModelDoc2 doc, string[] planes, int[] order, int[] marks)
+    private static void Attempt(Action action, List<Exception> failures)
     {
-        CheckIdle(app, pid);
-        Require(UiDocument.Active(app) == UiDocument.Of(doc), "The probe part is no longer active.");
-        for (var index = 0; index < order.Length; index++)
-        {
-            var feature = ((PartDoc)doc).FeatureByName(planes[order[index]]) as Feature;
-            try { Require(feature?.Select2(index > 0, marks[index]) == true, "A reference plane could not be selected."); }
-            finally { ComObjects.Release(feature); }
-        }
-    }
-
-    private static void RestoreFeatures(ISldWorks app, int pid, ModelDoc2 doc, UiSelection baseline, UiSelection installed,
-        PartUiObservation events, PartUiObservation.Sample checkpoint)
-    {
-        var extension = doc.Extension;
-        var features = new List<object>();
-        try
-        {
-            foreach (var pick in baseline.Picks)
-            {
-                var entity = extension.GetObjectByPersistReference3(pick.Entity, out var status);
-                if (entity is not null)
-                    features.Add(entity);
-                Require(status == 0 && entity is Feature, "A saved pick cannot be restored as a feature.");
-            }
-            CheckIdle(app, pid);
-            Require(UiDocument.Active(app) == baseline.Document && installed.Matches(UiSelection.Capture(doc), doc) &&
-                checkpoint == events.Read(),
-                "The worker no longer owns the installed selection.");
-            for (var index = 0; index < features.Count; index++)
-                Require(((Feature)features[index]).Select2(index > 0, baseline.Picks[index].Mark), "A saved pick could not be restored.");
-        }
-        finally
-        {
-            foreach (var feature in features)
-                ComObjects.Release(feature);
-            ComObjects.Release(extension);
-        }
-    }
-
-    private static void Activate(ISldWorks app, ModelDoc2 doc)
-    {
-        int errors = 0;
-        var activated = app.ActivateDoc3(doc.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
-        try { Require(errors == 0 && UiDocument.Active(app) == UiDocument.Of(doc), $"Activation failed ({errors})."); }
-        finally { ComObjects.Release(activated); }
-    }
-
-    private static void CheckIdle(ISldWorks app, int pid)
-    {
-        if (InteractivePrecheck.FindBusy(app, pid) is { } busy)
-            throw new InvalidOperationException($"SolidWorks is busy: {busy}.");
+        try { action(); }
+#pragma warning disable CA1031 // Attempt each independent cleanup even when another one fails.
+        catch (Exception ex) { failures.Add(ex); }
+#pragma warning restore CA1031
     }
 
     private static void Require(bool condition, string message)

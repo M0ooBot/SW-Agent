@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swcommands;
 using SwAgent.Internal;
 using SwAgent.Win32.Windows;
 
@@ -8,8 +9,6 @@ namespace SwAgent.Host.Documents;
 /// <summary>Run immediately before UI mutation on the worker STA. Passive in-place reads bypass it.</summary>
 internal static class InteractivePrecheck
 {
-    private const int NoCommand = -3; // swCommands_NoCommand
-
     internal static string? FindBusy(ISldWorks app, int pid, bool hiddenOpen = false)
     {
         using var process = Process.GetProcessById(pid);
@@ -18,8 +17,11 @@ internal static class InteractivePrecheck
             return window;
 
         app.GetRunningCommandInfo(out int command, out string title, out _);
-        if (command != NoCommand)
-            return string.IsNullOrWhiteSpace(title) ? $"SolidWorks command {command}" : $"{title} (command {command})";
+        if (command != (int)swCommands_e.swCommands_NoCommand)
+        {
+            var name = Enum.GetName((swCommands_e)command) ?? "SolidWorks command";
+            return string.IsNullOrWhiteSpace(title) ? $"{name} ({command})" : $"{title} ({name}, {command})";
+        }
 
         var active = app.ActiveDoc;
         try
@@ -36,7 +38,16 @@ internal static class InteractivePrecheck
                 }
                 finally { ComObjects.Release(sketch); }
             }
-            return model.IsEditingSelf() ? null : "component edited in context";
+            if (model.IsEditingSelf())
+                return null;
+            var component = (model as AssemblyDoc)?.GetEditTargetComponent();
+            try
+            {
+                return component is Component2 edited
+                    ? $"component '{edited.Name2}' edited in context"
+                    : "component edited in context";
+            }
+            finally { ComObjects.Release(component); }
         }
         finally { ComObjects.Release(active); }
     }
