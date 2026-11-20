@@ -18,7 +18,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             // Clearing a selection is permitted only when the worker can still prove it owns
             // the installed list and SolidWorks is idle. A user or command may have taken it.
             if (!MayMutate(baseline.Document, checkpoint,
-                () => doc.Visible && installed!.Matches(scope, UiSelection.Capture(scope, doc), doc), windowsMatch))
+                () => doc.Visible && installed!.Matches(scope, UiSelection.Capture(scope, doc), doc), windowsMatch: windowsMatch))
                 return SelectionInterruption(baseline.Document, checkpoint);
 
             doc.ClearSelection2(true);
@@ -65,8 +65,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             var mark = desired[index].Mark;
             if (!MayMutate(expected.Document, checkpoint,
                 () => doc.Visible && expected.Matches(scope, UiSelection.Capture(scope, doc), doc),
-                () => (windowsMatch is null || windowsMatch()) && (guard is null || guard()),
-                throwIfBusy: startingMutation is not null))
+                guard, throwIfBusy: startingMutation is not null, windowsMatch: windowsMatch))
                 return SelectionInterruption(expected.Document, checkpoint);
 
             startingMutation?.Invoke();
@@ -162,9 +161,9 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
         PartUiObservation? otherPart = null, Func<bool>? windowsMatch = null)
     {
         var otherBefore = otherPart?.Read();
-        if (!MayMutate(current, checkpoint, () => CanActivate(destination),
-            () => (windowsMatch is null || windowsMatch()) && otherBefore == otherPart?.Read() && (guard is null || guard()),
-            throwIfBusy: startingMutation is not null))
+        if (!MayMutate(current, checkpoint, () => CanActivate(destination) && CanActivate(current),
+            () => otherBefore == otherPart?.Read() && (guard is null || guard()),
+            throwIfBusy: startingMutation is not null, windowsMatch: windowsMatch))
             return false;
 
         var errors = 0;
@@ -197,7 +196,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
                 if (item is not ModelDoc2 model)
                     return false;
                 var identity = scope.Identify(model);
-                if (StringComparer.OrdinalIgnoreCase.Equals(identity.Title, destination.Title))
+                if (MatchesActivationName(destination.Title, identity))
                     titles++;
                 if (identity == destination)
                     visible = model.Visible;
@@ -211,12 +210,34 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
         }
     }
 
-    internal bool MayMutate(UiDocument? expectedActive, PartUiObservation.Sample checkpoint,
-        Func<bool>? expectedState = null, Func<bool>? guard = null, bool throwIfBusy = false)
+    internal static bool MatchesActivationName(string title, UiDocument candidate)
     {
-        if (expectedState is not null && !expectedState())
+        var names = StringComparer.OrdinalIgnoreCase;
+        if (names.Equals(title, candidate.Title) || names.Equals(title, Path.GetFileName(candidate.Path)))
+            return true;
+
+        // ActivateDoc3 resolves a name without a SolidWorks file extension by filename stem.
+        return DocTypes.FromPath(title) == DocType.Other &&
+            (names.Equals(title, Path.GetFileNameWithoutExtension(candidate.Path)) ||
+                (DocTypes.FromPath(candidate.Title) != DocType.Other &&
+                    names.Equals(title, Path.GetFileNameWithoutExtension(candidate.Title))));
+    }
+
+    internal bool MayMutate(UiDocument? expectedActive, PartUiObservation.Sample checkpoint,
+        Func<bool>? expectedState = null, Func<bool>? guard = null, bool throwIfBusy = false,
+        Func<bool>? windowsMatch = null) =>
+        CheckMutation(expectedState,
+            () => (windowsMatch is null || windowsMatch()) && scope.Active(app) == expectedActive,
+            () => InteractivePrecheck.FindBusy(app, pid),
+            () => (guard is null || guard()) && checkpoint == events.Read(), throwIfBusy);
+
+    internal static bool CheckMutation(Func<bool>? expectedState, Func<bool>? windowsMatch, Func<string?> findBusy,
+        Func<bool> checkOwner, bool throwIfBusy)
+    {
+        if ((expectedState is not null && !expectedState()) || (windowsMatch is not null && !windowsMatch()))
             return false;
-        var busy = InteractivePrecheck.FindBusy(app, pid);
+        // The inventory and selection reads may have given a new command time to start.
+        var busy = findBusy();
         if (busy is not null)
         {
             if (throwIfBusy)
@@ -224,8 +245,7 @@ internal sealed class UiCleanup(ISldWorks app, int pid, UiDocumentScope scope, P
             return false;
         }
 
-        return (guard is null || guard()) &&
-            scope.Active(app) == expectedActive && checkpoint == events.Read();
+        return checkOwner();
     }
 
     private UiDisposition SelectionInterruption(UiDocument document, PartUiObservation.Sample checkpoint) =>

@@ -44,7 +44,7 @@ internal sealed class TemporaryPartUi(ISldWorks app, int pid, UiDocumentScope sc
         if (switched &&
             (previous is null || previousEvents is null ||
                 !cleanup.CanActivate(previous) || !cleanup.CanActivate(target)))
-            throw new InvalidOperationException("Temporary activation requires two observed parts with distinct SolidWorks titles.");
+            throw new InvalidOperationException("Temporary activation requires two observed parts with unambiguous SolidWorks activation names.");
 
         var checkpoint = events.Read();
         var baseline = UiSelection.Capture(scope, doc);
