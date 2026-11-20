@@ -16,6 +16,9 @@ public static class WriteCapabilities
 
     /// <summary>A backed-up dry run of the pinned convert-step script.</summary>
     public const string PackageStepDryRun = "package-step-dry-run-v1";
+
+    /// <summary>A reviewed package can use the guarded closed-part STEP actor and backup restore.</summary>
+    public const string PackagedStepExport = "package-closed-step-v1";
 }
 
 /// <summary>A durable write boundary that only the bridge may commit.</summary>

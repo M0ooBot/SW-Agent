@@ -15,7 +15,8 @@ public sealed record WriteFileState(WriteFileIdentity Identity, long Length, str
 public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string Source,
     WriteFileState SourceState, string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -37,6 +38,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
+        Package?.Validate(Code);
     }
 
     /// <summary>Checks whether a file name alone denotes a STEP output.</summary>

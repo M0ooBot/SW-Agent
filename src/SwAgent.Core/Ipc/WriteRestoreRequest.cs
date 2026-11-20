@@ -8,7 +8,8 @@ namespace SwAgent.Core.Ipc;
 /// <summary>The approved single STEP output restore, including both current and previous bytes.</summary>
 public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId, string OutputFolder,
     WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current = null, WriteFileState? Archived = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -25,6 +26,7 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
             throw new ArgumentException("The approved STEP restore scope is invalid.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
+        Package?.Validate(PackagedExportProvenance.SourceCode);
     }
 }
 
