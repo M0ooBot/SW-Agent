@@ -5,8 +5,8 @@ using Xunit;
 namespace SwAgent.Shim.Tests;
 
 /// <summary>
-/// The embedded tool list, src/Shared/mcp-tools.json (SPEC/01 §7, §11): the public tools, each
-/// read-only, with a description under 2,048 characters and an object input schema.
+/// The public tool list embedded from src/Shared/mcp-tools.json (SPEC/01 §7, §11), with effect
+/// hints, descriptions under 2,048 characters and object input schemas.
 /// </summary>
 public sealed class ToolCatalogTests
 {
@@ -35,7 +35,7 @@ public sealed class ToolCatalogTests
             Assert.False(string.IsNullOrWhiteSpace(description), name);
             Assert.True(description!.Length < 2048, $"{name}: description is {description.Length} characters");
             var annotations = tool.GetProperty("annotations");
-            var writes = name is "sw_run_snippet" or "sw_undo_change";
+            var writes = name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change";
             Assert.Equal(!writes, annotations.GetProperty("readOnlyHint").GetBoolean());
             if (writes)
                 Assert.True(annotations.GetProperty("destructiveHint").GetBoolean(), name);
