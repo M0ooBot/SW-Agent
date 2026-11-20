@@ -1,5 +1,7 @@
+using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
+using SwAgent.Host.Tests.Support;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
@@ -21,20 +23,29 @@ public sealed class CheapReadStampTests
     [Fact]
     public void Repeated_kit_calls_collect_two_samples_even_with_many_open_documents()
     {
-        var calls = 0;
-        var stamp = new CheapReadStamp(() =>
-        {
-            calls++;
-            return new(25_000, Bracket);
-        }, _findings);
+        var calls = new List<string>();
+        var model = StandIn.Create<ModelDoc2>(
+            ("GetPathName", _ => Record("path", "")),
+            ("GetTitle", _ => Record("title", "Part3")),
+            ("get_Visible", _ => Record("visible", true)));
+        var app = StandIn.Create<ISldWorks>(
+            ("GetDocumentCount", _ => Record("count", 25_000)),
+            ("get_ActiveDoc", _ => Record("active", model)));
+        var stamp = new CheapReadStamp(() => ReadSessionStamp.Capture(app), _findings);
 
         stamp.Begin();
         stamp.Begin();
         stamp.Verify(workSucceeded: true);
         stamp.Verify(workSucceeded: false);
 
-        Assert.Equal(2, calls);
+        Assert.Equal(["count", "active", "path", "title", "visible", "count", "active", "path", "title", "visible"], calls);
         Assert.Empty(_findings);
+
+        object Record(string call, object value)
+        {
+            calls.Add(call);
+            return value;
+        }
     }
 
     [Fact]
