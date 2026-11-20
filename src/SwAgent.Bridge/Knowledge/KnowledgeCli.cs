@@ -21,7 +21,8 @@ internal static class KnowledgeCli
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
         var log = new FileBridgeLog(dataRoot.LogsDir);
         var outcome = Task.Run(() => RunAsync(options, dataRoot, log)).GetAwaiter().GetResult();
-        log.Event("knowledge.cli", $"{(options.InstallPinnedKnowledge ? "--install-pinned-knowledge" : "--install-knowledge-zip")}: {outcome.Kind}: {outcome.Text}");
+        var command = options.GeneratePlugin ? "--generate-plugin" : options.InstallPinnedKnowledge ? "--install-pinned-knowledge" : "--install-knowledge-zip";
+        log.Event("knowledge.cli", $"{command}: {outcome.Kind}: {outcome.Text}");
         if (outcome.Kind is KnowledgeOutcomeKind.Installed or KnowledgeOutcomeKind.NothingToDo)
         {
             Console.Out.WriteLine(outcome.Text);
@@ -38,6 +39,8 @@ internal static class KnowledgeCli
         var updater = new KnowledgeUpdater(dataRoot, updaterOptions, service, log, TimeProvider.System);
         await using (updater.ConfigureAwait(false))
         {
+            if (options.GeneratePlugin)
+                return await updater.GeneratePluginAsync().ConfigureAwait(false);
             if (options.InstallKnowledgeZipPath is { } zip)
                 return await updater.InstallZipAsync(Path.GetFullPath(zip)).ConfigureAwait(false);
             if (updaterOptions.Source is null)

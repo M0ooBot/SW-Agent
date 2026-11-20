@@ -46,7 +46,7 @@ internal static class Program
         if (options.WriteToolsJsonPath is { } toolsJson)
             return WriteFile("--write-tools-json", () => ToolsJson.Write(toolsJson, BridgeVersions.Current().Bridge, DateTimeOffset.UtcNow));
         // SPEC/03 §13.5: before the mutex, so they work beside a running bridge; the knowledge lock orders them with it.
-        if (options.InstallPinnedKnowledge || options.InstallKnowledgeZipPath is not null)
+        if (options.InstallPinnedKnowledge || options.InstallKnowledgeZipPath is not null || options.GeneratePlugin)
             return KnowledgeCli.Run(options);
 
         var dataRoot = DataRoot.ForCurrentUser(options.Instance);
@@ -100,6 +100,7 @@ internal static class Program
                 await app.Dispatcher.BeginInvoke(() => app.Shutdown());
             }
         });
+        using var review = new KnowledgeReviewController(host.Knowledge, app.Dispatcher, !options.TestDialogNoActivate, log);
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));
         using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser, log))

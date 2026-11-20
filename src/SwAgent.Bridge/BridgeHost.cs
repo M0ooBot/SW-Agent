@@ -350,6 +350,14 @@ internal sealed class BridgeHost : IAsyncDisposable
             var outcome = await Knowledge.CheckAsync(fromTray: true, cancel).ConfigureAwait(false);
             return TestCommandOutcome.Answer($"{outcome.Kind.ToString().ToLowerInvariant()}: {outcome.Text}");
         });
+        commands.Add("knowledge-review", async (args, _) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("knowledge-review takes no arguments");
+            return await Knowledge.RequestReviewAsync().ConfigureAwait(false)
+                ? TestCommandOutcome.Answer(Knowledge.StatusLine)
+                : TestCommandOutcome.Fail("no knowledge review window is available");
+        });
         commands.Add("knowledge-install-pending", async (args, cancel) =>
         {
             if (args.Count != 2)
@@ -366,6 +374,13 @@ internal sealed class BridgeHost : IAsyncDisposable
                 return TestCommandOutcome.Fail("knowledge-rollback takes no arguments");
             var why = await Knowledge.RollbackAsync(cancel).ConfigureAwait(false);
             return why is null ? TestCommandOutcome.Answer(Knowledge.StatusLine) : TestCommandOutcome.Fail("not rolled back: " + why);
+        });
+        commands.Add("generate-plugin", async (args, cancel) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("generate-plugin takes no arguments");
+            var outcome = await Knowledge.GeneratePluginAsync(cancel).ConfigureAwait(false);
+            return outcome.Kind == KnowledgeOutcomeKind.Failed ? TestCommandOutcome.Fail(outcome.Text) : TestCommandOutcome.Answer(outcome.Text);
         });
         commands.Add("knowledge-status", (args, _) => Task.FromResult(args.Count != 0
             ? TestCommandOutcome.Fail("knowledge-status takes no arguments")

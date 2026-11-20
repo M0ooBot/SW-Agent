@@ -191,7 +191,8 @@ internal sealed class TrayIcon : IDisposable
     // SPEC/03 §17: the waiting-for-review balloon's click opens the review; the others act on nothing.
     private void OnKnowledgeNotice(Knowledge.KnowledgeNotice notice) => _dispatcher.BeginInvoke(() => Balloon(
         Fit(notice.Text, 250),
-        notice.Kind is Knowledge.KnowledgeNoticeKind.Refused or Knowledge.KnowledgeNoticeKind.CurrentUnusable ? ToolTipIcon.Warning : ToolTipIcon.Info,
+        notice.Kind is Knowledge.KnowledgeNoticeKind.Refused or Knowledge.KnowledgeNoticeKind.CurrentUnusable
+            or Knowledge.KnowledgeNoticeKind.PluginFailed ? ToolTipIcon.Warning : ToolTipIcon.Info,
         notice.Kind == Knowledge.KnowledgeNoticeKind.WaitingForReview ? _host.Knowledge.RequestReview : null));
 
     private void RefreshKnowledge()

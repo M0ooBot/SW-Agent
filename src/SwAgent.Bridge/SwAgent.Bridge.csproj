@@ -9,6 +9,9 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>SwAgent.Bridge</RootNamespace>
     <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF owns the application; declare DPI awareness before either WPF or the WinForms tray creates windows. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <UseWindowsForms>true</UseWindowsForms>
     <!-- LibraryImport source generation (the worker's job object) emits unsafe code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

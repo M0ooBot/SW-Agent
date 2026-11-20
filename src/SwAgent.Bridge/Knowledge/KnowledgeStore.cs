@@ -231,7 +231,11 @@ internal sealed class KnowledgeStore
     /// <param name="version">The version.</param>
     /// <param name="packageSha256">The <c>package.json</c> SHA-256.</param>
     /// <returns>The pending folder, or null when the pending package is not that one (or no longer intact).</returns>
-    public string? CheckPending(string version, string packageSha256)
+    public string? CheckPending(string version, string packageSha256) =>
+        ReadPendingPackage(version, packageSha256)?.Root;
+
+    /// <summary>Returns the verified pending package bound to the release and manifest hash.</summary>
+    public KnowledgePackage? ReadPendingPackage(string version, string packageSha256)
     {
         if (PendingVersion() != version || !SemanticVersion.TryParse(version, out var parsed))
             return null;
@@ -240,8 +244,7 @@ internal sealed class KnowledgeStore
         {
             if (PendingRelease.Read(_root.PendingReleasePath(version)).PackageSha256 != packageSha256)
                 return null;
-            PackageVerifier.CheckFolder(_root, folder, parsed!, _kit, packageSha256);
-            return folder;
+            return PackageVerifier.CheckFolder(_root, folder, parsed!, _kit, packageSha256);
         }
         catch (Exception ex) when (ex is KnowledgePackageException or KnowledgeRefusedException)
         {

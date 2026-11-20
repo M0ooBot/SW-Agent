@@ -10,11 +10,13 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <UseWPF>true</UseWPF>
     <!-- LibraryImport source generation (the process snapshot) emits unsafe code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="System.IO" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="ModelContextProtocol.Core" />
   </ItemGroup>
@@ -32,6 +34,8 @@
   <ItemGroup>
     <!-- The tolerant status.json reader the bridge and end-to-end tests share. -->
     <Compile Include="..\Shared\StatusJsonFile.cs" Link="Shared\StatusJsonFile.cs" />
+    <Compile Include="..\Shared\FakeKnowledgeFeed.cs" Link="Shared\FakeKnowledgeFeed.cs" />
+    <Compile Include="..\Shared\TestPackageBuilder*.cs" Link="Shared\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
