@@ -647,6 +647,26 @@ public sealed class KnowledgeUpdaterTests
     }
 
     [Fact]
+    public async Task An_oversized_pending_listing_preserves_the_update_failure_and_last_status()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        var previousStatus = rig.Updater.Status;
+        var pending = rig.Root.SkillsPendingDir;
+        Directory.CreateDirectory(pending);
+        var limit = VerifierLimits.Default.MaxEntries;
+        for (var i = 0; i <= limit; i++)
+            File.Create(Path.Combine(pending, i.ToString(System.Globalization.CultureInfo.InvariantCulture))).Dispose();
+
+        var outcome = await rig.CheckAsync();
+
+        Assert.Equal(KnowledgeOutcomeKind.Failed, outcome.Kind);
+        Assert.Contains($"The pending folder exceeds the {limit}-entry limit.", outcome.Text, StringComparison.Ordinal);
+        Assert.Equal(previousStatus, rig.Updater.Status);
+        Assert.True(rig.Log.Has("knowledge.statusNotRead"));
+        Assert.Equal("2.0.0", rig.Service.PackageVersion);
+    }
+
+    [Fact]
     public async Task A_release_above_the_zip_entry_limit_is_refused_before_install()
     {
         await using var rig = await KnowledgeRig.StartAsync();

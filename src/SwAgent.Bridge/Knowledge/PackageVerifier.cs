@@ -431,10 +431,17 @@ internal static class PackageVerifier
     private static FileStream OpenVerifiedSize(string fullPath, string relative, long expected)
     {
         var stream = File.OpenRead(fullPath);
-        if (stream.Length == expected)
+        try
+        {
+            if (stream.Length != expected)
+                throw new KnowledgeRefusedException($"'{relative}' is not the size package.json lists");
             return stream;
-        stream.Dispose();
-        throw new KnowledgeRefusedException($"'{relative}' is not the size package.json lists");
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     // R12-17: the scripts package.json lists are exactly the scripts/ folders, with their hashes, and say what their script.json says.

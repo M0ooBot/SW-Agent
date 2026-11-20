@@ -958,7 +958,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 _status = next;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or KnowledgePackageException)
         {
             _log.Event("knowledge.statusNotRead", ex.Message); // the last status stays; the next operation reads it again
             return;
