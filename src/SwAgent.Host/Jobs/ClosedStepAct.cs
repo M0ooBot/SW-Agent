@@ -74,6 +74,14 @@ internal static class ClosedStepAct
             RequireOriginal(snapshot, CancellationToken.None);
         });
         var report = transaction.Report(manifest);
+        if (plan.Package is { } package)
+        {
+            report["scriptId"] = PackagedExportProvenance.ScriptId;
+            report["packageVersion"] = package.PackageVersion;
+            report["manifestSha256"] = package.ManifestSha256;
+            report["scriptSha256"] = package.ScriptSha256;
+            report["planHash"] = request.PlanHash;
+        }
         report["verification"] = new JsonObject
         {
             ["sourceObservation"] = "continuous",
