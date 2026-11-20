@@ -33,7 +33,7 @@ function Get-ClaudeGenerationName([string] $MarketplaceDir) {
     $market = Read-JsonFile $path
     $plugins = @($market.plugins)
     if ($plugins.Count -ne 1 -or $plugins[0].source -isnot [string] -or
-        $plugins[0].source -cnotmatch '^\./(sw-agent(?:-[1-9][0-9]{0,8})?)$') {
+        $plugins[0].source -cnotmatch '^\./(sw-agent(?:-[1-9][0-9]{0,8})?)\z') {
         throw "$path does not name one SW-Agent generation in its source."
     }
     $Matches[1]

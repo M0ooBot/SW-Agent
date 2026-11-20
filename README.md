@@ -23,8 +23,8 @@ dotnet test --project tests/SwAgent.Core.Tests/SwAgent.Core.Tests.csproj
 
 ## Development install
 
-On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker and shim, builds the
-knowledge package, and registers local plugins for installed Claude Code and Codex clients on
+On Windows, from a clone (SPEC/01 §10): publishes the bridge, worker and shim, installs the
+pinned knowledge release, and registers local plugins for installed Claude Code and Codex clients on
 Windows and in the default WSL distro.
 It does not start SW-Agent (that attaches it to a running SolidWorks); it starts at the next logon,
 or pass `-Start`.
@@ -34,8 +34,7 @@ powershell -ExecutionPolicy Bypass -File tools\dev-install.ps1
 powershell -ExecutionPolicy Bypass -File tools\test-deny-hook.ps1
 ```
 
-The bridge verifies and installs the pinned knowledge release. `test-deny-hook.ps1`
-checks that the installed deny hooks refuse SolidWorks files on both sides;
+`test-deny-hook.ps1` checks that the installed deny hooks refuse SolidWorks files on both sides;
 `tools\test-dev-install.ps1 -ScratchRoot <new folder>` checks the install's own safety logic.
 
 Open a new session and ask the SW-Agent plugin to call `sw_status`. Both plugins provide the
