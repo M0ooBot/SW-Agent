@@ -157,7 +157,7 @@ internal static class Program
                 case "--fake-elevated": _elevated = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-shutdown-job-wait": shutdownJobWait = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-heartbeats": _heartbeats = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
-                case "--instance" or "--sw-pid" or "--test-delay-open": i++; break;
+                case "--instance" or "--sw-pid" or "--test-delay-open" or "--test-delay-work": i++; break;
                 default: break;
             }
         }

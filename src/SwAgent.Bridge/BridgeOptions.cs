@@ -73,6 +73,9 @@ internal sealed record BridgeOptions(
     bool TestDialogNoActivate = false,
     bool GeneratePlugin = false)
 {
+    /// <summary>The Debug acceptance delay before hidden model work, after releasing the visibility mutex.</summary>
+    public TimeSpan TestDelayWork { get; init; }
+
     /// <summary>The most test slots a bridge takes.</summary>
     public const int MaxTestSlots = 8;
 
@@ -93,7 +96,7 @@ internal sealed record BridgeOptions(
     /// <summary>The usage text.</summary>
     public const string Usage =
         "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge | --generate-plugin] [--started-by-task]\n" +
-        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
+        "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-delay-work <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
         "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...\n" +
         "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate]";
 
@@ -136,6 +139,8 @@ internal sealed record BridgeOptions(
             args.Add("--test-crash-at-start");
         if (TestDelayOpen > TimeSpan.Zero)
             args.AddRange(["--test-delay-open", TestDelayOpen.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)]);
+        if (TestDelayWork > TimeSpan.Zero)
+            args.AddRange(["--test-delay-work", TestDelayWork.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)]);
         if (TestSleepJob)
             args.Add("--test-sleep-job");
         return args;
@@ -179,10 +184,12 @@ internal sealed record BridgeOptions(
                     options = options with { TestCrashAtStart = true };
                     break;
                 case "--test-delay-open":
+                case "--test-delay-work":
                     var secondsText = Value(args, ref i, name);
                     if (!double.TryParse(secondsText, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) || seconds is <= 0 or > 3600)
-                        throw new ArgumentException($"--test-delay-open must be more than 0 and at most 3600 seconds (got '{secondsText}').");
-                    options = options with { TestDelayOpen = TimeSpan.FromSeconds(seconds) };
+                        throw new ArgumentException($"{name} must be more than 0 and at most 3600 seconds (got '{secondsText}').");
+                    var hold = TimeSpan.FromSeconds(seconds);
+                    options = name == "--test-delay-open" ? options with { TestDelayOpen = hold } : options with { TestDelayWork = hold };
                     break;
                 case "--test-sleep-job":
                     options = options with { TestSleepJob = true };

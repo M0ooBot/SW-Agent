@@ -248,6 +248,12 @@ internal static class Program
         Check(managerReplacement.Ok && session.Has(Dep) && !session.Has(A) && !session.Has(trigger),
             "File Manager closed a same-path replacement after confirming the original had closed.");
 
+        session.Remove(Dep);
+        session.OnOpen = null;
+        session.OnQuit = null;
+        var slashPath = ManagerDoc.RunOwned(session, () => session.Identity, "C:/Probe/a.SLDASM", 2, _ => 42);
+        Check(slashPath.Ok && !session.Has(A), "SolidWorks returned a backslash path for a slash-spelled hidden open.");
+
         Console.WriteLine("PASS both product helpers: independent overlap, same target, shared dependency, foreign and late newcomers, visibility suppression, rebuild takeover and stale leftover.");
     }
 
@@ -339,7 +345,7 @@ internal sealed class ProbeHost : IHiddenDocHost<ProbeDocument>, IHiddenOpenHost
         errors = 0;
         warnings = WarnAlreadyOpen ? 128 : 0;
         Opens++;
-        var doc = new ProbeDocument(path, TakeoverAfterLoad);
+        var doc = new ProbeDocument(Path.GetFullPath(path), TakeoverAfterLoad);
         _docs.Add(doc);
         OnOpen?.Invoke();
         return doc;
