@@ -108,7 +108,7 @@ internal static class Program
             WorkerGeneration = options.PipeName,
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
-                    WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedNativeClosedPart,
+                    WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport, WriteCapabilities.PackagedStepImport, WriteCapabilities.PackagedNativeClosedPart,
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure] : [],

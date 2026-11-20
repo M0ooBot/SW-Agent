@@ -57,18 +57,23 @@ internal static class WritePreflight
         var targets = new JsonArray();
         var targetPaths = new HashSet<string>(PathIdentity.Comparer);
         var targetIdentities = new HashSet<FileObjectIdentity>();
-        foreach (var requested in request.Targets)
+        if (request.NeutralSource is not null)
+            ClosedNeutralImport.RequireEmpty(app);
+        foreach (var requested in request.NeutralSource is { } input ? [input] : request.Targets)
         {
             cancel.ThrowIfCancellationRequested();
             var path = ResolveDeclaredPath(requested, "Target");
-            if (!string.Equals(Path.GetExtension(path), ".sldprt", StringComparison.OrdinalIgnoreCase))
-                throw new IOException($"Target '{path}' did not resolve to a SolidWorks part.");
+            if (request.NeutralSource is null
+                ? !ClosedStepPlan.IsPartLeaf(Path.GetFileName(path))
+                : !ClosedStepPlan.IsStepLeaf(Path.GetFileName(path)))
+                throw new IOException($"'{path}' did not resolve to the declared source file type.");
             if ((request.NativeEdit is null && Contains(output, path)) || Contains(protectedRoot, path))
                 throw new IOException($"Target '{path}' intersects the output folder or SW-Agent data root.");
             var identity = FileObjectIdentity.Read(path);
             targetPaths.Add(path);
             targetIdentities.Add(identity);
-            targets.Add(new JsonObject { ["path"] = path, ["identity"] = JsonSerializer.SerializeToNode(identity, Wire) });
+            if (request.NeutralSource is null)
+                targets.Add(new JsonObject { ["path"] = path, ["identity"] = JsonSerializer.SerializeToNode(identity, Wire) });
         }
 
         var existingOutput = request.NativeEdit is null ? Inventory(output, targetIdentities, cancel, recursive) : [];
@@ -80,7 +85,9 @@ internal static class WritePreflight
         foreach (var path in targetPaths)
         {
             cancel.ThrowIfCancellationRequested();
-            if (verifyClosedDependencies)
+            if (request.NeutralSource is not null)
+                RequireFileAvailable(path);
+            else if (verifyClosedDependencies)
             {
                 if (allowNativeClosure && request is { NativeEdit: { Feature: null }, StepFileName: not null })
                     closure = InspectClosure(app, ownership, path, protectedRoot, outputIdentity, cancel);
@@ -119,8 +126,10 @@ internal static class WritePreflight
             RequireUnambiguousOwnership(unresolved);
             var source = targetPaths.Single();
             var stepInputs = request.NativeEdit is null
-                ? ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel)
+                ? ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel, request.NeutralSource is not null)
                 : ReadNativeInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, cancel);
+            if (request.NeutralSource is not null && stepInputs.ExistingOutput is not null)
+                throw new IOException("STEP import requires a new native output filename.");
             var backupBytes = request.NativeEdit is null
                 ? checked(stepInputs.SourceState.Length +
                     (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0))
@@ -309,7 +318,7 @@ internal static class WritePreflight
     }
 
     private static ClosedStepInputs ReadStepInputs(string source, FileObjectIdentity sourceIdentity,
-        string output, FileObjectIdentity outputIdentity, string leaf, IReadOnlyList<OutputEntry> inventory, CancellationToken cancel)
+        string output, FileObjectIdentity outputIdentity, string leaf, IReadOnlyList<OutputEntry> inventory, CancellationToken cancel, bool neutral = false)
     {
         var destination = Path.Combine(output, leaf);
         if (inventory.Any(entry => entry.Directory && PathIdentity.Comparer.Equals(destination, entry.Path)))
@@ -318,6 +327,8 @@ internal static class WritePreflight
         using var observed = FileWriteObservation.Arm(inventory.Where(entry => !entry.Directory)
             .Select(entry => entry.Path).Prepend(source), cancel);
         observed.CaptureBaseline(cancel);
+        if (neutral)
+            StepPartInput.RequireStandalone(source, cancel);
         var sourceState = FileFingerprint.Read(source);
         if (sourceState.Identity != sourceIdentity)
             throw new IOException($"The source changed physical identity during preflight: {source}");

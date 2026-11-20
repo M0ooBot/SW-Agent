@@ -191,7 +191,9 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             "SwAgent.Kit.Features.SetDrivingDimension" or "SwAgent.Kit.Features.Rename" or "SwAgent.Kit.Features.GroupInFolder" or
             "SwAgent.ClosedPartEditor"
             ? "Available in full-API calls with an approved closed-part edit grant."
-            : TypeName switch
+            : FullName == "SwAgent.Kit.Docs.ImportStepPart"
+                ? "Available only to the approved convert-step-part package."
+                : TypeName switch
             {
                 "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant.",
                 "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using SwAgent.Core.Ipc;
 using Xunit;
 
@@ -5,6 +7,42 @@ namespace SwAgent.Core.Tests.Ipc;
 
 public sealed class WriteActRequestTests
 {
+    [Fact]
+    public void Neutral_import_allows_only_one_new_native_output_and_never_combines_with_a_native_closure()
+    {
+        const string metadata = """
+            {"id":"convert-step-part","title":"Import a standalone part","effects":"writes-new-files",
+             "status":"unverified","openTargets":false,"supportsDryRun":false,"irreversible":false,"params":[
+               {"name":"source","type":"file","required":true},
+               {"name":"output","type":"folder","role":"output","required":true},
+               {"name":"fileName","type":"string","required":true}]}
+            """;
+        const string code = PackagedFileProvenance.ImportPartSourceCode;
+        const string id = "c_00000000000000000000000001";
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(metadata + code)));
+        var package = new PackagedFileProvenance("2.2.0-e1.11", new string('a', 64), hash, metadata, []);
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var output = Path.GetFullPath("output");
+        var file = new WriteFileIdentity(1, 1, 0);
+        var source = new WriteFileState(new(1, 2, 0), 256, new string('b', 64));
+        const string name = "converted.SLDPRT";
+        var plan = new ClosedStepPlan(instance, code, Path.GetFullPath("source.step"), source, output,
+            file, name, null, "Default", [], package);
+        Assert.True(Parse(plan).Plan.ImportsPart);
+        Assert.Throws<ArgumentException>(() => Parse(plan with { ExistingOutput = source }));
+        Assert.Throws<ArgumentException>(() => Parse(plan with { OutputTree = null }));
+        Assert.Throws<ArgumentException>(() => Parse(plan with { NativeClosure = new([]) }));
+        Assert.Throws<ArgumentException>(() => Parse(plan with { Package = null }));
+        var recovery = new WriteRecoveryRequest(id, instance, output, file, name, NativeOutput: true);
+        Assert.Equal(recovery, WriteRecoveryRequest.Parse(recovery.ToPayload()));
+        Assert.Throws<ArgumentException>(() => WriteRecoveryRequest.Parse((recovery with { NativeClosure = new([]) }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WriteRecoveryRequest.Parse((recovery with { NativePart = true }).ToPayload()));
+
+        static WriteActRequest Parse(ClosedStepPlan candidate) =>
+            WriteActRequest.Parse(new WriteActRequest(id, "session", Guid.NewGuid().ToString("N"),
+                candidate.ComputeHash(), candidate).ToPayload());
+    }
+
     [Fact]
     public void A_native_closure_binds_transitive_edges_and_every_member_fingerprint()
     {

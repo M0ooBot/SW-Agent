@@ -4,6 +4,7 @@ using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Processes;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Journal;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Jobs;
@@ -518,6 +519,15 @@ internal sealed class WorkerHost
         try
         {
             result = await AfterSelectionAsync(run, job, selecting).ConfigureAwait(false) ?? await RunJobCoreAsync(run, job).ConfigureAwait(false);
+            if (run.Tool == WriteActRequest.Tool && result.Error is not null)
+            {
+                await _services.Sta.RunAsync(() =>
+                {
+                    if (_services.Connection.Instance is { } instance &&
+                        _services.States.For(instance).Journal.Entries.OfType<PendingNeutralImportEntry>().Any())
+                        ReplayAtAttach(instance);
+                }).ConfigureAwait(false);
+            }
         }
 #pragma warning disable CA1031 // A job failing outside its own code is still the job's result; the worker goes on.
         catch (Exception ex)

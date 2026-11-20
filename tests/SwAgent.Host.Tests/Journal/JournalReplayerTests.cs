@@ -130,6 +130,37 @@ public sealed class JournalReplayerTests : IDisposable
         Assert.DoesNotContain(_events, e => e.StartsWith("quit", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(null, "", false)]
+    [InlineData("import-test", "", false)]
+    [InlineData("unrelated-unsaved", "", true)]
+    [InlineData("unexpected-save", User, true)]
+    public void Interrupted_neutral_import_never_closes_or_claims_a_possible_residual(string? title, string path, bool visible)
+    {
+        var entry = new PendingNeutralImportEntry(JournalEntry.NewId(), _clock.Now.AddDays(-2),
+            @"C:\Spikes\input.step", "import-test");
+        Store.Save(JournalDocument.Empty.WithEntry(Instance.Pid, Instance.Started, entry));
+        var host = new FakeHiddenDocHost(_events);
+        if (title is not null)
+            host.AddDocument(new FakeDoc(path, title) { Visible = visible, Dirty = true });
+
+        var pass = new JournalReplayer<FakeDoc>(Provider(), _ => host, _log, _clock).Replay(Instance);
+
+        Assert.Equal(title is null ? ReplayOutcome.Done : ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.DoesNotContain(_events, item => item.StartsWith("quit", StringComparison.Ordinal));
+        var remaining = Store.Load()!.EntriesFor(Instance.Pid, Instance.Started);
+        if (title is null)
+        {
+            Assert.Empty(remaining);
+        }
+        else
+        {
+            Assert.Contains(path.Length == 0 ? title : path, pass.Summary, StringComparison.Ordinal);
+            Assert.Equal(entry, Assert.Single(remaining));
+            Assert.Contains(host.Documents, document => document.Title == title && document.Dirty);
+        }
+    }
+
     [Fact]
     public void Documents_the_user_has_are_never_closed()
     {

@@ -443,6 +443,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             what.ValueKind == JsonValueKind.String && what.GetString() == "closedStepProbe" &&
             payload.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object)
         {
+            if (args.TryGetProperty("neutralImportTransaction", out _))
+                return PackagedFileProvenance.ImportPartSourceCode;
             if (WriteRecipeProbe.Read(args) is { } recipe)
                 return recipe.Code;
             if (args.TryGetProperty("package", out var package) && package.ValueKind == JsonValueKind.Object &&
@@ -562,7 +564,10 @@ internal sealed class JobRunner(JobRunnerServices services)
                         : null;
                     var recipe = WriteRecipeProbe.Read(args);
                     var recovery = args.TryGetProperty("nativeBatchRecoveryPrepare", out _);
-                    if (recovery || args.TryGetProperty("nativeBatchTransaction", out _))
+                    if (args.TryGetProperty("neutralImportTransaction", out var neutral))
+                        result = NeutralImportGateProbe.Run(instance, hidden, services.DataRoot, state.Journal, caller, neutral,
+                            package ?? throw new ArgumentException("A reviewable package binding is required."), Execute, findings.Add, cancel);
+                    else if (recovery || args.TryGetProperty("nativeBatchTransaction", out _))
                         result = ClosedPartGateBatchProbe.Run(instance, host, hidden, state.Journal, caller, Execute, findings.Add, cancel,
                             recovery ? services.DataRoot : null);
                     else

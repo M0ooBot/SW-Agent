@@ -70,8 +70,8 @@ internal static class StepRestorePreflight
             throw new IOException("The STEP restore requires enough space for its private backups on the same volume.");
         cancel.ThrowIfCancellationRequested();
         var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
-            target.FileName, current, State(archive), tree);
-        var inputs = new StepRestoreInputs(plan, archive is null ? null : Path.Combine(previousPath, StepOutputChange.BackupLeaf),
+            target.FileName, current, State(archive), tree, NativeOutput: target.NativeOutput);
+        var inputs = new StepRestoreInputs(plan, archive is null ? null : Path.Combine(previousPath, StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.FileName)),
             ClosedStepAct.ExistingState(current) != prior.Staged);
         return new JsonObject
         {

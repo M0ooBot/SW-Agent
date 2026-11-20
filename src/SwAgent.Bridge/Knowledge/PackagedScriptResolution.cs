@@ -33,7 +33,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
             script.Sha256 == UpgradeTargetInspection.ScriptSha256;
         var expectedEffect = script.Id switch
         {
-            PackageWriteBinding.SupportedId or PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => "writes-new-files",
+            PackageWriteBinding.SupportedId or PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId or PackagedFileProvenance.ImportPartScriptId => "writes-new-files",
             _ when PackagedFileProvenance.IsNativeScript(script.Id) => "modifies-models",
             _ => null,
         };
@@ -74,7 +74,9 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     var title = provenance.Validate(code);
                     var scope = PackagedFileProvenance.IsNativeScript(script.Id)
                         ? WritePreflightRequest.FromPackagedNative(script.Id, parameters, caller)
-                        : WritePreflightRequest.FromPackagedExport(parameters, caller);
+                        : script.Id == PackagedFileProvenance.ImportPartScriptId
+                            ? WritePreflightRequest.FromPackagedImport(parameters, caller)
+                            : WritePreflightRequest.FromPackagedExport(parameters, caller);
                     return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
                 }
                 if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)

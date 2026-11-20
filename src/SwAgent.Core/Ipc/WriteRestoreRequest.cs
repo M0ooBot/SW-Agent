@@ -12,7 +12,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeRestoreBatch? NativeBatch = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeOutput = false)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -23,7 +24,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
             !WriteActRequest.IsChangeId(PriorChangeId) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(OutputFolder) || !ClosedStepPlan.IsIdentity(OutputIdentity) ||
-            !(NativePart ? ClosedStepPlan.IsPartLeaf(FileName) : ClosedStepPlan.IsStepLeaf(FileName)) ||
+            !(NativePart || NativeOutput ? ClosedStepPlan.IsPartLeaf(FileName) : ClosedStepPlan.IsStepLeaf(FileName)) ||
+            (NativeOutput && (NativePart || OutputTree is null)) ||
             (NativeBatch is null && Current is null && Archived is null) ||
             (NativePart && (OutputTree is not null || (NativeBatch is null && Archived is null))) ||
             (Current is not null && !ClosedStepPlan.IsFingerprint(Current)) ||
@@ -32,7 +34,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
         Package?.ValidateArchived();
-        if (Package is { } package && PackagedFileProvenance.IsNativeScript(package.Id) != NativePart)
+        if (Package is { } package && (PackagedFileProvenance.IsNativeScript(package.Id) != NativePart ||
+            (package.Id == PackagedFileProvenance.ImportPartScriptId) != NativeOutput))
             throw new ArgumentException("The archived package does not match the restore profile.");
         if (Package is { } nativePackage &&
             ((nativePackage.Id == PackagedFileProvenance.LinkedDimensionScriptId) != (NativeClosure is not null)))

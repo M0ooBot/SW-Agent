@@ -130,6 +130,22 @@ public static partial class Kit
             export.Export(source, destination);
         }
 
+        /// <summary>Stages a native part from an approved standalone STEP input.</summary>
+        /// <param name="source">The approved STEP input.</param>
+        /// <param name="destination">The approved new native part path.</param>
+        /// <entry id="files-01-batch-convert-step" />
+        [Entry("files-01-batch-convert-step")]
+        public static void ImportStepPart(SwPath source, SwPath destination)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IDocumentImportRuntime import)
+                throw new InvalidOperationException("This job has no STEP import grant.");
+            import.ImportStepPart(source, destination);
+        }
+
         /// <summary>Finds an open document in the verified scope by a case-insensitive title substring, checking the active document first.</summary>
         /// <param name="titleSubstring">A nonempty substring of the document's SolidWorks title.</param>
         /// <returns>The matching model, or null. Borrow the handle on the job's STA for this call only. The worker releases it.</returns>

@@ -7,7 +7,8 @@ namespace SwAgent.Core.Ipc;
 /// <summary>Inspection scope of an export snippet. Its code stays in the bridge's durable record.</summary>
 public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeBatch = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeBatch = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NeutralSource = null)
 {
     /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
     public const string Tool = "write_preflight";
@@ -80,6 +81,22 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         return new(null, [target!], folder!, leaf);
     }
 
+    /// <summary>Binds an existing neutral input and an ordinary new native leaf with no model targets.</summary>
+    public static WritePreflightRequest FromPackagedImport(JsonElement parameters, CallerInfo caller)
+    {
+        const string tool = VerifiedScriptRequest.PackageTool;
+        var fields = SnippetRequest.Fields(parameters, tool);
+        var input = SnippetRequest.Text(fields.GetValueOrDefault("source"), "source", 32_767, tool);
+        var output = SnippetRequest.Text(fields.GetValueOrDefault("output"), "output", 32_767, tool);
+        var leaf = SnippetRequest.Text(fields.GetValueOrDefault("fileName"), "fileName", 255, tool);
+        if (fields.Count != 3 || !ClosedStepPlan.IsPartLeaf(leaf) ||
+            !PathTranslator.TryToWindows(input, caller, out var source, out _) ||
+            !ClosedStepPlan.IsStepLeaf(Path.GetFileName(source)) ||
+            !PathTranslator.TryToWindows(output, caller, out var folder, out _))
+            throw new ArgumentException($"{tool}: convert-step-part requires a STEP source, output folder and new native part filename.");
+        return new(null, [], folder!, leaf, NeutralSource: source);
+    }
+
     /// <summary>Binds the declared target and typed action of a reviewed native part script.</summary>
     public static WritePreflightRequest FromPackagedNative(string id, JsonElement parameters, CallerInfo caller)
     {
@@ -121,7 +138,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     public static WritePreflightRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit" or "nativeBatch")) ||
+        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit" or "nativeBatch" or "neutralSource")) ||
             !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
@@ -129,7 +146,14 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
             request.Targets is null || string.IsNullOrWhiteSpace(request.OutputFolder) ||
             (request.NativeBatch ? request.Targets.Count < 2 || request.NativeEdit is not { Feature: null } : request.Targets.Count > 1))
             throw new ArgumentException("The bound export preflight scope is invalid.");
-        if (request.NativeEdit is { } edit)
+        if (request.NeutralSource is { } source)
+        {
+            if (request.Targets.Count != 0 || request.NativeEdit is not null || request.NativeBatch ||
+                !Path.IsPathFullyQualified(source) || !ClosedStepPlan.IsStepLeaf(Path.GetFileName(source)) ||
+                !ClosedStepPlan.IsPartLeaf(request.StepFileName))
+                throw new ArgumentException("The neutral import scope must bind one STEP source and a new native part with no native targets.");
+        }
+        else if (request.NativeEdit is { } edit)
         {
             edit.Validate();
             if (request.Targets.Count == 0 || !ClosedStepPlan.IsPartLeaf(request.StepFileName) ||

@@ -35,6 +35,9 @@ public static class WriteCapabilities
     /// <summary>A reviewed package can use the guarded closed-part STEP actor and backup restore.</summary>
     public const string PackagedStepExport = "package-closed-step-v1";
 
+    /// <summary>Imports an approved neutral STEP source into a new native part and restores that output.</summary>
+    public const string PackagedStepImport = "package-import-step-part-v1";
+
     /// <summary>Closed STEP export with an explicitly approved, journal-backed AP214 preference.</summary>
     public const string ClosedStepPreferences = "closed-step-prefs-v1";
 }

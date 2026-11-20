@@ -110,6 +110,7 @@ public sealed record JournalInstance(
 [JsonDerivedType(typeof(DocumentVisibleEntry), "documentVisible")]
 [JsonDerivedType(typeof(HiddenOpenEntry), "hiddenOpen")]
 [JsonDerivedType(typeof(ScopedHiddenOpenEntry), "scopedHiddenOpen")]
+[JsonDerivedType(typeof(PendingNeutralImportEntry), "pendingNeutralImport")]
 [JsonDerivedType(typeof(GraphicsEntry), "graphics")]
 [JsonDerivedType(typeof(CommandInProgressEntry), "commandInProgress")]
 [JsonDerivedType(typeof(PreferenceEntry), "preference")]
@@ -149,6 +150,17 @@ public record HiddenOpenEntry(string Id, DateTimeOffset At, string Path, IReadOn
 /// <param name="OwnedPaths">The observed newcomers within scope, or null while the call is in flight.</param>
 public sealed record ScopedHiddenOpenEntry(string Id, DateTimeOffset At, string Path, IReadOnlyList<string> OpenBefore,
     IReadOnlyList<string> Scope, IReadOnlyList<string>? OwnedPaths = null) : HiddenOpenEntry(Id, At, Path, OpenBefore);
+
+/// <summary>
+/// Written before importing into an empty instance. Recovery may identify candidates for reporting
+/// but never assumes that a document still belongs to a dead worker.
+/// </summary>
+/// <param name="Id">The entry id.</param>
+/// <param name="At">When it was written.</param>
+/// <param name="Source">The private STEP input path.</param>
+/// <param name="ExpectedTitle">The expected SolidWorks title, for diagnostics only.</param>
+public sealed record PendingNeutralImportEntry(string Id, DateTimeOffset At, string Source, string ExpectedTitle)
+    : JournalEntry(Id, At);
 
 /// <summary>
 /// Written before a graphics or FeatureManager update setting is turned off on a document (SPEC/02 §7.2;

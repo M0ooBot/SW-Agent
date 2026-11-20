@@ -61,7 +61,7 @@ internal static class StepRestoreAct
             CheckTree(plan.Archived is not null, requireApproved: false, CancellationToken.None);
         });
         var report = transaction.Report(manifest);
-        if (plan.NativePart)
+        if (plan.NativePart || plan.NativeOutput)
             report["summary"] = "Verified the native part restore from backup.";
         ClosedStepAct.AddPackageProvenance(report, plan.Package, request.PlanHash);
         if (closure is not null)

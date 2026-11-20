@@ -45,17 +45,19 @@ internal sealed class ClosedPartSnapshot : IDisposable
     /// <param name="expected">File identity approved by preflight.</param>
     /// <param name="privateDirectory">A fresh worker-owned directory outside the approved output tree.</param>
     /// <param name="cancel">Stops capture before or between synchronous copies and observation fences.</param>
+    /// <param name="neutral">Whether the source is a neutral STEP input.</param>
     internal static ClosedPartSnapshot Capture(string source, FileObjectIdentity expected, string privateDirectory,
-        CancellationToken cancel)
+        CancellationToken cancel, bool neutral = false)
     {
-        if (!string.Equals(Path.GetExtension(source), ".SLDPRT", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("The snapshot source must be a native SolidWorks part.", nameof(source));
+        if (neutral ? !SwAgent.Core.Ipc.ClosedStepPlan.IsStepLeaf(Path.GetFileName(source)) :
+            !string.Equals(Path.GetExtension(source), ".SLDPRT", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The snapshot source has the wrong file type for this write.", nameof(source));
         var root = Path.GetPathRoot(privateDirectory) ??
             throw new IOException("The private work directory is not local.");
         var size = new FileInfo(source).Length;
         if (size > new DriveInfo(root).AvailableFreeSpace / 2)
             throw new IOException("The snapshot and source backup do not fit the private volume.");
-        var backup = Path.Combine(privateDirectory, "backup.SLDPRT");
+        var backup = Path.Combine(privateDirectory, neutral ? "backup.step" : "backup.SLDPRT");
         var snapshot = Path.Combine(privateDirectory, "snapshot", Path.GetFileName(source));
         Directory.CreateDirectory(Path.GetDirectoryName(snapshot)!);
 

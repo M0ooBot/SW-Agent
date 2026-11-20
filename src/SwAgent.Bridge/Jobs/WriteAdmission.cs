@@ -244,6 +244,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 if (target.Request.NativeClosure is not null &&
                     !HasCapability(slot.Supervisor.Snapshot(), attached, generation, WriteCapabilities.NativePartClosure))
                     return;
+                if (target.Request.NativeOutput &&
+                    !HasCapability(slot.Supervisor.Snapshot(), attached, generation, WriteCapabilities.PackagedStepImport))
+                    return;
                 if (record.Stage == ChangeStage.NeedsRecovery)
                     changes.Advance(id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
@@ -426,6 +429,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     if (previous.NativeClosure is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativePartClosure))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a linked native part."));
+                    if (previous.NativeOutput &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepImport))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a created native part."));
                     if (provenance is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(provenance)))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore this packaged file write."));
@@ -605,6 +611,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var linkedPackage = package?.Provenance.Id == PackagedFileProvenance.LinkedDimensionScriptId;
         if (package is not null && linkedPackage != (plan.NativeClosure is not null))
             throw new ArgumentException("The observed native dependency scope differs from the reviewed package profile.");
+        if (plan.ImportsPart && (running.Export?.NeutralSource is not { } input ||
+            !PathIdentity.Comparer.Equals(plan.Source, input)))
+            throw new ArgumentException("The observed STEP input differs from the requested source.");
         var nonce = Guid.NewGuid();
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
@@ -639,8 +648,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         var paths = new List<WriteApprovalPath>
         {
-            new("Closed source", plan.Source, plan.SourceState.Sha256),
-            new(plan.ExistingOutput is null ? "Create STEP" : "Replace STEP", destination, plan.ExistingOutput?.Sha256),
+            new(plan.ImportsPart ? "STEP input to back up and preserve" : "Closed source", plan.Source, plan.SourceState.Sha256),
+            new(plan.ImportsPart ? "Create native part" : plan.ExistingOutput is null ? "Create STEP" : "Replace STEP", destination, plan.ExistingOutput?.Sha256),
         };
         AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
         var purpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
@@ -694,6 +703,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (plan.PriorChangeId != previous.ChangeId || plan.Instance != running.Instance ||
             plan.OutputFolder != previous.OutputFolder || plan.OutputIdentity != previous.OutputIdentity ||
             plan.FileName != previous.FileName || plan.NativePart != previous.NativePart ||
+            plan.NativeOutput != previous.NativeOutput ||
             !WriteNativeClosure.Matches(plan.NativeClosure, previous.NativeClosure))
             throw new ArgumentException("The observed restore scope differs from the previous approved output.");
         if (previous.NativeBatch is { } earlier)
@@ -792,7 +802,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return new(new(previous.Id, attached, export.Plan.OutputFolder, export.Plan.OutputIdentity, export.Plan.FileName,
                     NativePart: export.Plan.NativeEdit is not null, NativeBatch: export.Plan.NativeBatch is { } batch
                         ? new(export.PlanHash, batch.Select(item => new WriteNativeFile(item.OutputFolder, item.OutputIdentity, item.FileName)).ToArray())
-                        : null, NativeClosure: export.Plan.NativeClosure), export.Plan.Package);
+                        : null, NativeClosure: export.Plan.NativeClosure, NativeOutput: export.Plan.ImportsPart), export.Plan.Package);
         }
         else if (previous.Tool == UndoTool)
         {
@@ -802,7 +812,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName,
                     restore.Plan.NativePart, NativeBatch: restore.Plan.NativeBatch is { } batch
                         ? new(restore.PlanHash, batch.Files.Select(item => item.Scope).ToArray()) : null,
-                    NativeClosure: restore.Plan.NativeClosure), restore.Plan.Package);
+                    NativeClosure: restore.Plan.NativeClosure, NativeOutput: restore.Plan.NativeOutput), restore.Plan.Package);
         }
         throw new ArgumentException("The retained approval does not match the published file change.");
     }
@@ -918,6 +928,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private static string PackagedCapability(PackagedFileProvenance package) => package.Id switch
     {
+        PackagedFileProvenance.ImportPartScriptId => WriteCapabilities.PackagedStepImport,
         PackagedFileProvenance.NativeDimensionScriptId => WriteCapabilities.PackagedNativeClosedPart,
         PackagedFileProvenance.LinkedDimensionScriptId => WriteCapabilities.NativePartClosure,
         PackagedFileProvenance.RenameScriptId or PackagedFileProvenance.GroupScriptId => WriteCapabilities.PackagedNativeFeature,

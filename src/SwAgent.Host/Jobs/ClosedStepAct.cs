@@ -20,15 +20,15 @@ internal static class ClosedStepAct
 {
     internal static JsonObject Run(WriteActRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
         HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<ChangeBoundary> acknowledge, Action<IDocumentExportRuntime, ScriptParams> execute,
-        Action<JobFinding> reportFinding, CancellationToken cancel)
+        Action<JobFinding> reportFinding, CancellationToken cancel, Action? beforeImport = null, Action? afterImport = null)
     {
         var plan = request.Plan;
         if (plan.Instance != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var app = (ISldWorks)instance.App;
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
-            throw new IOException("Closed STEP export is verified only on SolidWorks 2026 SP0.");
-        RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: true, cancel);
+            throw new IOException("The closed STEP file gate is verified only on SolidWorks 2026 SP0.");
+        Recheck(verifyClosedDependencies: !plan.ImportsPart, cancel);
         if (plan.OutputTree is null)
             RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
 
@@ -36,7 +36,7 @@ internal static class ClosedStepAct
         var work = backup.Path;
         using var output = OutputDirectory.Pin(plan.OutputFolder, Identity(plan.OutputIdentity));
         RequireSpace(work, plan);
-        using var snapshot = ClosedPartSnapshot.Capture(plan.Source, Identity(plan.SourceState.Identity), work, cancel);
+        using var snapshot = ClosedPartSnapshot.Capture(plan.Source, Identity(plan.SourceState.Identity), work, cancel, neutral: plan.ImportsPart);
         if (snapshot.Baseline.Length != plan.SourceState.Length ||
             !snapshot.Baseline.Sha256.Equals(plan.SourceState.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The approved source bytes changed before backup.");
@@ -48,21 +48,23 @@ internal static class ClosedStepAct
 
         using var ui = new UiDocumentScope();
         var before = CaptureSession(app, ui, cancel);
+        if (plan.ImportsPart)
+            ClosedNeutralImport.RequireEmpty(app);
         RequireOriginal(snapshot, cancel);
         CheckTree(plan.ExistingOutput is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
 
-        var runtime = new ExportRuntime(app, caller, plan, snapshot, hidden, work,
-            new JournaledPreferences(new SldWorksSettings(app), journal), cancel);
+        var runtime = new StepFileRuntime(instance, caller, plan, snapshot, hidden, work, journal,
+            new JournaledPreferences(new SldWorksSettings(app), journal), beforeImport, afterImport, cancel);
         var parameters = new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            ["targets"] = Array.AsReadOnly(new[] { plan.Source }),
+            [plan.ImportsPart ? "source" : "targets"] = plan.ImportsPart ? plan.Source : Array.AsReadOnly(new[] { plan.Source }),
             ["output"] = plan.OutputFolder,
             ["fileName"] = plan.FileName,
         });
         execute(runtime, parameters);
-        if (!runtime.Exported)
-            throw new IOException("The approved snippet did not stage its export.");
+        if (!runtime.Staged)
+            throw new IOException("The approved script did not stage its output.");
         snapshot.VerifyCopies();
         CheckSession(cancel);
         RequireOriginal(snapshot, cancel);
@@ -85,11 +87,21 @@ internal static class ClosedStepAct
             ["sourceObservation"] = "continuous",
             ["sessionPreserved"] = true,
             ["stepHashMatched"] = true,
-            ["geometryImported"] = false,
+            ["geometryImported"] = plan.ImportsPart,
+
             ["outputTree"] = tree is null ? "selected leaf only" : "approved inventory, verified backups and final comparison",
             ["outputNamespaceCoverage"] = "sampled without checking transient unrelated names",
         };
+        if (runtime.ImportVolume is { } volume)
+        {
+            report["summary"] = "Created a verified independent native part from STEP.";
+            report["verification"]!["volumeM3"] = volume;
+        }
         return report;
+
+        void Recheck(bool verifyClosedDependencies, CancellationToken token) =>
+            RecheckOwnership(plan.Instance, plan.ImportsPart ? [] : [plan.Source], plan.OutputFolder, instance, data,
+                verifyClosedDependencies, token, plan.ImportsPart ? plan.Source : null);
 
         void CheckBeforePublication(bool destinationPresent)
         {
@@ -105,7 +117,7 @@ internal static class ClosedStepAct
                 throw new IOException(changed.Detail);
             }
             // The source already passed dependency preflight and its continuous observer is still armed.
-            RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
+            Recheck(verifyClosedDependencies: false, cancel);
         }
         void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
             StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
@@ -141,11 +153,11 @@ internal static class ClosedStepAct
     }
 
     internal static void RecheckOwnership(InstanceRef approved, IReadOnlyList<string> targets, string outputFolder,
-        AttachedInstance instance, DataRoot data, bool verifyClosedDependencies, CancellationToken cancel)
+        AttachedInstance instance, DataRoot data, bool verifyClosedDependencies, CancellationToken cancel, string? neutralSource = null)
     {
         if (approved != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
-        var request = new WritePreflightRequest(approved, targets, outputFolder);
+        var request = new WritePreflightRequest(approved, targets, outputFolder, NeutralSource: neutralSource);
         var current = WritePreflight.Inspect(request, instance, data.Root, verifyClosedDependencies, cancel);
         if (current["unverifiedOwnership"] is not JsonArray unresolved)
             throw new IOException("Write ownership has not been verified for the full scope.");
@@ -233,14 +245,27 @@ internal static class ClosedStepAct
     internal static void RequireSession(ISldWorks app, UiDocumentScope ui, SessionState expected, CancellationToken cancel) =>
         _ = CaptureSession(app, ui, cancel, expected);
 
-    private sealed class ExportRuntime(ISldWorks app, CallerContext caller, ClosedStepPlan plan,
-        ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, string work, JournaledPreferences preferences,
-        CancellationToken cancel) : IDocumentExportRuntime, IPreferenceRuntime
+    private sealed class StepFileRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
+        ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, string work, WorkerJournal journal,
+        JournaledPreferences preferences, Action? beforeImport, Action? afterImport, CancellationToken cancel) : IDocumentExportRuntime, IDocumentImportRuntime, IPreferenceRuntime
     {
-        public ISldWorks App => app;
+        public ISldWorks App => (ISldWorks)instance.App;
         public CallerContext Caller => caller;
         public CancellationToken Cancel => cancel;
-        internal bool Exported { get; private set; }
+        internal bool Staged { get; private set; }
+        internal double? ImportVolume { get; private set; }
+
+        public void ImportStepPart(SwPath source, SwPath destination)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!plan.ImportsPart || Staged || !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
+                !PathIdentity.Comparer.Equals(destination.WindowsPath, Path.Combine(plan.OutputFolder, plan.FileName)))
+                throw new InvalidOperationException("The STEP import arguments do not match the approved scope.");
+            RequireOriginal(snapshot, cancel);
+            var stage = Path.Combine(work, StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, plan.FileName));
+            ImportVolume = ClosedNeutralImport.Stage(instance, journal, hidden, snapshot.Snapshot, stage, cancel, beforeImport, afterImport);
+            Staged = true;
+        }
 
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
             throw new InvalidOperationException("This write grant only allows the approved export.");
@@ -256,11 +281,11 @@ internal static class ClosedStepAct
         public void Export(SwPath source, SwPath destination)
         {
             cancel.ThrowIfCancellationRequested();
-            if (Exported || !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
+            if (plan.ImportsPart || Staged || !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
                 !PathIdentity.Comparer.Equals(destination.WindowsPath, Path.Combine(plan.OutputFolder, plan.FileName)))
                 throw new InvalidOperationException("The export arguments do not match the approved scope.");
             var staged = Path.Combine(work, StepOutputChange.StagedLeaf);
-            var host = new SldWorksHiddenDocHost(app, plan.Instance.Pid, plan.Instance.Start);
+            var host = new SldWorksHiddenDocHost(App, plan.Instance.Pid, plan.Instance.Start);
             if (host.Dependencies(snapshot.Snapshot).Count != 0)
                 throw new IOException("The private snapshot reports external file dependencies.");
             hidden.With(snapshot.Snapshot, model =>
@@ -269,7 +294,7 @@ internal static class ClosedStepAct
                 ClosedPartStepExport.Write(model, snapshot.Snapshot, staged, plan.Configuration);
                 return 0;
             }, cancel);
-            Exported = true;
+            Staged = true;
         }
 
     }

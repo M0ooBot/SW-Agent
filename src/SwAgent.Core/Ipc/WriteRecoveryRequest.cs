@@ -8,7 +8,8 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeFileSet? NativeBatch = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeOutput = false)
 {
     /// <summary>Internal worker tool name, absent from MCP discovery.</summary>
     public const string Tool = "write_recover";
@@ -23,14 +24,15 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     public static WriteRecoveryRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Keys.Any(field => field is not ("changeId" or "instance" or "outputFolder" or "outputIdentity" or "fileName" or "nativePart" or "nativeBatch" or "nativeClosure")))
+        if (fields.Keys.Any(field => field is not ("changeId" or "instance" or "outputFolder" or "outputIdentity" or "fileName" or "nativePart" or "nativeBatch" or "nativeClosure" or "nativeOutput")))
             throw new ArgumentException("Unexpected write recovery fields.");
         var request = payload.Deserialize(IpcJsonContext.Default.WriteRecoveryRequest);
         if (request is null || !WriteActRequest.IsChangeId(request.ChangeId) ||
             request.Instance is not { Pid: > 0, Start: var start } || start == default ||
             string.IsNullOrWhiteSpace(request.OutputFolder) || !Path.IsPathFullyQualified(request.OutputFolder) ||
             !ClosedStepPlan.IsIdentity(request.OutputIdentity) ||
-            !(request.NativePart ? ClosedStepPlan.IsPartLeaf(request.FileName) : ClosedStepPlan.IsStepLeaf(request.FileName)))
+            (request.NativePart && request.NativeOutput) ||
+            !(request.NativePart || request.NativeOutput ? ClosedStepPlan.IsPartLeaf(request.FileName) : ClosedStepPlan.IsStepLeaf(request.FileName)))
             throw new ArgumentException("The interrupted file change scope is invalid.");
         if (request.NativeBatch is { } batch)
         {

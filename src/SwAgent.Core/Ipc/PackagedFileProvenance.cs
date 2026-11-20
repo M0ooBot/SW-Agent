@@ -15,6 +15,9 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>The separately reviewed script that explicitly sets the STEP AP214 protocol.</summary>
     public const string PreferenceScriptId = "export-closed-step-ap214";
 
+    /// <summary>The reviewed zero-model-target neutral conversion script.</summary>
+    public const string ImportPartScriptId = "convert-step-part";
+
     /// <summary>The reviewed script for one approved native part dimension edit.</summary>
     public const string NativeDimensionScriptId = "set-closed-part-dimension";
 
@@ -42,6 +45,9 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>The alternate reviewed export body that explicitly scopes the STEP protocol.</summary>
     public const string PreferenceSourceCode = ClosedStepPlan.PreferenceCode + "\n";
 
+    /// <summary>The exact packaged native import body.</summary>
+    public const string ImportPartSourceCode = ClosedStepPlan.ImportPartCode + "\n";
+
     /// <summary>The script identifier from the exact checked metadata.</summary>
     [JsonIgnore]
     public string Id
@@ -56,7 +62,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>Checks the executable body, bound file hash and expected package parameter roles.</summary>
     public string Validate(string? code)
     {
-        if (code is not (SourceCode or PreferenceSourceCode or NativeDimensionSourceCode or RenameSourceCode or GroupSourceCode) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
+        if (code is not (SourceCode or PreferenceSourceCode or NativeDimensionSourceCode or RenameSourceCode or GroupSourceCode or ImportPartSourceCode) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
             !IsDigest(ScriptSha256) || string.IsNullOrWhiteSpace(Metadata) ||
             VerifiedMajors is null || VerifiedMajors.Any(major => major <= 0) || VerifiedMajors.Distinct().Count() != VerifiedMajors.Count)
             throw Invalid();
@@ -74,6 +80,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
             {
                 ScriptId => SourceCode,
                 PreferenceScriptId => PreferenceSourceCode,
+                ImportPartScriptId => ImportPartSourceCode,
                 NativeDimensionScriptId or LinkedDimensionScriptId => NativeDimensionSourceCode,
                 RenameScriptId => RenameSourceCode,
                 GroupScriptId => GroupSourceCode,
@@ -90,7 +97,8 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
 
         var expected = new Dictionary<string, (string Type, string? Role)>(StringComparer.Ordinal)
         {
-            ["targets"] = ("files", "targets"),
+            [id == ImportPartScriptId ? "source" : "targets"] =
+                id == ImportPartScriptId ? ("file", null) : ("files", "targets"),
         };
         switch (id)
         {
@@ -133,7 +141,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
 
     internal void ValidateArchived()
     {
-        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode];
+        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode, ImportPartSourceCode];
         _ = Validate(supported.FirstOrDefault(MatchesCode));
     }
 

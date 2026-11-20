@@ -49,6 +49,11 @@ internal interface IScopedKitRuntime : IKitRuntime
 }
 
 /// <summary>The narrower document export capability installed only for an approved write.</summary>
+internal interface IDocumentImportRuntime : IKitRuntime
+{
+    void ImportStepPart(SwPath source, SwPath destination);
+}
+
 internal interface IDocumentExportRuntime : IKitRuntime
 {
     void Export(SwPath source, SwPath destination);

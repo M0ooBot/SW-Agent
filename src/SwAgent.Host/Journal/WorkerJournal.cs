@@ -173,6 +173,9 @@ internal sealed class WorkerJournal : IWorkerJournal
 
     private static string Major(int? major) => major?.ToString(CultureInfo.InvariantCulture) ?? "unknown";
 
+    internal PendingNeutralImportEntry BeforeNeutralImport(string source, string expectedTitle) =>
+        Write(new PendingNeutralImportEntry(JournalEntry.NewId(), _time.GetUtcNow(), source, expectedTitle));
+
     /// <summary>Records a graphics or FeatureManager setting about to be turned off on a document.</summary>
     /// <param name="doc">The document's path, or its title when it was never saved.</param>
     /// <param name="target">The setting.</param>

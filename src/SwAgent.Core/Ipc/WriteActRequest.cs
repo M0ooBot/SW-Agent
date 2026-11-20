@@ -28,6 +28,14 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     public const string PreferenceCode =
         """Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { """ + SupportedCode + " });";
 
+    /// <summary>The separately reviewed package body for a standalone STEP-to-native conversion.</summary>
+    public const string ImportPartCode =
+        """Kit.Docs.ImportStepPart(ctx.Params.GetFile("source"), Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
+
+    /// <summary>Whether this exact package body creates a native part from a neutral source.</summary>
+    [JsonIgnore]
+    public bool ImportsPart => Code == PackagedFileProvenance.ImportPartSourceCode;
+
     /// <summary>Checks the complete body against the reviewed closed STEP routes.</summary>
     public static bool SupportsCode(string? code) => code?.Trim() is SupportedCode or PreferenceCode;
 
@@ -40,7 +48,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
             string.IsNullOrWhiteSpace(Source) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(Source) || !Path.IsPathFullyQualified(OutputFolder) ||
-            !string.Equals(Path.GetExtension(Source), ".sldprt", StringComparison.OrdinalIgnoreCase) ||
+            (ImportsPart ? !IsStepLeaf(Path.GetFileName(Source)) :
+                !string.Equals(Path.GetExtension(Source), ".sldprt", StringComparison.OrdinalIgnoreCase)) ||
             !string.Equals(Configuration, "Default", StringComparison.Ordinal) ||
             !IsIdentity(OutputIdentity) || !IsFingerprint(SourceState) ||
             (ExistingOutput is not null && !IsFingerprint(ExistingOutput)))
@@ -66,6 +75,15 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
                 if ((nativePackage.Id == PackagedFileProvenance.LinkedDimensionScriptId) != (NativeClosure is not null))
                     throw new ArgumentException("The native dependency closure differs from the reviewed package profile.");
             }
+            return;
+        }
+        if (ImportsPart)
+        {
+            if (NativeBatch is not null || NativeClosure is not null || Package is null || ExistingOutput is not null ||
+                OutputTree is null || !IsPartLeaf(FileName))
+                throw new ArgumentException("A STEP import must create one new native part under its inventoried output folder.");
+            WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
+            Package.Validate(Code);
             return;
         }
         if (NativeBatch is not null || NativeClosure is not null || !SupportsCode(Code) || !IsStepLeaf(FileName))
