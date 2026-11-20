@@ -251,14 +251,14 @@ internal sealed class HiddenDoc<TDoc>
             if (failure is null)
             {
                 cancel.ThrowIfCancellationRequested();
-                if (!owned.Contains(path) || identities.TryGetValue(path, out var initial) && !_host.Matches(path, initial))
-                    throw new HiddenOpenBusyException($"'{path}' was not found in the immediate hidden-open inventory.");
                 if (_options.TestDelayWork > TimeSpan.Zero)
                 {
                     _log.Event("hidden.testDelayWork", $"'{path}' holding before model work outside the visibility mutex");
                     cancel.WaitHandle.WaitOne(_options.TestDelayWork);
                     cancel.ThrowIfCancellationRequested();
                 }
+                if (!owned.Contains(path) || identities.TryGetValue(path, out var initial) && !_host.Matches(path, initial))
+                    throw new HiddenOpenBusyException($"'{path}' was not found in the immediate hidden-open inventory.");
                 result = work(document!);
             }
         }
