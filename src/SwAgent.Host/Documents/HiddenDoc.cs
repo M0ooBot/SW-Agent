@@ -118,7 +118,7 @@ internal sealed class HiddenDoc<TDoc>
         ScopedHiddenOpenEntry? openEntry = null;
         var attempted = false;
         var ownedTarget = false;
-        var immediateTargetTaken = false;
+        var immediateTakeovers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var identities = new Dictionary<string, IHiddenModelIdentity>(StringComparer.OrdinalIgnoreCase);
         var visibilityRestored = false;
         var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -235,8 +235,17 @@ internal sealed class HiddenDoc<TDoc>
         // From here to the cleanup nothing may escape: whatever happens, the cleanup runs.
         try
         {
-            if (immediateTargetTaken && openEntry?.OwnedPaths is not null)
-                Handoff(path);
+            if (openEntry?.OwnedPaths is not null)
+            {
+                foreach (var candidate in immediateTakeovers)
+                {
+                    if (string.Equals(candidate, path, StringComparison.OrdinalIgnoreCase))
+                        Handoff(candidate);
+                    else
+                        Report(new("writableHandoffUnconfirmed", candidate,
+                            "The dependency was already visible or held at first observation. Its original read-only load could not be confirmed."));
+                }
+            }
             if (failure is null)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -255,7 +264,7 @@ internal sealed class HiddenDoc<TDoc>
 #pragma warning disable CA1031 // The original error survives cleanup and remains the job's diagnosis.
         try
         {
-            left = Cleanup(document, path, userNames, earlier, owned, openEntry, failure, Handoff, BeforeClose);
+            left = Cleanup(document, path, userNames, earlier, owned, openEntry, failure, Handoff, BeforeClose, RetireClosed);
         }
         catch (Exception ex)
         {
@@ -307,7 +316,7 @@ internal sealed class HiddenDoc<TDoc>
                 {
                     if (doc.Visible || holders?.ContainsKey(Path.GetFileName(doc.Path)) == true)
                     {
-                        immediateTargetTaken |= string.Equals(path, doc.Path, StringComparison.OrdinalIgnoreCase);
+                        immediateTakeovers.Add(doc.Path);
                         Note(doc.Path, doc.Visible ? "hidden.skipVisible" : "hidden.heldByVisible",
                             doc.Visible ? "was already visible at capture" : $"was held by the visible document '{holders![Path.GetFileName(doc.Path)]}' at capture");
                         continue;
@@ -386,12 +395,17 @@ internal sealed class HiddenDoc<TDoc>
             return true;
         }
 
+        void RetireClosed(string candidate)
+        {
+            if (openEntry?.OwnedPaths is not null && owned.Contains(candidate))
+                Relinquish(openEntry, owned, candidate);
+        }
+
         void Handoff(string candidate)
         {
             if (!handedOff.Add(candidate))
                 return;
-            if (openEntry?.OwnedPaths is not null && owned.Contains(candidate))
-                Relinquish(openEntry, owned, candidate);
+            RetireClosed(candidate);
             try
             {
                 if (_host.ReturnWritable(candidate, identities.GetValueOrDefault(candidate)) is { } finding)
@@ -425,8 +439,9 @@ internal sealed class HiddenDoc<TDoc>
         ArgumentNullException.ThrowIfNull(scope);
         var remaining = new HashSet<string>(scope, StringComparer.OrdinalIgnoreCase);
         FlushExclusions(entry, remaining);
+        void Retire(string candidate) => Relinquish(entry, remaining, candidate);
         var left = Sweep(FileNames(entry.OpenBefore), new HashSet<string>(StringComparer.OrdinalIgnoreCase), remaining,
-            candidate => Relinquish(entry, remaining, candidate));
+            Retire, retireClosed: Retire);
         if (left.Count > 0)
         {
             _leftovers.Add(entry.Id, left);
@@ -535,7 +550,7 @@ internal sealed class HiddenDoc<TDoc>
     /// is made whether or not the read failed, and even when the sweep itself fails; with a failure
     /// already in flight a cleanup failure is logged, never thrown over it.
     /// </summary>
-    private List<string> Cleanup(TDoc? document, string path, HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> owned, ScopedHiddenOpenEntry? openEntry, Exception? primary, Action<string> handoff, Func<string, bool> beforeClose)
+    private List<string> Cleanup(TDoc? document, string path, HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> owned, ScopedHiddenOpenEntry? openEntry, Exception? primary, Action<string> handoff, Func<string, bool> beforeClose, Action<string> retireClosed)
     {
         List<string> left;
         try
@@ -545,7 +560,7 @@ internal sealed class HiddenDoc<TDoc>
                 _host.Release(document);
             if (openEntry?.OwnedPaths is null)
                 return [];
-            left = Sweep(userNames, earlier, owned, handoff, beforeClose);
+            left = Sweep(userNames, earlier, owned, handoff, beforeClose, retireClosed);
             if (left.Count == 0)
             {
                 _journal.Remove([openEntry.Id]);
@@ -590,18 +605,19 @@ internal sealed class HiddenDoc<TDoc>
     /// </summary>
     /// <returns>The call's own documents that would not close.</returns>
     private List<string> Sweep(HashSet<string> userNames, IReadOnlySet<string> earlier, IReadOnlySet<string> scope, Action<string>? handoff = null,
-        Func<string, bool>? beforeClose = null)
+        Func<string, bool>? beforeClose = null, Action<string>? retireClosed = null)
     {
         var collected = false;
         for (var pass = 0; pass < MaxSweepPasses; pass++)
         {
             var listing = _host.OpenDocuments();
+            RetireAbsent(listing);
             var closable = Classify(listing, userNames, earlier, scope, handoff);
             if (closable.Count == 0)
                 return [];
 
             var mine = new HashSet<string>(closable, StringComparer.OrdinalIgnoreCase);
-            var settled = closable.Count(p => CloseOne(p, mine, handoff, beforeClose) != CloseOutcome.StillOpen);
+            var settled = closable.Count(p => CloseOne(p, mine, handoff, beforeClose, retireClosed) != CloseOutcome.StillOpen);
             if (settled > 0)
                 continue;
             if (!collected)
@@ -618,7 +634,17 @@ internal sealed class HiddenDoc<TDoc>
         // What is left now, read afresh: the pass's own classification is stale once it has tried to
         // close (a document may have closed with another, or turned visible, meanwhile).
         var last = _host.OpenDocuments();
+        RetireAbsent(last);
         return Classify(last, userNames, earlier, scope, handoff);
+
+        void RetireAbsent(IReadOnlyList<OpenDocument> listing)
+        {
+            if (retireClosed is null)
+                return;
+            var present = listing.Select(document => document.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var missing in scope.Where(candidate => !present.Contains(candidate)).ToList())
+                retireClosed(missing);
+        }
     }
 
     /// <summary>
@@ -673,14 +699,18 @@ internal sealed class HiddenDoc<TDoc>
     /// <param name="mine">The documents being closed; the names of every other listed document, of every visible one and of every held one are protected.</param>
     /// <param name="handoff">Receives the paths taken over by the user during a live open.</param>
     /// <param name="beforeClose">Validates the original live document and releases its retained identity for quitting.</param>
+    /// <param name="retireClosed">Permanently releases ownership when the path is confirmed absent.</param>
+    /// <param name="retireScope">Restricts retirement to the journal entry being processed.</param>
     private CloseOutcome CloseOne(string path, HashSet<string> mine, Action<string>? handoff = null,
-        Func<string, bool>? beforeClose = null)
+        Func<string, bool>? beforeClose = null, Action<string>? retireClosed = null, HashSet<string>? retireScope = null)
     {
-        var listing = _host.OpenDocuments();
+        if (!mine.Contains(path))
+            return CloseOutcome.Closed;
+        var listing = Inventory();
         foreach (var useTitle in new[] { false, true })
         {
             if (Find(listing, path) is not { } doc)
-                return CloseOutcome.Closed;
+                return Closed();
             if (doc.Visible)
             {
                 _log.Event("hidden.takenByUser", $"'{path}' is visible now: the user's, not closed");
@@ -707,9 +737,30 @@ internal sealed class HiddenDoc<TDoc>
                 return CloseOutcome.TakenByUser;
             }
             _host.QuitDoc(name);
-            listing = _host.OpenDocuments();
+            listing = Inventory();
         }
-        return Find(listing, path) is null ? CloseOutcome.Closed : CloseOutcome.StillOpen;
+        return Find(listing, path) is null ? Closed() : CloseOutcome.StillOpen;
+
+        CloseOutcome Closed()
+        {
+            if (mine.Remove(path))
+                retireClosed?.Invoke(path);
+            return CloseOutcome.Closed;
+        }
+
+        IReadOnlyList<OpenDocument> Inventory()
+        {
+            var rows = _host.OpenDocuments();
+            if (retireClosed is null)
+                return rows;
+            var present = rows.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var missing in mine.Where(candidate => !present.Contains(candidate) && (retireScope is null || retireScope.Contains(candidate))).ToList())
+            {
+                mine.Remove(missing);
+                retireClosed(missing);
+            }
+            return rows;
+        }
     }
 
     /// <summary>
@@ -738,12 +789,9 @@ internal sealed class HiddenDoc<TDoc>
                     Exclude(path);
                     continue;
                 }
-                var outcome = CloseOne(path, mine, Exclude);
+                var outcome = CloseOne(path, mine, Exclude, retireClosed: Exclude, retireScope: remaining);
                 if (outcome == CloseOutcome.Closed)
-                {
                     _log.Event("hidden.leftoverClosed", $"'{path}'");
-                    Exclude(path);
-                }
             }
             if (_leftovers.Forget(entryId, paths.Where(path => !remaining.Contains(path))))
                 _journal.Remove([entryId]);

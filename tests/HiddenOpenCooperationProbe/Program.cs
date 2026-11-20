@@ -234,6 +234,20 @@ internal static class Program
         Check(managerHandoff.Ok && session.Has(Dep) && !session.Has(A) && !session.Has(trigger),
             "File Manager reconsidered a taken-over document after its holder released it.");
 
+        session.Remove(Dep);
+        var reopened = false;
+        session.OnQuit = name =>
+        {
+            if (name == trigger && !reopened)
+            {
+                reopened = true;
+                session.Add(Dep);
+            }
+        };
+        var managerReplacement = ManagerDoc.RunOwned(session, () => session.Identity, A, 2, _ => 42);
+        Check(managerReplacement.Ok && session.Has(Dep) && !session.Has(A) && !session.Has(trigger),
+            "File Manager closed a same-path replacement after confirming the original had closed.");
+
         Console.WriteLine("PASS both product helpers: independent overlap, same target, shared dependency, foreign and late newcomers, visibility suppression, rebuild takeover and stale leftover.");
     }
 

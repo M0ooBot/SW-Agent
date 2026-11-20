@@ -1,3 +1,4 @@
+using SwAgent.Host.Connection;
 using SwAgent.Core.Ipc;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
@@ -39,11 +40,14 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         try
         {
             if (candidate is not ModelDoc2 model || !string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase)
-                || !model.Visible && !ReferencedByVisibleDocuments().Any(reference => string.Equals(reference.Held, path, StringComparison.OrdinalIgnoreCase))
-                || !model.IsOpenedReadOnly())
+                || expected is not HiddenModelIdentity { HoldsReference: true } identity || !identity.Matches(model))
+                return new("leftReadOnly", path, "The window could not be matched to the original hidden document.");
+            if (!model.Visible && !ReferencedByVisibleDocuments().Any(reference => string.Equals(reference.Held, path, StringComparison.OrdinalIgnoreCase)))
+                return new("leftReadOnly", path, "The original document was no longer visible or held when writable handoff was checked.");
+            if (!model.IsOpenedReadOnly())
                 return null;
-            if (expected is not HiddenModelIdentity { HoldsReference: true } identity || !identity.Matches(model))
-                return new("leftReadOnly", path, "The read-only window could not be matched to the original hidden document.");
+            if (identity.InitiallyReadOnly != true)
+                return new("leftReadOnly", path, "The initial hidden load was not confirmed read-only.");
             var changed = model.SetReadOnlyState(false);
             return model.IsOpenedReadOnly()
                 ? new("leftReadOnly", path, changed ? "SolidWorks still reports the document as read-only."
@@ -245,6 +249,9 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
 
         internal HiddenModelIdentity(ModelDoc2 model)
         {
+            try { InitiallyReadOnly = model.IsOpenedReadOnly(); }
+            catch (COMException ex) when (!ComErrors.IsDisconnect(ex)) { }
+
             if (Marshal.IsComObject(model))
                 _address = Marshal.GetIUnknownForObject(model);
             else
@@ -252,6 +259,8 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         }
 
         internal bool HoldsReference => _held;
+
+        internal bool? InitiallyReadOnly { get; }
 
         internal bool Matches(ModelDoc2 model)
         {

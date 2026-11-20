@@ -129,6 +129,36 @@ public sealed class HiddenDocTests
         Assert.Empty(_journal.Entries);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Immediate_dependency_takeover_is_handed_off_without_claiming_its_close(bool visible)
+    {
+        var dependency = new FakeDoc(@"C:\Work\immediate-dependency.SLDPRT");
+        _host.Drags[Assembly] = [dependency];
+        _host.AfterOpen = _ =>
+        {
+            if (visible)
+                dependency.Visible = true;
+            else
+                _host.Holds[User] = [dependency.Path];
+        };
+        _host.WritableHandoff = _ => throw new InvalidOperationException("An unproven dependency must not be made writable.");
+        var findings = new List<JobFinding>();
+
+        HiddenDoc(findings.Add).With(Assembly, _ =>
+        {
+            Assert.Equal([Assembly], Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries)).OwnedPaths);
+            return 42;
+        }, CancellationToken.None);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("writableHandoffUnconfirmed", finding.Kind);
+        Assert.Equal(dependency.Path, finding.Path);
+        Assert.Contains(dependency, _host.Documents);
+        Assert.DoesNotContain("quit " + dependency.Path, _events);
+    }
+
     [Fact]
     public void A_held_immediate_outside_document_released_during_work_is_neither_shown_nor_late()
     {
@@ -204,6 +234,32 @@ public sealed class HiddenDocTests
         Assert.Contains(_host.Documents, doc => doc.Path == taken);
         Assert.DoesNotContain("quit " + taken, _events);
         Assert.Equal([Assembly], Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries)).OwnedPaths);
+    }
+
+    [Fact]
+    public void Replay_never_closes_a_reopened_path_after_confirming_the_first_load_absent()
+    {
+        var old = new FakeDoc(@"C:\Work\closed-first.SLDPRT");
+        var later = new FakeDoc(@"C:\Work\stuck-later.SLDPRT") { Stuck = true };
+        var replacement = new FakeDoc(old.Path);
+        var scoped = new ScopedHiddenOpenEntry("scope", DateTimeOffset.UtcNow, Assembly, [User],
+            [Assembly, old.Path, later.Path], [Assembly, old.Path, later.Path]);
+        _journal.Append([scoped]);
+        _host.AddDocument(new FakeDoc(Assembly));
+        _host.AddDocument(later);
+        _host.AddDocument(old);
+        _host.OnQuit = name =>
+        {
+            if (name == later.Path && !_host.Documents.Contains(replacement))
+                _host.AddDocument(replacement);
+        };
+
+        var left = HiddenDoc().Replay(scoped, new HashSet<string>(scoped.OwnedPaths!, StringComparer.OrdinalIgnoreCase));
+
+        Assert.Equal([later.Path], left);
+        Assert.Contains(replacement, _host.Documents);
+        Assert.Single(_events, "quit " + old.Path);
+        Assert.Equal([later.Path], Assert.IsType<ScopedHiddenOpenEntry>(Assert.Single(_journal.Entries)).OwnedPaths);
     }
 
     [Theory]
@@ -303,7 +359,9 @@ public sealed class HiddenDocTests
             "work a.SLDASM",
             "release a.SLDASM",
             @"quit C:\Work\p.SLDPRT",
+            "journal.replace open a.SLDASM before=[user.SLDPRT]",
             @"quit C:\Work\a.SLDASM",
+            "journal.replace open a.SLDASM before=[user.SLDPRT]",
             "journal.remove open a.SLDASM before=[user.SLDPRT]",
         ], _events);
         AssertSessionAsFound();
