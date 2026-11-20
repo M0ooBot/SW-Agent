@@ -27,6 +27,12 @@ STEP, compare restored bytes, and collect the change IDs. The installed-client c
 focus, Enter and Space, and leaving an approval open through a client timeout.
 [E1 acceptance](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance)
 
+The pinned v2.0.0 knowledge archive passed all 10 Windows package tests. Its
+`convert-step` script imports neutral STEP files into SolidWorks parts and assemblies.
+Supporting it requires verification of the input folder and native outputs. Its dry
+run also needs backup and an independent check that the watched files stayed unchanged.
+Packaged writes remain open.
+
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
 backup limitation: silent SaveAs copied the live geometry correctly and dirtied the original.
