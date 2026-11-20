@@ -48,7 +48,7 @@ internal sealed class JobKitRuntime : IKitRuntime
 
     internal void VerifyRead(bool workSucceeded)
     {
-        _stamp?.Verify(workSucceeded && !Cancel.IsCancellationRequested);
+        _stamp?.Verify(workSucceeded && !Cancel.IsCancellationRequested, Cancel);
         if (workSucceeded)
             Cancel.ThrowIfCancellationRequested();
     }

@@ -11,12 +11,13 @@ public sealed class CheapReadStampTests
     private static readonly ActiveReadDocument Bracket = new(@"C:\models\bracket", "", true);
     private static readonly ActiveReadDocument Shaft = new(@"C:\models\shaft", "", true);
     private readonly List<JobFinding> _findings = [];
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
     public void A_pure_query_does_not_sample_solidworks()
     {
         var stamp = new CheapReadStamp(() => throw new InvalidOperationException("Unexpected capture"), _findings);
-        stamp.Verify(workSucceeded: true);
+        stamp.Verify(workSucceeded: true, Ct);
         Assert.Empty(_findings);
     }
 
@@ -35,8 +36,8 @@ public sealed class CheapReadStampTests
 
         stamp.Begin();
         stamp.Begin();
-        stamp.Verify(workSucceeded: true);
-        stamp.Verify(workSucceeded: false);
+        stamp.Verify(workSucceeded: true, Ct);
+        stamp.Verify(workSucceeded: false, Ct);
 
         Assert.Equal(["count", "active", "path", "title", "visible", "count", "active", "path", "title", "visible"], calls);
         Assert.Empty(_findings);
@@ -53,7 +54,7 @@ public sealed class CheapReadStampTests
     {
         var stamp = Start(new(6, Bracket), new(7, Shaft));
 
-        stamp.Verify(workSucceeded: true);
+        stamp.Verify(workSucceeded: true, Ct);
 
         Assert.Collection(_findings,
             finding => Assert.Equal("openDocumentCountChanged", finding.Kind),
@@ -69,7 +70,7 @@ public sealed class CheapReadStampTests
     {
         var stamp = Start(new(6, Bracket), new(6, new("", "Part3", true)));
 
-        stamp.Verify(workSucceeded: true);
+        stamp.Verify(workSucceeded: true, Ct);
 
         var finding = Assert.Single(_findings);
         Assert.Equal("activeDocumentChanged", finding.Kind);
@@ -82,7 +83,7 @@ public sealed class CheapReadStampTests
         _findings.Add(new("shownForUser", Shaft.Path, "Shown."));
         var stamp = Start(new(1, null), new(1, Shaft));
 
-        stamp.Verify(workSucceeded: true);
+        stamp.Verify(workSucceeded: true, Ct);
 
         Assert.Equal("shownForUser", Assert.Single(_findings).Kind);
     }
@@ -92,7 +93,7 @@ public sealed class CheapReadStampTests
     {
         var stamp = Start(new(6, Bracket), new(6, Shaft with { Visible = false }));
 
-        Assert.Throws<ReadCleanupVerificationException>(() => stamp.Verify(workSucceeded: true));
+        Assert.Throws<ReadCleanupVerificationException>(() => stamp.Verify(workSucceeded: true, Ct));
 
         var finding = Assert.Single(_findings);
         Assert.Equal("activeDocumentUncertain", finding.Kind);
@@ -109,7 +110,7 @@ public sealed class CheapReadStampTests
         _findings.Add(new(residual, Shaft.Path, "Cleanup failed."));
         var stamp = Start(new(6, Bracket), new(7, Shaft));
 
-        Assert.Throws<ReadCleanupVerificationException>(() => stamp.Verify(workSucceeded: true));
+        Assert.Throws<ReadCleanupVerificationException>(() => stamp.Verify(workSucceeded: true, Ct));
 
         Assert.Contains(_findings, finding => finding.Kind == residual);
         Assert.Contains(_findings, finding => finding.Kind == "activeDocumentChanged");
@@ -123,9 +124,28 @@ public sealed class CheapReadStampTests
             _findings);
         stamp.Begin();
 
-        stamp.Verify(workSucceeded: false);
+        stamp.Verify(workSucceeded: false, Ct);
 
         Assert.Equal("readStampUnavailable", Assert.Single(_findings).Kind);
+    }
+
+    [Fact]
+    public void Cancellation_during_the_final_sample_wins_and_retains_the_cleanup_findings()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var calls = 0;
+        var stamp = new CheapReadStamp(() =>
+        {
+            if (++calls == 1)
+                return new(1, Bracket);
+            cancel.Cancel();
+            return new(2, Shaft with { Visible = false });
+        }, _findings);
+        stamp.Begin();
+
+        Assert.Throws<OperationCanceledException>(() => stamp.Verify(workSucceeded: true, cancel.Token));
+
+        Assert.Contains(_findings, finding => finding.Kind == "activeDocumentUncertain");
     }
 
     private CheapReadStamp Start(ReadSessionStamp before, ReadSessionStamp after)
