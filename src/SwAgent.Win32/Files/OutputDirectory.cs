@@ -91,12 +91,17 @@ public sealed class OutputDirectory : IDisposable
     }
 
     /// <summary>Opens the named file for reading and rename, denying competing writes and deletes.</summary>
-    public OutputFile Open(string leaf)
+    public OutputFile Open(string leaf) => Open(leaf, rename: true);
+
+    /// <summary>Opens the named file for reading against competing writes and deletes, without acquiring rename access.</summary>
+    public OutputFile OpenForBackup(string leaf) => Open(leaf, rename: false);
+
+    private OutputFile Open(string leaf, bool rename)
     {
         RequireLeaf(leaf);
         RequireCurrent();
-        var handle = OpenOutputRelative(_handle, leaf, pinFile: true);
-        try { return new OutputFile(this, leaf, handle); }
+        var handle = OpenOutputRelative(_handle, leaf, pinFile: true, rename);
+        try { return new OutputFile(this, leaf, handle, rename); }
         catch
         {
             handle.Dispose();
@@ -128,14 +133,16 @@ public sealed class OutputDirectory : IDisposable
     public sealed class OutputFile : IDisposable
     {
         private readonly SafeFileHandle _handle;
+        private readonly bool _canRename;
         private OutputDirectory _directory;
         private string _name;
 
-        internal OutputFile(OutputDirectory directory, string name, SafeFileHandle handle)
+        internal OutputFile(OutputDirectory directory, string name, SafeFileHandle handle, bool canRename)
         {
             _directory = directory;
             _name = name;
             _handle = handle;
+            _canRename = canRename;
             var identity = OutputIdentity(handle);
             var length = OutputSize(handle);
             RequireSingleDataStream(handle);
@@ -169,6 +176,8 @@ public sealed class OutputDirectory : IDisposable
             ArgumentNullException.ThrowIfNull(destination);
             RequireLeaf(name);
             ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
+            if (!_canRename)
+                throw new InvalidOperationException("A read-only backup lease cannot rename a file.");
             if (State.Identity.Volume != destination.Identity.Volume)
                 throw new IOException("Output publication requires an atomic rename on the same volume.");
             if (_directory.Find(_name) != State.Identity)

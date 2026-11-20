@@ -169,7 +169,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
-            StepRestoreAct.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+            StepRestoreAct.Run(request, instance, services.DataRoot, boundary, findings.Add, cancel), findings, cancel);
     }
 
     private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel)

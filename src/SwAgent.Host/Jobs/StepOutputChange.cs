@@ -14,7 +14,8 @@ internal sealed record StepOutputManifest(
     FileObjectIdentity BackupDirectoryIdentity, string? Source, FileFingerprint? SourceState,
     DateTime? SourceLastWriteUtc, FileFingerprint? SourceBackup, OutputFileState? Original,
     DateTime? OriginalLastWriteUtc, FileFingerprint? OriginalBackup,
-    OutputFileState? Staged, bool RemovesDestination, OutputChangeStage Stage);
+    OutputFileState? Staged, bool RemovesDestination, OutputChangeStage Stage,
+    IReadOnlyList<StepOutputBackupEntry>? OutputTreeBackup = null);
 
 /// <summary>Records one STEP destination's durable intent and moves pinned files on the same volume.</summary>
 internal sealed class StepOutputChange
@@ -44,17 +45,19 @@ internal sealed class StepOutputChange
     }
 
     internal StepOutputManifest BackUp(string changeId, string source, FileFingerprint sourceState,
-        FileFingerprint sourceBackup, DateTime sourceLastWriteUtc, OutputFileState? original) =>
-        BackUp(changeId, original, removesDestination: false, source, sourceState, sourceBackup, sourceLastWriteUtc);
+        FileFingerprint sourceBackup, DateTime sourceLastWriteUtc, OutputFileState? original, StepOutputBackup? tree = null) =>
+        BackUp(changeId, original, removesDestination: false, source, sourceState, sourceBackup, sourceLastWriteUtc, tree);
 
     private StepOutputManifest BackUp(string changeId, OutputFileState? original, bool removesDestination,
         string? source = null, FileFingerprint? sourceState = null, FileFingerprint? sourceBackup = null,
-        DateTime? sourceLastWriteUtc = null)
+        DateTime? sourceLastWriteUtc = null, StepOutputBackup? tree = null)
     {
         var (backup, originalLastWriteUtc) = BackUpDestination(original);
+        if (original is not null && tree is not null && originalLastWriteUtc != tree.SelectedWriteUtc)
+            throw new IOException("The selected output timestamp changed after approval.");
         var manifest = new StepOutputManifest(changeId, Path.Combine(_output.Path, _name), _output.Identity,
             _work.Identity, source, sourceState, sourceLastWriteUtc, sourceBackup, original, originalLastWriteUtc,
-            backup, null, removesDestination, OutputChangeStage.BackedUp);
+            backup, null, removesDestination, OutputChangeStage.BackedUp, tree?.Entries);
         Save(manifest);
         return manifest;
     }
@@ -79,7 +82,8 @@ internal sealed class StepOutputChange
     }
 
     /// <summary>Takes a new backup and stages the original bytes of a prior verified change.</summary>
-    internal StepOutputManifest StageRestore(string changeId, StepOutputManifest prior, OutputDirectory priorWork, OutputFileState? approvedCurrent)
+    internal StepOutputManifest StageRestore(string changeId, StepOutputManifest prior, OutputDirectory priorWork,
+        OutputFileState? approvedCurrent, StepOutputBackup? tree = null)
     {
         if (prior.Stage is not (OutputChangeStage.Published or OutputChangeStage.Verified) ||
             prior.OutputDirectoryIdentity != _output.Identity ||
@@ -97,7 +101,7 @@ internal sealed class StepOutputChange
             (prior.OriginalBackup != new FileFingerprint(archived.State.Identity, archived.State.Length, archived.State.Sha256) ||
              archived.State.Length != prior.Original!.Length || archived.State.Sha256 != prior.Original.Sha256))
             throw new IOException("The selected previous backup failed its identity or content check.");
-        var manifest = BackUp(changeId, approvedCurrent, removesDestination: archived is null);
+        var manifest = BackUp(changeId, approvedCurrent, removesDestination: archived is null, tree: tree);
         archived?.CopyBackup(Path.Combine(_work.Path, StagedLeaf));
         return manifest;
     }
@@ -115,7 +119,7 @@ internal sealed class StepOutputChange
         if (manifest.Original is not null)
         {
             using var original = _output.Open(_name);
-            if (original.State != manifest.Original)
+            if (original.State != manifest.Original || original.LastWriteUtc != manifest.OriginalLastWriteUtc)
                 throw new IOException("The existing STEP changed before publication.");
             beforePublish();
             original.MoveNoReplace(_work, DisplacedLeaf);
@@ -222,8 +226,15 @@ internal sealed class StepOutputChange
 
     internal JsonObject Report(StepOutputManifest manifest)
     {
-        var report = JsonSerializer.SerializeToNode(manifest, Json)!.AsObject();
+        var report = JsonSerializer.SerializeToNode(manifest with { OutputTreeBackup = null }, Json)!.AsObject();
+        report.Remove("outputTreeBackup");
         report["backupDir"] = _work.Path;
+        if (manifest.OutputTreeBackup is { } entries)
+        {
+            report["backupManifest"] = _manifestPath;
+            report["siblingFilesBackedUp"] = entries.Count(entry => !entry.Original.IsDirectory);
+            report["siblingDirectoriesRecorded"] = entries.Count(entry => entry.Original.IsDirectory);
+        }
         return report;
     }
 

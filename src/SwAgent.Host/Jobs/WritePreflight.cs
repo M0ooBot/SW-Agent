@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -137,7 +136,7 @@ internal static class WritePreflight
         var drive = new DriveInfo(Path.GetPathRoot(backupParent)!);
         if (!string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) || drive.DriveType != DriveType.Fixed)
             throw new IOException("The STEP output and private backup root require the same fixed NTFS volume.");
-        var total = checked(inputs.SourceState.Length + (inputs.ExistingOutput?.Length ?? 0));
+        var total = checked(inputs.SourceState.Length + (inputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? inputs.ExistingOutput?.Length ?? 0));
         if (total > drive.AvailableFreeSpace / 2)
             throw new IOException("The private backup volume does not have twice the expected backup size free.");
     }
@@ -146,31 +145,27 @@ internal static class WritePreflight
         string output, FileObjectIdentity outputIdentity, string leaf, IReadOnlyList<OutputEntry> inventory, CancellationToken cancel)
     {
         var destination = Path.Combine(output, leaf);
-        if (inventory.Any(entry => entry.Directory || !PathIdentity.Comparer.Equals(destination, entry.Path)))
-            throw new IOException($"This closed STEP executor can back up only the selected destination. Other entries exist under '{output}'.");
-        var existing = inventory.SingleOrDefault();
-        using var observed = FileWriteObservation.Arm(existing is null ? [source] : [source, destination], cancel);
+        if (inventory.Any(entry => entry.Directory && PathIdentity.Comparer.Equals(destination, entry.Path)))
+            throw new IOException($"The selected STEP destination is an existing directory: {destination}");
+        using var pinnedOutput = OutputDirectory.Pin(output, outputIdentity);
+        using var observed = FileWriteObservation.Arm(inventory.Where(entry => !entry.Directory)
+            .Select(entry => entry.Path).Prepend(source), cancel);
         observed.CaptureBaseline(cancel);
-        var sourceState = Fingerprint(source, sourceIdentity);
-        var destinationState = existing is null ? null : Fingerprint(destination, existing.Identity);
-        if (FileObjectIdentity.ReadDirectory(output) != outputIdentity ||
-            !Inventory(output, new HashSet<FileObjectIdentity> { sourceIdentity }, cancel).SequenceEqual(inventory))
-            throw new IOException($"The output inventory changed before '{destination}' could be approved.");
+        var sourceState = FileFingerprint.Read(source);
+        if (sourceState.Identity != sourceIdentity)
+            throw new IOException($"The source changed physical identity during preflight: {source}");
+        var protectedFiles = new HashSet<FileObjectIdentity> { sourceIdentity };
+        var tree = StepOutputInventory.Read(pinnedOutput, protectedFiles, cancel);
+        var existing = tree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, leaf));
+        if (!Inventory(output, protectedFiles, cancel).SequenceEqual(inventory))
+            throw new IOException($"The output inventory changed before {destination} could be approved.");
         var findings = observed.Verify(cancel);
         if (findings.Count != 0)
             throw new IOException("The approved file fingerprints could not be established: " +
                 string.Join("; ", findings.Select(finding => $"{finding.Path} ({finding.Evidence})")));
-        return new(source, sourceState, output, Identity(outputIdentity), leaf, destinationState);
-
-        static WriteFileState Fingerprint(string path, FileObjectIdentity expected)
-        {
-            if (FileObjectIdentity.Read(path) != expected)
-                throw new IOException($"'{path}' changed physical identity during preflight.");
-            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return new(Identity(expected), input.Length, Convert.ToHexStringLower(SHA256.HashData(input)));
-        }
-
-        static WriteFileIdentity Identity(FileObjectIdentity identity) => new(identity.Volume, identity.Low, identity.High);
+        return new(source, new(StepOutputInventory.Wire(sourceIdentity), sourceState.Length, sourceState.Sha256),
+            output, StepOutputInventory.Wire(outputIdentity), leaf,
+            existing is null ? null : new(existing.Identity, existing.Length!.Value, existing.Sha256!), tree);
     }
 
     internal static IReadOnlyList<OutputEntry> Inventory(string root, IReadOnlySet<FileObjectIdentity> protectedFiles,
