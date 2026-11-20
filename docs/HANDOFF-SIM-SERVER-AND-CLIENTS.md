@@ -10,11 +10,11 @@ disagree, DESIGN.md wins until that session has run.
 
 Background, in other repos:
 
-- [Engineering-Harness](https://github.com/MoZ200701/Engineering-Harness): `CHARTER.md`. The
+- [Engineering-Harness](https://github.com/M0ooBot/Engineering-Harness): `CHARTER.md`. The
   principles shared by all the projects, and the architecture (Part 1b, A1–A5), and the open design questions from a 2026-11-18 review (Part 2b, OQ-…).
-- [SW-Agent-Sim](https://github.com/MoZ200701/SW-Agent-Sim): `DESIGN.md`. FEA and CFD (D13
+- [SW-Agent-Sim](https://github.com/M0ooBot/SW-Agent-Sim): `DESIGN.md`. FEA and CFD (D13
   study instance, D16 verification first, D18 CFD loads into FEA, D19 its own MCP server).
-- [Plane-Builder](https://github.com/MoZ200701/Plane-Builder) branch `handoff-terminal-first`:
+- [Plane-Builder](https://github.com/M0ooBot/Plane-Builder) branch `handoff-terminal-first`:
   `docs/HANDOFF-TERMINAL-FIRST.md`, the same direction seen from Plane-Builder.
 
 ---

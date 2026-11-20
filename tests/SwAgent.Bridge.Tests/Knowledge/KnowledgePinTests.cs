@@ -27,9 +27,9 @@ public sealed class KnowledgePinTests
         Assert.Equal(("v2.0.0", "2.0.0", Hex), (pin.Tag, pin.Version.Text, pin.Sha256));
         Assert.Equal("sha256:" + Hex, pin.Digest);
         Assert.Equal("sw-macro-database-2.0.0.zip", pin.AssetName);
-        Assert.Equal("https://github.com/MoZ200701/SW-Macro-Database/releases/download/v2.0.0/sw-macro-database-2.0.0.zip", KnowledgeSource.GitHub(pin).PinnedUrl.ToString());
+        Assert.Equal("https://github.com/M0ooBot/SW-Macro-Database/releases/download/v2.0.0/sw-macro-database-2.0.0.zip", KnowledgeSource.GitHub(pin).PinnedUrl.ToString());
         Assert.Equal("http://localhost:4242/releases/download/v2.0.0/sw-macro-database-2.0.0.zip", KnowledgeSource.Feed(new Uri("http://localhost:4242"), pin).PinnedUrl.ToString());
-        Assert.Equal("https://api.github.com/repos/MoZ200701/SW-Macro-Database/releases/latest", KnowledgeSource.GitHub(pin).LatestUrl.ToString());
+        Assert.Equal("https://api.github.com/repos/M0ooBot/SW-Macro-Database/releases/latest", KnowledgeSource.GitHub(pin).LatestUrl.ToString());
         Assert.Equal("http://localhost:4242/releases/latest", KnowledgeSource.Feed(new Uri("http://localhost:4242/"), pin).LatestUrl.ToString());
     }
 

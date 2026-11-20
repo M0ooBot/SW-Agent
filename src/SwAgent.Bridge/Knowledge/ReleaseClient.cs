@@ -11,7 +11,7 @@ namespace SwAgent.Bridge.Knowledge;
 /// <summary>
 /// Where releases come from (SPEC/03 §13.2, §13.5, §13.6): GitHub's API for <c>releases/latest</c> and its direct
 /// download URL for the pinned asset; or, in a Debug bridge started with <c>--test-knowledge-feed</c>, the fake feed on
-/// <c>http://localhost:&lt;port&gt;</c>, which replaces <c>https://api.github.com/repos/MoZ200701/SW-Macro-Database</c> and
+/// <c>http://localhost:&lt;port&gt;</c>, which replaces <c>https://api.github.com/repos/M0ooBot/SW-Macro-Database</c> and
 /// serves the pinned download under <c>releases/download/</c>.
 /// </summary>
 /// <param name="ApiBase">The repository's API URL, ending in <c>/</c>.</param>
@@ -21,10 +21,10 @@ namespace SwAgent.Bridge.Knowledge;
 internal sealed record KnowledgeSource(Uri ApiBase, Uri DownloadBase, KnowledgePin Pin, bool TestFeed)
 {
     /// <summary>The database repository's API URL.</summary>
-    public static readonly Uri GitHubApi = new("https://api.github.com/repos/MoZ200701/SW-Macro-Database/");
+    public static readonly Uri GitHubApi = new("https://api.github.com/repos/M0ooBot/SW-Macro-Database/");
 
     /// <summary>The database's release downloads (no API, SPEC/03 §13.5).</summary>
-    public static readonly Uri GitHubDownloads = new("https://github.com/MoZ200701/SW-Macro-Database/releases/download/");
+    public static readonly Uri GitHubDownloads = new("https://github.com/M0ooBot/SW-Macro-Database/releases/download/");
 
     /// <summary><c>releases/latest</c>.</summary>
     public Uri LatestUrl => new(ApiBase, "releases/latest");

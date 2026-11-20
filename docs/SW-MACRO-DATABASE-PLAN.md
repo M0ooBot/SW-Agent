@@ -3,7 +3,7 @@
 Status: **plan**, 2026-11-18. **Superseded by `SPEC/03-phaseC-knowledge-package.md` §3–§9 where they
 differ** (2026-11-19): one branch and PR, one entry status plus a C# recipe status (no status per
 language), `gotchas.json`, `lookup.py` requires FTS5, `kit.version` 0.1.0. The work happens in the SW-Macro-Database repo
-([MoZ200701/SW-Macro-Database](https://github.com/MoZ200701/SW-Macro-Database), public, v1.0.0
+([M0ooBot/SW-Macro-Database](https://github.com/M0ooBot/SW-Macro-Database), public, v1.0.0
 released); it is planned here because SW-Agent is now its main consumer. `DESIGN.md` §15 lists
 what SW-Agent needs; this document says how the database gets there.
 

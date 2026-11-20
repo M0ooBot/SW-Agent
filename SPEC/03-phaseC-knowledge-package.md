@@ -96,7 +96,7 @@ keys); `gotchas/_TEMPLATE.md` (new; `_`-prefixed files are templates, as in `ent
 `.github/ISSUE_TEMPLATE/verification-report.yml` (asks for an evidence record's fields); the release
 workflow's asset name.
 
-1. The PR is opened on MoZ200701/SW-Macro-Database with a description listing each step and what it
+1. The PR is opened on M0ooBot/SW-Macro-Database with a description listing each step and what it
    changed, and the review lists (§4.3) as a file in the branch.
 2. A fresh opus subagent reviews it (its findings go in a report file, not as PR comments: the branch
    protection requires every PR conversation resolved before merging) (§21's review rules: correctness, status never claiming more
@@ -538,7 +538,7 @@ work beside a running bridge. Lookups never take the lock.
 - **When:** at start, if `lastCheck` is more than 24 h old, in the future, or missing, the check runs 2
   minutes after start; otherwise at `lastCheck` + 24 h; after a transient failure at `retryAfter`
   (1 h); and on the tray's **Check for knowledge updates**.
-- **Request:** `GET https://api.github.com/repos/MoZ200701/SW-Macro-Database/releases/latest` with
+- **Request:** `GET https://api.github.com/repos/M0ooBot/SW-Macro-Database/releases/latest` with
   `Accept: application/vnd.github+json`, `User-Agent: SW-Agent/<bridge version>` (no user or machine
   detail), `If-None-Match: <etag>`, 30 s timeout, no credentials. `304`: the release is unchanged, but the decisions of the next bullet are re-run on the release body
 stored with the ETag (C2 review R3: a `minKit` refusal under a newer `Kit`, a pending package deleted).
@@ -640,7 +640,7 @@ update 2.1.0 changes scripts: review it" and the tray status line (§17).
 `knowledge.pin` becomes one line, `<tag> <digest>` (`v2.0.0 sha256:<64 hex>`), compiled into the bridge
 as A§9's pin was (the csproj's check changes to that format). The pinned package is the floor:
 
-- **Fetched without the API** (R12-19): `https://github.com/MoZ200701/SW-Macro-Database/releases/download/<tag>/sw-macro-database-<version>.zip`,
+- **Fetched without the API** (R12-19): `https://github.com/M0ooBot/SW-Macro-Database/releases/download/<tag>/sw-macro-database-<version>.zip`,
   its SHA-256 compared with the pinned digest, then §13.3 steps 3–6, no review (the pin was reviewed in
   this repo), and §13.4's install. Nothing is done when `current` is the pinned version or newer.
 - `SwAgent.Bridge.exe --install-pinned-knowledge [--instance <name>]`: exit 0 on success or nothing to do,
@@ -659,7 +659,7 @@ as A§9's pin was (the csproj's check changes to that format). The pinned packag
 ### 13.6 The fake feed (Debug only)
 
 `--test-knowledge-feed <url>` (Debug bridge only; Release refuses it) replaces
-`https://api.github.com/repos/MoZ200701/SW-Macro-Database` and accepts only `http://localhost:<port>`;
+`https://api.github.com/repos/M0ooBot/SW-Macro-Database` and accepts only `http://localhost:<port>`;
 the pinned download goes to the feed's `releases/download/…` path, and the pin comes from
 `--test-knowledge-pin "<tag> <digest>"`. The test server (`tests/Shared`) serves `releases/latest`, asset
 downloads and the pinned path from packages made in C# by `TestPackageBuilder` (files, scripts,
