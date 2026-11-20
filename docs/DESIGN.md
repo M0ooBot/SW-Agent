@@ -492,10 +492,10 @@ and the next worker read it. Entries:
 | graphics / FeatureManager updates turned off (`Kit.Batch`) | turn back on |
 | `CommandInProgress` set | reset |
 | user preference changed (old value recorded) | set old value |
-| `DocumentVisible` toggled (old value per type) | set old values |
+| `DocumentVisible` toggled | restore the per-type values recorded for this SolidWorks PID and start time (§8.6). Either app can repair new records. The worker still replays its legacy per-type entries |
 | hidden document opened by the worker | close without saving the open's own documents (the file and its file-level dependencies, `GetDocumentDependencies2`), each only while invisible, not open before, and held by no visible document (§8.3); other documents that look stray are reported, never closed. A stray may be a document the user opened while `DocumentVisible` was off, which loads invisible (spike 5), so the report says so |
 | user input held off during act (§8.4) | nothing to do: the window and the hook end with the worker process (spike 6) |
-| SW File Manager mutex held (§8.6) | nothing to do: the system marks it abandoned |
+| SW File Manager mutex held (§8.6) | acquire the mutex and check the instance's shared recovery record, including when the last handle disappeared with the previous owner |
 
 Spike 1 confirmed the hidden-open and `DocumentVisible` entries against a real kill: a hidden open
 killed at any point leaves the document loaded invisible and `DocumentVisible` off for every type,
@@ -896,8 +896,11 @@ Until SW File Manager becomes a client (§16) both apps drive SolidWorks, and bo
 - **Shared mutex** `Local\SwAgent.HiddenOpen.v1`, taken by either app around each hidden-open
   sequence and each `DocumentVisible` toggle, and released as soon as the flag is restored. It is
   acquired and released on the STA thread. Wait at most 10 s, then `sw_busy` naming SW File
-  Manager. An abandoned mutex counts as acquired: the new owner first sets `DocumentVisible` back
-  to true for every document type, and logs it.
+  Manager. Log abandonment and recover the original part, assembly and drawing defaults for the
+  matching instance. Require a successful read-back before removing its shared recovery record.
+  A pending open alone cannot identify which documents the caller actually opened. Recovery
+  preserves and reports disputed documents when the worker died before committing its inventory
+  ([Phase D recovery rules](../SPEC/04-phaseD-shared-state.md)).
 - **Other people's hidden documents.** A loaded document that is invisible, not referenced by any
   visible document, and not opened or dragged in by the bridge belongs to someone else. The bridge
   never writes to it and never closes it (§12.1).
