@@ -3,3 +3,5 @@ SW-Agent connects you to the SolidWorks running on the user's Windows desktop. S
 The supported closed STEP snippet supplies one closed standalone part in targets, one existing outputFolder and params.fileName as a single STEP filename. Use the following exact body.
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
+
+Use sw_undo_change with the backup route to request a separate confirmed restore for an eligible STEP change.

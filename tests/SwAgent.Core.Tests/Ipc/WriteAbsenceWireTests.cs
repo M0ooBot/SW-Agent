@@ -32,6 +32,8 @@ public sealed class WriteAbsenceWireTests
     {
         var plan = new StepRestorePlan(Instance, PriorChange, Path.GetFullPath("nested/output"), Output, Leaf,
             Current: restoreAbsence ? FileState : null, Archived: restoreAbsence ? null : FileState);
+        var preview = new StepRestoreInputs(plan, restoreAbsence ? null : Path.GetFullPath("backup/original.step"), false);
+        Assert.Equal(preview, StepRestoreInputs.Read(preview.ToJson()));
         var approved = new WriteRestoreRequest(Change, "owner", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
         Assert.Equal(approved, WriteRestoreRequest.Parse(approved.ToPayload()));
     }

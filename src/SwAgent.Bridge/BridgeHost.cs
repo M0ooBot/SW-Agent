@@ -73,10 +73,11 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
         Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
-            config.WriteApprovalPresenter, config.WriteApprovalTimeout);
+            config.WriteApprovalPresenter, config.IsRunning, config.WriteApprovalTimeout);
         Writes.SettleInterruptedPreflight();
         Sessions.Expired += Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
+        Supervisor.Changed += Writes.WorkerChanged;
         var dispatcher = new ToolDispatcher(new DispatcherServices(
             config.Catalog,
             Slots,
@@ -255,7 +256,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     private async Task StopCoreAsync()
     {
-        _ = Writes.StopConfirmation();
+        Writes.StopWaiting();
         _log.Event("bridge.stop");
         await _stop.CancelAsync().ConfigureAwait(false);
         if (_pipeTask is { } pipe)
@@ -293,6 +294,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         _knowledge.Dispose();
         Sessions.Expired -= Writes.SessionExpired;
         Supervisor.CommitWriteBoundary = null;
+        Supervisor.Changed -= Writes.WorkerChanged;
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
         _stop.Dispose();

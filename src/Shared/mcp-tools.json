@@ -290,6 +290,20 @@
       }
     },
     {
+      "name": "sw_undo_change",
+      "title": "Restore a change from backup",
+      "description": "Request a new confirmed restore of an eligible STEP output. Review what is currently at the destination, any later edit it would displace and the backup to restore. The restore backs up the current state first. Poll its own change ID with sw_change if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "changeId": { "type": "string", "maxLength": 64, "description": "The previous durable change ID." },
+          "route": { "type": "string", "enum": ["backup", "undo"], "default": "backup", "description": "Use backup. The reserved undo route returns invalid_argument." }
+        },
+        "required": ["changeId"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true }
+    },
+    {
       "name": "sw_cancel",
       "title": "Cancel a pending call",
       "description": "Cancel a queued or running job or guarded export owned by this session. Only the owning session can cancel. Poll sw_change(id) for the final result.",

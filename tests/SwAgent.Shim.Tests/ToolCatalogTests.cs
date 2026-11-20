@@ -13,7 +13,7 @@ public sealed class ToolCatalogTests
     /// <summary>Public tools from SPEC/01 and SPEC/04.</summary>
     private static readonly string[] PublicTools =
     [
-        "sw_status", "sw_query", "sw_run_snippet", "sw_run_script", "sw_feature_tree", "sw_references", "kit_help", "sw_changes_list", "sw_change", "sw_cancel",
+        "sw_status", "sw_query", "sw_run_snippet", "sw_run_script", "sw_feature_tree", "sw_references", "kit_help", "sw_changes_list", "sw_change", "sw_undo_change", "sw_cancel",
         "db_search", "db_entry", "api_status", "gotchas_for", "scripts_list",
     ];
 

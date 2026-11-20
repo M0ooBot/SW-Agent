@@ -44,7 +44,7 @@ internal sealed record ChangeRecord(
     string Id, ChangeOwner Owner, ChangeInstance Instance, string Tool, string Summary,
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
     bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
-    JsonObject? Interruption = null)
+    JsonObject? Interruption = null, JsonObject? Recovery = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
@@ -57,7 +57,9 @@ internal sealed record ChangeRecord(
         var summary = Stage == ChangeStage.Confirming ? $"Change {Id} is waiting for confirmation in SW-Agent." :
             $"Change {Id} is at {stage}.";
         var result = ToolResult.Success(summary, ("pending", true), ("id", Id), ("stage", stage));
-        return Interruption is { } interruption ? result.WithField("interruption", interruption.DeepClone()) : result;
+        if (Interruption is { } interruption)
+            result = result.WithField("interruption", interruption.DeepClone());
+        return Recovery is { } recovery ? result.WithField("recovery", recovery.DeepClone()) : result;
     }
 }
 
@@ -162,6 +164,15 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             };
             Write(updated);
             return updated;
+        }
+    }
+
+    public void RecordRecoveryAttempt(string id, ToolResult report)
+    {
+        lock (_gate)
+        {
+            var current = RequireStage(id, ChangeStage.RestorePending);
+            Write(current with { Recovery = report.ToJson() });
         }
     }
 

@@ -61,6 +61,11 @@ public sealed class StepOutputChangeTests : IDisposable
         var published = transaction.Publish(before, static () => { });
         Assert.Equal(OutputChangeStage.Published, published.Stage);
 
+        Assert.Throws<IOException>(() => transaction.Recover(transaction.Read(),
+            () => throw new IOException("Ownership changed before the recovery move.")));
+        Assert.Equal("exported", File.ReadAllText(destination));
+        Assert.Equal(OutputChangeStage.RestorePending, transaction.Read().Stage);
+
         var recovered = transaction.Recover(transaction.Read());
         Assert.Equal(OutputChangeStage.Restored, recovered.Stage);
         Assert.Equal(recovered, transaction.Recover(recovered));

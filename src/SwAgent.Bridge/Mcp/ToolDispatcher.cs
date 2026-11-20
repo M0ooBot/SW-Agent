@@ -180,6 +180,18 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Test, args.ToPayload("timeoutSeconds"), new JobDeadlines(testTimeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_changes_list":
                 return await OffThread(() => ReadHistory(() => ListChanges(args.Int("limit", 10))), session, cancellationToken).ConfigureAwait(false);
+            case WriteAdmission.UndoTool:
+            {
+                if (args.String("route") == "undo")
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument, "The supported restore route is backup."));
+                var prior = args.String("changeId")!.Trim();
+                if (!ChangeHistory.IsId(prior))
+                    return new(ToolResult.Failure(ErrorCode.InvalidArgument, "A durable c_ change ID is required."));
+                if (services.Writes is not { } writer)
+                    return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The confirmed STEP backup route is unavailable."));
+                var restored = await writer.UndoAsync(session, prior, args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                return new(services.Cut.Apply(restored, restored.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+            }
             case "sw_change" when ChangeHistory.IsId(args.String("id")!.Trim()):
                 return await PollChangeAsync(args.String("id")!.Trim(), args.Int("waitSeconds", 45), session, cancellationToken).ConfigureAwait(false);
             case "sw_change":

@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
@@ -10,6 +12,8 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Worker action for a confirmed restore of one published STEP output.</summary>
 internal static class StepRestoreAct
 {
+    private sealed class RecoveryOwnershipException(IOException inner) : IOException(inner.Message, inner);
+
     internal static JsonObject Run(WriteRestoreRequest request, AttachedInstance instance, DataRoot data,
         Action<ChangeBoundary> acknowledge, CancellationToken cancel)
     {
@@ -54,17 +58,93 @@ internal static class StepRestoreAct
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,
         CancellationToken cancel)
     {
-        ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         var directory = Path.Combine(data.BackupsDir, request.ChangeId);
-        using var output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
-        using var work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
-        var transaction = new StepOutputChange(output, work, request.FileName);
-        var manifest = transaction.Read();
-        if (manifest.ChangeId != request.ChangeId)
-            throw new IOException("The output manifest belongs to another change.");
-        cancel.ThrowIfCancellationRequested();
-        if (manifest.Stage == OutputChangeStage.Verified)
-            return transaction.Report(manifest);
-        return transaction.Report(transaction.Recover(manifest));
+        OutputDirectory? output = null;
+        OutputDirectory? work = null;
+        var replayStarted = false;
+        try
+        {
+            CheckOwnership();
+            output = OutputDirectory.Pin(request.OutputFolder, ClosedStepAct.Identity(request.OutputIdentity));
+            work = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+            var transaction = new StepOutputChange(output, work, request.FileName);
+            var manifest = transaction.Read();
+            if (manifest.ChangeId != request.ChangeId)
+                throw new IOException("The output manifest belongs to another change.");
+            cancel.ThrowIfCancellationRequested();
+            if (manifest.Stage == OutputChangeStage.Verified)
+                return transaction.Report(manifest);
+            replayStarted = true;
+            return transaction.Report(transaction.Recover(manifest, CheckOwnership));
+        }
+        catch (Exception error) when (error is RecoveryOwnershipException or WritePreflight.BusyException ||
+            (!replayStarted && error is (IOException or Win32Exception or UnauthorizedAccessException or JsonException)))
+        {
+            var retryable = error switch
+            {
+                WritePreflight.BusyException => true,
+                Win32Exception native => native.NativeErrorCode is 32 or 33,
+                IOException io => (io.HResult & 0xffff) is 32 or 33,
+                _ => false,
+            };
+            var report = new JsonObject
+            {
+                ["stage"] = retryable ? "retryable" : "conflict",
+                ["destination"] = Path.Combine(request.OutputFolder, request.FileName),
+                ["backupDir"] = directory,
+                ["detail"] = error.Message,
+            };
+            if (output is not null)
+                Observe(report, output, request.FileName, "destinationState");
+            if (work is not null && replayStarted)
+                Observe(report, work, StepOutputChange.RecoveredLeaf, "quarantineState");
+            return report;
+        }
+        finally
+        {
+            work?.Dispose();
+            output?.Dispose();
+        }
+
+        void CheckOwnership()
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                ClosedStepAct.RecheckOwnership(request.Instance, [], request.OutputFolder, instance, data,
+                    verifyClosedDependencies: false, cancel);
+            }
+            catch (IOException error) when (error is not WritePreflight.BusyException &&
+                (error.HResult & 0xffff) is not (32 or 33))
+            {
+                throw new RecoveryOwnershipException(error);
+            }
+        }
+    }
+
+    private static void Observe(JsonObject report, OutputDirectory directory, string leaf, string field)
+    {
+        var observed = new JsonObject { ["path"] = Path.Combine(directory.Path, leaf) };
+        report[field] = observed;
+        try
+        {
+            if (directory.Find(leaf) is { } identity)
+            {
+                observed["state"] = "present";
+                observed["identity"] = new JsonObject
+                {
+                    ["volume"] = identity.Volume,
+                    ["low"] = identity.Low,
+                    ["high"] = identity.High,
+                };
+            }
+            else
+                observed["state"] = "absent";
+        }
+        catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException)
+        {
+            observed["state"] = "unverified";
+            observed["detail"] = error.Message;
+        }
     }
 }

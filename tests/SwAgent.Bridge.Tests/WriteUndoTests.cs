@@ -1,0 +1,177 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Worker;
+using SwAgent.Core.Ipc;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests;
+
+public sealed class WriteUndoTests
+{
+    private const string Source = @"C:\Work\sample.SLDPRT";
+    private const string Output = @"C:\Work\export";
+    private const string Leaf = "sample.step";
+    private static readonly string[] Targets = [Source];
+
+    [Fact]
+    public async Task Explicit_undo_reviews_and_backs_up_known_later_contents_as_a_new_change()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-closed-step", "--fake-step-restore"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (export, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = ClosedStepPlan.SupportedCode,
+            purpose = "Export the reviewed fixture",
+            effects = "writes-new-files",
+            targets = Targets,
+            outputFolder = Output,
+            @params = new { fileName = Leaf },
+        });
+        var exportId = export["id"]!.GetValue<string>();
+        (await presenter.Next()).Decision.SetResult(true);
+        var exported = await Final(client, exportId);
+        Assert.Equal("backup", exported["undo"]!.GetValue<string>());
+
+        var (invalid, invalidError) = await client.CallAsync("sw_undo_change", new { changeId = exportId, route = "undo" });
+        Assert.True(invalidError);
+        Assert.Equal("invalid_argument", invalid["error"]!["code"]!.GetValue<string>());
+        var (pending, pendingError) = await client.CallAsync("sw_undo_change", new { changeId = exportId });
+        Assert.False(pendingError, pending.ToJsonString());
+        var undoId = pending["id"]!.GetValue<string>();
+        Assert.NotEqual(exportId, undoId);
+        var (review, confirm) = await presenter.Next();
+        Assert.Equal("Restore", review.Action);
+        Assert.Equal(Path.Combine(Output, Leaf), review.Destination);
+        Assert.Contains("differs from the published receipt", review.Purpose, StringComparison.Ordinal);
+        Assert.Contains("separate backup", review.Purpose, StringComparison.Ordinal);
+        Assert.Null(review.Code);
+        Assert.Collection(review.Paths, current => Assert.Equal(new string('d', 64), current.BeforeSha256),
+            archive => Assert.Equal(new string('e', 64), archive.BeforeSha256));
+        var record = bridge.Host.Changes.Find(undoId)!;
+        var approved = WriteRestoreRequest.Parse(record.Approval!.Value);
+        Assert.Equal(exportId, approved.Plan.PriorChangeId);
+        Assert.Equal(review.PlanSha256, approved.PlanHash);
+        confirm.SetResult(true);
+        var restored = await Final(client, undoId);
+        Assert.True(restored["ok"]!.GetValue<bool>(), restored.ToJsonString());
+        Assert.Equal("restored", restored["outcome"]!.GetValue<string>());
+        Assert.Equal("backup", restored["undo"]!.GetValue<string>());
+        Assert.True(bridge.Host.Changes.Find(undoId)!.UndoAvailable);
+    }
+
+    [Theory]
+    [InlineData(false, "restored", "restored")]
+    [InlineData(false, "conflict", "partial")]
+    [InlineData(true, "restored", "verify_incomplete")]
+    public async Task Restart_reconciles_an_interrupted_act_but_never_rolls_back_verifying(bool verifying, string receipt, string outcome)
+    {
+        var interrupted = string.Empty;
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-step-recover", receipt],
+            BeforeStart = data => interrupted = SeedInterrupted(data, verifying),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var report = await Final(client, interrupted);
+        Assert.Equal(outcome, report["outcome"]!.GetValue<string>());
+        var durable = bridge.Host.Changes.Find(interrupted)!;
+        Assert.Equal(!verifying, durable.Stages.Any(step => step.Stage == ChangeStage.RestorePending));
+        Assert.Equal(verifying, durable.UndoAvailable);
+        if (verifying)
+        {
+            Assert.Equal("verify_incomplete", report["error"]!["code"]!.GetValue<string>());
+            Assert.Equal("backup", report["undo"]!.GetValue<string>());
+        }
+        else
+        {
+            Assert.Equal(receipt, report["recovery"]!["stage"]!.GetValue<string>());
+            if (receipt == "conflict")
+            {
+                Assert.Equal("The destination is open in SolidWorks.", report["recovery"]!["detail"]!.GetValue<string>());
+                Assert.Null(bridge.Host.Changes.SlotStatus);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Restart_releases_the_slot_with_a_named_conflict_when_the_original_process_has_exited()
+    {
+        var interrupted = string.Empty;
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            IsRunning = (_, _) => false,
+            BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var report = await Final(client, interrupted);
+        Assert.Equal("partial", report["outcome"]!.GetValue<string>());
+        Assert.Equal("sw_lost", report["error"]!["code"]!.GetValue<string>());
+        Assert.Equal(Path.Combine(Output, Leaf), report["recovery"]!["destination"]!.GetValue<string>());
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+        Assert.DoesNotContain(bridge.Host.Changes.Find(interrupted)!.Stages, step => step.Stage == ChangeStage.RestorePending);
+    }
+
+    private static string SeedInterrupted(SwAgent.Core.DataRoot data, bool verifying)
+    {
+        var store = new ChangeHistory(data.ChangesDir, TimeProvider.System);
+        var pinned = new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero));
+        var owner = new ChangeOwner("test", "original agent");
+        var raw = JsonSerializer.SerializeToElement(new { effects = "writes-new-files" });
+        Assert.True(store.TryAdmit(owner, new ChangeInstance(pinned.Pid, pinned.Start), SnippetRequest.Tool,
+            "Interrupted export", raw, out var change));
+        var plan = new ClosedStepPlan(pinned, ClosedStepPlan.SupportedCode, Source,
+            new WriteFileState(new WriteFileIdentity(1, 2, 3), 1, new string('a', 64)),
+            Output, new WriteFileIdentity(1, 4, 5), Leaf, null, "Default");
+        var intent = new WriteActRequest(change.Id, owner.SessionId, Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        store.Advance(change.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        store.Advance(change.Id, ChangeStage.Preflight, ChangeStage.Confirming, intent.ToPayload());
+        store.Advance(change.Id, ChangeStage.Confirming, ChangeStage.Backup);
+        store.Advance(change.Id, ChangeStage.Backup, ChangeStage.Acting);
+        if (verifying)
+            store.Advance(change.Id, ChangeStage.Acting, ChangeStage.Verifying);
+        return change.Id;
+    }
+
+    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
+    {
+        var bridge = await BridgeUnderTest.StartAsync(setup);
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+            TimeSpan.FromSeconds(10), "the bound fake instance");
+        return bridge;
+    }
+
+    private static async Task<JsonObject> Final(BridgeUnderTest.Client client, string id)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var (reply, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
+            if (reply["pending"] is null)
+                return reply;
+        }
+        throw new TimeoutException("The coordinated change did not finish.");
+    }
+
+    private sealed class Presenter : IWriteApprovalPresenter
+    {
+        private readonly Channel<(WriteApproval Review, TaskCompletionSource<bool> Decision)> _prompts = Channel.CreateUnbounded<(WriteApproval, TaskCompletionSource<bool>)>();
+
+        public async Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken)
+        {
+            var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await _prompts.Writer.WriteAsync((approval, decision), cancellationToken).ConfigureAwait(false);
+            return await decision.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<(WriteApproval Review, TaskCompletionSource<bool> Decision)> Next() =>
+            await _prompts.Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+}

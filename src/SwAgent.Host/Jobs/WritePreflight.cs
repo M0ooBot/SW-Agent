@@ -15,6 +15,8 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Inspect the supported closed export scope on the already attached SolidWorks STA.</summary>
 internal static class WritePreflight
 {
+    internal sealed class BusyException(string message) : IOException(message);
+
     internal sealed record OutputEntry(string Path, bool Directory, FileObjectIdentity Identity, long? Length, DateTime LastWriteUtc);
 
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
@@ -29,7 +31,7 @@ internal static class WritePreflight
         var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
         var otherProcesses = OtherProcesses(instance.Pid);
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
-            throw new IOException($"SolidWorks cannot be inspected right now: {busy}");
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var loaded = host.OpenDocuments();
 
         cancel.ThrowIfCancellationRequested();

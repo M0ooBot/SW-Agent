@@ -90,6 +90,8 @@ internal static class Program
     private static bool _stopAfterActing;
     private static bool _verifyFailure;
     private static bool _verifyCrash;
+    private static bool _stepRestore;
+    private static string? _stepRecovery;
     private static TaskCompletionSource<WriteBoundaryAck>? _boundaryReply;
     private static long _privateBytes;
     private static SelectionMessage _selection = SelectionMessage.None;
@@ -144,6 +146,8 @@ internal static class Program
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-verify-failed": _verifyFailure = true; break;
                 case "--fake-verify-crash": _verifyCrash = true; break;
+                case "--fake-step-restore": _stepRestore = true; break;
+                case "--fake-step-recover": _stepRecovery = args[++i]; break;
                 case "--fake-ignore-cancel": _ignoreCancel = true; break;
                 case "--fake-ignore-shutdown": ignoreShutdown = _ignoreShutdown = true; break;
                 case "--fake-exit-after-ready": exitAfterReady = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
@@ -223,8 +227,15 @@ internal static class Program
                     if (readyDelay > 0)
                         Thread.Sleep(readyDelay);
                 }
+                var capabilities = new List<string>();
+                if (_closedStep)
+                    capabilities.Add(WriteCapabilities.ClosedStep);
+                if (_stepRestore)
+                    capabilities.Add(WriteCapabilities.ClosedStepRestore);
+                if (_stepRecovery is not null)
+                    capabilities.Add(WriteCapabilities.ClosedStepRecovery);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
-                    _closedStep ? [WriteCapabilities.ClosedStep] : null));
+                    capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
                 {
                     Send(new StatusMessage(1, DateTimeOffset.UtcNow, new ActiveDocumentInfo(@"C:\Work\part.SLDPRT", DocumentKind.Part, "Default"), _privateBytes));
@@ -532,7 +543,21 @@ internal static class Program
                 var inputs = _closedStep && scope.StepFileName is { } leaf ? FakeInputs(scope, leaf).ToJson() : null;
                 return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance, closedStepInputs = inputs });
             case WriteActRequest.Tool:
-                return FakeWriteAct(run, cancel);
+                var act = WriteActRequest.Parse(run.Payload);
+                return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance, act.Plan.FileName, cancel);
+            case WriteRecoveryRequest.RestorePreviewTool:
+                var previous = WriteRecoveryRequest.Parse(run.Payload);
+                var review = FakeRestoreInputs(previous).ToJson();
+                return Value(run, new { summary = "Inspected the STEP and its previous backup.", stepRestoreInputs = review });
+            case WriteRestoreRequest.Tool:
+                var restore = WriteRestoreRequest.Parse(run.Payload);
+                return FakeWriteAct(run, restore.ChangeId, restore.OwnerSessionId, restore.Nonce, restore.PlanHash,
+                    restore.Plan.Instance, restore.Plan.FileName, cancel);
+            case WriteRecoveryRequest.Tool:
+                var interrupted = WriteRecoveryRequest.Parse(run.Payload);
+                return Value(run, new { summary = "Reconciled the interrupted file.", stage = _stepRecovery,
+                    destination = Path.Combine(interrupted.OutputFolder, interrupted.FileName),
+                    detail = _stepRecovery == "conflict" ? "The destination is open in SolidWorks." : null });
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);
@@ -569,11 +594,19 @@ internal static class Program
         return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, destination);
     }
 
-    private static ResultMessage FakeWriteAct(RunMessage run, CancellationToken cancel)
+    private static StepRestoreInputs FakeRestoreInputs(WriteRecoveryRequest target)
     {
-        var act = WriteActRequest.Parse(run.Payload);
-        var identity = new WriteBoundaryIdentity(run.JobId, act.ChangeId, act.OwnerSessionId, act.Plan.Instance,
-            Guid.ParseExact(act.Nonce, "N"), _wrongApproval ? new string('c', 64) : act.PlanHash);
+        var current = new WriteFileState(new WriteFileIdentity(1, 9, 10), 3, new string('d', 64));
+        var archived = new WriteFileState(new WriteFileIdentity(1, 11, 12), 2, new string('e', 64));
+        var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity, target.FileName, current, archived);
+        return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId, "original-backup.step"), CurrentChanged: true);
+    }
+
+    private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
+        InstanceRef instance, string fileName, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
+            Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
         var request = new WriteBoundaryRequest(identity, _workerGeneration!, Guid.NewGuid(), WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
         if (!SendBoundary(request, cancel).Committed)
             return Refused("Bridge refused the act boundary.");
@@ -587,7 +620,7 @@ internal static class Program
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
             Environment.Exit(3);
-        return Value(run, new { summary = "Fake compiler behavior was admitted and verified.", planHash = act.PlanHash, fileName = act.Plan.FileName });
+        return Value(run, new { summary = "Fake compiler behavior was admitted and verified.", planHash, fileName });
 
         ResultMessage Refused(string reason) =>
             ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, reason), JobTiming.Zero);
