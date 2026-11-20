@@ -25,24 +25,36 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     internal void Validate()
     {
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
-            !string.Equals(Code.Trim(), SupportedCode, StringComparison.Ordinal) ||
+            !string.Equals(Code?.Trim(), SupportedCode, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(Source) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(Source) || !Path.IsPathFullyQualified(OutputFolder) ||
             !string.Equals(Path.GetExtension(Source), ".sldprt", StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Configuration, "Default", StringComparison.Ordinal) ||
-            !IsStepLeaf(FileName) || !IsFingerprint(SourceState) ||
+            !IsStepLeaf(FileName) || !IsIdentity(OutputIdentity) || !IsFingerprint(SourceState) ||
             (ExistingOutput is not null && !IsFingerprint(ExistingOutput)))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
     }
 
     /// <summary>Checks whether a file name alone denotes a STEP output.</summary>
-    public static bool IsStepLeaf(string value) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= 255 && !value.EndsWith(' ') && !value.EndsWith('.') &&
-        value.IndexOfAny(['\\', '/', ':', '<', '>', '"', '|', '?', '*']) < 0 &&
-        !value.Any(char.IsControl) &&
-        (value.EndsWith(".step", StringComparison.OrdinalIgnoreCase) || value.EndsWith(".stp", StringComparison.OrdinalIgnoreCase));
+    public static bool IsStepLeaf(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 255 ||
+            value.IndexOfAny(['\\', '/', ':', '<', '>', '"', '|', '?', '*']) >= 0 ||
+            value.Any(char.IsControl) ||
+            (!value.EndsWith(".step", StringComparison.OrdinalIgnoreCase) && !value.EndsWith(".stp", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        var prefix = value[..value.IndexOf('.')].TrimEnd(' ').ToUpperInvariant();
+        if (prefix.Length == 0 || prefix is "CON" or "NUL" or "PRN" or "AUX" or "CLOCK$" or "CONIN$" or "CONOUT$")
+            return false;
+        return !(prefix.Length == 4 && (prefix.StartsWith("COM", StringComparison.Ordinal) ||
+            prefix.StartsWith("LPT", StringComparison.Ordinal)) &&
+            (char.IsAsciiDigit(prefix[3]) || prefix[3] is '¹' or '²' or '³'));
+    }
 
-    private static bool IsFingerprint(WriteFileState state) =>
-        state.Length >= 0 && state.Sha256.Length == 64 && state.Sha256.All(char.IsAsciiHexDigit);
+    private static bool IsIdentity(WriteFileIdentity? id) => id is not null && (id.Low != 0 || id.High != 0);
+
+    private static bool IsFingerprint(WriteFileState? state) =>
+        state is { Length: >= 0, Sha256: { Length: 64 } digest } && IsIdentity(state.Identity) && digest.All(char.IsAsciiHexDigit);
 }
 
 /// <summary>Immutable bridge-to-worker scope and handshake credentials for a confirmed write.</summary>
@@ -62,7 +74,7 @@ public sealed record WriteActRequest(string ChangeId, string OwnerSessionId, str
         if (fields.Count != 5)
             throw new ArgumentException("Unexpected confirmed write fields.");
         var request = payload.Deserialize(IpcJsonContext.Default.WriteActRequest);
-        if (request is null || !request.ChangeId.StartsWith("c_", StringComparison.Ordinal) ||
+        if (request?.Plan is null || request.ChangeId?.StartsWith("c_", StringComparison.Ordinal) != true ||
             !JobId.TryParse("j_" + request.ChangeId[2..], out _) ||
             string.IsNullOrWhiteSpace(request.OwnerSessionId) || !Guid.TryParseExact(request.Nonce, "N", out _) ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))
