@@ -92,6 +92,10 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             JobKind.Query or JobKind.Snippet => await RunCompiledAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
+#if HOLD_OFF_PROBE
+            JobKind.Test when IsNativePartGateProbe(run.Payload) =>
+                await RunNativePartGateProbeAsync(run, total, cancel).ConfigureAwait(false),
+#endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
@@ -260,15 +264,19 @@ internal sealed class JobRunner(JobRunnerServices services)
                     OnOpening: opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Acting)),
                     OnFinding: findings.Add));
             var caller = CallerContext.FromCallerInfo(run.Caller);
-            return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary,
-                (runtime, parameters) =>
-                {
-                    WaitForTestDelay(cancel);
-                    var context = new ScriptContext(app, parameters, dryRun: false, document: null,
-                        new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
-                        value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
-                    script.ExecuteScript(runtime, context);
-                }, findings.Add, cancel);
+            if (request.Plan.NativeEdit is not null)
+                return ClosedPartEditAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary,
+                    Execute, findings.Add, cancel);
+            return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary, Execute, findings.Add, cancel);
+
+            void Execute(IKitRuntime runtime, ScriptParams parameters)
+            {
+                WaitForTestDelay(cancel);
+                var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                script.ExecuteScript(runtime, context);
+            }
         }, findings, cancel);
     }
 
@@ -409,8 +417,39 @@ internal sealed class JobRunner(JobRunnerServices services)
         return ResultMessage.Success(run.JobId, value, timing, fullPath);
     }
 
+#if HOLD_OFF_PROBE
+    private static bool IsNativePartGateProbe(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("what", out var what) &&
+        what.ValueKind == JsonValueKind.String && what.GetString() == "closedStepProbe" &&
+        payload.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Object &&
+        args.TryGetProperty("nativePartTransaction", out var mode) && mode.ValueKind == JsonValueKind.True &&
+        args.EnumerateObject().Count() == 1;
+
+    private async Task<ResultMessage> RunNativePartGateProbeAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    {
+        if (services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The test script compiler is unavailable."), JobTiming.Zero);
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(ClosedPartEdit.Code, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel, compiled.Query)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The native gate probe was cancelled."), JobTiming.Zero);
+        }
+    }
+#endif
+
     // On the STA thread. Never throws: every failure becomes the job's error.
-    private Outcome ExecuteTest(RunMessage run, CancellationToken cancel)
+    private Outcome ExecuteTest(RunMessage run, CancellationToken cancel
+#if HOLD_OFF_PROBE
+        , CompiledQuery? nativeScript = null
+#endif
+        )
     {
         var clock = Stopwatch.StartNew();
         if (services.Connection.Instance is not { } instance)
@@ -465,7 +504,22 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var findings = new List<JobFinding>();
                 var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
                     services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
-                var result = ClosedStepProbe.Run(app, host, hidden, run.Payload.GetProperty("args"), cancel);
+                var args = run.Payload.GetProperty("args");
+                JsonObject result;
+                if (nativeScript is not null)
+                {
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    result = NativePartGateProbe.Run(instance, host, hidden, state.Journal, caller,
+                        (runtime, parameters) =>
+                        {
+                            var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                                new ScriptJobReporter(run.JobId, services.Log, services.Send, _ => { }),
+                                value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                            nativeScript.ExecuteScript(runtime, context);
+                        }, findings.Add, cancel);
+                }
+                else
+                    result = ClosedStepProbe.Run(app, host, hidden, args, cancel);
                 result["HiddenOpenFindings"] = JsonSerializer.SerializeToNode(findings);
                 return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
             }

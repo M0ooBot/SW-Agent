@@ -85,6 +85,37 @@ public sealed class WriteConfirmationTests
         Assert.True((await Poll(owner, id, terminal: true))["ok"]!.GetValue<bool>());
     }
 
+    [Fact]
+    public async Task A_closed_native_edit_binds_the_dimension_and_requires_deliberate_approval()
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-native-closed-part"]);
+        await using var owner = await bridge.ConnectAsync();
+        var (pending, isError) = await owner.CallAsync("sw_run_snippet", new
+        {
+            code = ClosedPartEdit.Code,
+            purpose = "Edit the disposable part's extrusion depth",
+            effects = "modifies-models",
+            targets = ExportTargets,
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.025 },
+        });
+        Assert.False(isError, pending.ToJsonString());
+        var id = pending["id"]!.GetValue<string>();
+        var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal("Edit", approval.Action);
+        Assert.Equal("modifies-models", approval.Effect);
+        Assert.Equal(ExportTargets[0], approval.Destination);
+        Assert.Equal(ClosedPartEdit.Code, approval.Code);
+        var intent = WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+        Assert.Equal(new ClosedPartEdit("D1@Boss-Extrude1", 0.025), intent.Plan.NativeEdit);
+        Assert.Equal(intent.Plan.SourceState, intent.Plan.ExistingOutput);
+        Assert.Null(bridge.Host.UserSlot.Scheduler.Running);
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
+        Assert.Equal("backup", final["undo"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("owner", "cancelled")]
     [InlineData("expiry", "not_confirmed")]

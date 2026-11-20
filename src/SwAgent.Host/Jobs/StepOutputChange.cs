@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
 
@@ -28,6 +29,11 @@ internal sealed class StepOutputChange
     {
         Converters = { new JsonStringEnumConverter<OutputChangeStage>(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false) },
     };
+
+    internal static string StorageLeaf(string stepLeaf, string destination) =>
+        ClosedStepPlan.IsPartLeaf(Path.GetFileName(destination)) ? Path.ChangeExtension(stepLeaf, Path.GetExtension(destination)) : stepLeaf;
+
+    private string StorageLeaf(string stepLeaf) => StorageLeaf(stepLeaf, _name);
 
     private readonly OutputDirectory _output;
     private readonly OutputDirectory _work;
@@ -73,7 +79,7 @@ internal sealed class StepOutputChange
         using var existing = _output.Open(_name);
         if (existing.State != expected)
             throw new IOException("The existing STEP destination changed after approval.");
-        var path = Path.Combine(_work.Path, BackupLeaf);
+        var path = Path.Combine(_work.Path, StorageLeaf(BackupLeaf));
         existing.CopyBackup(path);
         var backup = FileFingerprint.Read(path);
         if (backup.Identity == expected.Identity || backup.Length != expected.Length || backup.Sha256 != expected.Sha256)
@@ -92,7 +98,7 @@ internal sealed class StepOutputChange
             throw new IOException("The restore does not match a recorded publication and its backup.");
         using var archived = OpenArchive(prior, priorWork);
         var manifest = BackUp(changeId, approvedCurrent, removesDestination: archived is null, tree: tree);
-        archived?.CopyBackup(Path.Combine(_work.Path, StagedLeaf));
+        archived?.CopyBackup(Path.Combine(_work.Path, StorageLeaf(StagedLeaf)));
         return manifest;
     }
 
@@ -103,15 +109,15 @@ internal sealed class StepOutputChange
             throw new IOException("The previous STEP publication could not be established.");
         if (prior.Original is not { } expected)
         {
-            if (prior.OriginalBackup is not null || priorWork.Find(BackupLeaf) is not null || priorWork.Find(DisplacedLeaf) is not null)
+            if (prior.OriginalBackup is not null || priorWork.Find(StorageLeaf(BackupLeaf, prior.Destination)) is not null || priorWork.Find(StorageLeaf(DisplacedLeaf, prior.Destination)) is not null)
                 throw new IOException("Backup files conflict with the previous recorded absence.");
             return null;
         }
 
-        using var displaced = priorWork.Open(DisplacedLeaf);
+        using var displaced = priorWork.Open(StorageLeaf(DisplacedLeaf, prior.Destination));
         if (displaced.State != expected)
             throw new IOException("The displaced original failed its identity or content check.");
-        var archived = priorWork.Open(BackupLeaf);
+        var archived = priorWork.Open(StorageLeaf(BackupLeaf, prior.Destination));
         if (prior.OriginalBackup == new FileFingerprint(archived.State.Identity, archived.State.Length, archived.State.Sha256) &&
             archived.State.Length == expected.Length && archived.State.Sha256 == expected.Sha256)
             return archived;
@@ -124,7 +130,7 @@ internal sealed class StepOutputChange
         RequireScope(manifest);
         if (manifest.Stage != OutputChangeStage.BackedUp)
             throw new InvalidOperationException("Publication requires a fresh verified backup.");
-        using var staged = manifest.RemovesDestination ? null : _work.Open(StagedLeaf);
+        using var staged = manifest.RemovesDestination ? null : _work.Open(StorageLeaf(StagedLeaf));
         if (staged is { State.Length: <= 0 })
             throw new IOException("The staged STEP is empty.");
         manifest = manifest with { Staged = staged?.State, Stage = OutputChangeStage.Staged };
@@ -135,7 +141,7 @@ internal sealed class StepOutputChange
             if (original.State != manifest.Original || original.LastWriteUtc != manifest.OriginalLastWriteUtc)
                 throw new IOException("The existing STEP changed before publication.");
             beforePublish();
-            original.MoveNoReplace(_work, DisplacedLeaf);
+            original.MoveNoReplace(_work, StorageLeaf(DisplacedLeaf));
             manifest = manifest with { Stage = OutputChangeStage.Displaced };
             Save(manifest);
             if (staged is not null)
@@ -159,9 +165,9 @@ internal sealed class StepOutputChange
             throw new IOException("The published STEP no longer matches the staged artifact.");
         if (manifest.Original is { } original)
         {
-            using var displaced = _work.Open(DisplacedLeaf);
+            using var displaced = _work.Open(StorageLeaf(DisplacedLeaf));
             if (displaced.State != original ||
-                FileFingerprint.Read(Path.Combine(_work.Path, BackupLeaf)) != manifest.OriginalBackup)
+                FileFingerprint.Read(Path.Combine(_work.Path, StorageLeaf(BackupLeaf))) != manifest.OriginalBackup)
                 throw new IOException("The original STEP and its backup could not be verified.");
         }
         finalCheck();
@@ -196,9 +202,9 @@ internal sealed class StepOutputChange
         if (occupant is not null && occupant != manifest.Staged?.Identity)
             return Finish(OutputChangeStage.Conflict);
 
-        if (manifest.Original is not null && _work.Find(DisplacedLeaf) != manifest.Original.Identity)
+        if (manifest.Original is not null && _work.Find(StorageLeaf(DisplacedLeaf)) != manifest.Original.Identity)
             return Finish(OutputChangeStage.Conflict);
-        using var original = manifest.Original is null ? null : _work.Open(DisplacedLeaf);
+        using var original = manifest.Original is null ? null : _work.Open(StorageLeaf(DisplacedLeaf));
         if (original is not null && original.State != manifest.Original)
             return Finish(OutputChangeStage.Conflict);
         if (occupant is not null)
@@ -207,7 +213,7 @@ internal sealed class StepOutputChange
             if (published.State != manifest.Staged)
                 return Finish(OutputChangeStage.Conflict);
             beforeMove?.Invoke();
-            published.MoveNoReplace(_work, RecoveredLeaf);
+            published.MoveNoReplace(_work, StorageLeaf(RecoveredLeaf));
         }
         if (original is not null)
         {

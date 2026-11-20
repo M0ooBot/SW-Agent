@@ -67,11 +67,12 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare read-only execution or a guarded writes-new-files request.",
+            "description": "Declare read-only execution, a guarded writes-new-files request, or an approved closed native part edit.",
             "type": "string",
             "enum": [
               "read-only",
-              "writes-new-files"
+              "writes-new-files",
+              "modifies-models"
             ]
           },
           "targets": {

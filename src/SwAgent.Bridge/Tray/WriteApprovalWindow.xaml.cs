@@ -25,7 +25,8 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = approval.Action + " STEP";
+        ConfirmButton.Content = approval.Action +
+            (string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");
         _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = ArmDelay };
         _arming.Tick += (_, _) =>
         {

@@ -109,7 +109,7 @@ internal static class Program
             WriteCapabilities = options.Slot == SlotId.User
                 ? [WriteCapabilities.ClosedStep, WriteCapabilities.ClosedStepRestore, WriteCapabilities.ClosedStepRecovery,
                     WriteCapabilities.PackageStepDryRun, WriteCapabilities.PackagedStepExport,
-                    WriteCapabilities.ClosedStepPreferences] : [],
+                    WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,

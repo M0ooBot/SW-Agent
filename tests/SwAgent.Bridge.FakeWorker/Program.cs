@@ -91,6 +91,7 @@ internal static class Program
     private static bool _packageDryRun;
     private static bool _packagedStepExport;
     private static bool _closedStepPreferences;
+    private static bool _nativeClosedPart;
     private static bool _wrongPackagedReceipt;
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
@@ -155,6 +156,7 @@ internal static class Program
                 case "--fake-package-dry-run": _packageDryRun = true; break;
                 case "--fake-packaged-step-export": _packagedStepExport = true; break;
                 case "--fake-closed-step-preferences": _closedStepPreferences = true; break;
+                case "--fake-native-closed-part": _nativeClosedPart = true; break;
                 case "--fake-wrong-packaged-receipt": _wrongPackagedReceipt = true; break;
                 case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
@@ -255,6 +257,8 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackagedStepExport);
                 if (_closedStepPreferences)
                     capabilities.Add(WriteCapabilities.ClosedStepPreferences);
+                if (_nativeClosedPart)
+                    capabilities.Add(WriteCapabilities.NativeClosedPart);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -641,6 +645,8 @@ internal static class Program
     private static ClosedStepInputs FakeInputs(WritePreflightRequest scope, string leaf)
     {
         var source = new WriteFileState(new WriteFileIdentity(1, 2, 3), 100, new string('a', 64));
+        if (scope.NativeEdit is not null)
+            return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, source);
         var destination = new WriteFileState(new WriteFileIdentity(1, 4, 5), 200, new string('b', 64));
         return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, destination,
             _stepRestore ? FakeOutputTree(leaf, destination) : null);
@@ -651,8 +657,10 @@ internal static class Program
         var current = new WriteFileState(new WriteFileIdentity(1, 9, 10), 3, new string('d', 64));
         var archived = new WriteFileState(new WriteFileIdentity(1, 11, 12), 2, new string('e', 64));
         var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
-            target.FileName, current, archived, FakeOutputTree(target.FileName, current));
-        return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId, "original-backup.step"), CurrentChanged: true);
+            target.FileName, current, archived, target.NativePart ? null : FakeOutputTree(target.FileName, current),
+            NativePart: target.NativePart);
+        return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId,
+            target.NativePart ? "original-backup.sldprt" : "original-backup.step"), CurrentChanged: true);
     }
 
     private static WriteOutputEntry[] FakeOutputTree(string leaf, WriteFileState selected) =>

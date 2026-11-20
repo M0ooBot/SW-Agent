@@ -146,7 +146,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var payload = args.ToPayload("timeoutMinutes");
-                if (args.String("effects") == "writes-new-files")
+                if (args.String("effects") is "writes-new-files" or "modifies-models")
                 {
                     WritePreflightRequest scope;
                     try { scope = WritePreflightRequest.FromSnippet(payload, session.Caller); }

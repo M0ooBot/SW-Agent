@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Core.Ipc;
 
 /// <summary>Inspection scope of an export snippet. Its code stays in the bridge's durable record.</summary>
-public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null)
+public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<string> Targets, string OutputFolder, string? StepFileName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null)
 {
     /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
     public const string Tool = "write_preflight";
@@ -15,8 +17,9 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         var fields = SnippetRequest.Fields(payload);
         var code = SnippetRequest.Text(fields.GetValueOrDefault("code"), "code", VerifiedScriptRequest.MaxCodeLength);
         _ = SnippetRequest.Text(fields.GetValueOrDefault("purpose"), "purpose", 4096);
-        if (SnippetRequest.Text(fields.GetValueOrDefault("effects"), "effects", 32) != "writes-new-files")
-            throw Invalid("Expected the writes-new-files effect.");
+        var effect = SnippetRequest.Text(fields.GetValueOrDefault("effects"), "effects", 32);
+        if (effect is not ("writes-new-files" or "modifies-models"))
+            throw Invalid("Expected a supported file write effect.");
         var targets = fields.GetValueOrDefault("targets");
         if (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() > 1)
             throw Invalid("This export preflight accepts zero or one explicit saved part target.");
@@ -29,6 +32,17 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         if (fields.TryGetValue("newDocument", out var creation) && creation.ValueKind != JsonValueKind.Null)
             throw Invalid("A file export cannot create a visible SolidWorks document.");
         var parameters = SnippetRequest.ParseParameters(fields.GetValueOrDefault("params"));
+        if (effect == "modifies-models")
+        {
+            if (paths is not [var part] || code.Trim() != ClosedPartEdit.Code ||
+                fields.GetValueOrDefault("outputFolder").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) ||
+                parameters.Count != 2 || !parameters.TryGetValue("dimension", out var name) || name is not string dimension ||
+                !parameters.TryGetValue("metres", out var rawMetres) || rawMetres is not (double or int or long))
+                throw Invalid("The closed native edit requires one part, the supported body, and params.dimension and params.metres.");
+            var edit = new ClosedPartEdit(dimension, Convert.ToDouble(rawMetres, System.Globalization.CultureInfo.InvariantCulture));
+            edit.Validate();
+            return new(null, paths, Path.GetDirectoryName(part)!, Path.GetFileName(part), edit);
+        }
         var output = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
         var stepFileName = ClosedStepPlan.SupportsCode(code) ? ReadStepFileName() : null;
         return new(null, paths, AsWindows(output, caller, "outputFolder"), stepFileName);
@@ -68,13 +82,21 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     public static WritePreflightRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName")) ||
+        if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit")) ||
             !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
         if (request is null || request.Instance is not { Pid: > 0, Start: var start } || start == default ||
-            request.Targets is not { Count: <= 1 } || string.IsNullOrWhiteSpace(request.OutputFolder) ||
-            (request.StepFileName is { } leaf && (request.Targets.Count != 1 || !ClosedStepPlan.IsStepLeaf(leaf))))
+            request.Targets is not { Count: <= 1 } || string.IsNullOrWhiteSpace(request.OutputFolder))
+            throw new ArgumentException("The bound export preflight scope is invalid.");
+        if (request.NativeEdit is { } edit)
+        {
+            edit.Validate();
+            if (request.Targets is not [var part] || !ClosedStepPlan.IsPartLeaf(request.StepFileName) ||
+                !string.Equals(part, Path.Combine(request.OutputFolder, request.StepFileName!), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("The bound native preflight scope is invalid.");
+        }
+        else if (request.StepFileName is { } leaf && (request.Targets.Count != 1 || !ClosedStepPlan.IsStepLeaf(leaf)))
             throw new ArgumentException("The bound export preflight scope is invalid.");
         return request;
     }

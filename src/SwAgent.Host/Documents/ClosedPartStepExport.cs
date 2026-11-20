@@ -27,7 +27,7 @@ internal static class ClosedPartStepExport
         RequireOwnedPart(model, snapshot);
     }
 
-    private static void RequireConfiguration(ModelDoc2 model, ModelDocExtension extension, string configuration)
+    internal static void RequireConfiguration(ModelDoc2 model, ModelDocExtension extension, string configuration)
     {
         if (KitReader.ActiveConfigurationOf(model, DocType.Part) != configuration)
             throw new IOException("The private part did not open in the approved configuration.");

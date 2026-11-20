@@ -19,7 +19,7 @@ internal static class StepRestoreAct
     {
         var plan = request.Plan;
         ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
-        if (plan.OutputTree is null)
+        if (plan.OutputTree is null && !plan.NativePart)
             ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
         var previousDirectory = Path.Combine(data.BackupsDir, plan.PriorChangeId);
         using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
@@ -53,11 +53,21 @@ internal static class StepRestoreAct
             CheckTree(plan.Archived is not null, requireApproved: false, CancellationToken.None);
         });
         var report = transaction.Report(manifest);
+        if (plan.NativePart)
+            report["summary"] = "Verified the native part restore from backup.";
         ClosedStepAct.AddPackageProvenance(report, plan.Package, request.PlanHash);
         return report;
 
-        void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
+        void CheckTree(bool present, bool requireApproved, CancellationToken token)
+        {
+            if (plan.NativePart)
+            {
+                if ((output.Find(plan.FileName) is not null) != present)
+                    throw new IOException("The selected native part's presence changed during restore.");
+                return;
+            }
             StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
+        }
 
         void CheckBeforePublication(bool destinationPresent)
         {
@@ -111,7 +121,7 @@ internal static class StepRestoreAct
             if (output is not null)
                 Observe(report, output, request.FileName, "destinationState");
             if (work is not null && replayStarted)
-                Observe(report, work, StepOutputChange.RecoveredLeaf, "quarantineState");
+                Observe(report, work, StepOutputChange.StorageLeaf(StepOutputChange.RecoveredLeaf, request.FileName), "quarantineState");
             return report;
         }
         finally

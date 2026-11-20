@@ -16,7 +16,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     WriteFileState SourceState, string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -35,13 +36,23 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     internal void Validate()
     {
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
-            !SupportsCode(Code) ||
             string.IsNullOrWhiteSpace(Source) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(Source) || !Path.IsPathFullyQualified(OutputFolder) ||
             !string.Equals(Path.GetExtension(Source), ".sldprt", StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Configuration, "Default", StringComparison.Ordinal) ||
-            !IsStepLeaf(FileName) || !IsIdentity(OutputIdentity) || !IsFingerprint(SourceState) ||
+            !IsIdentity(OutputIdentity) || !IsFingerprint(SourceState) ||
             (ExistingOutput is not null && !IsFingerprint(ExistingOutput)))
+            throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
+        if (NativeEdit is not null)
+        {
+            NativeEdit.Validate();
+            if (Code?.Trim() != ClosedPartEdit.Code || Package is not null || OutputTree is not null ||
+                !IsPartLeaf(FileName) || SourceState != ExistingOutput ||
+                !string.Equals(Source, Path.Combine(OutputFolder, FileName), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("The native model edit must replace its exact approved closed part.");
+            return;
+        }
+        if (!SupportsCode(Code) || !IsStepLeaf(FileName))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, ExistingOutput);
@@ -49,12 +60,17 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     }
 
     /// <summary>Checks whether a file name alone denotes a STEP output.</summary>
-    public static bool IsStepLeaf(string? value)
+    public static bool IsStepLeaf(string? value) => IsSafeLeaf(value) &&
+        (value!.EndsWith(".step", StringComparison.OrdinalIgnoreCase) || value.EndsWith(".stp", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Checks whether a file name alone denotes a native part.</summary>
+    public static bool IsPartLeaf(string? value) => IsSafeLeaf(value) && value!.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSafeLeaf(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > 255 ||
             value.IndexOfAny(['\\', '/', ':', '<', '>', '"', '|', '?', '*']) >= 0 ||
-            value.Any(char.IsControl) ||
-            (!value.EndsWith(".step", StringComparison.OrdinalIgnoreCase) && !value.EndsWith(".stp", StringComparison.OrdinalIgnoreCase)))
+            value.Any(char.IsControl) || !value.Contains('.'))
             return false;
         var prefix = value[..value.IndexOf('.')].TrimEnd(' ').ToUpperInvariant();
         if (prefix.Length == 0 || prefix is "CON" or "NUL" or "PRN" or "AUX" or "CLOCK$" or "CONIN$" or "CONOUT$")

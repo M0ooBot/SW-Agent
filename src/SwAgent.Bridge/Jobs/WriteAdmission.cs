@@ -208,6 +208,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     record.Stages.Any(step => step.Stage == ChangeStage.Verifying))
                     return;
                 target = ApprovedOutput(record, attached);
+                if (target.Request.NativePart &&
+                    !HasCapability(slot.Supervisor.Snapshot(), attached, generation, WriteCapabilities.NativeClosedPart))
+                    return;
                 if (record.Stage == ChangeStage.NeedsRecovery)
                     changes.Advance(id, ChangeStage.NeedsRecovery, ChangeStage.RestorePending);
                 job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, WriteRecoveryRequest.Tool, JobKind.Tool,
@@ -328,6 +331,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 {
                     packagedExport = snippet.Package;
                     provenance = packagedExport?.Provenance;
+                    if (snippet.Scope.NativeEdit is not null &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot edit a closed native part."));
                     if (packagedExport is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepExport))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run the reviewed packaged STEP export."));
@@ -360,6 +366,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     var target = ApprovedOutput(prior, instance);
                     previous = target.Request;
                     provenance = target.Package;
+                    if (previous.NativePart &&
+                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
                     if (provenance is not null &&
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepExport))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore the packaged STEP export."));
@@ -413,6 +422,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight, check);
             var capability = running.Package is not null ? WriteCapabilities.PackageStepDryRun :
+                running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true ? WriteCapabilities.NativeClosedPart :
                 running.PreviousOutput is null ? WriteCapabilities.ClosedStep : WriteCapabilities.ClosedStepRestore;
             if (!HasCurrentCapability())
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.BridgeUnavailable,
@@ -522,12 +532,21 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var package = running.PackagedExport;
         var code = package?.Code ?? running.Original.GetProperty("code").GetString()!;
         var plan = new ClosedStepPlan(running.Instance, code, inputs.Source, inputs.SourceState, inputs.OutputFolder,
-            inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree, package?.Provenance);
+            inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree, package?.Provenance,
+            running.Export?.NativeEdit);
         var nonce = Guid.NewGuid();
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
         _ = WriteActRequest.Parse(payload);
         var destination = Path.Combine(plan.OutputFolder, leaf);
+        if (plan.NativeEdit is { } native)
+        {
+            var nativePurpose = running.Original.GetProperty("purpose").GetString()!;
+            nativePurpose += FormattableString.Invariant($" · {native.Dimension} → {native.Metres:G17} m.");
+            var nativeReview = Approval(running, "modifies-models", nativePurpose, "Edit", destination, code,
+                [new("Closed part to back up and replace", destination, plan.SourceState.Sha256)], plan.OutputFolder, intent.PlanHash);
+            return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, nativeReview);
+        }
         var paths = new List<WriteApprovalPath>
         {
             new("Closed source", plan.Source, plan.SourceState.Sha256),
@@ -561,7 +580,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var inputs = StepRestoreInputs.Read(node);
         var plan = inputs.Plan with { Package = running.Provenance };
         if (plan.PriorChangeId != previous.ChangeId || plan.Instance != running.Instance ||
-            plan.OutputFolder != previous.OutputFolder || plan.OutputIdentity != previous.OutputIdentity || plan.FileName != previous.FileName)
+            plan.OutputFolder != previous.OutputFolder || plan.OutputIdentity != previous.OutputIdentity ||
+            plan.FileName != previous.FileName || plan.NativePart != previous.NativePart)
             throw new ArgumentException("The observed restore scope differs from the previous approved output.");
         var nonce = Guid.NewGuid();
         var intent = new WriteRestoreRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
@@ -570,17 +590,20 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var target = Path.Combine(plan.OutputFolder, plan.FileName);
         var paths = new List<WriteApprovalPath>
         {
-            new(plan.Current is null ? "Current STEP absent" : "Current STEP to back up", target, plan.Current?.Sha256),
+            new(plan.NativePart ? "Closed part to back up and restore" :
+                plan.Current is null ? "Current STEP absent" : "Current STEP to back up", target, plan.Current?.Sha256),
         };
         if (inputs.ArchivePath is { } archive)
             paths.Add(new("Restore from backup", archive, plan.Archived?.Sha256));
         AddSiblingApprovalPaths(paths, plan.OutputFolder, plan.FileName, plan.OutputTree);
-        var purpose = $"Restore the STEP output from change {plan.PriorChangeId}.";
+        var purpose = plan.NativePart ? $"Restore the closed native part from change {plan.PriorChangeId}." :
+            $"Restore the STEP output from change {plan.PriorChangeId}.";
         if (plan.Package is { } package)
             purpose += $" Original script {package.Id} ({package.PackageVersion}).";
         if (inputs.CurrentChanged)
             purpose += " The current destination differs from the published receipt. This change takes a separate backup of the observed current state before restoring.";
-        var review = Approval(running, "restore from backup", purpose, plan.Archived is null ? "Remove" : "Restore",
+        var review = Approval(running, "restore from backup", purpose,
+            plan.Archived is null ? "Remove" : "Restore",
             target, null, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteRestoreRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
@@ -608,14 +631,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (export.ChangeId == previous.Id && export.OwnerSessionId == previous.Owner.SessionId &&
                 export.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started) &&
                 (export.Plan.Package is not null) == (previous.Tool == VerifiedScriptRequest.PackageTool))
-                return new(new(previous.Id, attached, export.Plan.OutputFolder, export.Plan.OutputIdentity, export.Plan.FileName), export.Plan.Package);
+                return new(new(previous.Id, attached, export.Plan.OutputFolder, export.Plan.OutputIdentity, export.Plan.FileName,
+                    NativePart: export.Plan.NativeEdit is not null), export.Plan.Package);
         }
         else if (previous.Tool == UndoTool)
         {
             var restore = WriteRestoreRequest.Parse(approval);
             if (restore.ChangeId == previous.Id && restore.OwnerSessionId == previous.Owner.SessionId &&
                 restore.Plan.Instance == new InstanceRef(previous.Instance.Pid, previous.Instance.Started))
-                return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName), restore.Plan.Package);
+                return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName,
+                    restore.Plan.NativePart), restore.Plan.Package);
         }
         throw new ArgumentException("The retained approval does not match the published STEP change.");
     }

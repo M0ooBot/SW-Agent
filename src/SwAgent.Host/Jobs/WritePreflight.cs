@@ -48,7 +48,7 @@ internal static class WritePreflight
             var path = ResolveDeclaredPath(requested, "Target");
             if (!string.Equals(Path.GetExtension(path), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 throw new IOException($"Target '{path}' did not resolve to a SolidWorks part.");
-            if (Contains(output, path) || Contains(protectedRoot, path))
+            if ((request.NativeEdit is null && Contains(output, path)) || Contains(protectedRoot, path))
                 throw new IOException($"Target '{path}' intersects the output folder or SW-Agent data root.");
             var identity = FileObjectIdentity.Read(path);
             targetPaths.Add(path);
@@ -56,7 +56,7 @@ internal static class WritePreflight
             targets.Add(new JsonObject { ["path"] = path, ["identity"] = JsonSerializer.SerializeToNode(identity, Wire) });
         }
 
-        var existingOutput = Inventory(output, targetIdentities, cancel, recursive);
+        var existingOutput = request.NativeEdit is null ? Inventory(output, targetIdentities, cancel, recursive) : [];
         var affectedFiles = existingOutput.Where(entry => !entry.Directory).Select(entry => entry.Identity)
             .Concat(targetIdentities).ToHashSet();
         var unverified = new JsonArray();
@@ -97,9 +97,13 @@ internal static class WritePreflight
             if (unverified.Count != 0)
                 throw new IOException("Closed STEP preflight could not establish ownership: " + string.Join("; ", unverified.Select(item => item!.GetValue<string>())));
             var source = targetPaths.Single();
-            var stepInputs = ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel);
-            var backupBytes = checked(stepInputs.SourceState.Length +
-                (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0));
+            var stepInputs = request.NativeEdit is null
+                ? ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel)
+                : ReadNativeInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, cancel);
+            var backupBytes = request.NativeEdit is null
+                ? checked(stepInputs.SourceState.Length +
+                    (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0))
+                : checked(stepInputs.SourceState.Length * 3);
             RequireBackupCapability(new DataRoot(dataRoot), outputIdentity, backupBytes);
             report["closedStepInputs"] = stepInputs.ToJson();
             if (!OtherProcesses(instance.Pid).SequenceEqual(otherProcesses) || !host.OpenDocuments().SequenceEqual(loaded))
@@ -130,6 +134,19 @@ internal static class WritePreflight
             if (!string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 unverified.Add($"'{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
+    }
+
+    private static ClosedStepInputs ReadNativeInputs(string source, FileObjectIdentity expected,
+        string parent, FileObjectIdentity parentIdentity, string leaf, CancellationToken cancel)
+    {
+        using var directory = OutputDirectory.Pin(parent, parentIdentity);
+        using var observation = FileWriteObservation.Arm([source], cancel);
+        observation.CaptureBaseline(cancel);
+        using var file = directory.OpenForBackup(leaf);
+        if (file.State.Identity != expected || observation.Verify(cancel).Count != 0)
+            throw new IOException($"The closed model '{source}' changed during native write preflight.");
+        var state = new WriteFileState(StepOutputInventory.Wire(expected), file.State.Length, file.State.Sha256);
+        return new(source, state, parent, StepOutputInventory.Wire(parentIdentity), leaf, state, null);
     }
 
     internal static void RequireBackupCapability(DataRoot data, FileObjectIdentity output, long backupBytes)
