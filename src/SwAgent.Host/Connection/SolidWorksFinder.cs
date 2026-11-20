@@ -10,7 +10,10 @@ namespace SwAgent.Host.Connection;
 /// <param name="Started">The process start time (the journal is keyed by it with the process id).</param>
 /// <param name="Revision">Its <c>RevisionNumber</c>.</param>
 /// <param name="App">Its <c>ISldWorks</c> (a runtime-callable wrapper the connection releases).</param>
-internal sealed record AttachedInstance(int Pid, DateTimeOffset Started, string Revision, object App);
+internal sealed record AttachedInstance(int Pid, DateTimeOffset Started, string Revision, object App)
+{
+    internal SelectionState? Selection { get; init; }
+}
 
 /// <summary>Finds the SolidWorks to attach to. Called on the STA thread.</summary>
 internal interface ISolidWorksFinder
@@ -154,7 +157,7 @@ internal sealed class SolidWorksFinder(IWorkerLog log, SelectionState? selection
             if (!apps.Remove(chosen.Pid, out var chosenApp))
                 return (null, choice.Reason);
             log.Event("attach.chosen", $"pid={chosen.Pid} revision={chosen.Revision} ({choice.Reason})");
-            return (new AttachedInstance(chosen.Pid, chosen.Started!.Value, chosen.Revision!, chosenApp), choice.Reason);
+            return (new AttachedInstance(chosen.Pid, chosen.Started!.Value, chosen.Revision!, chosenApp) { Selection = _selection }, choice.Reason);
         }
         finally
         {

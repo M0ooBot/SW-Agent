@@ -15,6 +15,8 @@ internal static class StepRestorePreflight
         var previousPath = Path.Combine(data.BackupsDir, target.ChangeId);
         using var output = OutputDirectory.Pin(target.OutputFolder, ClosedStepAct.Identity(target.OutputIdentity));
         using var previous = OutputDirectory.Pin(previousPath, FileObjectIdentity.ReadDirectory(previousPath));
+        if (output.Find(target.FileName) is not null)
+            WritePreflight.RequireFileAvailable(Path.Combine(output.Path, target.FileName));
         var prior = new StepOutputChange(output, previous, target.FileName).Read();
         if (prior.ChangeId != target.ChangeId)
             throw new IOException("The prior STEP publication has a different change ID.");

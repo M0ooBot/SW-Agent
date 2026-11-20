@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -23,33 +23,16 @@ internal static class WritePreflight
     internal static void RequireUpgradeTargetsClosed(IReadOnlyList<string> targets, AttachedInstance instance, CancellationToken cancel)
     {
         var app = (ISldWorks)instance.App;
-        var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var paths = targets.Select(path => ResolveDeclaredPath(path, "Target")).ToHashSet(PathIdentity.Comparer);
         var identities = paths.Select(FileObjectIdentity.Read).ToHashSet();
-        var documents = host.OpenDocuments();
-        foreach (var row in documents.Where(row => row.Visible))
-            Check(row.Path, holder: null);
-        foreach (var (held, holder) in host.ReferencedByVisibleDocuments())
-            Check(held, holder);
-        foreach (var row in documents.Where(row => !row.Visible))
-            Check(row.Path, holder: null);
-        if (!host.OpenDocuments().SequenceEqual(documents))
-            throw new IOException("The SolidWorks inventory changed during upgrade target inspection.");
-        if (OtherProcesses(instance.Pid) is { Length: > 0 } others)
-            throw new IOException("Cannot establish ownership of the upgrade targets in other SolidWorks processes: " +
-                string.Join(", ", others) + ".");
-
-        void Check(string path, string? holder)
-        {
-            cancel.ThrowIfCancellationRequested();
-            if (string.IsNullOrEmpty(path))
-                return;
-            var canonical = Resolve(path);
-            if (paths.Contains(canonical) || (File.Exists(canonical) && identities.Contains(FileObjectIdentity.Read(canonical))))
-                throw LoadedTarget(canonical, holder);
-        }
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var unresolved = InspectOwnership(ownership, paths, identities, output: null, cancel);
+        foreach (var path in paths)
+            RequireFileAvailable(path);
+        RequireUnambiguousOwnership(unresolved);
+        RequireUnchangedOwnership(ownership, instance, cancel);
     }
 
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
@@ -59,11 +42,9 @@ internal static class WritePreflight
         string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true)
     {
         var app = (ISldWorks)instance.App;
-        var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
-        var otherProcesses = OtherProcesses(instance.Pid);
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
-        var loaded = host.OpenDocuments();
+        var ownership = WriteOwnership.Capture(instance, cancel);
 
         cancel.ThrowIfCancellationRequested();
         var output = ResolveDeclaredPath(request.OutputFolder, "Output folder");
@@ -91,13 +72,7 @@ internal static class WritePreflight
         var existingOutput = request.NativeEdit is null ? Inventory(output, targetIdentities, cancel, recursive) : [];
         var affectedFiles = existingOutput.Where(entry => !entry.Directory).Select(entry => entry.Identity)
             .Concat(targetIdentities).ToHashSet();
-        var unverified = new JsonArray();
-        foreach (var other in otherProcesses)
-            unverified.Add($"SolidWorks PID {other}: document ownership was not inspected.");
-        foreach (var row in loaded)
-            CheckLoaded(row.Path, row.Title, loadedBy: null);
-        foreach (var (held, holder) in host.ReferencedByVisibleDocuments())
-            CheckLoaded(held, held, holder);
+        var unresolved = InspectOwnership(ownership, targetPaths, affectedFiles, output, cancel);
 
         foreach (var path in targetPaths)
         {
@@ -111,8 +86,8 @@ internal static class WritePreflight
         cancel.ThrowIfCancellationRequested();
         if (FileObjectIdentity.ReadDirectory(output) != outputIdentity)
             throw new IOException($"Output folder '{output}' changed its physical identity during preflight.");
-        if (!OtherProcesses(instance.Pid).SequenceEqual(otherProcesses) || !host.OpenDocuments().SequenceEqual(loaded))
-            throw new IOException("The SolidWorks inventory changed during the preflight.");
+        if (request.StepFileName is null)
+            RequireUnchangedOwnership(ownership, instance, cancel);
         var report = new JsonObject
         {
             ["summary"] = "Inspected the closed export scope.",
@@ -120,14 +95,20 @@ internal static class WritePreflight
             ["outputIdentity"] = JsonSerializer.SerializeToNode(outputIdentity, Wire),
             ["targets"] = targets,
             ["existingOutput"] = JsonSerializer.SerializeToNode(existingOutput, Wire),
-            ["unverifiedOwnership"] = unverified,
+            ["unverifiedOwnership"] = new JsonArray([.. unresolved.Select(problem => JsonValue.Create(problem))]),
+            ["solidWorksInspected"] = JsonSerializer.SerializeToNode(ownership.Instances.Select(value => new { value.Pid, value.Started }), Wire),
             ["solidWorksPid"] = instance.Pid,
             ["solidWorksStarted"] = instance.Started,
         };
         if (request.StepFileName is { } leaf)
         {
-            if (unverified.Count != 0)
-                throw new IOException("Closed STEP preflight could not establish ownership: " + string.Join("; ", unverified.Select(item => item!.GetValue<string>())));
+            if (verifyClosedDependencies)
+            {
+                var destination = Path.Combine(output, leaf);
+                if (!targetPaths.Contains(destination) && existingOutput.Any(entry => !entry.Directory && PathIdentity.Comparer.Equals(entry.Path, destination)))
+                    RequireFileAvailable(destination);
+            }
+            RequireUnambiguousOwnership(unresolved);
             var source = targetPaths.Single();
             var stepInputs = request.NativeEdit is null
                 ? ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel)
@@ -138,39 +119,67 @@ internal static class WritePreflight
                 : checked(stepInputs.SourceState.Length * 3);
             RequireBackupCapability(new DataRoot(dataRoot), outputIdentity, backupBytes);
             report["closedStepInputs"] = stepInputs.ToJson();
-            if (!OtherProcesses(instance.Pid).SequenceEqual(otherProcesses) || !host.OpenDocuments().SequenceEqual(loaded))
-                throw new IOException("The SolidWorks inventory changed while reading export fingerprints.");
+            RequireUnchangedOwnership(ownership, instance, cancel);
         }
         return report;
+    }
 
-        void CheckLoaded(string path, string title, string? loadedBy)
+    private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
+        HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel)
+    {
+        var unresolved = new List<string>(ownership.Problems);
+        foreach (var inventory in ownership.Instances)
+        {
+            cancel.ThrowIfCancellationRequested();
+            foreach (var row in inventory.Documents.Where(row => row.Visible))
+                CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
+            foreach (var (held, holder) in inventory.References)
+                CheckLoaded(held, held, holder, inventory.Pid);
+            foreach (var row in inventory.Documents.Where(row => !row.Visible))
+                CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
+        }
+        return unresolved;
+
+        void CheckLoaded(string path, string title, string? loadedBy, int pid)
         {
             cancel.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(path))
             {
-                unverified.Add($"'{title}' has no saved path; its complete reference ownership was not inspected.");
+                unresolved.Add($"SolidWorks PID {pid}: '{title}' has no saved path; its complete reference ownership was not inspected.");
                 return;
             }
             var canonical = Resolve(path);
-            var affected = targetPaths.Contains(canonical) || Contains(output, canonical);
+            var affected = targets.Contains(canonical) || (output is not null && Contains(output, canonical));
             if (!affected && File.Exists(canonical))
             {
                 try { affected = affectedFiles.Contains(FileObjectIdentity.Read(canonical)); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 {
-                    unverified.Add($"'{canonical}': physical identity of the associated open document was not established.");
+                    unresolved.Add($"SolidWorks PID {pid}: '{canonical}': physical identity of the associated open document was not established.");
                 }
             }
             if (affected)
-                throw LoadedTarget(canonical, loadedBy);
+                throw LoadedTarget(canonical, loadedBy, pid);
             if (!string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
-                unverified.Add($"'{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
+                unresolved.Add($"SolidWorks PID {pid}: '{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
     }
 
-    private static IOException LoadedTarget(string candidate, string? holder) => new(holder is null
-        ? $"'{candidate}' is open in SolidWorks. Close it first."
-        : $"'{candidate}' is loaded by '{holder}'. Close the owning document first.");
+    private static IOException LoadedTarget(string candidate, string? holder, int pid) => new(holder is null
+        ? $"'{candidate}' is open in SolidWorks (PID {pid}). Close it first."
+        : $"'{candidate}' is loaded by '{holder}' in SolidWorks (PID {pid}). Close the owning document first.");
+
+    private static void RequireUnchangedOwnership(WriteOwnership before, AttachedInstance instance, CancellationToken cancel)
+    {
+        if (!before.Matches(WriteOwnership.Capture(instance, cancel)))
+            throw new IOException("The SolidWorks document or reference inventory changed during preflight.");
+    }
+
+    private static void RequireUnambiguousOwnership(List<string> unresolved)
+    {
+        if (unresolved.Count != 0)
+            throw new IOException("Write preflight could not establish ownership: " + string.Join("; ", unresolved));
+    }
 
     private static ClosedStepInputs ReadNativeInputs(string source, FileObjectIdentity expected,
         string parent, FileObjectIdentity parentIdentity, string leaf, CancellationToken cancel)
@@ -299,8 +308,7 @@ internal static class WritePreflight
 
     private static void RequireClosedIndependentPart(ISldWorks app, string path)
     {
-        // The exclusive access probe is read access only. Release it before SolidWorks reads the dependency table.
-        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+        RequireFileAvailable(path);
         foreach (var search in new[] { false, true })
         {
             var references = app.GetDocumentDependencies2(path, true, search, false);
@@ -329,26 +337,27 @@ internal static class WritePreflight
         path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
-    internal static void RequireOnlyAttachedProcess(int pid)
+    internal static void RequireFileAvailable(string path)
     {
-        if (OtherProcesses(pid).Length != 0)
-            throw new IOException("Another SolidWorks process was detected immediately before publication.");
-    }
-
-    private static int[] OtherProcesses(int pid)
-    {
-        var processes = Process.GetProcessesByName(InstanceScanner.ProcessName);
         try
         {
-            var ids = processes.Select(process => process.Id).Order().ToArray();
-            if (!ids.Contains(pid))
-                throw new IOException($"The attached SolidWorks process (PID {pid}) could not be confirmed.");
-            return [.. ids.Where(id => id != pid)];
+            // The exclusive probe uses read access only, before opening our own observer handles.
+            using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
         }
-        finally
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
         {
-            foreach (var process in processes)
-                process.Dispose();
+            throw new IOException($"'{path}' could not be opened exclusively. Close it if another program is using it. {error.Message}", error);
         }
+    }
+
+    internal static void RequireOtherSessionsClear(AttachedInstance attached, IReadOnlyList<string> paths,
+        string output, CancellationToken cancel, bool inspectOutputFiles = true, bool recursive = true)
+    {
+        var targets = paths.ToHashSet(PathIdentity.Comparer);
+        var identities = targets.Where(File.Exists).Select(FileObjectIdentity.Read).ToHashSet();
+        if (inspectOutputFiles)
+            identities.UnionWith(Inventory(output, identities, cancel, recursive).Where(entry => !entry.Directory).Select(entry => entry.Identity));
+        var ownership = WriteOwnership.Capture(attached, cancel, includeAttached: false);
+        RequireUnambiguousOwnership(InspectOwnership(ownership, targets, identities, output, cancel));
     }
 }

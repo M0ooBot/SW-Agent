@@ -95,9 +95,6 @@ internal static class ClosedStepAct
         {
             cancel.ThrowIfCancellationRequested();
             CheckTree(destinationPresent, requireApproved: true, cancel);
-            // The original already passed dependency preflight and its bytes remain observed.
-            // Re-run live ownership without attempting exclusive FileShare.None against our observer.
-            RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
             CheckSession(cancel);
             RequireOriginal(snapshot, cancel);
             tree?.RequireCoverage(reportFinding, cancel);
@@ -107,7 +104,8 @@ internal static class ClosedStepAct
                 reportFinding(changed);
                 throw new IOException(changed.Detail);
             }
-            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
+            // The source already passed dependency preflight and its continuous observer is still armed.
+            RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
         }
         void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
             StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
@@ -149,8 +147,11 @@ internal static class ClosedStepAct
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var request = new WritePreflightRequest(approved, targets, outputFolder);
         var current = WritePreflight.Inspect(request, instance, data.Root, verifyClosedDependencies, cancel);
-        if (current["unverifiedOwnership"] is not JsonArray { Count: 0 })
+        if (current["unverifiedOwnership"] is not JsonArray unresolved)
             throw new IOException("Write ownership has not been verified for the full scope.");
+        if (unresolved.Count > 0)
+            throw new IOException("Write ownership has not been verified for the full scope: " +
+                string.Join("; ", unresolved.Select(item => item!.GetValue<string>())));
         if (!PathIdentity.Comparer.Equals(current["outputFolder"]?.GetValue<string>(), outputFolder))
             throw new IOException("The approved output root changed.");
     }

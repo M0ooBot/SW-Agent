@@ -1,13 +1,63 @@
 using System.Diagnostics;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Jobs;
 using SwAgent.Win32.Files;
+using SwAgent.Win32.Processes;
 using Xunit;
 
 namespace SwAgent.Host.Tests.Jobs;
 
 public sealed class WritePreflightTests
 {
+    [Fact]
+    public void Ownership_roster_checks_each_accessible_registration_and_identifies_unreachable_processes()
+    {
+        var time = DateTimeOffset.UnixEpoch;
+        ProcessFacts[] processes =
+        [
+            new(10, time, null, null, TokenElevation.NotElevated),
+            new(20, time.AddSeconds(1), null, null, TokenElevation.NotElevated),
+            new(30, time.AddSeconds(2), null, null, TokenElevation.Elevated),
+        ];
+        var registered = new HashSet<int> { 10, 20, 40 };
+        var inventory = WriteOwnership.Classify(processes, registered, InstanceSelection.None);
+        Assert.Equal([10, 20, 30, 40], inventory.Select(value => value.Pid));
+        Assert.All(inventory.Take(2), value => Assert.True(value.MayBind));
+        Assert.False(inventory[2].MayBind);
+        Assert.Contains("elevated", inventory[2].Problem, StringComparison.Ordinal);
+        Assert.False(inventory[3].MayBind);
+        Assert.Contains("generation", inventory[3].Problem, StringComparison.Ordinal);
+
+        var selection = new InstanceSelection(new SelectionMessage([new(20, time.AddSeconds(1))],
+            AllowedOnly: [new(10, time), new(20, time.AddSeconds(1)), new(30, time)]));
+        var restricted = WriteOwnership.Classify(processes, registered, selection);
+        Assert.Equal([10, 20], restricted.Select(value => value.Pid));
+        Assert.True(restricted[0].MayBind);
+        Assert.False(restricted[1].MayBind);
+        Assert.Contains("another slot", restricted[1].Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Exclusive_preflight_names_an_in_use_target_then_accepts_the_same_file_when_closed()
+    {
+        var folder = Directory.CreateTempSubdirectory("SwAgentExclusiveScope");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "target.step");
+            File.WriteAllText(path, "ordinary test bytes");
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireFileAvailable(path));
+                Assert.Contains(path, refusal.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("exclusively", refusal.Message, StringComparison.Ordinal);
+            }
+            WritePreflight.RequireFileAvailable(path);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Fact]
     public void Backup_preflight_pins_the_configured_root_without_creating_backups()
     {

@@ -141,7 +141,7 @@ internal static class ClosedPartEditAct
 
         void RequireSessionStillClosed(CancellationToken token)
         {
-            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
+            WritePreflight.RequireOtherSessionsClear(instance, [plan.Source], plan.OutputFolder, token, inspectOutputFiles: false);
             ClosedStepAct.RequireSession(app, ui, session, token);
         }
     }

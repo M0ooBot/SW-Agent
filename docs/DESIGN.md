@@ -375,9 +375,12 @@ The worker holds one state machine; the bridge mirrors it and runs happily with 
   starts and closes is E3's to specify. **Start SolidWorks** exists only in
   the tray menu and launches it visible, through the shell, so it does not inherit the job object
   of a bridge that Task Scheduler started (ending the task must not end SolidWorks).
-- Write preflight checks "not open" against **every** running SolidWorks in the ROT, not just the
-  attached one, and also probes each closed target by opening the file with no sharing for an
-  instant: an elevated SolidWorks is not in the ROT, but its lock still shows.
+- Write preflight reads the open documents and loaded references of each accessible SolidWorks in
+  the ROT on the worker STA. It matches each binding by PID and process start time. It also probes
+  each closed target by opening the file with no sharing for an instant, so a lock can be detected
+  even when its owner has no ROT entry. A process or reference whose ownership cannot be established
+  blocks the write. The report identifies the affected path, owning document or unresolved process
+  as available.
 
 ### 7.3 Watchdog
 

@@ -65,7 +65,8 @@ internal static class PackageStepDryRun
         var baseline = ClosedStepAct.CaptureSession(app, ui, cancel);
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
-        WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
+        WritePreflight.RequireOtherSessionsClear(instance, [], source.Path, cancel, recursive: scope.Recurse);
+        WritePreflight.RequireOtherSessionsClear(instance, [], output.Path, cancel);
         CheckTrees(cancel);
         acknowledge(ChangeBoundary.Acting);
 
