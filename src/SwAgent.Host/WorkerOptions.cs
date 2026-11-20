@@ -17,7 +17,7 @@ namespace SwAgent.Host;
 /// <param name="Instance">The test instance name: its data root is <c>SwAgentData-&lt;name&gt;</c>.</param>
 /// <param name="SwPid">The only SolidWorks process to attach to, overriding the ranking (tests start their own).</param>
 /// <param name="TestCrashAtStart">Exit at once with <see cref="ExitCodes.TestCrash"/>, before connecting.</param>
-/// <param name="TestDelayOpen">Hold each hidden open this long once <c>OpenDoc6</c> has returned (inside the open, before visibility is set back), so a kill lands inside it.</param>
+/// <param name="TestDelayOpen">Hold each hidden open this long once visibility and the immediate ownership inventory are recorded, to exercise worker recovery.</param>
 /// <param name="TestSleepJob">Offer the <c>test_sleep</c> tool.</param>
 /// <param name="Recovering">
 /// The predecessor was killed or crashed while running a job or a replay (SPEC/01 §5.4): the worker

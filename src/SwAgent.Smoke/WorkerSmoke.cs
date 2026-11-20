@@ -435,16 +435,13 @@ internal static class WorkerSmoke
     }
 
     /// <summary>
-    /// SPEC/01 §14 item 5: a worker killed inside a hidden open of the fixture assembly
-    /// (<c>--test-delay-open</c> holds the open once <c>OpenDoc6</c> has returned, so the kill leaves
-    /// what spike 1 found a killed open leaves: the assembly and its part loaded invisible, and
-    /// <c>DocumentVisible</c> off), then the worker the bridge starts next (<c>--recovering</c>) waits,
-    /// replays and reports ready: no hidden document is left, its references included, and
-    /// <c>DocumentVisible</c> is back. Ending <c>left_open</c> fails the item.
+    /// Kill after the hidden assembly and its dependencies are durably observed. The next worker
+    /// must recover the observed documents and report ready with an empty journal.
+    /// A kill before ownership is captured is covered by replay tests with disputed documents.
     /// </summary>
     private static async Task KillInsideAHiddenOpenAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks, JournalStore journal, SessionSnapshot baseline)
     {
-        if (!await LeaveAKilledHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, "").ConfigureAwait(false))
+        if (!await LeaveAKilledHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, baseline, "").ConfigureAwait(false))
             return;
 
         var recovering = await WorkerDriver.StartAsync(workerExe, sw.Pid, Instance, Endpoints.WorkerRecoveringSwitch).ConfigureAwait(false);
@@ -478,7 +475,7 @@ internal static class WorkerSmoke
             checks.Fail("no dialog is up before Smoke raises its own", $"'{before.Name}' is up; Smoke answers only a box it raised itself");
             return;
         }
-        if (!await LeaveAKilledHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, " (again, for the dialog hold)").ConfigureAwait(false))
+        if (!await LeaveAKilledHiddenOpenAsync(sw, fixtures, workerExe, checks, journal, baseline, " (again, for the dialog hold)").ConfigureAwait(false))
             return;
 
         using var boxThread = new StaRunner("SwAgent.Smoke box STA", new ComMessageFilter());
@@ -533,10 +530,10 @@ internal static class WorkerSmoke
 
     /// <summary>
     /// Starts a worker that holds its hidden opens (<c>--test-delay-open</c>), reads the closed fixture
-    /// assembly with it, and kills it once the open has loaded the assembly: what spike 1 found a
-    /// killed hidden open leaves. Returns whether it did.
+    /// assembly with it, and kills it once the immediate inventory durably records that assembly.
+    /// An earlier kill would leave ambiguous documents that replay must preserve.
     /// </summary>
-    private static async Task<bool> LeaveAKilledHiddenOpenAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks, JournalStore journal, string label)
+    private static async Task<bool> LeaveAKilledHiddenOpenAsync(OwnSolidWorks sw, SmokeFixtureSet fixtures, string workerExe, Checks checks, JournalStore journal, SessionSnapshot baseline, string label)
     {
         var killed = await WorkerDriver.StartAsync(workerExe, sw.Pid, Instance, "--test-delay-open", "120").ConfigureAwait(false);
         await using (killed.ConfigureAwait(false))
@@ -544,21 +541,24 @@ internal static class WorkerSmoke
             await killed.ReadyAsync(TimeSpan.FromMinutes(1)).ConfigureAwait(false);
             var job = await killed.SendToolAsync("sw_feature_tree", new { file = fixtures.Assembly }, CallerInfo.Windows).ConfigureAwait(false);
             await killed.PhaseAsync(job, JobPhase.OpeningDocument, TimeSpan.FromMinutes(1)).ConfigureAwait(false);
-            var loaded = false;
-            for (var waited = TimeSpan.Zero; !loaded && waited < TimeSpan.FromMinutes(1); waited += TimeSpan.FromMilliseconds(250))
+            var recorded = false;
+            for (var waited = TimeSpan.Zero; !recorded && waited < TimeSpan.FromMinutes(1); waited += TimeSpan.FromMilliseconds(250))
             {
                 await Task.Delay(250).ConfigureAwait(false);
-                loaded = await sw.RunAsync(app => OwnSolidWorks.Documents(app).Any(d => string.Equals(d.Path, fixtures.Assembly, StringComparison.OrdinalIgnoreCase))).ConfigureAwait(false);
+                recorded = journal.Load()?.EntriesFor(sw.Pid, sw.Started).OfType<ScopedHiddenOpenEntry>()
+                    .Any(entry => entry.OwnedPaths?.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase) == true) == true;
             }
-            checks.Check($"the hidden open of the assembly has loaded it (the kill lands inside the open){label}", loaded, fixtures.Assembly);
+            checks.Check($"the hidden open has durably recorded the assembly before the kill{label}", recorded, fixtures.Assembly);
+            if (!recorded)
+                return false;
             await killed.KillAsync().ConfigureAwait(false);
         }
 
         var left = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
         var entries = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
-        var asFound = left.Documents.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase) && left.Visible.All(v => !v)
-            && entries.OfType<HiddenOpenEntry>().Any() && SwHiddenOpen.HiddenOpenLock.NeedsRepair((sw.Pid, sw.Started));
-        checks.Check($"the kill left what spike 1 found: the assembly loaded hidden, DocumentVisible off, both in the journal{label}", asFound,
+        var asFound = left.Documents.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase) && left.Visible.SequenceEqual(baseline.Visible)
+            && entries.OfType<ScopedHiddenOpenEntry>().Any(entry => entry.OwnedPaths?.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase) == true);
+        checks.Check($"the kill left the recorded assembly loaded with the visibility defaults restored{label}", asFound,
             $"{left}; journal: {string.Join(", ", entries.Select(e => e.GetType().Name))}");
         return asFound;
     }

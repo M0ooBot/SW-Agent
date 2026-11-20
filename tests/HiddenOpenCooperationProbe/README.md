@@ -8,3 +8,5 @@ dotnet run --project tests/HiddenOpenCooperationProbe -p:FileManagerCoreAssembly
 ```
 
 It calls both products' hidden-open helpers on separate STAs against the same simulated session. It takes the real Windows named mutex and uses a test-only session identity for its recovery records. Run when neither product is opening a hidden document. No SolidWorks connection is used.
+
+A killed-worker run between returning from OpenDoc6 and recording its immediate inventory can leave an invisible orphan. Replay restores visibility defaults, names any disputed documents, and leaves them alone. Successful cleanup in an earlier run across that gap was not proof of ownership. Replay can close a document after a kill when the immediate inventory already recorded it as owned and a fresh close check still permits it.

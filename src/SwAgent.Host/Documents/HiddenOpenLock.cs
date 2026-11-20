@@ -120,19 +120,6 @@ internal sealed class HiddenOpenLock : IDisposable
             Complete();
     }
 
-    internal bool OwnsRecord(string id)
-    {
-        if (_marker is null)
-            return false;
-        try
-        {
-            var state = File.ReadAllText(_marker);
-            return state.Length == 36 && state[3] == ':' && state.AsSpan(4).SequenceEqual(id);
-        }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-    }
-
     internal void Record(Func<int, bool> original, string? ownerId = null)
     {
         if (_marker is null)

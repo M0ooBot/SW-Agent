@@ -29,9 +29,8 @@ internal enum CloseOutcome
 /// <summary>What <see cref="HiddenDoc{TDoc}"/> reports while it works, and the Debug-only open delay.</summary>
 /// <param name="OnOpening">Called with true just before the open and false when it has returned (the job's <c>opening-document</c> phase).</param>
 /// <param name="TestDelayOpen">
-/// Debug builds, <c>--test-delay-open</c>: how long to hold each open once <c>OpenDoc6</c> has returned,
-/// before visibility is set back, so a kill lands inside the open and leaves what spike 1 found a
-/// killed hidden open leaves: the document loaded invisible and <c>DocumentVisible</c> off.
+/// Debug builds, <c>--test-delay-open</c>: hold after restoring visibility defaults and recording
+/// the immediate ownership inventory, so a killed worker leaves evidence for replay.
 /// </param>
 internal sealed record HiddenDocOptions(Action<bool>? OnOpening = null, TimeSpan TestDelayOpen = default);
 
@@ -171,11 +170,6 @@ internal sealed class HiddenDoc<TDoc>
                     throw new HiddenOpenBusyException($"SolidWorks did not return a newly opened document for '{path}'.");
                 }
                 ownedTarget = true;
-                if (_options.TestDelayOpen > TimeSpan.Zero)
-                {
-                    _log.Event("hidden.testDelayOpen", $"'{path}' returned from OpenDoc6; holding before immediate inventory capture");
-                    cancel.WaitHandle.WaitOne(_options.TestDelayOpen);
-                }
             }
             catch (Exception ex)
             {
@@ -210,6 +204,11 @@ internal sealed class HiddenDoc<TDoc>
                 {
                     _journal.Remove([openEntry.Id]);
                     openEntry = null;
+                }
+                if (restored && owned.Contains(path) && _options.TestDelayOpen > TimeSpan.Zero)
+                {
+                    _log.Event("hidden.testDelayOpen", $"'{path}' is recorded in the immediate ownership inventory; holding before cleanup");
+                    cancel.WaitHandle.WaitOne(_options.TestDelayOpen);
                 }
                 if (restored && _host.SessionIdentity is not null)
                     gate.Complete();
@@ -249,12 +248,21 @@ internal sealed class HiddenDoc<TDoc>
             var immediate = _host.OpenDocuments();
             var newcomers = immediate
                 .Where(d => d.Path.Length > 0 && scope.Contains(d.Path) && !userNames.Contains(Path.GetFileName(d.Path)) && !earlier.Contains(d.Path))
-                .Select(d => d.Path).ToList();
-            if (ownedTarget)
-                owned.UnionWith(newcomers);
-            else if (newcomers.Count > 0)
+                .ToList();
+            if (ownedTarget && newcomers.Any(d => !d.Visible))
             {
-                _log.Event("hidden.unprovenOwnership", $"The failed open of '{path}' may have left: {string.Join(", ", newcomers)}");
+                var holders = HoldersByFileName();
+                foreach (var doc in newcomers.Where(d => !d.Visible))
+                {
+                    if (holders.TryGetValue(Path.GetFileName(doc.Path), out var holder))
+                        Note(doc.Path, "hidden.heldByVisible", $"was held by the visible document '{holder}' at capture");
+                    else
+                        owned.Add(doc.Path);
+                }
+            }
+            else if (!ownedTarget && newcomers.Count > 0)
+            {
+                _log.Event("hidden.unprovenOwnership", $"The failed open of '{path}' may have left: {string.Join(", ", newcomers.Select(d => d.Path))}");
                 return;
             }
             if (openEntry is not null)

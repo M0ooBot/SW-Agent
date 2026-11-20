@@ -140,6 +140,63 @@ internal static class Program
         session.Held.Clear();
         session.Remove(A);
 
+        foreach (var visibleAtCapture in new[] { true, false })
+        {
+            ArrangeTakeover();
+            var declined = ManagerDoc.RunOwned<ProbeDocument, int>(session, () => session.Identity, A, 2,
+                _ => throw UnexpectedWork(), willRebuild: true);
+            Check(!declined.Ok && session.Has(A), "File Manager took ownership after the document was hidden or its holder released it.");
+            session.Remove(A);
+
+            ArrangeTakeover();
+            try
+            {
+                agent.With<int>(A, _ => throw UnexpectedWork(), CancellationToken.None);
+                throw new InvalidOperationException("Agent accepted a target that belonged to the user at capture.");
+            }
+            catch (TimeoutException) { }
+            Check(session.Has(A), "Agent closed the document after it was hidden or its holder released it.");
+            session.Remove(A);
+            session.TakeoverAfterLoad = false;
+            session.OnOpen = null;
+
+            void ArrangeTakeover()
+            {
+                session.TakeoverAfterLoad = visibleAtCapture;
+                session.OnOpen = () =>
+                {
+                    if (visibleAtCapture)
+                        session.AfterInventory = () => session.Hide(A);
+                    else
+                    {
+                        session.Held.Add(A);
+                        session.AfterHolders = session.Held.Clear;
+                    }
+                };
+            }
+        }
+
+        session.OnOpen = () => session.AfterHolders = () => throw new IOException("Holder state unavailable.");
+        try
+        {
+            ManagerDoc.RunOwned(session, () => session.Identity, A, 2, _ => 42);
+            throw new InvalidOperationException("File Manager accepted unreadable holder state.");
+        }
+        catch (IOException) when (session.Has(A)) { }
+        session.Remove(A);
+
+        try
+        {
+            agent.With(A, _ => 42, CancellationToken.None);
+            throw new InvalidOperationException("Agent accepted unreadable holder state.");
+        }
+        catch (IOException) when (session.Has(A)) { }
+        Check(journal.Entries.Values.OfType<ScopedHiddenOpenEntry>().Single().OwnedPaths is null,
+            "Agent persisted ownership when holder state could not be read.");
+        journal.Remove([journal.Entries.Keys.Single()]); // Reset fake state for the unrelated leftover case.
+        session.Remove(A);
+        session.OnOpen = null;
+
         session.Stuck = A;
         try
         {
@@ -190,6 +247,8 @@ internal sealed class ProbeHost : IHiddenDocHost<ProbeDocument>, IHiddenOpenHost
     public int IgnoreHideType { get; set; }
     public int FailRestoreType { get; set; }
     public Action? OnOpen { get; set; }
+    public Action? AfterInventory { get; set; }
+    public Action? AfterHolders { get; set; }
     public Action<int>? OnSuppress { get; set; }
     public bool WarnAlreadyOpen { get; set; }
     public bool TakeoverAfterLoad { get; set; }
@@ -199,6 +258,7 @@ internal sealed class ProbeHost : IHiddenDocHost<ProbeDocument>, IHiddenOpenHost
     public void Add(string path) => _docs.Add(new ProbeDocument(path, false));
     public bool Has(string path) => _docs.Any(d => d.Path == path);
     public void Remove(string path) => _docs.RemoveAll(d => d.Path == path);
+    public void Hide(string path) => _docs[_docs.FindIndex(d => d.Path == path)] = new ProbeDocument(path, false);
     public bool GetVisible(int type) => Visible[type];
     public bool GetDocumentVisible(int type) => GetVisible(type);
     public void SetVisible(bool visible, int type)
@@ -212,12 +272,32 @@ internal sealed class ProbeHost : IHiddenDocHost<ProbeDocument>, IHiddenOpenHost
     public void SetDocumentVisible(bool visible, int type) => SetVisible(visible, type);
     public IReadOnlyList<string> Dependencies(string path) => Scope.GetValueOrDefault(path) ?? [];
     public HashSet<string> Held { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public IReadOnlySet<string> HeldByVisibleDocuments() => Held;
-    public IReadOnlyList<(string, string)> ReferencedByVisibleDocuments() => [.. Held.Select(path => (path, "visible holder"))];
+    public IReadOnlySet<string> HeldByVisibleDocuments()
+    {
+        var snapshot = new HashSet<string>(Held, StringComparer.OrdinalIgnoreCase);
+        var after = AfterHolders;
+        AfterHolders = null;
+        after?.Invoke();
+        return snapshot;
+    }
+
+    public IReadOnlyList<(string, string)> ReferencedByVisibleDocuments() =>
+        [.. HeldByVisibleDocuments().Select(path => (path, "visible holder"))];
+
     public IReadOnlyList<OpenDocument> OpenDocuments() =>
-        [.. _docs.Select(d => new OpenDocument(d.Path, Path.GetFileName(d.Path), d.Visible))];
+        Inventory(d => new OpenDocument(d.Path, Path.GetFileName(d.Path), d.Visible));
+
     public IReadOnlyList<HiddenOpenDocument> Documents() =>
-        [.. _docs.Select(d => new HiddenOpenDocument(d.Path, Path.GetFileName(d.Path), d.Visible))];
+        Inventory(d => new HiddenOpenDocument(d.Path, Path.GetFileName(d.Path), d.Visible));
+
+    private List<T> Inventory<T>(Func<ProbeDocument, T> read)
+    {
+        var snapshot = _docs.Select(read).ToList();
+        var after = AfterInventory;
+        AfterInventory = null;
+        after?.Invoke();
+        return snapshot;
+    }
 
     public ProbeDocument Open(string path, int type, out int errors, out int warnings)
     {

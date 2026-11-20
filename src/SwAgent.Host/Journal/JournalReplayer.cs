@@ -100,13 +100,6 @@ internal sealed class JournalReplayer<TDoc>(
         try
         {
             using var gate = HiddenOpenLock.Enter(host.SessionIdentity, message => log.Event("replay.mutex", message));
-            foreach (var pending in state.Journal.Entries.OfType<ScopedHiddenOpenEntry>().Where(e => e.OwnedPaths is null).ToList())
-            {
-                if (!gate.OwnsRecord(pending.Id))
-                    continue;
-                var eligible = Newcomers(pending, host);
-                state.Journal.Replace(pending with { OwnedPaths = eligible });
-            }
             gate.Repair(host.SetDocumentVisible, host.GetDocumentVisible, message => log.Event("replay.mutex", message));
             if (state.Unrestored.Any && RestoreVisibility(instance, state, host) == OutstandingVisibility.SolidWorksLost)
                 return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while DocumentVisible was being set back");
