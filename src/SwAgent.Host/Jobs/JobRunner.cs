@@ -190,6 +190,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 try
                 {
+                    if (services.TestDelayWork > TimeSpan.Zero && cancel.WaitHandle.WaitOne(services.TestDelayWork))
+                        cancel.ThrowIfCancellationRequested();
                     script.ExecuteScript(new PackageDryRunRuntime(app, caller, cancel), context);
                     context.TryGetResult(out var value);
                     if (notices.Items.FirstOrDefault(notice => notice.Kind is "reportedWrite" or "scriptFailed") is { } unexpected)
@@ -341,9 +343,16 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (Directory.Exists(backup))
                 findings.Add(new JobFinding("backupRetained", backup, "The work and manifest are retained for this change."));
             services.Log.Event("write.failed", $"{identity.ChangeId}: {VerifiedReadFindings.Diagnosis(error)}");
-            var diagnosis = lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting
-                ? JobErrors.Classify(error, cancel.IsCancellationRequested, lost)
-                : new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message);
+            var diagnosis = error switch
+            {
+                WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
+                    new JobError(ErrorCode.UserBusy, error.Message),
+                _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
+                    error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
+                _ when lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting =>
+                    JobErrors.Classify(error, cancel.IsCancellationRequested, lost),
+                _ => new JobError(entered == ChangeBoundary.Verifying ? ErrorCode.VerifyFailed : ErrorCode.PreflightFailed, error.Message),
+            };
             return Outcome.Failed(diagnosis, clock.ElapsedMilliseconds, lost ? instance : null);
         }
     }

@@ -88,8 +88,12 @@ internal static class PackageStepDryRun
         CheckTrees(CancellationToken.None);
         archive["stage"] = "verified";
         Save();
+        if (cancel.IsCancellationRequested)
+        {
+            report(new("dryRunVerified", work.Path, "The independent empty-diff verification completed before reporting cancellation."));
+            cancel.ThrowIfCancellationRequested();
+        }
         failed?.Throw();
-        cancel.ThrowIfCancellationRequested();
         return new JsonObject
         {
             ["summary"] = "Verified the packaged STEP dry run with an empty diff.",
@@ -97,6 +101,8 @@ internal static class PackageStepDryRun
             ["scriptId"] = "convert-step",
             ["packageVersion"] = plan.Package.PackageVersion,
             ["scriptSha256"] = plan.Package.ScriptSha256,
+            ["manifestSha256"] = plan.Package.ManifestSha256,
+            ["planHash"] = request.PlanHash,
             ["dryRun"] = true,
             ["stage"] = "verified",
             ["backupDir"] = work.Path,
