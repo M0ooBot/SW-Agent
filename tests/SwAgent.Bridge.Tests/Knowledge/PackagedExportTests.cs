@@ -189,6 +189,24 @@ public sealed class PackagedExportTests
     }
 
     [Fact]
+    public async Task Verified_native_package_runs_without_a_presenter_on_the_matching_major()
+    {
+        const string script = PackagedFileProvenance.NativeDimensionScriptId;
+        await using var bridge = await Start(null, data => InstallNative(data, verified: true), native: true);
+        await using var client = await bridge.ConnectAsync();
+        var (started, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = script, @params = new { targets = new[] { Source }, dimension = "D1@Boss-Extrude1", metres = 0.025 } });
+        Assert.False(error, started.ToJsonString());
+        var id = (started["id"] ?? started["changeId"])!.GetValue<string>();
+        var report = await Final(client, id);
+        var record = bridge.Host.Changes.Find(id)!;
+        Assert.DoesNotContain(record.Stages, stage => stage.Stage == ChangeStage.Confirming);
+        var approval = WriteActRequest.Parse(record.Approval!.Value);
+        Assert.Equal(new ClosedPartEdit("D1@Boss-Extrude1", 0.025), approval.Plan.NativeEdit);
+        AssertReceipt(report, approval.Plan.Package!, "ok", script);
+    }
+
+    [Fact]
     public async Task An_older_native_worker_refuses_packaged_dimension_edit_before_approval()
     {
         await using var bridge = await Start(new Presenter(), data => InstallNative(data), native: true, packagedNative: false);
@@ -350,11 +368,11 @@ public sealed class PackagedExportTests
         InstallZip(data, path);
     }
 
-    private static void InstallNative(DataRoot data, string id = PackagedFileProvenance.NativeDimensionScriptId)
+    private static void InstallNative(DataRoot data, string id = PackagedFileProvenance.NativeDimensionScriptId, bool verified = false)
     {
-        var actual = Environment.GetEnvironmentVariable(id == PackagedFileProvenance.NativeDimensionScriptId
-            ? "SWAGENT_TEST_NATIVE_PART_PACKAGE"
-            : "SWAGENT_TEST_NATIVE_FEATURE_PACKAGE");
+        var variable = id != PackagedFileProvenance.NativeDimensionScriptId ? "SWAGENT_TEST_NATIVE_FEATURE_PACKAGE" :
+            verified ? "SWAGENT_TEST_VERIFIED_NATIVE_PART_PACKAGE" : "SWAGENT_TEST_NATIVE_PART_PACKAGE";
+        var actual = Environment.GetEnvironmentVariable(variable);
         if (actual is not null)
         {
             InstallZip(data, actual);
@@ -375,9 +393,22 @@ public sealed class PackagedExportTests
             ]
             """;
         builder.Scripts.Add(new(id, "Edit one approved native part",
-            "modifies-models", false, "unverified", roles, [], code)
+            "modifies-models", false, verified ? "verified" : "unverified", roles, verified ? [34] : [], code)
         {
             SupportsDryRun = false,
+            Evidence = !verified ? [] : [new JsonObject
+            {
+                ["id"] = $"2026-11-20-{id}-cs-34",
+                ["subject"] = id,
+                ["language"] = "csharp",
+                ["swRevision"] = "34.0.0",
+                ["major"] = 34,
+                ["date"] = "2026-11-20",
+                ["method"] = "smoke",
+                ["result"] = "pass",
+                ["scope"] = "full",
+                ["observed"] = "Test fixture for the bridge consent policy. No CAD writes are performed.",
+            }],
         });
         using var temp = new TempFolder();
         var path = Path.Combine(temp.Path, "package.zip");

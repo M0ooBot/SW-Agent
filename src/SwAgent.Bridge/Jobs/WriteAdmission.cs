@@ -540,6 +540,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
         _ = WriteActRequest.Parse(payload);
+        // This actor admits one target, and the validated package metadata forbids irreversible effects.
+        var revision = slot.Supervisor.Snapshot().Connection?.Revision;
+        if (package is not null && Version.TryParse(revision, out var version) && package.Provenance.IsVerifiedOn(version.Major))
+            return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, Display: null);
         var destination = Path.Combine(plan.OutputFolder, leaf);
         if (plan.NativeEdit is { } native)
         {
@@ -563,10 +567,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
         var purpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
             $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
-        var revision = slot.Supervisor.Snapshot().Connection?.Revision;
-        var verified = package is not null && Version.TryParse(revision, out var version) &&
-            package.Provenance.IsVerifiedOn(version.Major);
-        var review = verified ? null : Approval(running, "writes-new-files", purpose,
+        var review = Approval(running, "writes-new-files", purpose,
             plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
