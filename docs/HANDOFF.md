@@ -14,10 +14,17 @@ The Codex file guard still needs the user's trust decision on each platform.
 part. The worker observed the original, opened a private copy invisibly and exported the
 correct solid while an unrelated part remained active. Byte-identical replacement of the
 original invalidated verification. The worker now backs up and publishes a single STEP
-on the same NTFS volume. Windows tests exercised replacement, undo of an overwrite,
-undo of a newly created file, undo of a restore, and takeover just before either rename.
-The installed-client milestone still needs a person to approve those changes in the
-real tray dialog. Verify the exported solid and the restored bytes on disposable files.
+on the same NTFS volume. The bridge offers a guarded export through `sw_run_snippet`
+and a separately confirmed backup restore through `sw_undo_change`. Its approval binds
+the selected output and the existing folder contents. Windows tests exercised replacement,
+undo of an overwrite, undo of a newly created file, undo of a restore, and takeover just
+before either rename. An isolated real shim and bridge advertised both write tools and
+rejected an unsupported undo route before creating a change record.
+
+The next hands-on check is to approve a new export, an overwrite and their restores in the
+actual tray dialog on disposable files. The coordinator can prepare the inputs, measure the
+STEP, compare restored bytes, and collect the change IDs. The installed-client checks include
+focus, Enter and Space, and leaving an approval open through a client timeout.
 [E1 acceptance](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
