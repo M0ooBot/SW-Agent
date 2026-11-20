@@ -55,6 +55,29 @@ public sealed class ScriptContractTests
     }
 
     [Fact]
+    public async Task The_native_edit_facade_compiles_but_a_read_context_has_no_grant()
+    {
+        const string body = """
+            Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => {
+                using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); }
+                Kit.Docs.Save(part);
+            });
+            """;
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(body, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var direct = cache.GetOrCompileScript("""Kit.Docs.EditClosedPart(@"C:\Work\part.sldprt", _ => { });""", cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no closed-part edit grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void Cache_keeps_full_api_scripts_out_of_the_query_contract()
     {
         using var compiler = new QueryCompiler();

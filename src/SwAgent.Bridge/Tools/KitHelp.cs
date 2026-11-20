@@ -25,7 +25,8 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
         "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
-        "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select", "SwAgent.Kit.Prefs",
+        "SwAgent.Kit", "SwAgent.Kit.Docs", "SwAgent.Kit.Features", "SwAgent.Kit.Select", "SwAgent.Kit.Prefs",
+        "SwAgent.ClosedPartEditor",
     ];
 
     private readonly Lazy<Reference?> _reference = new(() => Load(xmlPath), LazyThreadSafetyMode.ExecutionAndPublication);
@@ -185,12 +186,15 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
         private string? DatabaseId { get; }
 
-        public string Availability => TypeName switch
-        {
-            "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant.",
-            "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",
-            _ => "Available in sw_query and full-API calls.",
-        };
+        public string Availability => FullName is "SwAgent.Kit.Batch" or "SwAgent.Kit.Docs.EditClosedPart" or "SwAgent.Kit.Docs.Save" or
+            "SwAgent.Kit.Features.SetDrivingDimension" or "SwAgent.ClosedPartEditor"
+            ? "Available in full-API calls with an approved closed-part edit grant."
+            : TypeName switch
+            {
+                "SwAgent.Kit.Prefs" => "Available in full-API calls with an approved preference grant.",
+                "SwAgent.Kit.Docs" or "SwAgent.Kit.Features" or "SwAgent.Kit.Select" => "Available in full-API calls.",
+                _ => "Available in sw_query and full-API calls.",
+            };
 
         public string? Status(KnowledgePackage? package)
         {

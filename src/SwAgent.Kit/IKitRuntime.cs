@@ -59,3 +59,12 @@ internal interface IPreferenceRuntime : IKitRuntime
 {
     void WithPreference(PreferenceType type, int id, JsonElement value, Action action);
 }
+
+/// <summary>Installed only for an approved file-profile edit on a worker-owned private part.</summary>
+internal interface IClosedPartEditRuntime : IKitRuntime
+{
+    void EditClosedPart(SwPath source, Action<ClosedPartEditor> edit);
+    IDisposable BeginBatch(ClosedPartEditor document);
+    void SetDrivingDimension(ClosedPartEditor document, string name, double metres);
+    void Save(ClosedPartEditor document);
+}
