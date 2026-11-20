@@ -28,11 +28,12 @@ finished with zero documents open and the bridge released its write slot.
 [Attended results and change IDs](spikes/phaseE-closed-step.md#attended-public-step-export-and-restore) ·
 [E1 acceptance](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance)
 
-The pinned v2.0.0 knowledge archive passed all 10 Windows package tests. Its
-`convert-step` script imports neutral STEP files into SolidWorks parts and assemblies.
-Supporting it requires verification of the input folder and native outputs. Its dry
-run also needs backup and an independent check that the watched files stayed unchanged.
-Packaged writes remain open.
+The pinned v2.1.0 `convert-step` dry run passed through the Windows and Ubuntu WSL shims
+on SolidWorks 2026 SP0. Both returned the same plan hash and three verified backups. A
+transient output entry failed verification even after its directory timestamp was restored.
+A competing writer received `write_busy`, and an owner cancellation completed its empty-diff
+check before releasing the slot. The older v2.0.0 package also passed its flat traversal.
+[Packaged script evidence](spikes/phaseE-packaged-writes.md)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
