@@ -59,40 +59,8 @@ public sealed class KnowledgeReviewRenderTests
 
     private static void Render(BridgeUnderTest bridge, KnowledgeReview review, string folder)
     {
-        var window = new KnowledgeReviewWindow(bridge.Host.Knowledge, activate: false);
-        try
-        {
-            window.Render(review, null);
-            var content = (FrameworkElement)window.Content;
-            var tabs = (TabControl)window.FindName("SourceTabs");
-            tabs.SelectedIndex = 2;
-            foreach (var dpi in new[] { 96, 144 })
-            {
-                const int width = 920;
-                const int height = 650;
-                content.Measure(new Size(width, height));
-                content.Arrange(new Rect(0, 0, width, height));
-                content.UpdateLayout();
-                content.Dispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                var bitmap = new RenderTargetBitmap(width * dpi / 96, height * dpi / 96, dpi, dpi, PixelFormats.Pbgra32);
-                var visual = new DrawingVisual();
-                using (var drawing = visual.RenderOpen())
-                {
-                    drawing.DrawRectangle(SystemColors.WindowBrush, null, new Rect(0, 0, width, height));
-                    drawing.DrawRectangle(new VisualBrush(content) { AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
-                        null, new Rect(0, 0, width, height));
-                }
-                bitmap.Render(visual);
-                var png = new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(bitmap));
-                using var stream = File.Create(Path.Combine(folder, $"knowledge-review-{dpi}.png"));
-                png.Save(stream);
-            }
-        }
-        finally
-        {
-            window.Close();
-        }
+        foreach (var dpi in new[] { 96, 144 })
+            RenderDialog(bridge, review, folder, dpi);
 
         using var tray = new TrayIcon(bridge.Host, "review-render", () => { }, bridge.Log);
         tray.NotifyIcon.Visible = false;
@@ -106,6 +74,35 @@ public sealed class KnowledgeReviewRenderTests
         using var trayBitmap = new System.Drawing.Bitmap(menu.Width, menu.Height);
         menu.DrawToBitmap(trayBitmap, new System.Drawing.Rectangle(0, 0, menu.Width, menu.Height));
         trayBitmap.Save(Path.Combine(folder, "knowledge-tray-150.png"), System.Drawing.Imaging.ImageFormat.Png);
+    }
+
+    private static void RenderDialog(BridgeUnderTest bridge, KnowledgeReview review, string folder, int dpi)
+    {
+        const int width = 920;
+        const int height = 650;
+        // A fresh visual tree for each DPI prevents WPF from reusing text rendering state between
+        // targets. Rendering the root directly also avoids the VisualBrush viewbox transform.
+        var window = new KnowledgeReviewWindow(bridge.Host.Knowledge, activate: false);
+        try
+        {
+            window.Render(review, null);
+            ((TabControl)window.FindName("SourceTabs")).SelectedIndex = 2;
+            var content = (FrameworkElement)window.Content;
+            content.Measure(new Size(width, height));
+            content.Arrange(new Rect(0, 0, width, height));
+            content.UpdateLayout();
+            content.Dispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var bitmap = new RenderTargetBitmap(width * dpi / 96, height * dpi / 96, dpi, dpi, PixelFormats.Pbgra32);
+            bitmap.Render(content);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream = File.Create(Path.Combine(folder, $"knowledge-review-{dpi}.png"));
+            png.Save(stream);
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 
     private static void RunSta(Action action)
