@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Errors;
@@ -69,6 +70,12 @@ public sealed class ScriptContractTests
     [InlineData("System.Threading.Tasks.Parallel.For(0, 5, _ => ctx.Sw.RevisionNumber());", "Parallel.For")]
     [InlineData("Enumerable.Range(0, 5).AsParallel().ForAll(_ => ctx.Sw.RevisionNumber());", "ParallelEnumerable.AsParallel")]
     [InlineData("Func<Action, System.Threading.Tasks.Task> schedule = System.Threading.Tasks.Task.Run;", "Task.Run")]
+    [InlineData("new System.Threading.CancellationTokenSource(50);", "new CancellationTokenSource")]
+    [InlineData("new System.Threading.CancellationTokenSource(TimeSpan.FromMilliseconds(50));", "new CancellationTokenSource")]
+    [InlineData("using var source = new System.Threading.CancellationTokenSource(); source.CancelAfter(50);", "CancellationTokenSource.CancelAfter")]
+    [InlineData("using var source = new System.Threading.CancellationTokenSource(); source.CancelAsync();", "CancellationTokenSource.CancelAsync")]
+    [InlineData("new System.Threading.Tasks.Task(() => ctx.Sw.RevisionNumber()).RunSynchronously();", "Task.RunSynchronously")]
+    [InlineData("new System.Threading.Tasks.Task<string>(() => ctx.Sw.RevisionNumber()).RunSynchronously(System.Threading.Tasks.TaskScheduler.Default);", "Task.RunSynchronously")]
     public void Explicit_background_dispatch_is_refused(string code, string member)
     {
         using var cache = new QueryCache(Queries.Compiler);
@@ -76,6 +83,18 @@ public sealed class ScriptContractTests
         Assert.False(script.Succeeded);
         Assert.Equal(ErrorCode.CompileError, script.Error.Code);
         Assert.Contains(script.Error.Problems, problem => problem.Name == member && problem.Line == 1);
+    }
+
+    [Fact]
+    public void Cancellation_without_a_timer_can_run_synchronously()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        using var script = cache.GetOrCompileScript("""
+            using var source = new System.Threading.CancellationTokenSource();
+            using var registration = source.Token.Register(() => ctx.Log("cancelled"));
+            source.Cancel();
+            """, TestContext.Current.CancellationToken);
+        Assert.True(script.Succeeded, script.Error?.Message);
     }
 
     [Fact]
@@ -144,6 +163,40 @@ public sealed class ScriptContractTests
                 _ = Marshal.FinalReleaseComObject(com);
             }
         });
+    }
+
+    [Fact]
+    public async Task Unsupported_dom_and_dictionary_shapes_fail_explicitly()
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        await InSta(() =>
+        {
+            using var document = JsonDocument.Parse("""{"Count": 5}""");
+            Assert.Contains("JSON DOM value", Reject(new { Data = document.RootElement }, cancel));
+            Assert.Contains("JSON DOM value", Reject(JsonNode.Parse("""{"Count": 5}""")!, cancel));
+            Assert.Contains("JSON DOM value", Reject(new JsonArray(1, 2), cancel));
+            Assert.Contains("JSON DOM value", Reject(JsonValue.Create(12)!, cancel));
+
+            var dictionary = new ReadOnlyMap(new Dictionary<string, int> { ["Count"] = 5 });
+            Assert.Contains("generic-only dictionary", Reject(new { Data = dictionary }, cancel));
+
+            var context = Context(cancel);
+            context.SetResult(new Dictionary<string, int>(dictionary));
+            Assert.True(ResultOf(context)(out var value));
+            Assert.Equal("""{"Count":5}""", value?.ToJsonString());
+        });
+    }
+
+    private sealed class ReadOnlyMap(Dictionary<string, int> entries) : IReadOnlyDictionary<string, int>
+    {
+        public int this[string key] => entries[key];
+        public IEnumerable<string> Keys => entries.Keys;
+        public IEnumerable<int> Values => entries.Values;
+        public int Count => entries.Count;
+        public bool ContainsKey(string key) => entries.ContainsKey(key);
+        public bool TryGetValue(string key, out int value) => entries.TryGetValue(key, out value);
+        public IEnumerator<KeyValuePair<string, int>> GetEnumerator() => entries.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static string Reject(object value, CancellationToken cancel)

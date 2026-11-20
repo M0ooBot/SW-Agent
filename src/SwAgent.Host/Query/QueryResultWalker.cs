@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -108,8 +109,13 @@ internal sealed class QueryResultWalker
     {
         _cancel.ThrowIfCancellationRequested();
 
-        if (_script && value is not null && Marshal.IsComObject(value))
-            throw Refuse("is a COM object; return its plain data instead");
+        if (_script)
+        {
+            if (value is not null && Marshal.IsComObject(value))
+                throw Refuse("is a COM object; return its plain data instead");
+            if (value is JsonNode or JsonElement or JsonDocument)
+                throw Refuse("is a JSON DOM value; return plain data such as a dictionary, list, or scalar instead");
+        }
         if (Scalar(value) is { } scalar)
             return scalar.Node;
 
@@ -142,6 +148,8 @@ internal sealed class QueryResultWalker
         if (value is IDictionary dictionary)
             return WalkDictionary(dictionary, depth);
         var shape = ShapeOf(type);
+        if (shape.GenericDictionary)
+            throw Refuse("is a generic-only dictionary; copy its entries to a Dictionary<string, T> before returning it");
         if (shape.GroupingKey is { } keyProperty)
             return WalkGrouping(value, keyProperty, depth);
         if (value is ITuple tuple)
@@ -419,7 +427,8 @@ internal sealed class QueryResultWalker
             if (_script && properties.Length == 0)
                 properties = null;
         }
-        shape = new TypeShape(groupingKey, properties);
+        var genericDictionary = _script && type.GetInterfaces().Any(IsGenericDictionary);
+        shape = new TypeShape(groupingKey, properties, genericDictionary);
         _shapes.Add(type, shape);
         return shape;
     }
@@ -439,6 +448,14 @@ internal sealed class QueryResultWalker
         && type.Assembly != typeof(object).Assembly
         && !(type.Namespace is { } ns && (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)
             || ns.StartsWith("SolidWorks.Interop.", StringComparison.Ordinal)));
+
+    private static bool IsGenericDictionary(Type type)
+    {
+        if (!type.IsGenericType)
+            return false;
+        var definition = type.GetGenericTypeDefinition();
+        return definition == typeof(IDictionary<,>) || definition == typeof(IReadOnlyDictionary<,>);
+    }
 
     private static bool IsAnonymous(Type type) =>
         type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false)
@@ -478,5 +495,5 @@ internal sealed class QueryResultWalker
     private sealed record ScalarNode(JsonNode? Node);
 
     /// <summary>A grouping's <c>Key</c> property, or the properties of plain data in order; neither for other types.</summary>
-    private sealed record TypeShape(PropertyInfo? GroupingKey, PropertyInfo[]? Properties);
+    private sealed record TypeShape(PropertyInfo? GroupingKey, PropertyInfo[]? Properties, bool GenericDictionary);
 }

@@ -11,7 +11,7 @@ internal static class ScriptSynchronous
 {
     private static readonly (string Type, string[] Members)[] DispatchApis =
     [
-        ("System.Threading.Tasks.Task", ["Run", "Start", "ContinueWith", "Delay"]),
+        ("System.Threading.Tasks.Task", ["Run", "RunSynchronously", "Start", "ContinueWith", "Delay"]),
         ("System.Threading.Tasks.Task`1", ["Start", "ContinueWith"]),
         ("System.Threading.Tasks.TaskFactory", ["StartNew", "ContinueWhenAll", "ContinueWhenAny"]),
         ("System.Threading.Tasks.TaskFactory`1", ["StartNew", "ContinueWhenAll", "ContinueWhenAny"]),
@@ -20,6 +20,7 @@ internal static class ScriptSynchronous
         ("System.Threading.Tasks.Parallel", ["For", "ForEach", "ForEachAsync", "Invoke"]),
         ("System.Linq.ParallelEnumerable", ["AsParallel"]),
         ("System.Threading.SynchronizationContext", ["Post"]),
+        ("System.Threading.CancellationTokenSource", ["CancelAfter", "CancelAsync", ".ctor"]),
         ("System.Threading.Timer", [".ctor", "Change"]),
         ("System.Timers.Timer", ["Start", "set_Enabled"]),
         ("System.ComponentModel.BackgroundWorker", ["RunWorkerAsync"]),
@@ -34,6 +35,7 @@ internal static class ScriptSynchronous
                 targets.Add(type, members);
         }
 
+        var cancellationSource = compilation.GetTypeByMetadataName("System.Threading.CancellationTokenSource");
         var pending = new Stack<IOperation>();
         pending.Push(body);
         while (pending.TryPop(out var operation))
@@ -49,7 +51,10 @@ internal static class ScriptSynchronous
             };
             if (method is not null
                 && targets.TryGetValue(method.ContainingType.OriginalDefinition, out var members)
-                && members.Contains(method.Name, StringComparer.Ordinal))
+                && members.Contains(method.Name, StringComparer.Ordinal)
+                // The parameterless cancellation source has no timer.
+                && !(method.MethodKind == MethodKind.Constructor && method.Parameters.Length == 0
+                    && SymbolEqualityComparer.Default.Equals(method.ContainingType, cancellationSource)))
             {
                 var name = method.MethodKind == MethodKind.Constructor
                     ? "new " + method.ContainingType.Name

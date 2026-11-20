@@ -66,7 +66,7 @@ public sealed class ScriptContext
     /// calling thread, including materialization of collections. The worker can release it only
     /// after verification. <c>null</c> is a valid result.
     /// </summary>
-    /// <param name="value">A JSON-compatible value, including plain measurement records.</param>
+    /// <param name="value">Plain JSON-compatible data such as numbers, strings, lists, dictionaries, or measurement records.</param>
     /// <exception cref="InvalidOperationException">Called off the script STA or called more than once.</exception>
     public void SetResult(object? value)
     {
