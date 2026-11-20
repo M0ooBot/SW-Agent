@@ -16,10 +16,8 @@ internal static class AssemblyTimingSmoke
 
     internal static async Task<int> RunAsync(string[] args)
     {
-        var readsOnly = args.Length == 4 && args[3] == "--reads-only";
-        if (readsOnly)
-            args = args[..3];
-        if (args is not [var id, var started, var output]
+        if (args is not [var id, var started, var output, .. var switches]
+            || switches.Any(argument => argument is not ("--reads-only" or "--idle-pairs"))
             || !int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0
             || !DateTimeOffset.TryParseExact(started, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
         {
@@ -27,6 +25,8 @@ internal static class AssemblyTimingSmoke
             return 2;
         }
 
+        var readsOnly = switches.Contains("--reads-only", StringComparer.Ordinal);
+        var pairGapMs = switches.Contains("--idle-pairs", StringComparer.Ordinal) ? 75 : 0;
         try
         {
             Require(!Path.Exists(output), "Choose a new timing log path.");
@@ -60,7 +60,10 @@ internal static class AssemblyTimingSmoke
                 var referenceRows = (await Fixture(shim, "references", path).ConfigureAwait(false))["rows"]!;
                 Require(configRows.AsArray().Count > 0 && configRows.AsArray().Count(row => (bool)row![1]!) == 1,
                     "Expected one active assembly configuration.");
-                Require(referenceRows.AsArray().Count == 3 && referenceRows.AsArray().All(row => (bool)row![2]!),
+                var expectedReferences = fixture["files"]!.AsArray().Select(file => (string)file!["path"]!)
+                    .Where(file => !StringComparer.OrdinalIgnoreCase.Equals(file, path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Require(referenceRows.AsArray().All(row => (bool)row![2]!) &&
+                    expectedReferences.SetEquals(referenceRows.AsArray().Select(row => (string)row![0]!)),
                     "Expected three distinct, existing transitive references.");
 
                 for (var i = 0; i < ColdRuns; i++)
@@ -114,11 +117,18 @@ internal static class AssemblyTimingSmoke
                 {
                     async Task<double> Direct()
                     {
+                        if (pairGapMs > 0)
+                            await Task.Delay(pairGapMs).ConfigureAwait(false);
                         var result = await Fixture(shim, operation, path).ConfigureAwait(false);
                         Require(JsonNode.DeepEquals(result["rows"], expected), "The direct COM result changed.");
                         return (double)result["ms"]!;
                     }
-                    Task<double> Mcp() => Timed(shim, tool, arguments, key, expected);
+                    async Task<double> Mcp()
+                    {
+                        if (pairGapMs > 0)
+                            await Task.Delay(pairGapMs).ConfigureAwait(false);
+                        return await Timed(shim, tool, arguments, key, expected).ConfigureAwait(false);
+                    }
                     double mcpMs, directMs;
                     if (mcpFirst)
                     {
@@ -159,7 +169,7 @@ internal static class AssemblyTimingSmoke
             var passed = !readsOnly && failure is null && meetsReadTargets;
             var report = new
             {
-                timestamp = DateTimeOffset.UtcNow, generation, fixture, cleanup, passed, readsOnly, meetsReadTargets,
+                timestamp = DateTimeOffset.UtcNow, generation, fixture, cleanup, passed, readsOnly, pairGapMs, meetsReadTargets,
                 error = failure?.ToString(),
                 cold = new { stats = coldStats, samplesMs = cold },
                 warmCachedQuery = new { overhead = warmStats, mcp = Stats.Maybe(warm.Select(pair => pair.McpMs)),
