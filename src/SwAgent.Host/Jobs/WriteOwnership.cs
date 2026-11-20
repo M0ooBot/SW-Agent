@@ -62,7 +62,7 @@ internal sealed class WriteOwnership
                 inventories.Add(Read(app, peer.Pid, started));
             }
             catch (Exception error) when (error is COMException or InvalidComObjectException or InvalidCastException or
-                ArgumentException or IOException or UnauthorizedAccessException or Win32Exception)
+                ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or Win32Exception)
             {
                 problems.Add($"SolidWorks PID {peer.Pid}, started {started:O}: document ownership could not be inspected ({error.Message}).");
             }
