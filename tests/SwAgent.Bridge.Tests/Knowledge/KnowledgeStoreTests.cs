@@ -155,6 +155,8 @@ public sealed class KnowledgeStoreTests : IDisposable
         Assert.Null(repair.Current);
         Assert.Equal("current.json", repair.Unusable?.Version);
         Assert.Equal(CurrentState.Empty.ToString(), CurrentState.Read(_root.CurrentJsonPath)!.ToString());
+        Assert.Null(Repair().Current); // a watcher reload or another retry sees the rewritten state
+        Assert.True(Directory.Exists(_root.SkillsVersionDir("2.0.0")));
     }
 
     [Theory]
@@ -271,6 +273,30 @@ public sealed class KnowledgeStoreTests : IDisposable
 
         _store.Rename(from, target, ["2.1.0"]);
         Assert.False(File.Exists(Path.Combine(target, "old.txt")));
+    }
+
+    [Fact]
+    public void A_failed_pending_replacement_keeps_the_previous_update()
+    {
+        Installed("2.0.0");
+        var state = new CurrentState("2.0.0", null, []);
+        state.Write(_root.CurrentJsonPath);
+        Pending("2.1.0");
+        var staged = TestPackageBuilder.Standard("2.2.0").WriteFolder(Path.Combine(_root.SkillsStagingDir, "2.2.0"));
+        var package = KnowledgePackage.Load(staged);
+        var oldRelease = PendingRelease.Read(_root.PendingReleasePath("2.1.0"));
+        var failing = new KnowledgeStore(_root, Pin, Kit, _log)
+        {
+            Pause = TimeSpan.Zero,
+            Move = (_, _) => throw new IOException("temporarily locked"),
+        };
+
+        Assert.Throws<KnowledgeTransientException>(() => failing.MakePending(new VerifiedPackage(staged, package),
+            oldRelease with { Version = package.Version, PackageSha256 = package.PackageJsonSha256 }));
+
+        Assert.Equal("2.1.0", _store.PendingVersion());
+        Repair();
+        Assert.Equal(["2.1.0", "2.1.0.release.json"], Entries(_root.SkillsPendingDir));
     }
 
     [Fact]

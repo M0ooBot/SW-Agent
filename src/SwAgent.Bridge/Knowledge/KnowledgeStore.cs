@@ -96,7 +96,7 @@ internal sealed class KnowledgeStore
             return new RepairOutcome(CurrentState.Empty, null, unreadable is null ? null : ("current.json", unreadable)) { HasKnownState = false };
         }
         if (state.Current is null)
-            return new RepairOutcome(state, null, null);
+            return new RepairOutcome(state, null, null) { HasKnownState = false };
 
         var (current, why, needsNewerKit) = Usable(state.Current, loaded);
         if (current is not null)
@@ -114,7 +114,7 @@ internal sealed class KnowledgeStore
         var repaired = fallback is not null ? new CurrentState(state.Previous, null, skipped) : new CurrentState(null, null, skipped);
         repaired.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.repaired", fallback is not null ? $"back to {state.Previous}" : "no usable package; the pinned install follows");
-        return new RepairOutcome(repaired, fallback, (state.Current, why!)) { NeedsNewerKit = needsNewerKit };
+        return new RepairOutcome(repaired, fallback, (state.Current, why!)) { NeedsNewerKit = needsNewerKit, HasKnownState = fallback is not null };
     }
 
     /// <summary>The version waiting for review, or null (after the repair there is at most one).</summary>
@@ -204,8 +204,8 @@ internal sealed class KnowledgeStore
     }
 
     /// <summary>
-    /// Makes a verified package wait for review (SPEC/03 §13.3): an older pending package and its release file are
-    /// deleted, the release file is written, then the folder is renamed to <c>skills.pending\&lt;version&gt;\</c>.
+    /// Makes a verified package wait for review (SPEC/03 §13.3): writes its release file, renames the folder
+    /// to <c>skills.pending\&lt;version&gt;\</c>, then removes the superseded pending package and its release file.
     /// </summary>
     /// <param name="verified">The verified package in staging.</param>
     /// <param name="release">The release record.</param>
@@ -213,10 +213,14 @@ internal sealed class KnowledgeStore
     {
         ArgumentNullException.ThrowIfNull(verified);
         ArgumentNullException.ThrowIfNull(release);
-        foreach (var older in PendingVersions())
-            DeletePending(older);
+        var older = PendingVersions();
+        var target = _root.PendingVersionDir(release.Version);
+        if (Directory.Exists(target))
+            throw new IOException($"{target} already holds a pending package");
         release.Write(_root.PendingReleasePath(release.Version));
-        Rename(verified.Folder, _root.PendingVersionDir(release.Version), []);
+        Rename(verified.Folder, target, [release.Version]);
+        foreach (var version in older)
+            DeletePending(version);
         _log.Event("knowledge.pending", $"{release.Version} changes scripts: waiting for review");
     }
 
@@ -395,8 +399,9 @@ internal sealed class KnowledgeStore
         if (!_deletePackages)
             return;
         RepairPending(state.Current);
-        if (knownState)
-            DeleteUnnamedPackages(state, protectedVersions);
+        if (!knownState)
+            return;
+        DeleteUnnamedPackages(state, protectedVersions);
         SweepIndexes(state, protectedVersions);
     }
 
