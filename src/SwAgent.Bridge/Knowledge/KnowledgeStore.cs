@@ -176,7 +176,7 @@ internal sealed class KnowledgeStore
     {
         ArgumentNullException.ThrowIfNull(state);
         var target = _root.SkillsVersionDir(version);
-        var keep = service?.ProtectedVersions() ?? [];
+        var keep = service?.ProtectedVersions() ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (state.Current is { } current)
             keep.Add(current);
         if (state.Previous is { } previous)
@@ -408,7 +408,9 @@ internal sealed class KnowledgeStore
         foreach (var dir in Directory.EnumerateDirectories(_root.SkillsDir))
         {
             var name = Path.GetFileName(dir);
-            if (name != state.Current && name != state.Previous && !protectedVersions.Contains(name))
+            if (!StringComparer.OrdinalIgnoreCase.Equals(name, state.Current)
+                && !StringComparer.OrdinalIgnoreCase.Equals(name, state.Previous)
+                && !protectedVersions.Contains(name, StringComparer.OrdinalIgnoreCase))
                 TryDelete(dir, isFolder: true);
         }
     }
@@ -460,7 +462,7 @@ internal sealed class KnowledgeStore
     public void Rename(string from, string to, IReadOnlyCollection<string> keep)
     {
         ArgumentNullException.ThrowIfNull(keep);
-        if (Directory.Exists(to) && keep.Contains(Path.GetFileName(to), StringComparer.Ordinal))
+        if (Directory.Exists(to) && keep.Contains(Path.GetFileName(to), StringComparer.OrdinalIgnoreCase))
             throw new IOException($"{to} is in use (current or previous); not replaced");
         for (var attempt = 1; ; attempt++)
         {

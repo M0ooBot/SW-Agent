@@ -67,7 +67,7 @@ internal sealed class KnowledgeService : IDisposable
         lock (_gate)
         {
             _retired.RemoveAll(loaded => !loaded.InUse);
-            var versions = _retired.Select(loaded => loaded.Package.Version).ToHashSet(StringComparer.Ordinal);
+            var versions = _retired.Select(loaded => loaded.Package.Version).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (_loaded is { } loaded)
                 versions.Add(loaded.Package.Version);
             return versions;

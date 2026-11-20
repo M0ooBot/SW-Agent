@@ -654,6 +654,25 @@ public sealed class KnowledgeUpdaterTests
     }
 
     [Fact]
+    public async Task A_case_alias_of_the_current_windows_package_cannot_replace_it()
+    {
+        await using var rig = await KnowledgeRig.StartAsync();
+        if (!OperatingSystem.IsWindows())
+            Assert.Skip("Uses Windows's case-insensitive package storage.");
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0-BETA"));
+        Assert.Equal(KnowledgeOutcomeKind.Installed, (await rig.CheckAsync()).Kind);
+        var manifest = Path.Combine(rig.Root.SkillsVersionDir("2.1.0-BETA"), "package.json");
+        var original = PackageVerifier.Sha256File(manifest);
+        rig.Feed.Latest = FeedRelease.Of(KnowledgeRig.Release("2.1.0-beta"));
+
+        Assert.Equal(KnowledgeOutcomeKind.Failed, (await rig.CheckAsync()).Kind);
+
+        Assert.Equal("2.1.0-BETA", rig.Current!.Current);
+        Assert.Equal(original, PackageVerifier.Sha256File(manifest));
+        Assert.True(rig.Service.DbEntry("reading-01-read-the-title", "full", CallerInfo.Windows).Ok);
+    }
+
+    [Fact]
     public async Task A_redirect_to_another_https_origin_is_followed()
     {
         var pin = KnowledgePin.Compiled;
