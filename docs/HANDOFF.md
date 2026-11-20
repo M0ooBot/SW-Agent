@@ -4,7 +4,8 @@
 
 Phase C is accepted and merged into `main`. The bridge and pinned knowledge package v2.0.0
 are installed for Windows and Ubuntu WSL, with both Claude Code and Codex verified on each.
-Phase D implementation is on `codex/phase-d`. See the
+The owner accepted Phase D's verified reads and moved the remaining latency work to
+follow-up during everyday CAD use. Phase E1 covers the file-change gate. See the
 [Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
 The Codex file guard still needs the user's trust decision on each platform.
 
@@ -56,12 +57,14 @@ SI units and tolerance checks. Ordinary Kit reads support closed parts. Full-API
 a closed target on the tested system because SolidWorks breaks continuous file observation
 during its hidden open.
 
-**Local release review.** The reproducible [recipe-evidence smoke](../README.md) runs four
+**Release verification.** The reproducible [recipe-evidence smoke](../README.md) runs four
 exact recipe bodies and the installed `measure-part` script on the reserved test instance.
 The database candidate records passing C# evidence on SolidWorks 2026 revision 34.0.0.
-The public Kit release, database tag and release-pin update await the user's local review.
-The current public knowledge pin is v2.0.0. Live SolidWorks 2024 acceptance is due before
-the Phase G team release.
+The owner authorized publication after local review. The public
+[Kit 0.2.0 release](https://github.com/M0ooBot/SW-Agent-Releases/releases/tag/kit-v0.2.0)
+contains the verified reference assembly, wrapper and checksums. The repository's
+`knowledge.pin` identifies the selected database release. Live SolidWorks 2024
+acceptance is due before the Phase G team release.
 
 **Client and recovery acceptance on November 20.** The reviewed integration at `9423897`
 ran the final local 2.1.0 ZIP through Claude Code and Codex on Windows and Ubuntu WSL.
@@ -80,10 +83,10 @@ owner confirmed the selected smaller body, original save flag and stamp, then cl
 part. The final inventory showed zero open documents and three enabled visibility defaults.
 Local evidence is under `C:/SwAgentBuild/phaseD-local-review/final/`.
 
-**One Phase D acceptance target remains open.** The 274-occurrence assembly timing run
-measured 192.27 ms p95 for the cold query, 27.11 ms p95 for ordinary reference-read overhead
-and 48.29 ms p95 for cached-query overhead. The cached-query target is under 20 ms. The
-experimental status change measured 35.18 ms p95 and remains outside the candidate.
+**Latency follow-up.** On the final 274-occurrence assembly repeat, the first query took
+150.84 ms at p95. Cached-query overhead was 115.60 ms against a 20 ms target, and ordinary
+reference-read overhead was 61.22 ms against a 50 ms target. The owner chose to assess the
+wait during real workflows before setting further performance priorities.
 The merged code preserves the read checks and per-job status behavior. See the
 [timing report and individual samples](spikes/phaseD-large-assembly-timing.md) and the
 [supplemental negative acceptance runs](spikes/phaseD-negative-acceptance.md).

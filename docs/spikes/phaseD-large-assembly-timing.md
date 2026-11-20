@@ -44,3 +44,9 @@ A second prototype, recorded in local commit `5078fa4`, reused the final ordinar
 The bridge timing log reported zero queue wait and zero cached compile time to millisecond precision for the final zero-gap baseline and combined-status runs. Worker time outside its timed STA execution, compilation and serialization changed from 11 to 2 ms at the median and from 16 to 8 ms at p95. STA run time changed from 30 to 32 ms at the median and from 40 to 42 ms at p95. Bridge time beyond worker time held at 3 ms median and 4 ms p95. Sharing the status sample moves some work into the ordinary read and reduces the later wait. The remaining STA work and its variability still exceed the cached-query target on this fixture.
 
 The worktree ships the benchmark and preserves the production read and status paths. The named-lookup prototype added a COM call on misses with little measured gain on hits. The combined-status prototype improved throughput while adding ordering and generation concerns and still missed the acceptance threshold. The warm cached target remains open. [Individual timing samples and fixture facts](phaseD-large-assembly-timing-samples.json)
+
+## Repeat and owner decision
+
+The unchanged candidate ran the full benchmark again after SolidWorks 2024 closed, using the reserved SolidWorks 2026 instance. The first query passed at 150.84 ms p95. Cached-query overhead was 31.11 ms median and 115.60 ms p95, with 27 of 30 calls at or above 20 ms. Ordinary reference-read overhead was 22.64 ms median and 61.22 ms p95, with three of 30 at or above 50 ms. The full verified snippet returned the expected rows in 26.90 s, and cleanup restored the empty session and all visibility defaults.
+
+The owner accepted the phase with latency as a follow-up. Compare the end-to-end wait for representative queries and scripts during everyday CAD work with these measurements when deciding what to optimize.
