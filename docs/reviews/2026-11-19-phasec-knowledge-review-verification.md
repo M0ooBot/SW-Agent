@@ -34,3 +34,22 @@ left alone. The live window's DPI mode was checked through its Windows handle.
 ## Tray menu
 
 ![Tray menu while knowledge 2.1.0 is pending](assets/phasec-knowledge-review/knowledge-tray-150.png)
+
+## New client sessions after an update
+
+PowerShell 5.1 installed the reviewed bridge, the FakeFeed 2.0.0 ZIP and all four local plugins into
+fresh test profiles on Windows and Ubuntu WSL. The isolated bridge accepted a script-unchanged 2.1.0
+release through its normal updater. Neither the bridge nor the client installation was restarted
+during the update.
+
+- New native Claude Code CLI processes reported their active sources moving from `sw-agent-1` to
+  `sw-agent-2` and their active folder versions changing from 2.0.0 to 2.1.0. The active skills
+  contained the new always-list entry, and both `claude mcp list` commands reported SW-Agent
+  connected. The check used `readFromFolder`, which is the active local source reported by the CLI.
+  It used no Claude model turns or plugin reinstall.
+- On both platforms `codex plugin add` refreshed the cached skill. New native Codex app-server
+  threads found the new always-list entry and called `sw_status` and `db_search` through the plugin.
+  The calls returned package 2.1.0, the correct caller platform, and the expected title lookup.
+
+The scratch installer used `-SkipTask`. No matching task existed after the clean bridge shutdown,
+and the test used neither live client profiles nor an active SolidWorks document.
