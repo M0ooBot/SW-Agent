@@ -506,6 +506,11 @@ internal static class Program
     {
         switch (run.Tool)
         {
+            case WritePreflightRequest.Tool:
+                var scope = WritePreflightRequest.Parse(run.Payload);
+                if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
+                    Sleep(5000, cancel);
+                return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance });
             case "test_sleep":
                 var seconds = run.Payload.TryGetProperty("seconds", out var s) ? s.GetInt32() : 180;
                 Sleep(seconds * 1000, cancel);

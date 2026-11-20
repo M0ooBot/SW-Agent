@@ -43,6 +43,9 @@ internal sealed class SessionRegistry : IDisposable
     /// <summary>Raised after a session opens, closes or expires (for <c>status.json</c>'s session counts), outside the lock.</summary>
     public event Action? Changed;
 
+    /// <summary>Raised after a disconnected session's reconnect grace expires.</summary>
+    public event Action<string>? Expired;
+
     /// <summary>How many agent sessions are connected now.</summary>
     public int ConnectedAgents
     {
@@ -152,6 +155,10 @@ internal sealed class SessionRegistry : IDisposable
             _entries.Remove(sessionId);
         }
         _log.Event("session.expired", $"{sessionId}: not back within {_grace.TotalSeconds:0} s");
+        try { Expired?.Invoke(sessionId); }
+#pragma warning disable CA1031 // A timer listener must not bring down the bridge.
+        catch (Exception ex) { _log.Event("session.listenerFailed", $"{ex.GetType().Name}: {ex.Message}"); }
+#pragma warning restore CA1031
         RaiseChanged();
     }
 

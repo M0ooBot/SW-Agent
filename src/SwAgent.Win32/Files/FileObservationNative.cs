@@ -73,7 +73,12 @@ internal static partial class FileObservationNative
     // request. An ordinary open in that interval can make another process's replacement fail.
     internal static SafeFileHandle OpenForOplock(string path) => OpenOrdinaryFile(path, reserveOplock: true);
 
-    internal static unsafe SafeFileHandle OpenOrdinaryFile(string path, bool reserveOplock)
+    internal static SafeFileHandle OpenOrdinaryFile(string path, bool reserveOplock) =>
+        OpenOrdinaryPath(path, FileNonDirectoryFile | (reserveOplock ? FileOpenRequiringOplock : 0));
+
+    internal static SafeFileHandle OpenOrdinaryDirectory(string path) => OpenOrdinaryPath(path, 0x00000001); // FILE_DIRECTORY_FILE
+
+    private static unsafe SafeFileHandle OpenOrdinaryPath(string path, uint openOptions)
     {
         var ntPath = @"\??\" + path;
         fixed (char* buffer = ntPath)
@@ -92,7 +97,7 @@ internal static partial class FileObservationNative
             };
             var status = NtCreateFile(out var handle, ReadAttributesAndSynchronize, &attributes, out _,
                 0, 0, FileShare.ReadWrite | FileShare.Delete, FileOpen,
-                FileNonDirectoryFile | (reserveOplock ? FileOpenRequiringOplock : 0), 0, 0);
+                openOptions, 0, 0);
             if (status == 0 && !handle.IsInvalid)
                 return handle;
             handle.Dispose();

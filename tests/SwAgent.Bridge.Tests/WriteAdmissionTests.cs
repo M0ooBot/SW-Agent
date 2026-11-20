@@ -1,0 +1,119 @@
+using System.Text.Json.Nodes;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tests.Support;
+using SwAgent.Bridge.Worker;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests;
+
+public sealed class WriteAdmissionTests
+{
+    private static BridgeSetup Setup() => new()
+    {
+        WorkerArgs = ["--fake-attached", "4242"],
+        InlineWindow = TimeSpan.FromMilliseconds(200),
+        SessionGrace = TimeSpan.FromSeconds(1),
+    };
+
+    [Fact]
+    public async Task Held_export_preflight_is_visible_refuses_competitors_and_only_owner_can_cancel()
+    {
+        await using var bridge = await Ready(Setup());
+        await using var owner = await bridge.ConnectAsync();
+        await using var other = await bridge.ConnectAsync();
+        var (admitted, isError) = await owner.CallAsync("sw_run_snippet", Export(slow: true));
+        Assert.False(isError);
+        Assert.True(admitted["pending"]!.GetValue<bool>());
+        var id = admitted["id"]!.GetValue<string>();
+        Assert.StartsWith("c_", id);
+
+        var (busy, busyError) = await other.CallAsync("sw_run_snippet", Export(slow: false));
+        Assert.True(busyError);
+        Assert.Equal("write_busy", Code(busy));
+        Assert.Equal(id, busy["busy"]!["changeId"]!.GetValue<string>());
+        Assert.NotNull(busy["busy"]!["session"]);
+        Assert.NotNull(busy["busy"]!["agent"]);
+        Assert.NotNull(busy["busy"]!["since"]);
+        var (status, _) = await other.CallAsync("sw_status");
+        Assert.Equal(id, status["writeChange"]!["changeId"]!.GetValue<string>());
+        var reason = await bridge.Host.PinAsync(null);
+        Assert.Contains(id, reason, StringComparison.Ordinal);
+
+        var (denied, deniedError) = await other.CallAsync("sw_cancel", new { id });
+        Assert.True(deniedError);
+        Assert.Equal("not_owner", Code(denied));
+        var (_, cancelError) = await owner.CallAsync("sw_cancel", new { id });
+        Assert.False(cancelError);
+
+        var final = await PollFinal(other, id);
+        Assert.Equal("cancelled", Code(final));
+        Assert.Equal(id, final["changeId"]!.GetValue<string>());
+        Assert.Equal(ChangeStage.Done, bridge.Host.Changes.Find(id)!.Stage);
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Fact]
+    public async Task Owner_dropping_the_pipe_cancels_its_preflight_after_grace()
+    {
+        await using var bridge = await Ready(Setup());
+        string id;
+        await using (var owner = await bridge.ConnectAsync())
+        {
+            var (pending, _) = await owner.CallAsync("sw_run_snippet", Export(slow: true));
+            id = pending["id"]!.GetValue<string>();
+        }
+
+        Assert.NotNull(bridge.Host.Changes.Active());
+        await using var other = await bridge.ConnectAsync();
+        var final = await PollFinal(other, id);
+        Assert.Equal("cancelled", Code(final));
+        Assert.Equal(ChangeStage.Done, bridge.Host.Changes.Find(id)!.Stage);
+    }
+
+    [Fact]
+    public async Task Completed_checks_produce_durable_capability_refusal_without_running_snippet()
+    {
+        await using var bridge = await Ready(Setup());
+        await using var client = await bridge.ConnectAsync();
+        var (answer, _) = await client.CallAsync("sw_run_snippet", Export(slow: false));
+        if (answer["pending"] is not null)
+            answer = await PollFinal(client, answer["id"]!.GetValue<string>());
+        Assert.Equal("bridge_unavailable", Code(answer));
+        Assert.NotNull(answer["preflight"]);
+        var saved = bridge.Host.Changes.Find(answer["changeId"]!.GetValue<string>())!;
+        Assert.Equal("throw new InvalidOperationException();", saved.Request.GetProperty("original").GetProperty("code").GetString());
+        Assert.Equal(4242, saved.Instance.Pid);
+        Assert.DoesNotContain(saved.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.False(saved.UndoAvailable);
+    }
+
+    private static async Task<BridgeUnderTest> Ready(BridgeSetup setup)
+    {
+        var bridge = await BridgeUnderTest.StartAsync(setup);
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { Attached.Pid: 4242, State: BridgeState.Ready },
+            TimeSpan.FromSeconds(10), "the bound fake instance");
+        return bridge;
+    }
+
+    private static object Export(bool slow) => new
+    {
+        code = "throw new InvalidOperationException();",
+        purpose = "Inspect the declared export scope",
+        effects = "writes-new-files",
+        targets = Array.Empty<string>(),
+        outputFolder = slow ? @"C:\Work\output-slow" : @"C:\Work\output",
+    };
+
+    private static async Task<JsonObject> PollFinal(BridgeUnderTest.Client client, string id)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var (answer, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 });
+            if (answer["pending"] is null)
+                return answer;
+        }
+        throw new TimeoutException("The write preflight did not finish.");
+    }
+
+    private static string Code(JsonObject result) => result["error"]!["code"]!.GetValue<string>();
+}

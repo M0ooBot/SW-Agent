@@ -18,4 +18,5 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(SelectionMessage))]
 [JsonSerializable(typeof(AgentHello))]
 [JsonSerializable(typeof(HelloReply))]
+[JsonSerializable(typeof(WritePreflightRequest))]
 internal sealed partial class IpcJsonContext : JsonSerializerContext;

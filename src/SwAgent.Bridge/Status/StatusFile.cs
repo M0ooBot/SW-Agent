@@ -34,6 +34,8 @@ internal sealed record StatusView(
 
     /// <summary>The knowledge update waiting for review, or null.</summary>
     public string? KnowledgePending { get; init; }
+
+    public HeldWrite? WriteChange { get; init; }
 }
 
 /// <summary>
@@ -180,6 +182,7 @@ internal sealed class StatusFile : IDisposable
                 ["configuration"] = active.Configuration,
             },
             ["openDocuments"] = view.Stopped ? null : status?.OpenDocuments,
+            ["writeChange"] = view.WriteChange?.ToJson(),
             ["running"] = view.Stopped || running is null ? null : new JsonObject
             {
                 ["id"] = running.Id.Value,

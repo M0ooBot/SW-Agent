@@ -70,8 +70,11 @@ internal sealed class BridgeHost : IAsyncDisposable
         Knowledge = new KnowledgeUpdater(_dataRoot, config.KnowledgeUpdates, _knowledge, _log, config.Time);
         var versions = BridgeVersions.Current();
         Versions = versions;
-        Sessions = new SessionRegistry(_log, config.Time);
+        Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
+        Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time);
+        Writes.SettleInterruptedPreflight();
+        Sessions.Expired += Writes.SessionExpired;
         var dispatcher = new ToolDispatcher(new DispatcherServices(
             config.Catalog,
             Slots,
@@ -85,6 +88,7 @@ internal sealed class BridgeHost : IAsyncDisposable
             config.Dispatcher)
         {
             Changes = Changes,
+            Writes = Writes,
             Sessions = () => Sessions.ConnectedAgents,
             BridgeElevated = config.BridgeElevated,
             Called = OnCall,
@@ -94,6 +98,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 
         // status.json follows the user slot, its running job and the sessions (SPEC/02 §12.2).
         _status = new StatusFile(_dataRoot.StatusJsonPath, StatusView, _log, config.Time);
+        Changes.StatusChanged += _status.Changed;
         Supervisor.Changed += _status.Changed;
         UserSlot.Scheduler.Changed += _status.Changed;
         Sessions.Changed += _status.Changed;
@@ -122,6 +127,8 @@ internal sealed class BridgeHost : IAsyncDisposable
     public BridgeSettings Settings { get; }
 
     public ChangeHistory Changes { get; }
+
+    private WriteAdmission Writes { get; }
 
     /// <summary>Whether the bridge runs elevated (SPEC/02 §9.3): it then cannot see a SolidWorks started normally.</summary>
     public bool BridgeElevated { get; }
@@ -197,7 +204,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// <summary>Tray SolidWorks instance (SPEC/02 §9.2; the Debug <c>pin</c>/<c>unpin</c> commands call this too).</summary>
     /// <param name="pin">The instance, or null for Automatic.</param>
     /// <returns>Null when the worker works by the new choice; else why not (the old choice is kept).</returns>
-    public Task<string?> PinAsync(InstanceRef? pin) => UserSlot.PinAsync(pin);
+    public Task<string?> PinAsync(InstanceRef? pin) => Writes.PinAsync(pin);
 
     /// <summary>
     /// Tray Quit (SPEC/02 §11.3): the user's choice, kept. Writes <c>quit-by-user.json</c>, so shims do not start
@@ -274,11 +281,14 @@ internal sealed class BridgeHost : IAsyncDisposable
         UserSlot.Scheduler.Changed -= _status.Changed;
         Sessions.Changed -= _status.Changed;
         Knowledge.Changed -= _status.Changed;
+        Changes.StatusChanged -= _status.Changed;
         _status.Dispose();
         await Knowledge.DisposeAsync().ConfigureAwait(false);
         await Slots.DisposeAsync().ConfigureAwait(false);
+        await Writes.DrainAsync().ConfigureAwait(false);
         _dialogReader.Dispose();
         _knowledge.Dispose();
+        Sessions.Expired -= Writes.SessionExpired;
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
         _stop.Dispose();
@@ -460,6 +470,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         {
             KnowledgeVersion = _knowledge.PackageVersion,
             KnowledgePending = knowledge.Pending,
+            WriteChange = Changes.SlotStatus,
         };
     }
 
@@ -540,6 +551,8 @@ internal sealed record BridgeConfig(
 {
     /// <summary>The worker's file name.</summary>
     public const string WorkerFileName = "SwAgent.Host.exe";
+
+    public TimeSpan? SessionGrace { get; init; }
 
     /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
     public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);

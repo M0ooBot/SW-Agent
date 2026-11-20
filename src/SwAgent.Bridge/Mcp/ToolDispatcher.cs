@@ -53,6 +53,8 @@ internal sealed record DispatcherServices(
 {
     public ChangeHistory? Changes { get; init; }
 
+    public WriteAdmission? Writes { get; init; }
+
     /// <summary>How many agent sessions are connected (for <c>sw_status</c>).</summary>
     public Func<int> Sessions { get; init; } = () => 0;
 
@@ -124,9 +126,12 @@ internal sealed class ToolDispatcher(DispatcherServices services)
         {
             case "sw_status":
                 var user = services.Slots.User;
-                return new(StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
+                var status = StatusTool.Answer(user.Supervisor.Snapshot(), user.Scheduler.Running, session.Caller, services.Versions,
                     services.KnowledgeState() with { Current = services.Knowledge.PackageVersion }, services.Drives,
-                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full")));
+                    new StatusExtras(services.Sessions(), services.BridgeElevated, args.String("detail") == "full"));
+                if (services.Changes?.SlotStatus is { } write)
+                    status = status.WithField("writeChange", write.ToJson());
+                return new(status);
             case "sw_query":
                 // SPEC/02 §3.2: every SolidWorks tool goes to the user slot; Debug --test-slots lets a query name another (§3.4).
                 var slot = services.Slots.User;
@@ -141,6 +146,16 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var payload = args.ToPayload("timeoutMinutes");
+                if (args.String("effects") == "writes-new-files")
+                {
+                    WritePreflightRequest scope;
+                    try { scope = WritePreflightRequest.FromSnippet(payload, session.Caller); }
+                    catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
+                    if (services.Writes is not { } writes)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The write preflight is unavailable."));
+                    var report = await writes.RunAsync(session, scope, args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
                 try { _ = SnippetRequest.Parse(payload, session.Caller); }
                 catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                 var minutes = args.Int("timeoutMinutes", 10);
@@ -170,6 +185,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case "sw_change":
                 return await ChangeAsync(args.String("id")!, args.Int("waitSeconds", 45), progress, cancellationToken).ConfigureAwait(false);
             case "sw_cancel":
+                if (args.String("id")!.Trim() is { } changeId && ChangeHistory.IsId(changeId) && services.Writes is { } writeAdmission)
+                    return await OffThread(() => writeAdmission.Cancel(changeId, session.SessionId), session, cancellationToken).ConfigureAwait(false);
                 return Cancel(session, args.String("id")!);
             case "kit_help":
                 return await OffThread(() => services.KitHelp.Answer(args.String("name"), session.Caller, services.Knowledge.Package), session, cancellationToken).ConfigureAwait(false);
@@ -216,10 +233,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 : null;
             if (change is null)
                 return new(ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {id}."));
-            if (change.Report is { } report)
-                return new(services.Cut.Apply(ToolResult.FromPersisted(report, change.ReportError), id, session.Caller));
-            var stage = ChangeHistory.StageName(change.Stage);
-            return new(ToolResult.Success($"Change {id} is at {stage}.", ("pending", true), ("id", id), ("stage", stage)));
+            return new(services.Cut.Apply(change.ToResult(), id, session.Caller));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
