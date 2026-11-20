@@ -76,6 +76,24 @@ public sealed class QueryResultWalkerTests
     }
 
     [Fact]
+    public void Whole_part_measurements_return_named_values_with_paths_for_the_caller()
+    {
+        SwPath path = @"C:\Work\part.sldprt";
+        var mass = new MassPropertiesInfo(path, "Default", 0.25, 0.001, new PointMetres(0.1, 0.2, 0.3));
+        var box = new BoundingBoxInfo(path, "Default", new PointMetres(0, 0, 0), new PointMetres(1, 2, 3), Approximate: true);
+
+        var json = JsonNode.Parse(Json(new { mass, box }, Ubuntu))!;
+        Assert.Equal("/mnt/c/Work/part.sldprt", json["mass"]!["Path"]!.GetValue<string>());
+        Assert.Equal("Default", json["mass"]!["Configuration"]!.GetValue<string>());
+        Assert.Equal(0.25, json["mass"]!["MassKg"]!.GetValue<double>());
+        Assert.Equal(0.001, json["mass"]!["VolumeM3"]!.GetValue<double>());
+        Assert.Equal(0.3, json["mass"]!["CenterOfMassMetres"]!["Z"]!.GetValue<double>());
+        Assert.Equal(0, json["box"]!["MinMetres"]!["X"]!.GetValue<double>());
+        Assert.Equal(2, json["box"]!["MaxMetres"]!["Y"]!.GetValue<double>());
+        Assert.True(json["box"]!["Approximate"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public void Anonymous_objects_keep_their_property_order_and_nest()
     {
         var value = new { Zeta = 1, Alpha = new { B = "b", A = new[] { 1, 2 } }, Middle = (string?)null };
