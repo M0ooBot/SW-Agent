@@ -118,7 +118,11 @@ public sealed partial class PluginGeneratorTests
         Assert.Equal(["sw-agent-1"], GenerationFolders(scratch, "codex-windows"));
         Assert.Equal(["codex-windows"], scratch.Generator.StaleSides(scratch.DataRoot, next));
 
-        scratch.Generate(next);
+        var wsl = scratch.Plugin("codex-wsl");
+        var retry = scratch.Generator.GenerateSides(scratch.DataRoot, next, staleOnly: true);
+        Assert.Equal("codex-windows", Assert.Single(retry.Sides).Side);
+        Assert.True(retry.AllGenerated);
+        Assert.Equal(wsl, scratch.Plugin("codex-wsl"));
         Assert.Equal(["sw-agent-1", "sw-agent-2"], GenerationFolders(scratch, "codex-windows"));
         Assert.Contains("SW-Macro-Database 2.1.0.", File.ReadAllText(Path.Combine(scratch.Plugin("codex-windows"), "skills", "sw-agent", "SKILL.md")), StringComparison.Ordinal);
         Assert.Empty(scratch.Generator.StaleSides(scratch.DataRoot, next));

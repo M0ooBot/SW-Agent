@@ -206,9 +206,10 @@ internal sealed partial class PluginGenerator
     /// <summary>Generates the sides <c>generate.json</c> names, each into a new generation folder that its marketplace then names.</summary>
     /// <param name="dataRoot">The data root.</param>
     /// <param name="package">The current knowledge package, or null when none is installed.</param>
+    /// <param name="staleOnly">Whether to skip sides that are already current for this package and generator.</param>
     /// <returns>Each side's outcome; <see cref="PluginGenerationResult.NotConfigured"/> without <c>generate.json</c>.</returns>
     /// <exception cref="PluginGenerationException"><c>generate.json</c> is malformed.</exception>
-    public PluginGenerationResult GenerateSides(DataRoot dataRoot, KnowledgePackage? package)
+    public PluginGenerationResult GenerateSides(DataRoot dataRoot, KnowledgePackage? package, bool staleOnly = false)
     {
         ArgumentNullException.ThrowIfNull(dataRoot);
         var sides = PluginSides.Read(dataRoot);
@@ -218,7 +219,8 @@ internal sealed partial class PluginGenerator
             return PluginGenerationResult.NotConfigured;
         }
         var results = new List<PluginSideResult>();
-        foreach (var side in sides.Names)
+        var selected = staleOnly ? StaleSides(dataRoot, package, sides) : sides.Names;
+        foreach (var side in selected)
         {
             try
             {
@@ -257,8 +259,11 @@ internal sealed partial class PluginGenerator
     {
         ArgumentNullException.ThrowIfNull(dataRoot);
         var sides = PluginSides.Read(dataRoot);
-        if (sides is null)
-            return [];
+        return sides is null ? [] : StaleSides(dataRoot, package, sides);
+    }
+
+    private IReadOnlyList<string> StaleSides(DataRoot dataRoot, KnowledgePackage? package, PluginSides sides)
+    {
         var expected = StampFor(package);
         return [.. sides.Names.Where(side =>
         {
