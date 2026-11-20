@@ -4,9 +4,19 @@
 
 Phase C is accepted and merged into `main`. The bridge and pinned knowledge package v2.0.0
 are installed for Windows and Ubuntu WSL, with both Claude Code and Codex verified on each.
-The next planned implementation phase is D. See the
-[acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
+Phase D implementation is on `codex/phase-d`. See the
+[Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
 The Codex file guard still needs the user's trust decision on each platform.
+
+**Phase D batch 1.** The [UI ownership investigation](spikes/phaseD-ui-ownership.md)
+and reviewed worker foundation merged at `664aec2`. The live worker saw an interactive-only
+selection event when the user picked Right Plane. Programmatic picks and a raw clear produced
+generic notifications. A subsequent automated run interrupted a two-pick restoration after
+the first pick. The worker preserved the changed selection and closed its fixtures. The
+original hand run and the revised automatic guard exercised separate paths. Production
+integration still needs to associate each observer with its document, verify activation
+under extra notifications, and exercise user closes while identity references are held.
+The reviewed compiler fix that cleared the Windows Host suite merged at `6bfca7e`.
 
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.
