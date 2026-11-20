@@ -182,11 +182,11 @@ internal sealed class JobRunner(JobRunnerServices services)
                 ["outputFolder"] = binding.Parameters.GetProperty("outputFolder").GetString(),
                 ["recurse"] = binding.Parameters.GetProperty("recurse").GetBoolean(),
             };
-            return PackageStepDryRun.Run(request, instance, services.DataRoot, boundary, () =>
+            return PackageStepDryRun.Run(request, instance, services.DataRoot, boundary, recordProgress =>
             {
                 var notices = new VerifiedReadFindings(path => path, publish: null);
                 var context = new ScriptContext(app, new ScriptParams(parameters), binding.DryRun, document: null,
-                    new ScriptJobReporter(run.JobId, services.Log, services.Send, notices.Add),
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, notices.Add, recordProgress),
                     value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                 try
                 {

@@ -6,7 +6,7 @@ using SwAgent.Host.Verification;
 namespace SwAgent.Host.Jobs;
 
 internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMessage> send,
-    Action<VerifiedReadFinding> report) : IScriptReporter
+    Action<VerifiedReadFinding> report, Action<string>? recordProgress = null) : IScriptReporter
 {
     internal const int ProgressLimit = 24;
     private readonly Lock _progressGate = new();
@@ -26,13 +26,16 @@ internal sealed class ScriptJobReporter(JobId id, IWorkerLog log, Action<IpcMess
         if (_progress == ProgressLimit)
         {
             _progress++;
-            send(new ProgressMessage(id, "Additional snippet progress was suppressed."));
+            const string truncated = "Additional snippet progress was suppressed.";
+            recordProgress?.Invoke(truncated);
+            send(new ProgressMessage(id, truncated));
             return;
         }
         var text = SnippetWireLimits.Clip(line, ProgressMessage.MaxLine).ReplaceLineEndings(" ").Trim();
         if (text.Length == 0)
             return;
         _progress++;
+        recordProgress?.Invoke(text);
         log.Event("script.progress", $"{id} {text}");
         send(new ProgressMessage(id, text));
     }

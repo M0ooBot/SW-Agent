@@ -31,7 +31,7 @@ internal static class PackageStepDryRun
     }
 
     internal static JsonObject Run(PackageDryRunActRequest request, AttachedInstance instance, DataRoot data,
-        Action<ChangeBoundary> acknowledge, Func<JsonNode?> execute, Action<JobFinding> report, CancellationToken cancel)
+        Action<ChangeBoundary> acknowledge, Func<Action<string>, JsonNode?> execute, Action<JobFinding> report, CancellationToken cancel)
     {
         var plan = request.Plan;
         var scope = InspectScope(plan.Instance, plan.Package, instance, data, cancel);
@@ -70,9 +70,10 @@ internal static class PackageStepDryRun
         CheckTrees(cancel);
         acknowledge(ChangeBoundary.Acting);
 
+        var scriptLog = new List<string>();
         JsonNode? scriptResult = null;
         ExceptionDispatchInfo? failed = null;
-        try { scriptResult = execute(); }
+        try { scriptResult = execute(scriptLog.Add); }
 #pragma warning disable CA1031 // Verify retained scope even if the script throws or cooperatively cancels.
         catch (Exception error) { failed = ExceptionDispatchInfo.Capture(error); }
 #pragma warning restore CA1031
@@ -87,6 +88,7 @@ internal static class PackageStepDryRun
         }
         CheckTrees(CancellationToken.None);
         archive["stage"] = "verified";
+        archive["scriptLog"] = JsonSerializer.SerializeToNode(scriptLog, Wire);
         Save();
         if (cancel.IsCancellationRequested)
         {
@@ -110,6 +112,7 @@ internal static class PackageStepDryRun
             ["sourceFilesBackedUp"] = inputBackup.Entries.Count(entry => !entry.Original.IsDirectory),
             ["outputFilesBackedUp"] = outputBackup.Entries.Count(entry => !entry.Original.IsDirectory),
             ["scriptResult"] = scriptResult,
+            ["scriptLog"] = JsonSerializer.SerializeToNode(scriptLog, Wire),
             ["verification"] = new JsonObject
             {
                 ["expectedDiff"] = "empty",
