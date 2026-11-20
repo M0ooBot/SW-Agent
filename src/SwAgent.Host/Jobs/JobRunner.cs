@@ -118,6 +118,14 @@ internal sealed class JobRunner(JobRunnerServices services)
             return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), 0);
         try
         {
+#if DEBUG
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
+                what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
+            {
+                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
             var value = TestJobs.Run(run.Payload, services.SettingsFor(instance), services.StateFor(instance).Journal, cancel);
             return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
         }
