@@ -27,10 +27,34 @@ contents were only handled by SolidWorks.
 | Rename the already-dirty loaded part through a job that declares only its assembly | `verify_failed`, value withheld, naming the loaded dependency. |
 | Missing target or closed target | `preflight_failed`, value withheld. The final boundary refused closed targets before invoking a hidden open. |
 
-The log is `C:SwAgentBuildphaseD-verificationloaded-dependency-evidence.log`. The
+The log is `C:/SwAgentBuild/phaseD-verification/loaded-dependency-evidence.log`. The
 worker's Debug `verifiedReadProbe` accepts `targets` and an optional `holdMs`. Its optional
 `editFixture` and `saveFixture` controls accept only part paths prepared by `undoProbe` in
 the same worker and instance. The mutation controls are for negative tests.
+
+Reproduce the part cases by starting the Debug worker through Smoke's `WorkerDriver.StartAsync`
+against an isolated, empty SolidWorks instance. Send these worker test jobs with
+`WorkerDriver.SendTestJobAsync(what, args)` and wait for each result before sending the next.
+
+| `what` | `args` |
+|---|---|
+| `undoProbe` | `{ action: "prepare", pid, fixtureRun: "20261119-031926-spike02" }` |
+| `undoProbe` | `{ action: "open", fixture: "dimension" }`. Use the returned path as `shaft`. |
+| `undoProbe` | `{ action: "openAdditional", fixture: "rename" }`. Use the returned path as `bracket`. |
+| `verifiedReadProbe` | `{ targets: [shaft] }` |
+| `verifiedReadProbe` | `{ targets: [shaft], editFixture: bracket }` |
+| `verifiedReadProbe` | `{ targets: [shaft], editFixture: bracket, saveFixture: true }` |
+| `verifiedReadProbe` | `{ targets: [shaft], editFixture: shaft }` |
+| `undoProbe` | `{ action: "closeFixture", fixture: "rename" }`, then the same action for `dimension`. |
+| `verifiedReadProbe` | `{ targets: [shaft] }`. Expect the closed-target refusal. |
+
+The assembly control used the same jobs with a worker-side fixture helper in the Windows
+test mirror. The helper called `NewDocument` with the default assembly template,
+`AddComponent5` with the open shaft copy, and `SaveAs3` with a fresh destination in the
+fixture folder. The two `verifiedReadProbe` requests declared the assembly path alone.
+The first omitted `editFixture`. The second passed `editFixture: shaft` while the
+first fixture's unsaved rename was still open. The helper closed the assembly before
+the two prepared parts were closed.
 
 ## Closed-input blocker and remaining integration
 
