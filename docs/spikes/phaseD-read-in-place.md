@@ -132,3 +132,22 @@ A counting interop test with 25,000 reported open documents observed ten COM
 calls across both stamp samples for an untitled active part. This measures the
 stamp itself. A requested inventory or feature traversal has its own cost.
 Large-assembly client latency remains a separate acceptance test.
+
+## Concurrent edits through the public snippet tool
+
+On SolidWorks 34.0.0 the native shim dispatched a read of the 20 mm shaft
+through `sw_run_snippet`. After the callback measured the depth and signalled
+its checkpoint, a second worker edited a separately identified disposable
+model on its own STA. Both workers used the same reserved SolidWorks instance.
+
+| Second worker's action | Public result |
+|---|---|
+| Rename a feature in the clean unrelated part | Returned 0.02 m and named the part in `changedDuringJob`. |
+| Rename another time in an already-dirty unrelated part | Returned 0.02 m and named the part in `changedDuringJob`. |
+| Rename and save the unrelated part | Returned `verify_failed`, named the part, and included a SolidWorks save, an oplock break and a metadata change. |
+| Rename the measured shaft's extrusion | Returned `verify_failed` and named the shaft in `inputChanged`. |
+
+Neither failure returned a value or a full-result path. All four runs ended
+with zero open documents. A fresh worker confirmed the empty inventory and
+three enabled visibility defaults. The local record is
+`C:/SwAgentBuild/d4-hand-2bd5681/bracket.log`.
