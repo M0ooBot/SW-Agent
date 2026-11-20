@@ -13,8 +13,11 @@ The Codex file guard still needs the user's trust decision on each platform.
 [closed-part STEP experiment](spikes/phaseE-closed-step.md) passed for one self-contained
 part. The worker observed the original, opened a private copy invisibly and exported the
 correct solid while an unrelated part remained active. Byte-identical replacement of the
-original invalidated verification. The next installed-client milestone combines this route
-with confirmation, output backup, publication and undo for a new or overwritten STEP.
+original invalidated verification. The worker now backs up and publishes a single STEP
+on the same NTFS volume. Windows tests exercised replacement, undo of an overwrite,
+undo of a newly created file, undo of a restore, and takeover just before either rename.
+The installed-client milestone still needs a person to approve those changes in the
+real tray dialog. Verify the exported solid and the restored bytes on disposable files.
 [E1 acceptance](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
