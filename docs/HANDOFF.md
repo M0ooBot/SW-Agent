@@ -9,10 +9,13 @@ follow-up during everyday CAD use. Phase E1 covers the file-change gate. See the
 [Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
 The Codex file guard still needs the user's trust decision on each platform.
 
-**Phase E overnight work.** Start E1 on `codex/phase-e` with the closed-part STEP export in
-[SPEC/05 §5](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance). First prove
-observation across hidden open, export and close. This work can proceed unattended. The E1
-confirmation dialog still needs its installed-client focus, keyboard and deliberate confirmation checks.
+**Phase E1.** The bridge can persist and poll write records across restart. The Windows
+[closed-part STEP experiment](spikes/phaseE-closed-step.md) passed for one self-contained
+part. The worker observed the original, opened a private copy invisibly and exported the
+correct solid while an unrelated part remained active. Byte-identical replacement of the
+original invalidated verification. The next installed-client milestone combines this route
+with confirmation, output backup, publication and undo for a new or overwritten STEP.
+[E1 acceptance](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
