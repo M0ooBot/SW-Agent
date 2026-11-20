@@ -42,6 +42,9 @@ internal sealed record JobRunnerServices(
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 
+    /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
+    public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
+
     /// <summary>
     /// Whether <c>run {kind: "test"}</c> is served (SPEC/02 §7.3): Debug builds only; a Release worker
     /// answers <c>invalid_argument</c>.

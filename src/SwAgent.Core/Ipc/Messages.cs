@@ -27,6 +27,8 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(InstancesMessage), "instances")]
 [JsonDerivedType(typeof(SelectionMessage), "selection")]
 [JsonDerivedType(typeof(SelectionResultMessage), "selectionResult")]
+[JsonDerivedType(typeof(WriteBoundaryRequest), "writeBoundary")]
+[JsonDerivedType(typeof(WriteBoundaryAck), "writeBoundaryAck")]
 public abstract record IpcMessage
 {
     /// <summary>Checks what JSON cannot: defined enum values, fields that belong together.</summary>
@@ -39,13 +41,16 @@ public abstract record IpcMessage
 /// <summary>Worker → bridge: started, Roslyn warm, journal replayed; carries the connection state.</summary>
 /// <param name="KitVersion">The <c>SwAgent.Kit</c> version the worker runs.</param>
 /// <param name="State">The SolidWorks connection state.</param>
-public sealed record ReadyMessage(string KitVersion, ConnectionState State) : IpcMessage
+/// <param name="WriteCapabilities">Executable write routes, or null for a read-only worker.</param>
+public sealed record ReadyMessage(string KitVersion, ConnectionState State, IReadOnlyList<string>? WriteCapabilities = null) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Require(!string.IsNullOrWhiteSpace(KitVersion), "ready: kitVersion is empty.");
         Wire.Defined(State, "ready.state");
+        Wire.Require(WriteCapabilities is null || WriteCapabilities.Count <= 16 &&
+            WriteCapabilities.All(capability => capability is { Length: > 0 and <= 64 }), "ready: invalid write capabilities.");
     }
 }
 
