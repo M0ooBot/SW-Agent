@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace SwAgent.Core.Ipc;
@@ -36,11 +37,14 @@ public sealed record ClosedPartEdit(
             return;
         }
         if (Dimension is not { Length: > 2 and <= 255 } || Dimension.Count(c => c == '@') != 1 ||
-            Dimension.StartsWith('@') || Dimension.EndsWith('@') || Dimension.Any(char.IsControl) ||
+            Dimension.StartsWith('@') || Dimension.EndsWith('@') || Dimension.Any(IsUnsafeApprovalCharacter) ||
             !string.Equals(Dimension.Trim(), Dimension, StringComparison.Ordinal) ||
             Metres is not > 0 || !double.IsFinite(Metres.Value))
             throw new ArgumentException("A closed part edit requires a fully qualified driving-dimension name and a positive finite value in metres.");
     }
+
+    internal static bool IsUnsafeApprovalCharacter(char character) => char.GetUnicodeCategory(character) is
+        UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 }
 
 /// <summary>The approved top-level source feature and exact destination name.</summary>
@@ -60,5 +64,5 @@ public sealed record ClosedPartFeatureEdit(string Operation, string Name, string
     }
 
     private static bool IsName(string value) => value is { Length: > 0 and <= 255 } && value == value.Trim() &&
-        !value.Contains('@') && !value.Contains("___EndTag___", StringComparison.OrdinalIgnoreCase) && !value.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029');
+        !value.Contains('@') && !value.Contains("___EndTag___", StringComparison.OrdinalIgnoreCase) && !value.Any(ClosedPartEdit.IsUnsafeApprovalCharacter);
 }

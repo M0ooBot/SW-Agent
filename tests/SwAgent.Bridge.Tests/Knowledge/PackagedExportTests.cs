@@ -163,16 +163,19 @@ public sealed class PackagedExportTests
         var presenter = new Presenter();
         await using var bridge = await Start(presenter, data => InstallNative(data, id), native: true, features: true);
         await using var client = await bridge.ConnectAsync();
-        var (started, failed) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new
+        var parameters = new Dictionary<string, object>
         {
-            id,
-            @params = new Dictionary<string, object>
-            {
-                ["targets"] = new[] { Source },
-                ["feature"] = "Boss-Extrude1",
-                [parameter] = "ReviewedName",
-            },
-        });
+            ["targets"] = new[] { Source },
+            ["feature"] = "Boss-Extrude1",
+            [parameter] = "Misleading\u202EName",
+        };
+        var (refused, refusedError) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id, @params = parameters });
+        Assert.True(refusedError);
+        Assert.Equal("invalid_argument", refused["error"]!["code"]!.GetValue<string>());
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+
+        parameters[parameter] = "ReviewedName";
+        var (started, failed) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id, @params = parameters });
         Assert.False(failed, started.ToJsonString());
         var change = (started["id"] ?? started["changeId"])!.GetValue<string>();
         var (review, accept) = await presenter.Next();
