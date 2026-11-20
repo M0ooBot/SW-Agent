@@ -80,6 +80,14 @@ owner confirmed the selected smaller body, original save flag and stamp, then cl
 part. The final inventory showed zero open documents and three enabled visibility defaults.
 Local evidence is under `C:/SwAgentBuild/phaseD-local-review/final/`.
 
+**One Phase D acceptance target remains open.** The 274-occurrence assembly timing run
+measured 192.27 ms p95 for the cold query, 27.11 ms p95 for ordinary reference-read overhead
+and 48.29 ms p95 for cached-query overhead. The cached-query target is under 20 ms. The
+experimental status change measured 35.18 ms p95 and remains outside the candidate.
+The merged code preserves the read checks and per-job status behavior. See the
+[timing report and individual samples](spikes/phaseD-large-assembly-timing.md) and the
+[supplemental negative acceptance runs](spikes/phaseD-negative-acceptance.md).
+
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.
 
