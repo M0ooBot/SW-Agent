@@ -173,9 +173,9 @@ internal sealed class KnowledgeService : IDisposable
     public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic, string? language) => Run(t => t.GotchasFor(members, topic, language));
 
     /// <summary>Resolves and checks script bytes while holding the active package's lookup lease.</summary>
-    public PackagedRead ResolveScript(string id, JsonElement parameters, bool dryRun, CallerInfo caller) =>
-        WithPackage(loaded => PackagedRead.Resolve(loaded.Package, loaded.VerifiedManifestSha256, id, parameters, dryRun, caller),
-            problem => PackagedRead.Failed(ErrorCode.NotFound, problem));
+    public PackagedScriptResolution ResolveScript(string id, JsonElement parameters, bool dryRun, CallerInfo caller) =>
+        WithPackage(loaded => PackagedScriptResolution.Resolve(loaded.Package, loaded.VerifiedManifestSha256, id, parameters, dryRun, caller),
+            problem => PackagedScriptResolution.Failed(ErrorCode.NotFound, problem));
 
     /// <summary>Closes the index's pooled connections (once the lookups in flight end).</summary>
     public void Dispose()

@@ -165,6 +165,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     args.ObjectValue("params"), args.Bool("dryRun", false), session.Caller), cancellationToken).ConfigureAwait(false);
                 if (packaged.Error is { } packageError)
                     return new(packageError);
+                if (packaged.Write is { } binding)
+                {
+                    if (services.Writes is not { } packageWrites)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
+                    var report = await packageWrites.RunPackageAsync(session, binding, packaged.TimeoutMinutes,
+                        args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
                 return await RunJobAsync(services.Slots.User, session, request.Name, JobKind.Snippet, packaged.Payload,
                     new JobDeadlines(packaged.TimeoutMinutes * 60_000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case "sw_feature_tree":

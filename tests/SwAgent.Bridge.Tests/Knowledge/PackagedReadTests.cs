@@ -215,13 +215,13 @@ public sealed class PackagedReadTests : IDisposable
         return PackageVerifier.Verify(_root, zip, null, Kit, VerifierLimits.Default);
     }
 
-    private static VerifiedScriptRequest Parse(PackagedRead resolution, CallerInfo caller)
+    private static VerifiedScriptRequest Parse(PackagedScriptResolution resolution, CallerInfo caller)
     {
         Assert.True(resolution.Error is null, resolution.Error?.ToJsonString());
         return VerifiedScriptRequest.Parse(resolution.Payload, caller);
     }
 
-    private PackagedRead Resolve(JsonElement parameters) => _service.ResolveScript(ReadId, parameters, false, CallerInfo.Windows);
+    private PackagedScriptResolution Resolve(JsonElement parameters) => _service.ResolveScript(ReadId, parameters, false, CallerInfo.Windows);
 
     private static JsonElement Json(string text)
     {

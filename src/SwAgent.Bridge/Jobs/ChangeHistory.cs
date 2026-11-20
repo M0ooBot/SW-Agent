@@ -133,8 +133,9 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
             var current = RequireStage(id, expected);
             if (!CanAdvance(current, next))
                 throw new InvalidOperationException($"Cannot advance a change from {expected} to {next}.");
-            if (approval is not null && (next != ChangeStage.Confirming || current.Approval is not null))
-                throw new InvalidOperationException("The exact approval may only be bound once when confirming starts.");
+            if (approval is not null && (current.Approval is not null ||
+                next != ChangeStage.Confirming && (expected != ChangeStage.Preflight || next != ChangeStage.Backup)))
+                throw new InvalidOperationException("The exact plan must be bound once, either before confirmation or before automatic backup.");
             if (interruption is not null && next != ChangeStage.NeedsRecovery)
                 throw new InvalidOperationException("Interruption evidence belongs to the recovery boundary.");
             var updated = current with

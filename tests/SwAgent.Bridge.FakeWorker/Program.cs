@@ -88,6 +88,10 @@ internal static class Program
     private static bool _duplicateBoundary;
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
+    private static bool _packageDryRun;
+    private static bool _packageDryRunWrites;
+    private static bool _packageDryRunUnsealed;
+    private static bool _packageDryRunVerifiedCancelled;
     private static bool _verifyFailure;
     private static bool _verifyCrash;
     private static bool _stepRestore;
@@ -145,6 +149,10 @@ internal static class Program
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
+                case "--fake-package-dry-run": _packageDryRun = true; break;
+                case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
+                case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
+                case "--fake-package-dry-run-cancelled": _packageDryRun = _packageDryRunVerifiedCancelled = true; break;
                 case "--fake-verify-failed": _verifyFailure = true; break;
                 case "--fake-verify-crash": _verifyCrash = true; break;
                 case "--fake-step-restore": _stepRestore = true; break;
@@ -235,6 +243,8 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.ClosedStepRestore);
                 if (_stepRecovery is not null)
                     capabilities.Add(WriteCapabilities.ClosedStepRecovery);
+                if (_packageDryRun)
+                    capabilities.Add(WriteCapabilities.PackageStepDryRun);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -546,6 +556,32 @@ internal static class Program
             case WriteActRequest.Tool:
                 var act = WriteActRequest.Parse(run.Payload);
                 return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance, act.Plan.FileName, cancel);
+            case PackageDryRunPreflightRequest.Tool:
+                var packageCheck = PackageDryRunPreflightRequest.Parse(run.Payload);
+                return Value(run, new { summary = "Inspected the source and output folders.", packageDryRunScope = packageCheck.Package.Parameters });
+            case PackageDryRunActRequest.Tool:
+                var packageAct = PackageDryRunActRequest.Parse(run.Payload);
+                var boundary = new WriteBoundaryIdentity(run.JobId, packageAct.ChangeId, packageAct.OwnerSessionId,
+                    packageAct.Plan.Instance, Guid.ParseExact(packageAct.Nonce, "N"), packageAct.PlanHash);
+                var next = new WriteBoundaryRequest(boundary, _workerGeneration!, Guid.NewGuid(),
+                    WriteBoundaryStage.Backup, WriteBoundaryStage.Acting);
+                if (!SendBoundary(next, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed, "Dry-run boundary refused."), JobTiming.Zero);
+                if (_stopAfterActing)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "The dry run stopped."), JobTiming.Zero);
+                Sleep(1500, cancel);
+                if (!SendBoundary(next with { Nonce = Guid.NewGuid(), Expected = WriteBoundaryStage.Acting,
+                    Next = WriteBoundaryStage.Verifying }, cancel).Committed)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Dry-run verification refused."), JobTiming.Zero);
+                if (_packageDryRunWrites)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, @"Unexpected write at C:\Work\converted\sample.txt."), JobTiming.Zero);
+                if (_packageDryRunVerifiedCancelled)
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.Cancelled, "The dry run was cancelled."), JobTiming.Zero)
+                        with { Findings = [new("dryRunVerified", @"C:\Work\converted", "Verified empty diff after cancellation.")] };
+                return Value(run, new { summary = "Ran the script.", dryRun = true,
+                    stage = _packageDryRunUnsealed ? null : "verified", verification = new { expectedDiff = "empty" },
+                    manifestSha256 = packageAct.Plan.Package.ManifestSha256, scriptSha256 = packageAct.Plan.Package.ScriptSha256,
+                    parameters = packageAct.Plan.Package.Parameters, planHash = packageAct.PlanHash });
             case WriteRecoveryRequest.RestorePreviewTool:
                 var previous = WriteRecoveryRequest.Parse(run.Payload);
                 var review = FakeRestoreInputs(previous).ToJson();
