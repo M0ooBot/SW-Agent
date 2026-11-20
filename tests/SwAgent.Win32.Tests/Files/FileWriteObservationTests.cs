@@ -1,0 +1,318 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using SwAgent.Win32.Files;
+using Xunit;
+
+namespace SwAgent.Win32.Tests.Files;
+
+public sealed partial class FileWriteObservationTests : IDisposable
+{
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+    private readonly string _directory = Directory.CreateTempSubdirectory("SwAgentFileObserver").FullName;
+
+    [Fact]
+    public void Stable_files_are_covered_and_the_observer_does_not_hold_them_after_disposal()
+    {
+        var path = NewFile("model.txt");
+        using (var observation = Arm(path))
+        {
+            observation.CaptureBaseline(TestContext.Current.CancellationToken);
+            using var writer = OpenWriter(path);
+            Assert.Empty(observation.Verify(TestContext.Current.CancellationToken));
+        }
+
+        var replacement = NewFile("replacement.txt", "BBBB");
+        MoveReplace(replacement, path);
+        Assert.Equal("BBBB", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Write_and_revert_is_seen_at_verify_with_the_original_writer_still_open()
+    {
+        var path = NewFile("model.txt");
+        using var writer = OpenWriter(path);
+        long unchanged = -1;
+        Assert.True(SetFileTime(writer.SafeFileHandle, 0, 0, ref unchanged));
+        WriteAndRevert(writer);
+        var timestamp = File.GetLastWriteTimeUtc(path);
+
+        using var observation = Arm(path);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+        WriteAndRevert(writer);
+
+        var finding = Assert.Single(observation.Verify(TestContext.Current.CancellationToken));
+        Assert.Equal(FileObservationFindingKind.OplockBroken, finding.Kind);
+        Assert.Equal(path, finding.Path);
+        Assert.Equal(timestamp, File.GetLastWriteTimeUtc(path));
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete));
+        Assert.Equal("AAAA", reader.ReadToEnd());
+    }
+
+    [Fact]
+    public void Equal_length_write_with_restored_timestamp_invalidates_verification()
+    {
+        var path = NewFile("model.txt");
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        using var observation = Arm(path);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+
+        File.WriteAllText(path, "BBBB");
+        File.SetLastWriteTimeUtc(path, timestamp);
+
+        var finding = Assert.Single(observation.Verify(TestContext.Current.CancellationToken));
+        Assert.Equal(FileObservationFindingKind.OplockBroken, finding.Kind);
+        Assert.Equal(timestamp, File.GetLastWriteTimeUtc(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Transient_rename_of_the_path_or_its_parent_invalidates_verification(bool ancestor)
+    {
+        var path = NewFile("model.txt");
+        using var observation = Arm(path);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+
+        if (ancestor)
+        {
+            var renamed = _directory + ".renamed";
+            Directory.Move(_directory, renamed);
+            Directory.Move(renamed, _directory);
+        }
+        else
+        {
+            var renamed = path + ".renamed";
+            File.Move(path, renamed);
+            File.Move(renamed, path);
+        }
+
+        Assert.Contains(observation.Verify(TestContext.Current.CancellationToken),
+            finding => finding.Path == path && finding.Kind == FileObservationFindingKind.OplockBroken);
+    }
+
+    [Fact]
+    public void Replaced_file_supplies_both_identity_and_coverage_findings()
+    {
+        var path = NewFile("model.txt");
+        var replacement = NewFile("replacement.txt");
+        using var observation = Arm(path);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+
+        MoveReplace(replacement, path);
+
+        var findings = observation.Verify(TestContext.Current.CancellationToken);
+        Assert.Contains(findings, finding => finding.Path == path && finding.Kind == FileObservationFindingKind.OplockBroken);
+        Assert.Contains(findings, finding => finding.Path == path && finding.Kind == FileObservationFindingKind.MetadataChanged);
+    }
+
+    [Fact]
+    public void A_change_while_arming_refuses_the_baseline()
+    {
+        var early = NewFile("early.txt");
+        var late = NewFile("late.txt");
+        var replacement = NewFile("replacement.txt");
+        IEnumerable<string> Paths()
+        {
+            yield return early;
+            MoveReplace(replacement, early);
+            yield return late;
+        }
+
+        using var observation = FileWriteObservation.Arm(Paths(), TestContext.Current.CancellationToken);
+        var error = Assert.Throws<FileObservationUnavailableException>(() =>
+            observation.CaptureBaseline(TestContext.Current.CancellationToken));
+        Assert.Equal(early, error.Path);
+    }
+
+    [Fact]
+    public void Cancellation_while_arming_releases_requests()
+    {
+        var early = NewFile("early.txt");
+        var late = NewFile("late.txt");
+        using var cancelled = new CancellationTokenSource();
+        IEnumerable<string> Paths()
+        {
+            yield return early;
+            cancelled.Cancel();
+            yield return late;
+        }
+
+        Assert.Throws<OperationCanceledException>(() => FileWriteObservation.Arm(Paths(), cancelled.Token));
+        MoveReplace(late, early);
+    }
+
+    [Fact]
+    public void Native_io_cancellation_invalidates_the_request_without_attributing_a_write()
+    {
+        var path = NewFile("model.txt");
+        using var port = new FileOplockPort();
+        using var file = FileOplock.Arm(path, port);
+        Assert.Null(file.ReadCompletion());
+
+        file.Cancel();
+
+        Assert.True(SpinWait.SpinUntil(() => file.ReadCompletion() is not null, Deadline));
+        var evidence = file.ReadCompletion();
+        Assert.NotNull(evidence);
+        Assert.Equal(FileObservationFindingKind.CoverageLost, evidence.Kind);
+        Assert.Equal(995, evidence.NativeError);
+    }
+
+    [Fact]
+    public void Writable_mapping_requested_during_observation_breaks_coverage()
+    {
+        var path = NewFile("mapped.txt");
+        using var observation = Arm(path);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+
+        using var mapping = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0,
+            MemoryMappedFileAccess.ReadWrite);
+        using var view = mapping.CreateViewAccessor();
+        view.Write(0, (byte)66);
+        view.Write(0, (byte)65);
+        view.Flush();
+
+        Assert.Contains(observation.Verify(TestContext.Current.CancellationToken),
+            finding => finding.Path == path && finding.Kind == FileObservationFindingKind.OplockBroken);
+    }
+
+    [Fact]
+    public void A_later_write_does_not_change_the_completed_cutoff_result()
+    {
+        var path = NewFile("model.txt");
+        using var observation = Arm(path);
+        observation.CaptureBaseline(TestContext.Current.CancellationToken);
+
+        var earlier = observation.Verify(TestContext.Current.CancellationToken);
+        File.WriteAllText(path, "BBBB");
+
+        Assert.Empty(earlier);
+        Assert.Contains(observation.Verify(TestContext.Current.CancellationToken),
+            finding => finding.Path == path && finding.Kind == FileObservationFindingKind.OplockBroken);
+    }
+
+    [Fact]
+    public void Existing_writable_mapping_refuses_preflight()
+    {
+        var path = NewFile("mapped.txt");
+        using var mapping = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0,
+            MemoryMappedFileAccess.ReadWrite);
+        using var view = mapping.CreateViewAccessor();
+
+        var error = Assert.Throws<FileObservationUnavailableException>(() => Arm(path));
+        Assert.Equal(path, error.Path);
+        Assert.Equal(300, Assert.IsType<Win32Exception>(error.InnerException).NativeErrorCode);
+    }
+
+    [Fact]
+    public void Unproved_storage_is_refused_before_dispatch()
+    {
+        const string unc = @"\\unproved-server\volume\file.txt";
+        var error = Assert.Throws<FileObservationUnavailableException>(() =>
+            FileWriteObservation.Arm([unc], TestContext.Current.CancellationToken));
+        Assert.Equal(unc, error.Path);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replacement_completes_during_a_deliberately_occupied_sta(bool useReplaceFile)
+    {
+        var path = NewFile("model.txt");
+        var replacement = NewFile("replacement.txt", "BBBB");
+        var token = TestContext.Current.CancellationToken;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var verified = new TaskCompletionSource<IReadOnlyList<FileObservationFinding>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                using var observation = Arm(path);
+                observation.CaptureBaseline(token);
+                ready.SetResult();
+                if (!resume.Wait(Deadline, token))
+                    throw new TimeoutException("The test did not release the simulated busy STA.");
+                verified.SetResult(observation.Verify(token));
+            }
+            catch (Exception error)
+            {
+                if (!ready.TrySetException(error))
+                    verified.TrySetException(error);
+            }
+        }) { IsBackground = true };
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        try
+        {
+            await ready.Task.WaitAsync(Deadline, token);
+            var elapsed = await Task.Run(() =>
+            {
+                var start = Stopwatch.GetTimestamp();
+                if (useReplaceFile)
+                    File.Replace(replacement, path, null);
+                else
+                    MoveReplace(replacement, path);
+                return Stopwatch.GetElapsedTime(start);
+            }, token).WaitAsync(Deadline, token);
+            TestContext.Current.TestOutputHelper?.WriteLine($"Replacement took {elapsed.TotalMilliseconds:F3} ms.");
+            Assert.Equal("BBBB", File.ReadAllText(path));
+            Assert.False(verified.Task.IsCompleted);
+        }
+        finally
+        {
+            resume.Set();
+            Assert.True(sta.Join(Deadline));
+        }
+
+        var findings = await verified.Task.WaitAsync(Deadline, token);
+        Assert.Contains(findings, finding => finding.Path == path && finding.Kind == FileObservationFindingKind.OplockBroken);
+    }
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private string NewFile(string name, string contents = "AAAA")
+    {
+        var drive = new DriveInfo(Path.GetPathRoot(_directory)!);
+        Assert.SkipUnless(OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) &&
+            drive.DriveType == DriveType.Fixed && drive.DriveFormat == "NTFS",
+            "The file observation probe requires Windows 11 24H2 or later with local NTFS temporary storage.");
+        var path = Path.Combine(_directory, name);
+        File.WriteAllText(path, contents);
+        return path;
+    }
+
+    private static FileWriteObservation Arm(string path) =>
+        FileWriteObservation.Arm([path], TestContext.Current.CancellationToken);
+
+    private static FileStream OpenWriter(string path) =>
+        new(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+
+    private static void WriteAndRevert(FileStream writer)
+    {
+        writer.Position = 0;
+        writer.WriteByte(66);
+        writer.Flush(flushToDisk: true);
+        writer.Position = 0;
+        writer.WriteByte(65);
+        writer.Flush(flushToDisk: true);
+    }
+
+    private static void MoveReplace(string source, string target)
+    {
+        if (!MoveFileEx(source, target, 1))
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "MoveFileExW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool MoveFileEx(string source, string target, uint flags);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetFileTime(SafeFileHandle file, nint creation, nint access, ref long lastWrite);
+}

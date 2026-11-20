@@ -7,7 +7,7 @@ an already-open writer may remain open through verification, and a user's save m
 
 ## Native NTFS probe
 
-Run `tools/probe-phase-d-file-observation.ps1` in Windows PowerShell on a local fixed NTFS volume, passing
+Run `tools/probe-phase-d-file-observation.ps1` in PowerShell on Windows on a local fixed NTFS volume, passing
 `-Parent` to select an existing directory there. The script uses ordinary disposable files. The
 experiment ran on C: NTFS on Windows build 26300 under the ordinary desktop account.
 
@@ -55,3 +55,33 @@ References: [requesting oplocks](https://learn.microsoft.com/en-us/windows-hardw
 [breaking and acknowledgment](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/breaking-oplocks),
 [rename and delete](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-set-information2),
 [mtime suppression](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfiletime).
+
+## Production observer evidence
+
+The standalone Win32 component uses `NtCreateFile(FILE_OPEN_REQUIRING_OPLOCK)` to reserve the transition
+from open to RH request. In the native acquisition probe, a classic replacement deliberately started
+between the open and the RH request failed with error 5 after an ordinary open. The same operation
+waited under the atomic reservation, broke the RH request after it was submitted, and succeeded
+after the release thread closed the observer handle. A write on an already-open handle can still
+complete before the RH request, which is why the baseline follows successful arming.
+
+The component accepts existing ordinary file paths on direct, fixed NTFS volumes. It refuses
+reparse points, substituted drive letters, UNC paths, explicitly named alternate data streams and
+Windows versions without the native by-name identity query. It compares the armed handle's NTFS
+identity with the pathname's identity before dispatch, then checks both metadata and the pending
+kernel request after the final live-state pass. It covers the model's unnamed data stream.
+
+The Windows Win32 tests exercise the production implementation with an open writer, restored mtime,
+replacement, file and ancestor rename/revert, writable mappings, cancellation, native loss of the
+pending request, coherent baseline, cutoff and unsupported storage. A separate process with a
+production observation was terminated after baseline. Classic replacement succeeded after exit.
+There is no live SolidWorks or dispatch integration in this component.
+
+Replacement was timed end to end while the observing STA remained occupied. For 25 calls per API
+on this host, `MoveFileEx` took a median 1.748 ms, p95 2.448 ms and maximum 3.796 ms.
+`ReplaceFile` took a median 2.384 ms, p95 5.950 ms and maximum 6.129 ms. These are totals for the
+whole replacement call, including any wait for the release, on this test machine. Windows does not
+provide an acknowledgment deadline.
+
+References: [atomic create with oplock](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile)
+and [by-name identity and metadata](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getfileinformationbyname).
