@@ -148,7 +148,7 @@ Mitigations, none of them a hard block on a determined agent:
   | worker → bridge | `state {state, swPid, swStart, revision}` | connection state changed (§7.1) |
   | bridge → worker | `run {jobId, kind, payload, caller, deadlines}` | run one job: `tool`, `query`, `snippet`, `script`, `gate-step`, `replay` |
   | bridge → worker | `cancel {jobId}` | set the job's cancellation token |
-  | bridge → worker | `holdoff.end {jobId}` | end the input hold-off now: the tray notification's **Stop** (§8.4, P6-5). Like `cancel`, it is served off the STA thread: the pipe thread hands it straight to the hold-off thread |
+  | bridge → worker | `holdoff.end {jobId}` | end the input hold-off now: the tray notification's **Release input** (§8.4, P6-5). Like `cancel`, it is served off the STA thread: the pipe thread hands it straight to the hold-off thread |
   | worker → bridge | `holdoff.state {jobId, state: on \| off, reason, secondsLeft}` | the hold-off went on or off. `reason` is `act-ended`, `esc-esc`, `stop` or `refused`; `secondsLeft` is the time to act's deadline. It drives the tray notification (§8.4) |
   | worker → bridge | `progress {jobId, line}` | a `ctx.Log` line or a heartbeat |
   | worker → bridge | `heartbeat {jobId, inComCallSince?}` | every second, from a worker thread other than the STA. That thread also posts a message every second to a message-only window owned by the STA thread (decided 2026-11-18: a window message survives the STA thread entering a modal loop, a thread message would not; Phase B implements it), so the message filter's `MessagePending` is called while an outgoing COM call waits; `inComCallSince` is set from it (and from `RetryRejectedCall`). Spike 1 proved the signal: 60 `MessagePending` calls in 60 s behind a dialog, none without the posted message, none outside a call (`docs/spikes/01-kill-mid-call.md`) |
@@ -807,9 +807,9 @@ writable (P5-5 above; P5-4's hint when that fails).
        No pair between 0.36 s and 0.72 s was tried. **Esc on a SolidWorks dialog** (the spike's box,
        brought to the front by a click on its title bar) closed the box and was not counted: the
        hook passes an Esc that another window gets, and the hold-off stayed on until Esc Esc.
-    2. A **Stop** button on the tray notification shown while a hold-off is on (untested: not in
-       the spike). It ends the hold-off only, unlike **Stop now** (§12.9). The notification says
-       "click SolidWorks, then press Esc twice, or click Stop" and shows the time left to act's
+    2. A **Release input** button on the tray notification shown while a hold-off is on (hands-on
+       test due in E2). The job continues. **Stop now** interrupts it (§12.9). The notification says
+       "click SolidWorks, then press Esc twice, or click Release input" and shows the time left to act's
        deadline.
     3. The automatic end (P6-4).
 
@@ -818,14 +818,14 @@ writable (P5-5 above; P5-4's hint when that fails).
   - *Adopted 2026-11-19:*
     - **P6-3.** Ending the hold-off ends only the hold-off; cancelling the change is `sw_cancel` or
       **Stop now**. Act carries on, and the diff below reports what the user changed afterwards as
-      "changed during the job". The report says how the hold-off ended: act ended, Esc Esc, Stop, or
+      "changed during the job". The report says how the hold-off ended: act ended, Esc Esc, Release input, or
       the worker's death. It also says if the hold-off could not be put on (window or hook refused),
       in which case act runs without it.
     - **P6-4.** There is no fixed cap: a 60 s cap would leave most long acts unprotected. The
       hold-off lasts the whole act and ends when act ends. It is bounded by act's own deadline
       (§10.2: a snippet's 10 min by default, a script's 30 min), at which the worker is killed and
-      the hold-off dies with it. Esc Esc and Stop end it sooner.
-    - **P6-5.** Stop reaches the hold-off thread as `holdoff.end` over the bridge ↔ worker pipe
+      the hold-off dies with it. Esc Esc and Release input end it sooner.
+    - **P6-5.** Release input reaches the hold-off thread as `holdoff.end` over the bridge ↔ worker pipe
       (§4.1). The worker's pipe thread hands it on directly, as it does `cancel`, never through the
       STA thread, which is busy in act. `holdoff.state` reports each change back.
   - `CommandInProgress` is a performance hint, not an input lock (spike 6; P6-6, adopted: it blocks
@@ -1293,7 +1293,7 @@ the targets, as §12.8 defines.
 - After an interrupted change the slot is held as `needs_recovery` until recovery ends (§12.10),
   and during `left_open` until SolidWorks has been restarted. Reads keep working while SolidWorks
   answers. Changing the pinned instance is refused while the slot is held.
-- A `dryRun` holds the slot for its preflight only.
+- A write-capable packaged script holds the slot through the dry run's final verification and report.
 
 ### 12.3 Stages
 
@@ -1302,7 +1302,7 @@ All backups are made by the worker inside the change's queue item (§4.1).
 **Identity in the gate.** Every path a change acts on (preflight's "targets exist", backup,
 replace, close by path, restore) gets its identity from the gate's probe
 (`PathCanonicalizer.ResolveForGate`, §9), never from the lookup identity an `SwPath` carries.
-The probe runs in preflight, before the write slot is taken; it asks the file system afresh for
+The probe runs in preflight under the write slot. It asks the file system afresh for
 every prefix it needs (the lookup skip list is neither read nor fed) and has 10 s in total per
 path. If it cannot complete (a share does not answer or refuses, access is denied part-way down,
 the root cannot be opened), preflight fails with `preflight_failed` naming the prefix and the
@@ -1311,25 +1311,24 @@ reason (with the Win32 code); the gate never falls back to the path's lexical fo
 | Stage | File profile | Document profile | Export profile |
 |---|---|---|---|
 | **Preflight** (worker) | Targets exist, are writable, are file-profile (§12.1), are not someone else's. **No document in a target's reference closure is open and dirty in the user's session.** Output folder creatable; files already under it listed. Script params valid. Free disk space ≥ 2 × estimated backup size. | User not busy (§8.4), else `user_busy`. No target open read-only when the change saves. Lists every **dirty document in each target's loaded reference closure**; for `modifies-models`, one that is not itself a target refuses preflight ("saving X would also save Y, which has unsaved changes"). Baseline per target: dirty flag, feature list, rebuild errors and warnings (one `GetWhatsWrong` call), active configuration, update stamp; and for every open document referencing a target, directly or not: feature count and update stamp. Disk-space check. | Open targets: user not busy (dirty documents allowed). Closed targets: as the file profile, but opened hidden and read-only. Output folder creatable; files already under it listed. Disk-space check. |
-| **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. |
-| **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | The disk files of each target **and its whole loaded reference closure** (an edit can dirty a clean component that a save then writes), plus a SaveAs **copy** (`SaveAs3`, `Copy \| Silent`) of the in-memory state of every one of them that is **dirty** (existing plan, P2-4). The hand-undo run established that a clean document can already differ from disk. Before Phase E2 document writes, resolve how to preserve that live baseline. A before/after dimension comparison in D only detects changes during the job. The SaveAs copy operation leaves the document's path, title, dirty flag and references as they were (spike 3: parts, assemblies, untitled documents; drawings in its re-run, 2026-11-18). An assembly's copy is the assembly file only, still referencing the original component paths, so each dirty component gets its own copy. | Files already under the output folder and the targets' disk files; no SaveAs copies. |
-| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | In this order (P4-4, adopted 2026-11-19): user input held off (§8.4: the window and a keyboard-only hook, P6-1); the precheck again, in the same STA work item, where a busy user releases the hold-off and ends the change `user_busy` with SolidWorks untouched (the backup stays); the full snapshot; then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. If the hold-off cannot be put on, or the user ends it (Esc twice, the notification's **Stop**), (§8.4, P6-3), act carries on without it, and what the user changed meanwhile is reported as "changed during the job" through the stamp-and-snapshot diff. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
-| **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; every open target still has its path (except a first save) and its dirty flag; a target's disk file changed → failure. |
+| **Confirm** (bridge) | If risky (§12.4); then preflight runs again inside the queue item. | Same rule; most in-memory edits skip it. | Same rule. Always confirm an untitled document's first save. |
+| **Backup** (worker) | Targets, their reference closure (saving an assembly can save its components: GOTCHAS §93), and every file already under the output folder (`SaveAs3` overwrites silently: GOTCHAS §34). | Disk files of each target and its loaded reference closure, plus a live copy of every open target and loaded dependency whose live state can be overwritten, including when the save flag is clear. A saved assembly copy can still reference original components. Verify the live and disk baselines independently before enabling the affected operation (SPEC/05 §§6–7). | Files already under the output folder and the targets' disk files. First save also captures the untitled live state (SPEC/05 §6). |
+| **Act** (worker) | Full snapshot, then the code under its deadline. Before each save, `Kit.Docs.Save` re-checks the document and its loaded closure: anything the user has opened visibly meanwhile is not saved and is reported `Failed` ("opened by the user during the job"). | In this order (P4-4, adopted 2026-11-19): user input held off (§8.4: the window and a keyboard-only hook, P6-1); the precheck again, in the same STA work item, where a busy user releases the hold-off and ends the change `user_busy` with SolidWorks untouched (the backup stays); the full snapshot; then the code inside **one `Kit.Batch` per target**, with **no undo recording** (decided 2026-11-18: `route: "undo"` is not offered, and in spike 2 a recording made an earlier dimension change impossible to undo). **Never saves** unless the call declared `modifies-models`. The post-change stamp is taken at the end of act. If the hold-off cannot be put on, or the user ends it (Esc twice, the notification's **Release input**), (§8.4, P6-3), act carries on without it, and what the user changed meanwhile is reported as "changed during the job" through the stamp-and-snapshot diff. | Full snapshot, then the code. Open targets keep their path: exports go through `Kit.Docs.Export` (a SaveAs **copy**), except the first save of an untitled document. |
+| **Verify** (worker + bridge) | Snapshot diff (§12.6); references of modified files re-read. | Diff against the baseline, using the rebuild `Kit.Batch` ended with (one rebuild in total); snapshot diff. | Snapshot diff; verify each open source's path, disk file and dirty flag. For first save, verify the approved identity transition, destination, resulting saved state and preserved live content (SPEC/05 §6). |
 | **Report** (bridge) | Change record finalised (§12.7); slot released. | Same. | Same. |
 
 The **explicit save path**: a change that declares `modifies-models` on an open document edits
 and saves it in the document profile. It always shows the dialog, which says when the save will
 also write the user's own unsaved edits to that document, and it always has the disk-file backup.
 
-`dryRun` is preflighted but not gated: no dialog. The file backup is still taken (a `DryRun` bug in
-an unverified script must not cost files). It runs with `ctx.DryRun` as an ordinary job after
-releasing the slot, under a full snapshot whose diff must be empty.
+A write-capable script's `dryRun` skips the dialog, takes the file backup and runs with
+`ctx.DryRun` under the write slot through verification and report. The expected diff is empty.
 
 ### 12.4 Risk and the dialog
 
 The bridge's dialog is shown when **any** of these holds:
 
-1. The change **saves an open document**: a document-profile target with `modifies-models`.
+1. The change **saves an open document**: a document-profile target with `modifies-models`, or the first save of an untitled document by export.
 2. A file-profile or export change (§12.1) made by a snippet, or by a packaged script that is not
    `verified` or whose majors do not include the running revision major (32 for SolidWorks 2024;
    majors are always revision majors, never years).
@@ -1441,13 +1440,15 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
   - File profile: preflight as §12.3 (the bridge's own hidden copies are closed first; a target the
     user has opened since refuses with `preflight_failed`, "close it first"), copy the change's
     backups back, delete the outputs the change newly created, verify against the manifest.
-  - Export profile: copy back the files under the output folder that the export overwrote, and
-    delete the ones it created. Targets were never written, so nothing else is touched.
+  - Export profile: restore overwritten outputs and remove created outputs. The confirmed first
+    save of an untitled document also restores its live content and untitled identity. SPEC/05 §6
+    requires a verified undo and redo of the destination and live document before enabling first save.
   - Document profile: an explicit, confirmed restore of the open documents (spike 3,
     `docs/spikes/03-saveas-copy-replace.md`, proved both routes below).
-    - **What is replaced:** only files of the target and its closure that now differ from the
-      change's backup; each by its SaveAs copy where the document was dirty before the change,
-      otherwise by its disk-file copy.
+    - **What is replaced:** select the required live or disk baseline for each member of the
+      restore set. Compare live and disk states independently, including an in-memory-only edit
+      to a clean-flagged document. The dialog names the live states it will write to disk and
+      the report locates both originals (SPEC/05 §7).
     - **A file loaded only as a component** of a top-level document is **reloaded in place**,
       preferred: the worker makes the component read-only with **`SetReadOnlyState(true)`**, which
       releases the file and keeps a dirty component's unsaved state in memory until the reload
@@ -1460,7 +1461,9 @@ The route is `backup`; `route: "undo"` is not offered (spike 2).
       reopen.** Every top-level document that has the file loaded and cannot be reloaded around it
       closes; the dialog names each document it closes or reloads. Spike 3: referencing
       assemblies and drawings reopened the replaced file with no errors and no rebuild errors.
-    - **Parents:** a top-level document that is dirty or untitled, other than the target, and
+    - **Parents:** SPEC/05 §7 requires a live-state comparison and preservation for every
+      non-target parent the restore or its compensation could close or reload, even with a clear
+      save flag. A top-level document that is dirty or untitled, other than the target, and
       would have to close refuses the restore (its unsaved state is not in the backup); the user
       saves or closes it first. One that stays open through a reload stays open and keeps its
       dirty flag (spike 3), *and (spike 3 re-run, 2026-11-18) its own unsaved edits, a mate on the
@@ -1529,9 +1532,10 @@ final stage) and runs §7.4 with the slot held as `needs_recovery`.
 - **Interrupted before `acting`:** nothing was touched; outcome `timeout` for a deadline kill,
   `sw_lost` if SolidWorks exited, otherwise `cancelled`.
 - **Interrupted inside `acting`:**
-  - **File-profile targets** are restored once no SolidWorks document has them loaded, even
-    read-only (§12.8): backups copied back, newly created outputs deleted, result verified against
-    the manifest. Outcome `restored`.
+  - **File edits and exports** restore attributable changes once the affected paths are free.
+    Verify the backup hashes and removal of owned outputs. Preserve a later writer's content
+    and any ambiguous path. Finish safe independent work, report conflicts and offer a confirmed
+    restore. SPEC/05 §4 defines per-file restart behavior and outcomes.
   - **Document-profile targets** are never restored on disk while open. Outcome `partial`: the
     report says the open document holds a partial edit and offers the confirmed restore of §12.8
     (reload in place, or close → replace → reopen). If SolidWorks exited, the report points to
@@ -2020,6 +2024,10 @@ writable, or the user is told why it is not.
 
 ### Phase E1 — gate core
 
+The [Phase E specification](../SPEC/05-phaseE-writes-and-clients.md) records the decisions
+approved on 2026-11-20, the Windows acceptance cases and the experiments for E2 and E3.
+Accept the three deliveries independently.
+
 Change jobs and records, write slot, file profile, dialog, backups, verification, cancel,
 interrupted-change recovery, `Kit` write helpers with their C# ports, `sw_run_script`,
 `sw_run_snippet` (file profile), `sw_changes_list`, `sw_undo_change` by backup, the direct-COM hook.
@@ -2028,10 +2036,11 @@ Acceptance: a file-profile script backs up, verifies, and undo by backup restore
 files and deletes created outputs. A dirty document in a target's closure refuses preflight. A
 mixed-profile change is refused. A second writer gets `write_busy` at once. The dialog does not
 take focus and Enter does not confirm it. A write that waited minutes for confirmation completes
-under a 60 s client timeout. Killing the worker mid-act restores the files and frees the slot;
-killing it during verify restores nothing and reports `verify_incomplete`; killing the bridge
-mid-act is recovered at its next start; SolidWorks crashing mid-act ends `sw_lost` with files
-restored. Disk-space refusal works. Stop now restores. A `dryRun` takes a backup and changes
+under a 60 s client timeout. A worker kill or **Stop now** mid-act restores attributable changes
+and releases the slot after recovery. A later edit or ambiguous file is preserved and reported
+as a conflict. Killing the worker during verify reports `verify_incomplete`. A bridge killed
+mid-act recovers on restart. A SolidWorks crash reports `sw_lost` with per-file recovery results.
+Exercise both verified restore and terminal partial recovery. Disk-space refusal works. A `dryRun` takes a backup and changes
 nothing. `upgrade-file-version` on a file the user has open fails preflight with "close it first".
 An export of a closed part writes the STEP and backs up an existing file of the same name.
 
@@ -2059,7 +2068,7 @@ cannot click or type into the target's SolidWorks frame, yet can answer a SolidW
 other apps. SolidWorks' tool windows (an undocked FeatureManager, a floating PropertyManager, a
 Modify box) stay live, and an edit made through them is reported as "changed during the job".
 Starting from another app's focus, clicking SolidWorks and then pressing Esc twice ends the
-hold-off, and so does the hold-off notification's **Stop**. Act then carries on and reports what
+hold-off, and so does the hold-off notification's **Release input**. Act then carries on and reports what
 the user changed. Input is back at once after a worker kill (spike 6).
 An export from a dirty open part writes the STEP, backs up an existing file of the same name, and
 leaves the part at its path, dirty and unsaved. An edit on two documents is restored all or nothing
@@ -2068,23 +2077,12 @@ open document ends `partial` with the document left open.
 
 ### Phase E3 — clients and the study instance (added 2026-11-19)
 
-The Engineering-Harness direction (§1): other MCP servers reach SolidWorks only as bridge clients,
-and the bridge starts and owns a hidden **study instance** in a second slot (§4.1). Scope, to be
-specified just before it is built, from `docs/HANDOFF-SIM-SERVER-AND-CLIENTS.md` §2 and §20 item 7:
-the client interface and its identity in `sw_status`, `status.json` and the monitor; how a client's
-writes pass the gate and are attributed; the `study` slot (its launch, idle close, what happens when
-the user closes it, instance selection both ways, dialogs reported and never waited for, §7.3);
-job types for long solves and rebuilds with their own deadlines and a lifetime owned by the client;
-copies taken from the user's open session (an export for FEA, a saved copy for CFD); exports of
-solid parts with face and feature identity kept for mapping results back. Spikes first, Phase 0
-style: Flow Simulation loading and solving in a hidden instance driven from code, the user's
-SolidWorks staying responsive meanwhile, which dialogs appear, and how face identity survives an
-export. Needs E1 (exports through the gate) and E2.
-
-Acceptance: to be written with its spec. At least: a client server's read and a client's export of a
-part open in the user's session (unsaved edits included) work through the pipe and show under that
-client's name; a study-slot job runs while the user's reads go on; no `user` slot call ever reaches
-the study instance, nor the reverse; a dialog in the study instance ends its job instead of waiting.
+Other MCP servers reach SolidWorks through the shared bridge client contract in SPEC/05 §§8–9.
+Design a consumer's domain operations when developing that consumer. Sim proves the contract with
+an attributed read and dirty-part export and with a Sim-owned job on a copy captured from the
+user's live assembly. The hidden study slot runs that copy while the user reads and edits the
+original. Verify isolation, hidden dialog recovery, Flow Simulation, variant rebuilds and face
+mapping on Windows. Sim owns the study lifetime. E3 depends on E1 and E2.
 
 ### Phase F — front end
 
