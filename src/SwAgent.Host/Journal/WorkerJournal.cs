@@ -24,6 +24,13 @@ internal interface IWorkerJournal
 
     /// <summary>Atomically replaces the entry with the same ID.</summary>
     void Replace(JournalEntry entry);
+
+    /// <summary>Gets the current persisted record for a previously scoped hidden open.</summary>
+    HiddenOpenEntry? FindHiddenOpen(string id) => null;
+
+    IReadOnlyList<string> HiddenOpenExclusions(string id) => [];
+    void SaveHiddenOpenExclusions(string id, IEnumerable<string> paths) { }
+    void ClearHiddenOpenExclusions(string id) { }
 }
 
 /// <summary>
@@ -224,6 +231,12 @@ internal sealed class WorkerJournal : IWorkerJournal
         _store.Save(next);
         _document = next;
     }
+
+    public HiddenOpenEntry? FindHiddenOpen(string id) => Entries.OfType<HiddenOpenEntry>().FirstOrDefault(entry => entry.Id == id);
+
+    public IReadOnlyList<string> HiddenOpenExclusions(string id) => _store.HiddenOpenExclusions(id);
+    public void SaveHiddenOpenExclusions(string id, IEnumerable<string> paths) => _store.SaveHiddenOpenExclusions(id, paths);
+    public void ClearHiddenOpenExclusions(string id) => _store.ClearHiddenOpenExclusions(id);
 
     /// <inheritdoc/>
     public void Replace(JournalEntry entry)

@@ -518,7 +518,17 @@ internal static class Program
                 Send(new PhaseMessage(run.JobId, JobPhase.Running));
                 return Value(run, new { summary = "1 reference", columns = ReferenceColumns, rows = new[] { new object[] { @"C:\Work\a.SLDPRT", "part", true } }, total = 1 });
             default:
-                var big = run.Payload.TryGetProperty("file", out var f) && f.GetString()!.Contains("big", StringComparison.Ordinal);
+                var path = run.Payload.TryGetProperty("file", out var f) ? f.GetString()! : "";
+                if (path.Contains("finding-", StringComparison.Ordinal))
+                {
+                    if (path.Contains("poll", StringComparison.Ordinal))
+                        Sleep(1200, cancel);
+                    var result = path.Contains("error", StringComparison.Ordinal)
+                        ? ResultMessage.Failure(run.JobId, new JobError(ErrorCode.QueryFailed, "Read failed."), JobTiming.Zero)
+                        : Value(run, new { summary = "read complete" });
+                    return result with { Findings = [new("shownForUser", @"C:\Work\outside.SLDPRT", "Shown in SolidWorks.")] };
+                }
+                var big = path.Contains("big", StringComparison.Ordinal);
                 var count = big ? 2000 : 3;
                 var rows = Enumerable.Range(0, count).Select(i => new object[] { $"Feature{i}" + (big ? new string('x', 40) : ""), "Extrusion", false, 0 }).ToArray();
                 return Value(run, new { summary = $"{count} features", columns = FeatureColumns, rows, total = count });

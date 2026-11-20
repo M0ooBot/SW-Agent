@@ -1,5 +1,8 @@
 namespace SwAgent.Host.Documents;
 
+internal sealed class UserBusyException(string evidence)
+    : InvalidOperationException($"SolidWorks is busy: {evidence}. Finish or close it, then retry.");
+
 /// <summary>
 /// A document with the same file name as the one to open hidden is open. SolidWorks holds one
 /// document per file name (GOTCHAS §99): opening would hand back, and closing could close, that

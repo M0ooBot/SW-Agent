@@ -80,13 +80,15 @@ internal sealed class JobRunner(JobRunnerServices services)
     {
         ArgumentNullException.ThrowIfNull(run);
         var total = Stopwatch.StartNew();
-        return run.Kind switch
+        var findings = new List<JobFinding>();
+        var result = run.Kind switch
         {
-            JobKind.Query => await RunQueryAsync(run, total, cancel).ConfigureAwait(false),
+            JobKind.Query => await RunQueryAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Test when !services.TestJobsAllowed => Failed(run, new JobError(ErrorCode.InvalidArgument, "Test jobs (run kind \"test\") exist in Debug builds only."), new JobTiming(0, 0, 0, total.ElapsedMilliseconds)),
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
-            _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, cancel)).ConfigureAwait(false),
+            _ => await RunOnStaAsync(run, total, () => ExecuteTool(run, findings, cancel)).ConfigureAwait(false),
         };
+        return findings.Count > 0 ? result with { Findings = findings } : result;
     }
 
     private async Task<ResultMessage> RunOnStaAsync(RunMessage run, Stopwatch total, Func<Outcome> execute)
@@ -144,7 +146,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
-    private async Task<ResultMessage> RunQueryAsync(RunMessage run, Stopwatch total, CancellationToken cancel)
+    private async Task<ResultMessage> RunQueryAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
     {
         string code;
         try
@@ -187,7 +189,7 @@ internal sealed class JobRunner(JobRunnerServices services)
 
             services.Send(new PhaseMessage(run.JobId, JobPhase.Running));
             var query = compiled.Query;
-            outcome = await OnStaAsync(() => ExecuteQuery(run, query, cancel)).ConfigureAwait(false);
+            outcome = await OnStaAsync(() => ExecuteQuery(run, query, findings, cancel)).ConfigureAwait(false);
         }
         ReportLost(outcome);
         if (outcome.Error is { } error)
@@ -203,7 +205,7 @@ internal sealed class JobRunner(JobRunnerServices services)
     }
 
     // On the STA thread. Never throws: every failure becomes the job's error.
-    private Outcome ExecuteTool(RunMessage run, CancellationToken cancel)
+    private Outcome ExecuteTool(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
         if (run.Tool is null || !services.Tools.TryGetValue(run.Tool, out var tool))
@@ -224,7 +226,7 @@ internal sealed class JobRunner(JobRunnerServices services)
 
         try
         {
-            using (KitRuntime.Install(Runtime(run, instance, caller, cancel)))
+            using (KitRuntime.Install(Runtime(run, instance, caller, findings, cancel)))
             {
                 var value = tool.Run(run.Payload, new ToolContext(caller, cancel));
                 return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);
@@ -243,7 +245,7 @@ internal sealed class JobRunner(JobRunnerServices services)
     // On the STA thread. Never throws. A query that never calls Kit runs without SolidWorks; one that
     // does gets sw_not_running from the runtime. The value is walked into JSON inside Execute, with
     // the runtime still installed, so a lazy sequence that calls Kit.Read finds it.
-    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, CancellationToken cancel)
+    private Outcome ExecuteQuery(RunMessage run, CompiledQuery query, List<JobFinding> findings, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
         var instance = services.Connection.Instance;
@@ -260,7 +262,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         long runMs = -1;
         try
         {
-            var value = query.Execute(Runtime(run, instance, caller, cancel), result =>
+            var value = query.Execute(Runtime(run, instance, caller, findings, cancel), result =>
             {
                 runMs = clock.ElapsedMilliseconds;
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Serialising));
@@ -304,7 +306,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         return code;
     }
 
-    private JobKitRuntime Runtime(RunMessage run, AttachedInstance? instance, CallerContext caller, CancellationToken cancel) => new(
+    private JobKitRuntime Runtime(RunMessage run, AttachedInstance? instance, CallerContext caller, List<JobFinding> findings, CancellationToken cancel) => new(
         () => instance?.App as ISldWorks ?? throw new SolidWorksNotAttachedException(NoSolidWorks),
         caller,
         app =>
@@ -317,7 +319,11 @@ internal sealed class JobRunner(JobRunnerServices services)
                 state.Unrestored,
                 services.Log,
                 services.Time,
-                new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen));
+                new HiddenDocOptions(opening => services.Send(new PhaseMessage(run.JobId, opening ? JobPhase.OpeningDocument : JobPhase.Running)), services.TestDelayOpen, finding =>
+                {
+                    if (!findings.Contains(finding))
+                        findings.Add(finding);
+                }));
         },
         cancel);
 

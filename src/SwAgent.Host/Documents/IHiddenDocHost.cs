@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 namespace SwAgent.Host.Documents;
 
 /// <summary>An open document as <see cref="HiddenDoc{TDoc}"/> sees it.</summary>
@@ -5,6 +6,11 @@ namespace SwAgent.Host.Documents;
 /// <param name="Title">Its title.</param>
 /// <param name="Visible">Whether it has a window (<c>IModelDoc2.Visible</c>).</param>
 internal readonly record struct OpenDocument(string Path, string Title, bool Visible);
+
+internal interface IHiddenModelIdentity : IDisposable
+{
+    void ReleaseForClose();
+}
 
 /// <summary>
 /// The SolidWorks calls <see cref="HiddenDoc{TDoc}"/> makes, behind an interface so its rules (journal
@@ -16,6 +22,25 @@ internal interface IHiddenDocHost<TDoc>
     where TDoc : class
 {
     (int Pid, DateTimeOffset Started)? SessionIdentity => null;
+
+    string? FindHiddenOpenBusy() => null;
+
+    string? FindOpenFailureDialog() => FindHiddenOpenBusy();
+
+    int? ExternalReferencesSetting() => null;
+
+    IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
+        Action<OpenDocument, TDoc> observe, out IHiddenOpenPresentation? presentation)
+    {
+        presentation = null;
+        return OpenDocuments();
+    }
+
+    IHiddenModelIdentity? Identify(TDoc document) => null;
+
+    bool Matches(string path, IHiddenModelIdentity identity, bool requireInvisible = false) => true;
+
+    JobFinding? ReturnWritable(string path, IHiddenModelIdentity? expected) => null;
 
     /// <summary><c>ISldWorks.GetDocumentVisible</c>.</summary>
     bool GetDocumentVisible(int type);

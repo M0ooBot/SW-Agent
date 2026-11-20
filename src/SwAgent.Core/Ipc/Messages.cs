@@ -216,6 +216,9 @@ public sealed record ResultMessage(
     bool Truncated = false,
     string? FullResultPath = null) : IpcMessage
 {
+    /// <summary>Observed changes or unresolved state from the job's cleanup.</summary>
+    public IReadOnlyList<JobFinding>? Findings { get; init; }
+
     /// <summary>A successful result.</summary>
     /// <param name="jobId">The job.</param>
     /// <param name="value">The value (a JSON <c>null</c> is a valid value).</param>
@@ -255,6 +258,12 @@ public sealed record ResultMessage(
         Wire.Require(Truncated == (FullResultPath is not null), "result: truncated and fullResultPath go together.");
     }
 }
+
+/// <summary>One observed cleanup outcome from SolidWorks.</summary>
+/// <param name="Kind">The stable outcome name.</param>
+/// <param name="Path">The affected Windows document path, if saved.</param>
+/// <param name="Detail">What the worker observed.</param>
+public sealed record JobFinding(string Kind, string Path, string Detail);
 
 /// <summary>A job's error: a D§10.5 code and a message for the agent.</summary>
 /// <param name="Code">The code.</param>

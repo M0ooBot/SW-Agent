@@ -162,7 +162,16 @@ internal sealed class JournalReplayer<TDoc>(
                         // A peer may have replaced the old load. Drop the disputed evidence before
                         // another replay can see the path after that peer releases its claim.
                         var restricted = new ScopedHiddenOpenEntry(entry.Id, entry.At, entry.Path, entry.OpenBefore, originalScope, [.. scope]);
-                        state.Journal.Replace(restricted);
+                        try
+                        {
+                            state.Journal.Replace(restricted);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            state.Journal.SaveHiddenOpenExclusions(entry.Id, state.Journal.HiddenOpenExclusions(entry.Id)
+                                .Concat(disputed).Distinct(StringComparer.OrdinalIgnoreCase));
+                            throw;
+                        }
                         report.Add($"Left documents claimed by another hidden read: {string.Join(", ", disputed)}.");
                     }
                     claim.Acquire(gate, scope);

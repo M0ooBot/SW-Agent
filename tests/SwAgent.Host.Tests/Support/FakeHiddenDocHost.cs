@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 
 namespace SwAgent.Host.Tests.Support;
@@ -77,6 +78,8 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     }
 
     /// <summary>Paths whose open fails, with the load error.</summary>
+    public Action<FakeDoc>? AfterOpen { get; set; }
+
     public Dictionary<string, int> OpenErrors { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>What each document holds in memory (its loaded components or views' models), for the visible-holder rule.</summary>
@@ -113,6 +116,21 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         Visible[type] = visible;
     }
 
+    public Func<IReadOnlyList<string>, IHiddenOpenPresentation?>? PreparePresentation { get; set; }
+    public Func<string, JobFinding?>? WritableHandoff { get; set; }
+
+    public IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
+        Action<OpenDocument, FakeDoc> observe, out IHiddenOpenPresentation? presentation)
+    {
+        var inventory = OpenDocuments();
+        foreach (var snapshot in inventory)
+            observe(snapshot, _open.First(doc => doc.Path == snapshot.Path && doc.Title == snapshot.Title));
+        presentation = PreparePresentation?.Invoke([.. inventory.Where(outside).Select(doc => doc.Path)]);
+        return inventory;
+    }
+
+    public JobFinding? ReturnWritable(string path, IHiddenModelIdentity? expected) => WritableHandoff?.Invoke(path);
+
     public IReadOnlyList<OpenDocument> OpenDocuments() => [.. _open.Select(d => new OpenDocument(d.Path, d.Title, d.Visible))];
 
     /// <summary>How many times setting a type back to visible fails, by type (SolidWorks refusing the restore).</summary>
@@ -122,6 +140,12 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
     public Dictionary<int, Exception> RestoreThrows { get; } = [];
 
     /// <summary>How many times what visible documents hold was read (a walk of every visible assembly's components in SolidWorks).</summary>
+    public Func<string?>? HiddenOpenBusy { get; set; }
+    public int? ExternalReferencePreference { get; set; }
+
+    public string? FindHiddenOpenBusy() => HiddenOpenBusy?.Invoke();
+    public int? ExternalReferencesSetting() => ExternalReferencePreference;
+
     public int HolderReads { get; private set; }
 
     /// <summary>Called with each close request before it is acted on (the user acting meanwhile).</summary>
@@ -159,6 +183,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
                 d.Visible = Visible[1];
             _open.AddRange(dragged);
         }
+        AfterOpen?.Invoke(doc);
         return doc;
     }
 

@@ -10,6 +10,19 @@ namespace SwAgent.Host.Documents;
 internal sealed class LeftoverDocuments
 {
     private readonly Dictionary<string, HashSet<string>> _byEntry = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _unpersistedExclusions = new(StringComparer.Ordinal);
+
+    public void RememberExclusion(string entryId, string path)
+    {
+        if (!_unpersistedExclusions.TryGetValue(entryId, out var paths))
+            _unpersistedExclusions.Add(entryId, paths = new(StringComparer.OrdinalIgnoreCase));
+        paths.Add(path);
+    }
+
+    public IReadOnlyCollection<string> PendingExclusions(string entryId) =>
+        _unpersistedExclusions.GetValueOrDefault(entryId) ?? [];
+
+    public void ExclusionsSaved(string entryId) => _unpersistedExclusions.Remove(entryId);
 
     /// <summary>Whether there are any.</summary>
     public bool Any => _byEntry.Count > 0;
