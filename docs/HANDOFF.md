@@ -25,6 +25,12 @@ that record commits leaves disputed documents open and reports them. The reviewe
 are on `codex/phase-d` in SW-Agent (`30c8cf6`) and SW File Manager (`2c7a00d`).
 See the [hidden-open evidence](spikes/05-hidden-docs.md).
 
+The takeover and two-application checks merged through `e2d6133` in SW-Agent and
+`d6f15b9` in SW File Manager. A live run exposed a File Manager path comparison that
+left three disposable documents hidden after an open. The corrected run read all
+three through the normal File Manager scanner while SW-Agent read a different part.
+A fresh worker confirmed an empty session and the original visibility defaults.
+
 **Phase D file observation.** The reviewed Windows observer merged at `6db2b7e`. It
 covers ordinary files on local fixed NTFS volumes on supported Windows builds and refuses
 preflight when it cannot establish coverage. The verification pass waits for pending write
