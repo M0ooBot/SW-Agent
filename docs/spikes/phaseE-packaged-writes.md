@@ -56,3 +56,17 @@ The developer installer installed the candidate, Native AOT shim, WSL launcher a
 All four reported the expected platform, SolidWorks process and package. They obtained the same plan hash, two input backups, one output backup and preserved session state. Install output, individual tool transcripts and independent checks are under `C:\SwAgentSpikes\e1-registered-clients-6d719a5`.
 
 All four generated shell hooks accepted an ordinary shell command silently and returned an advisory for the direct-COM input. The check passed the command text to the installed hook on stdin, then verified its response and exit code. Results are in `hook-results.json` beside the client transcripts.
+
+## Closed native dimension and AP214 recipes
+
+On SolidWorks 2026 SP0 (34.0.0), the worker prepared disposable native parts and ran the production write and restore actors through a private Debug fixture. Kit 0.4.0 used the hidden, worker-owned part. The target remained closed while the worker edited and independently reopened its staged file. No documents remained open after these runs.
+
+| Recipe and change | Observed result |
+|---|---|
+| Driving dimension, initial actor check `c_01M7X8CW98NZ4377ACH0K2R1AF` | `D1@Boss-Extrude1` changed from 0.020 to 0.025 m. Solid volume increased from 114835.1769 to 139895.7966 mm³. |
+| Backup undo `c_01M7X8CXDH5ZMRS7PDAAWDK7TE` | Restored the original solid volume and original native SHA-256 `70e2539be0f5aa60739e7210e1a2221e358877cc4f50dd1ccee5c846f0617ef7`. |
+| Exact `set-closed-part-dimension` from package `2.2.0-e1.4`, `c_01M7X8N0P5RAGGB6JSKWV516KY` | The independently opened result measured 25 mm and 139895.7966 mm³. |
+| Packaged dimension backup undo `c_01M7X8N1R14QZ3ED8BGJCY6N5A` | Recovered the original volume and native SHA-256 `affb8b89b699bc4c17ed082badce6abd66e312a241c1d93c2dd2e5441882d2b8`. |
+| Exact `export-closed-step-ap214` from package `2.2.0-e1.3`, `c_01M7X8MZRGFRFEVJNTHTWJZ9EF` | The STEP declared the AP214 `AUTOMOTIVE_DESIGN` schema. Open CASCADE 8.0.1.1.0 read one valid solid at 114835.17687777565 mm³. The live SolidWorks STEP preference read 203 before and after export. |
+
+The harness checked the archive hash and script manifest before supplying the exact recipe to the worker. The AP214 STEP SHA-256 was `a54e4f5b63fdee1fdceaa450778724081f1e5a9c3e5226efbbcd9b9078c56a8b`. The native and AP214 checks cover recipe execution, verification and state restoration on this major. The attended public tray result above applies to `export-closed-step`. The native transcripts and manifests are under `C:\SwAgentSpikes\e1-native-gate-live\visible-tree` and `C:\SwAgentSpikes\e1-native-gate-live\exact-packages`.

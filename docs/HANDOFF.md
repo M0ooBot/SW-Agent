@@ -38,6 +38,14 @@ its original absence. Registered Windows and Ubuntu clients for Codex and Claude
 all obtained the same packaged dry-run plan and verified change report.
 [Packaged script evidence](spikes/phaseE-packaged-writes.md)
 
+The worker also changed a closed native part from 20 to 25 mm and restored its
+original bytes. A second run used the exact packaged dimension recipe. The
+AP214 export ran with the user's original STEP preference restored and produced
+one independently measured solid. These cases used worker-owned private fixtures.
+Cross-instance ownership, multi-file recovery and tray Stop now still need live
+evidence before E1 acceptance.
+[Native edit and AP214 measurements](spikes/phaseE-packaged-writes.md#closed-native-dimension-and-ap214-recipes)
+
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
 backup limitation: silent SaveAs copied the live geometry correctly and dirtied the original.
