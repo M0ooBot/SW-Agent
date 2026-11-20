@@ -34,6 +34,8 @@ internal static class Program
         using var stdout = Console.OpenStandardOutput();
         if (command!.Mode == ShimMode.DenyCheck)
             return DenyCheck.Run(stdin, stdout, Console.Error);
+        if (command.Mode == ShimMode.CodexDenyCheck)
+            return CodexDenyCheck.Run(stdin, Console.Out, Console.Error);
 
         var caller = command.Caller!;
         var sid = CurrentUser.Sid();

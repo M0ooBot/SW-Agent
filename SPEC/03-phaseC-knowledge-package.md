@@ -695,19 +695,25 @@ icons beyond the window's.
 
 ## 15. Plugin generation in the bridge (D§14.3)
 
-The PowerShell generation of A§10 moves into the bridge (`PluginGenerator`), so a package install can
-regenerate it. The dev install calls the same code (§16).
+The PowerShell generation of the Claude Code and Codex plugins moves into the bridge
+(`PluginGenerator`), so a package install can regenerate both. The dev install calls the same
+code (§16).
 
 - **Sources:** `plugin/common` and the per-side overlays are published with the bridge into
   `app\plugin\`, and the shim's WSL deny template (`src/SwAgent.Shim/wsl/sw-agent-deny-check.sh`) into
-  `app\plugin\wsl-templates\`. The bridge fills in what A§10's script filled (marketplace name, plugin
+  `app\plugin\wsl-templates\`. Generate Codex marketplaces at `plugin\codex-windows` and
+  `plugin\codex-wsl` with their own manifest and launch wiring. Preserve the existing Windows
+  and WSL commands, skill, hook matcher, and test-instance isolation. The bridge fills in what
+  the dev install filled (marketplace name, plugin
   version, Windows shim path, a test instance's `--instance`) and the template's one placeholder
   `@DATA_ROOT_WSL@` with `Expand-WslTemplate`'s rules (one occurrence, LF, no BOM, `'` written `'\''`).
 - **`plugin\generate.json`** (written by the dev install): the sides and the one value only the dev
   install can know, `{"windows": true, "wsl": {"dataRoot": "<wslpath -u of the data root>"}}` or
-  `"wsl": null`. The bridge never runs `wsl.exe` for this.
+  `"wsl": null`. Add Codex Windows and WSL generation switches, with missing Codex switches
+  treated as disabled for installations written before those fields exist. The bridge never runs
+  `wsl.exe` for this.
 - **From the package:** `skills/sw-macro-database/**` and `skills/sw-macro-contribute/**` are copied into
-  `sw-agent/skills/` of both sides.
+  `sw-agent/skills/` of every generated Claude Code and Codex side.
 - **SW-Agent's skill:** `plugin/common/sw-agent/skills/sw-agent/SKILL.md` becomes a template with
   `{{ALWAYS}}` (the always gotchas of the current package, rendered as §8.8 with the links rebased to
   `../sw-macro-database/gotchas/…`) and `{{PACKAGE}}` (its version), filled in one pass. Its body is D§14.4's list, **limited to tools that exist at the end of
@@ -723,11 +729,15 @@ regenerate it. The dev install calls the same code (§16).
   `plugin\<side>\.sw-agent-generated.json` (`{bridge, package, generator}`) differs from the running
   bridge, the current package or the generator's format number (R12-15); never when `generate.json` is
   missing (no dev install has run).
-- Registration (`claude plugin marketplace add`, `install`) is **not** the bridge's: it stays in the dev
-  install, and in tray agent setup in Phase F. A local-marketplace plugin loads in place (A§10), so a
-  regeneration reaches the next session with no command.
+- Registration stays in the dev install and in tray agent setup in Phase F. Claude Code loads
+  its marketplace plugin in place (A§10). Codex creates a cached installation from the local source.
+  After a package update, report how to refresh the Codex plugin on each selected side
+  (`codex plugin add sw-agent@sw-agent-codex`) and reload the session. Keep all client configuration
+  and hook trust changes in the client CLI or UI. The bridge regenerates marketplace sources only.
 - `PluginTests` (A§10) move to the generator's output: matchers, exec form, server key, no `onFailure`,
   the skill folders present, the always-list rendered, no `{{` left in SW-Agent's own templated files.
+  Check Codex manifest, marketplace, launch commands, skill and guard output, and validate
+  local marketplace registration into scratch homes with the Codex CLI where installed.
   Their golden outputs are committed under `tests/SwAgent.Bridge.Tests/Plugin/golden/`;
   `tools/test-wsl-launcher.sh` takes the golden `deny-check.sh` as an argument and runs it in WSL with a
   stand-in shim.
@@ -747,7 +757,7 @@ regenerate it. The dev install calls the same code (§16).
   deleted; the old `cache\SW-Macro-Database\` clone is deleted when it is a git repository whose
   `origin` is the SW-Macro-Database URL (the only way it came there; it carries no ownership marker),
   with `Remove-Item -Recurse -Force` (`.git\objects` files are read-only).
-- The PowerShell plugin generation is deleted; registration stays as A§10 and B§15 have it.
+- The PowerShell plugin generation is deleted; registration keeps both client CLIs, the platform skip flags and test-home isolation from D§14.5.
 - `tools/test-dev-install.ps1` keeps its helper checks (`Expand-WslTemplate` stays for the launcher) and
   adds the clone-deletion rule and the `-KnowledgeZip` path.
 
@@ -838,14 +848,19 @@ Phase A's and B's cases still pass, including A's lookups (now on schema 2).
 
 ### 18.4 With the user (asked first)
 
-- The real install: `tools/dev-install.ps1` into the user's Claude Code configs (still waiting from
-  Phase B, HANDOFF), which now installs v2.0.0 from GitHub.
+- The real install: `tools/dev-install.ps1` into the user's selected Claude Code and Codex
+  configurations on Windows and WSL. It installs v2.0.0 from GitHub.
 - `claude -p` in a scratch config with a test instance: a new session's `/sw-agent` skill text contains
   the always-list; after a fake-feed update (unchanged scripts), a **new** session shows the new package
   version in its skill with no dev install rerun. The feed is served by `tests/SwAgent.FakeFeed` (a Debug
   console app over `TestPackageBuilder`, printing its URL); the test instance is installed with
   `-KnowledgeZip` and `-TaskArguments` holding its usual test arguments plus `--test-commands
   --test-knowledge-feed <url>`. Evidence kept.
+- In separate scratch homes, install each Codex plugin, open a session, discover the SW-Agent tools,
+  and call `sw_status`. Verify the shared skill has the always-list and review the guard. Verify
+  ordinary shell calls proceed and a call explicitly naming a SolidWorks file is blocked before
+  execution. Regenerate after the same fake-feed update, refresh the installed Codex plugin with its
+  CLI, and verify the new package version in the skill in a new session.
 
 ## 19. Error codes
 
@@ -899,4 +914,4 @@ before C3b, so `phaseC`'s dev install keeps working as Phase B's until C3b repla
 
 1. The always-list (§5): confirm the proposed set when C0's review list is ready.
 2. The review lists (§4.3): read and flag.
-3. The real dev install and `claude -p` runs (§18.4), as in Phase B.
+3. The real dev install and Claude Code and Codex runs (§18.4).

@@ -11,6 +11,9 @@ internal enum ShimMode
 
     /// <summary>The PreToolUse deny check for SolidWorks files (SPEC/01 §10).</summary>
     DenyCheck,
+
+    /// <summary>The Codex PreToolUse guard for shell commands and patches.</summary>
+    CodexDenyCheck,
 }
 
 /// <summary>A parsed command line.</summary>
@@ -35,6 +38,7 @@ internal static class CommandLine
         usage: SwAgent.Shim --caller windows
                SwAgent.Shim --caller wsl --distro <name> --automount <root>
                SwAgent.Shim --deny-check
+               SwAgent.Shim --codex-deny-check
 
         """ + (testSwitches
             ? "  Debug build: --instance <name> with --caller connects to that test instance's bridge.\n"
@@ -57,14 +61,14 @@ internal static class CommandLine
             return false;
         }
 
-        if (args.Contains("--deny-check"))
+        if (args.Contains("--deny-check") || args.Contains("--codex-deny-check"))
         {
             if (args.Count != 1)
             {
-                error = "--deny-check takes no other options.";
+                error = "Deny check modes take no other options.";
                 return false;
             }
-            command = new ShimCommand(ShimMode.DenyCheck);
+            command = new ShimCommand(args[0] == "--deny-check" ? ShimMode.DenyCheck : ShimMode.CodexDenyCheck);
             return true;
         }
 

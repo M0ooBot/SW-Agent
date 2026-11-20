@@ -5,7 +5,8 @@ description: How to work with SolidWorks through the SW-Agent tools (sw_*, db_*,
 
 # SW-Agent
 
-SW-Agent's bridge owns the connection to SolidWorks. Its tools are `mcp__plugin_sw-agent_swagent__<tool>`.
+SW-Agent's bridge owns the connection to SolidWorks. Call its MCP tools by name from the SW-Agent server. Claude Code exposes them as
+`mcp__plugin_sw-agent_swagent__<tool>`. In Codex, use the tool names listed for the SW-Agent plugin.
 
 1. **Start with `sw_status`.** It answers at once: whether SolidWorks is attached, its version, the
    active and open documents, and whether a call is running.
@@ -18,5 +19,4 @@ SW-Agent's bridge owns the connection to SolidWorks. Its tools are `mcp__plugin_
 5. **On `{pending: true, id}`, poll with `sw_change(id)`** until the result arrives; `sw_cancel(id)`
    stops a call you started.
 6. **Never touch SolidWorks files or COM yourself.** `.sldprt`, `.sldasm` and `.slddrw` are
-   binary: file tools on them are denied. Do not drive SolidWorks COM from a shell or script; go
-   through the bridge.
+   binary. Use the SW-Agent tools for file access and all SolidWorks COM calls.
