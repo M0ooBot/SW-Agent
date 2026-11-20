@@ -256,7 +256,7 @@ public sealed partial class KnowledgeUpdateTests
     {
         await using var feed = FakeKnowledgeFeed.Start();
         var pin = AddPin(feed);
-        await using var bridge = await StartAsync(feed, pin);
+        await using var bridge = await StartAsync(feed, pin, null, "--test-kit-version", "0.1.0");
         var next = Package("2.1.0");
         next.MinKit = "0.2.0";
         feed.Latest = FeedRelease.Of(next);
