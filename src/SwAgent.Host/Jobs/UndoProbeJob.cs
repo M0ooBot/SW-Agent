@@ -59,6 +59,15 @@ internal static class UndoProbeJob
     private static PreparedFixtureAuthority Authority => _authority ??
         throw new InvalidOperationException("Prepare the complete fixture set before using it.");
 
+#if HOLD_OFF_PROBE
+    internal static string PreparedPath(ISldWorks app, string fixture)
+    {
+        var path = Path.Combine(_folder ?? throw new InvalidOperationException("Prepare the disposable fixtures first."), fixture);
+        RequirePreparedPath(app, path);
+        return path;
+    }
+#endif
+
     internal static void RequirePreparedPath(ISldWorks app, string path) =>
         Authority.RequirePath(FixtureGeneration.Read(app), path, FileObjectIdentity.Read);
 

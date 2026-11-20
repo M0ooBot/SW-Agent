@@ -162,6 +162,21 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
+#if HOLD_OFF_PROBE
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var step) &&
+                step.ValueKind == JsonValueKind.String && step.GetString() == "closedStepProbe")
+            {
+                var app = (ISldWorks)instance.App;
+                var state = services.StateFor(instance);
+                var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                var findings = new List<JobFinding>();
+                var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                    services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+                var result = ClosedStepProbe.Run(app, host, hidden, run.Payload.GetProperty("args"), cancel);
+                result["HiddenOpenFindings"] = JsonSerializer.SerializeToNode(findings);
+                return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
 #endif
             var value = TestJobs.Run(run.Payload, services.SettingsFor(instance), services.StateFor(instance).Journal, cancel);
             return new Outcome(value, null, clock.ElapsedMilliseconds, 0, null);

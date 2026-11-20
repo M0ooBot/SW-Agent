@@ -18,6 +18,21 @@ internal static class MeasurementFixtureJob
     private const string Material = "Plain Carbon Steel";
     private static readonly double[][] Bounds = [[0, 0, 0, .04, .02, .01], [.05, 0, 0, .06, .01, .01]];
 
+#if HOLD_OFF_PROBE
+    internal static T WithProbeDecoy<T>(ISldWorks app, Func<ModelDoc2, T> inspect)
+    {
+        var path = _path ?? throw new InvalidOperationException("Prepare the independent measurement fixture first.");
+        var active = app.ActiveDoc;
+        try
+        {
+            if (!(_authority is { } authority && active is ModelDoc2 model))
+                throw new InvalidOperationException("The worker-owned decoy is not active.");
+            return authority.Act(FixtureGeneration.Read(app), path, model, () => inspect(model));
+        }
+        finally { ComObjects.Release(active); }
+    }
+#endif
+
     internal static JsonObject Run(ISldWorks app, JsonElement payload)
     {
         var action = payload.GetProperty("action").GetString();
