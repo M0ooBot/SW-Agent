@@ -77,6 +77,8 @@ Port the read helpers behind `connect-07-find-open-document` and `connect-08-fin
 
 Publish a versioned Kit reference assembly and the identical script wrapper the compiler uses. Advance Kit from 0.1.0 to 0.2.0 for the new contract, and set the new database package's `kit.version` and `minKit` accordingly. Compile all recipe and packaged script bodies against that Kit and installed 2024 interop using the database's `tools/compile_recipes`. Keep the manual compile workflow until CI has legitimate access to the interop. Publish only release assets owned by this project. Creating the public release feed requires the user's separate go-ahead.
 
+On November 20 the user chose local release review. Stage the candidate reference DLL, wrapper, checksums and recipe verification results locally. Public Kit publication, database release and the released-package pin await that review.
+
 Pin a released Kit version in the database. Validate `[Entry]` IDs against a pinned database manifest in SW-Agent CI. Source recipe status from the installed manifest in `kit_help`, including unknown IDs after a rollback. Use the Phase C package review for added or changed executable scripts. Pin the new database release and digest in SW-Agent after producing smoke evidence on the exact recipe bytes. Verify a Phase C bridge refuses the new package and a Phase D bridge handles its supported older package. Use the existing evidence schema and redaction rules in SW-Macro-Database. Each verified C# recipe gets its own passing full-scope record with the actual SolidWorks revision and observed values. Live 2024 acceptance remains due before Phase G.
 
 ## 8. Acceptance and build order
