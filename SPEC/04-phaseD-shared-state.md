@@ -81,6 +81,8 @@ Pin a released Kit version in the database. Validate `[Entry]` IDs against a pin
 
 Use disposable fixtures and an isolated test instance per SPEC/02 and SPEC/03. Measurements should use a solid with known geometry and density. Record numeric tolerances and the expected approximate-box behavior before the run. Verify the user can still work in the same window after every interactive case.
 
+For the whole-part measurement check, use two disjoint rectangular solids in the `Default` configuration. In millimetres their opposite corners are `(0, 0, 0)` to `(40, 20, 10)` and `(50, 0, 0)` to `(60, 10, 10)`. Give both bodies the same material with a known density of 7,800 kg/m³ and verify the assignment during fixture preparation. Together they have volume 0.000009 m³, mass 0.0702 kg and centre of mass `(0.023888889, 0.009444444, 0.005)` m. Allow 0.1% for mass and volume and 0.000001 m per centre coordinate. The approximate box runs from `(0, 0, 0)` to `(0.060, 0.020, 0.010)` m. Allow 0.00075 m per box coordinate and require the approximate flag. Select just the smaller body for one repeat so a selection-only measurement is distinguishable from the expected whole-part result.
+
 | Run | Required observation |
 |---|---|
 | Installed tools, Claude Code and Codex | Execute a read-only snippet and the installed script by ID. Verify numeric JSON, units, configuration, path translation, help and polling. Exercise Windows and WSL paths via the supported clients. Verify refusal of all three write/export scripts before execution. |
