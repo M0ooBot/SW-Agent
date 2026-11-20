@@ -43,10 +43,20 @@ internal static class AcceptanceSmoke
     public static async Task<int> RunAsync(SmokeOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        string pinZip;
+        try
+        {
+            pinZip = KnowledgeSmoke.FindPinnedZip(options.KnowledgeZip);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
         if (WorkerSmoke.Prepare(options, """
             SwAgent.Smoke --acceptance
               Phase B's cases in SPEC/02 §17's order, then Phase A's acceptance (§17 item 13: the worker and query runs,
-              each with a SolidWorks 2026 of its own).
+              each with a SolidWorks 2026 of its own), and Phase C's pinned knowledge lookups through the real shim.
             """ + "\n" + PhaseBIntro + "\n  About 15 minutes.") is { } refused)
             return refused;
         if (WorkerSmoke.WorkerExe(options) is not { } workerExe)
@@ -56,7 +66,12 @@ internal static class AcceptanceSmoke
         checks.Section("A§14 items 2, 4, 15 (Smoke worker)");
         await WorkerSmoke.RunSuiteAsync(WorkerSmoke.RunChecksAsync, workerExe, checks).ConfigureAwait(false);
         checks.Section("A§14 items 3, 15 (Smoke query)");
-        await WorkerSmoke.RunSuiteAsync(QuerySmoke.RunChecksAsync, workerExe, checks).ConfigureAwait(false);
+        await WorkerSmoke.RunSuiteAsync(async (sw, fixtures, worker, rows) =>
+        {
+            await QuerySmoke.RunChecksAsync(sw, fixtures, worker, rows).ConfigureAwait(false);
+            rows.Section("C§18.3 pinned knowledge lookups");
+            await KnowledgeSmoke.RunAsync(sw.Pid, pinZip, rows).ConfigureAwait(false);
+        }, workerExe, checks).ConfigureAwait(false);
         checks.EndSection();
         return Finish(checks);
     }
