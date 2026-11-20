@@ -143,11 +143,16 @@ internal sealed class ToolCatalog
 
     private static Tool TestJobDefinition()
     {
-        using var schema = JsonDocument.Parse("""
+#if HOLD_OFF_PROBE
+        const string probe = ", \"undoProbe\"";
+#else
+        const string probe = "";
+#endif
+        using var schema = JsonDocument.Parse($$"""
             {
               "type": "object",
               "properties": {
-                "what": { "type": "string", "enum": ["setPreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall", "measurementFixture", "assemblyTiming"], "description": "The test job (SPEC/02 §7.3, SPEC/04 §8)." },
+                "what": { "type": "string", "enum": ["setPreference", "setGraphics", "setCommandInProgress", "messageBox", "busyCall", "measurementFixture", "assemblyTiming"{{probe}}], "description": "The test job (SPEC/02 §7.3, SPEC/04 §8)." },
                 "args": { "type": "object", "description": "Its arguments: setPreference {kind, id, value, holdMs}, setGraphics {path, kind, holdMs}, setCommandInProgress {holdMs}, messageBox {text}, busyCall {path}, measurementFixture {action, pid, started, library}, assemblyTiming {action, pid, started, path}." },
                 "timeoutSeconds": { "type": "integer", "default": 30, "minimum": 1, "maximum": 3600, "description": "Compute deadline in seconds; default 30." }
               },

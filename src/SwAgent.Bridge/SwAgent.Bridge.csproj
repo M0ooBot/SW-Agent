@@ -19,6 +19,10 @@
     <ApplicationIcon>Tray\SwAgent.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\SwAgent.Core\SwAgent.Core.csproj" />
     <!-- The watchdog's dialog rule and process reads (SPEC/02 §5.2, §9.3), no COM. -->

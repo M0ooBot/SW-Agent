@@ -159,7 +159,7 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
-                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
+                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
 #endif

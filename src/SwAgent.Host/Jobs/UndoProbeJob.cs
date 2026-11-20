@@ -19,8 +19,9 @@ internal static class UndoProbeJob
     private static string? _folder;
     private static PreparedFixtureAuthority? _authority;
 
-    internal static JsonObject Run(ISldWorks app, JsonElement payload)
+    internal static JsonObject Run(ISldWorks app, JsonElement payload, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         var args = new Payload(payload, "undoProbe");
         var action = args.RequiredString("action");
         if (action == "prepare")
@@ -45,6 +46,10 @@ internal static class UndoProbeJob
             "openAdditional" => InspectPrepared(app, path, open: true),
             "closeFixture" => InspectPrepared(app, path, open: false),
             "sample" => ReadActive(app, path, close: false),
+#if HOLD_OFF_PROBE
+            "holdOff" when fixture == "dimension" => HoldOffProbe.Run(app, path, () => ReadActive(app, path, close: false), cancel),
+            "captureLive" when fixture == "dimension" => LiveCopyProbe.Run(app, path, () => ReadActive(app, path, close: false), cancel),
+#endif
             "reopen" => Reopen(app, path),
             "close" => ReadActive(app, path, close: true),
             _ => throw new InvalidOperationException($"Unknown undo probe action {action}."),

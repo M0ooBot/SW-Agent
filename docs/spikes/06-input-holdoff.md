@@ -1,5 +1,8 @@
 # Spike 6 — Input hold-off
 
+The [2026-11-20 follow-up](#2026-11-20-host-owned-hold-off) covers the floating PropertyManager
+edit and its model diff using an opt-in Host build.
+
 **Status: answered 2026-11-19, except the release key. The coordinator decided P6-1 to P6-6 the same day. The re-run
 P6-7 (the same night: part D twice, then part E) tested the way out (P6-2). A click on SolidWorks brought it to the
 front, and Esc Esc then ended the hold-off. A single, a held, a slow (2 s) and a 0.72 s pair of Esc did not. Esc on
@@ -69,6 +72,95 @@ SolidWorks'.
 | The wheel over SolidWorks (P6-7 d) | **Swallowed.** E1: the click at 1.85 s brought the frame to the front 48 ms later. Then the window swallowed **35** wheel messages over the model, from 2.60 s to about 8 s (`wheelSwallowed: 35`). The user: "so mouse wheel doesnt do anything its locked". The hook alone was not tried with the wheel; P6-1 does not use it. |
 | Two Esc between 0.5 s and 2 s apart (P6-7 a) | **About 0.72 s apart: it stayed on. About 0.36 s apart: it ended.** E1, step 3: Esc at 8.85 s and 9.58 s (`single`, **718 ms**). The user: "stay on". Step 4: Esc at 16.57 s and 16.93 s (`double`, **360 ms**), which ended it at 16.94 s (`esc-esc`). The user: "end", "step 4 (half a second) nothing odd", "Roughly half a second canceled the hold". So the user's "half a second" was about 0.36 s. One more Esc, at 13.03 s, stood alone (3,454 ms after the one before, 3,546 ms before the next), and the log does not say which step it was. Key times step by about 15.6 ms, so each gap is good to about ±16 ms. No pair between 0.36 s and 0.72 s was tried, so the 500 ms line itself was not probed. |
 | Esc on a SolidWorks dialog during the hold-off (P6-7 a) | **It answers the dialog and does not count toward Esc Esc.** E2: the click at 1.59 s brought the frame to the front 63 ms later. At 5.21 s the spike raised its box, a task dialog (`#32770`, "SOLIDWORKS Design") owned by the frame, at x 1529, y 587, inside the shield's bounds. The user clicked its title bar: "it definite was brought to the front", and they could drag it. Their one Esc, at 19.71 s, was seen with **the box in front** (`esc: "elsewhere"`, `foregroundIsSolidWorks: true`, `counted: false`). It was passed on, and the box closed by 19.76 s with `result: 7` (SolidWorks' Cancel; part A's OK gave 4). **The hold-off stayed on** (`boxClosedDuringHoldOffAtSeconds: 19.76`). The user: "yes it did esc closed it", "yes it was still on". The next click (23.24 s) was swallowed with no foreground try: the frame was already in front after the box closed (surprise 5). Esc at 24.17 s (`single`, no gap: the box's Esc is not remembered) and 24.31 s (`double`, logged as 141 ms, about 140 ms) ended it at 24.32 s. The user: "yets double clicking esc cancelled the hold". |
+
+## 2026-11-20 Host-owned hold-off
+
+The user floated the **Extrude PropertyManager** over the graphics area on a disposable copy of
+the spike 02 part. An isolated Debug bridge and shim sent test jobs to `SwAgent.Host`. The worker
+attached only to SolidWorks 2026 revision 34.0.0, PID 14944, process start
+`2026-11-20T04:35:27.1954633Z`. Its initial inventory was empty. The fixture came from
+`20261119-031926-spike02`, in scratch directory
+`C:\SwAgentSpikes\fixtures\phaseD-undo-e48a23b2fe5f45dba1db7e19c01ee0d5`.
+
+The user reported blocked model input and a successful edit through the floating pane before
+release. The worker detected **Esc Esc** at 24.47 s and confirmed hook and overlay removal. The
+overlay swallowed one click and brought the frame to the foreground. The run recorded zero wheel
+messages. The 2026-11-19 Part E run remains the wheel evidence.
+
+| Point | D1, mm | Volume, m³ | Stamp | Save flag |
+|---|---:|---:|---:|---|
+| Opened baseline | 20 | 0.00011483517687777564 | 138 | Clear |
+| Start of hold, with the PropertyManager open | 20 | — | 139 | Clear |
+| Released after the floating-panel edit | 25 | 0.00013989579662823852 | 149 | Set |
+| Saved, then hand Undo, sampled before any explicit rebuild or copy | 20 | 0.00011483517687777563 | 159 | Set |
+| Reopened original from disk read-only | 25 | 0.00013989579662823852 | 149 | Clear |
+
+The edit during hold left file size and last-write time unchanged. The user saw the model shorten
+immediately on Undo. Independent mass properties agreed with the original 20 mm geometry before
+any explicit rebuild or copy. The saved original still held the 25 mm geometry. The silent
+capture probe refused the dirty Undo state before writing a copy. After the disk control the
+worker verified zero open documents.
+
+A second disposable copy, in
+`C:\SwAgentSpikes\fixtures\phaseD-undo-f9eaec1901fe44be8a16873808aa643d`, tested a hand edit
+using the **Modify** dimension dialog. The user reported no visible extension at 25 mm and no
+visible shortening on Undo. A worker sample immediately after Save and Undo read 20 mm, stamp
+148 and a clear save flag. The subsequent mass properties read returned
+`0.00011483517687777564` m³, matching the 20 mm baseline. The capture then refused because its
+fresh precheck found the fixture dirty. A later sample read stamp 158 and a set save flag,
+with D1 still 20 mm and unchanged disk metadata. The state changed during this sequence.
+The run did not isolate the operation that caused the change. Reopening the original read-only
+gave 25 mm, stamp 148 and a clear save flag. The independent closed-file volume was
+`0.00013989579662823846` m³, and the final inventory was empty.
+
+A third disposable copy ran the silent API capture as the first Host action after the user's
+Modify, Save and Undo sequence. The copy's measured geometry matched the live 20 mm state,
+and the saved original still measured 25 mm. The source's stamp advanced from 148 to 158
+and its save flag changed from clear to set during the capture. See the
+[silent capture measurements](phaseE-live-part-capture.md#silent-worker-capture).
+
+### Reproduce the probe
+
+Build from a Windows-local checkout or mirror with the standard SolidWorks interop installed.
+The ordinary Debug and Release builds exclude the probe.
+
+```powershell
+dotnet build src/SwAgent.Smoke/SwAgent.Smoke.csproj -c Debug -p:EnableHoldOffProbe=true
+```
+
+Start a **separate disposable SolidWorks 2026 process** with no documents and use its actual PID
+and UTC start ticks. PowerShell can read the ticks using `(Get-Process -Id $swPid).StartTime.ToUniversalTime().Ticks`.
+Run from WSL with the matching Smoke output directory, which contains the bridge, shim and
+`worker/SwAgent.Host.exe`. The example uses the spike 02 fixture from this run.
+
+```bash
+python3 -i tools/e2-holdoff-probe.py /mnt/c/path/to/SwAgent.Smoke/bin/Debug/net10.0-windows/win-x64 PID UTC_START_TICKS 20261119-031926-spike02
+```
+
+1. Call `fixture("prepare")` and then `baseline = fixture("open", fixture="dimension")`. Save
+   `path = baseline["value"]["path"]` and run `measure(path)` for the 20 mm volume.
+2. In the disposable part, use **Edit Feature** on **Boss-Extrude1** and drag the PropertyManager
+   title bar over the graphics area, leaving exposed graphics beside it. Leave Depth at 20 mm.
+3. Call `hold = fixture("holdOff", fixture="dimension")`. Try a click on exposed graphics, change
+   Depth to 25 mm from the floating panel, then commit with the green check. Click exposed graphics
+   and press Esc twice within 500 ms. The probe is capped at 45 s and its RPC deadline is 75 s.
+   Record the user's observations, the result's before and after samples, and `measure(path)`.
+4. For the geometry control, save 25 mm once and press Ctrl+Z once without an explicit rebuild.
+   Call `fixture("sample", fixture="dimension")` and `measure(path)` before any copy or rebuild.
+   For the separate clean live-copy trial, use the Modify dimension dialog to set 25 mm, save,
+   and press Ctrl+Z. Call `fixture("captureLive", fixture="dimension")` immediately after Undo
+   and before measuring, because the clean state can change during subsequent calls. The action
+   samples the source itself and reports whether both samples match. Measure the returned copy
+   path separately if the action succeeds. A dirty source is refused.
+5. Call `fixture("reopen", fixture="dimension")` for a guarded read-only disk check, which closes
+   the fixture without saving the live Undo state. Measure the closed path and check
+   `tool("sw_query", code="OpenDocuments().Count")` returns zero. Exiting the Python client
+   disconnects the bridge but does not close a fixture left open.
+
+The opt-in probe deliberately applies the mechanism with an active PropertyManager to test its
+coverage. E2's real user-busy gate and its proposed **Release input** tray action are separate
+acceptance items. The current tray's **Stop now** is the Phase B worker stop. This probe also leaves
+the maximized-window z-order, stalled-thread, and killed `CommandInProgress` setter cases open.
 
 ## Decision
 

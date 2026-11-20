@@ -26,6 +26,10 @@ internal static class Program
         if (args is [Query.Server.CompileServer.Switch, .. var serverArgs])
             return Query.Server.CompileServer.RunFromCommandLine(serverArgs);
 
+#if HOLD_OFF_PROBE
+        HoldOffProbe.ConfigureDpi();
+#endif
+
         // First thing in the worker (SPEC/01 §8.2): Regex reads its default match timeout once, the
         // first time any code uses it, and option parsing may.
         QueryEnvironment.Configure();
