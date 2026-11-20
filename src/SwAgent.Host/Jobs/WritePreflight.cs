@@ -34,7 +34,7 @@ internal static class WritePreflight
         var loaded = host.OpenDocuments();
 
         cancel.ThrowIfCancellationRequested();
-        var output = Resolve(request.OutputFolder);
+        var output = ResolveDeclaredPath(request.OutputFolder, "Output folder");
         var protectedRoot = Resolve(dataRoot);
         if (Contains(output, protectedRoot) || Contains(protectedRoot, output))
             throw new IOException($"Output folder '{output}' intersects the SW-Agent data root.");
@@ -45,7 +45,7 @@ internal static class WritePreflight
         foreach (var requested in request.Targets)
         {
             cancel.ThrowIfCancellationRequested();
-            var path = Resolve(requested);
+            var path = ResolveDeclaredPath(requested, "Target");
             if (!string.Equals(Path.GetExtension(path), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 throw new IOException($"Target '{path}' did not resolve to a SolidWorks part.");
             if (Contains(output, path) || Contains(protectedRoot, path))
@@ -262,6 +262,14 @@ internal static class WritePreflight
         if (!resolved.Complete)
             throw new IOException($"Cannot establish the identity of '{path}' at '{resolved.Unreachable}': {resolved.Problem}");
         return Path.TrimEndingDirectorySeparator(resolved.Path);
+    }
+
+    internal static string ResolveDeclaredPath(string path, string role)
+    {
+        var resolved = Resolve(path);
+        if (!PathIdentity.Comparer.Equals(resolved, Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))))
+            throw new IOException($"{role} '{path}' resolves through an unsupported alias to '{resolved}'.");
+        return resolved;
     }
 
     internal static bool Contains(string directory, string path) => PathIdentity.Comparer.Equals(directory, path) ||

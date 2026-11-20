@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
-using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Win32.Files;
@@ -153,8 +152,8 @@ internal static class PackageStepDryRun
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
             throw new IOException("The packaged STEP dry run is currently scoped to SolidWorks 2026 SP0.");
 
-        var sourcePath = RequireCanonicalFolder(package.Parameters.GetProperty("sourceFolder").GetString()!);
-        var outputPath = RequireCanonicalFolder(package.Parameters.GetProperty("outputFolder").GetString()!);
+        var sourcePath = WritePreflight.ResolveDeclaredPath(package.Parameters.GetProperty("sourceFolder").GetString()!, "Source folder");
+        var outputPath = WritePreflight.ResolveDeclaredPath(package.Parameters.GetProperty("outputFolder").GetString()!, "Output folder");
         var recurse = package.Parameters.GetProperty("recurse").GetBoolean();
         if (WritePreflight.Contains(sourcePath, outputPath) || WritePreflight.Contains(outputPath, sourcePath))
             throw new IOException($"Source folder '{sourcePath}' and output folder '{outputPath}' must be disjoint.");
@@ -198,13 +197,6 @@ internal static class PackageStepDryRun
         return extension.Equals(".step", StringComparison.OrdinalIgnoreCase) || extension.Equals(".stp", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string RequireCanonicalFolder(string path)
-    {
-        var canonical = WritePreflight.Resolve(path);
-        if (!PathIdentity.Comparer.Equals(canonical, Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))))
-            throw new IOException($"Folder '{path}' resolves through an unsupported alias.");
-        return canonical;
-    }
 
     private static IEnumerable<string> Directories(Tree tree, bool recursive) => recursive
         ? tree.Entries.Where(entry => entry.IsDirectory).Reverse().Select(entry => Path.Combine(tree.Path, entry.RelativePath)).Append(tree.Path)

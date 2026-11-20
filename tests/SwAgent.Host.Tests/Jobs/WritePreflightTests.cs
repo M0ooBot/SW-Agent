@@ -55,6 +55,10 @@ public sealed class WritePreflightTests
             junction.WaitForExit();
             Assert.True(junction.ExitCode == 0, junction.StandardError.ReadToEnd());
 
+            Assert.Equal(target.FullName, WritePreflight.ResolveDeclaredPath(target.FullName, "Output folder"), StringComparer.OrdinalIgnoreCase);
+            var alias = Assert.Throws<IOException>(() => WritePreflight.ResolveDeclaredPath(link, "Output folder"));
+            Assert.Contains(link, alias.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(target.FullName, alias.Message, StringComparison.OrdinalIgnoreCase);
             var data = new DataRoot(link);
             var output = FileObjectIdentity.ReadDirectory(target.FullName);
             var refusal = Assert.Throws<IOException>(() => WritePreflight.RequireBackupCapability(data, output, backupBytes: 0));
