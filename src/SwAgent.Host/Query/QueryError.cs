@@ -22,36 +22,39 @@ internal sealed record QueryError(ErrorCode Code, string Message, ImmutableArray
 
     /// <summary>The query did not parse as statements or as one expression.</summary>
     /// <param name="problems">The parse errors.</param>
+    /// <param name="contract">The source contract and its diagnostic wording.</param>
     /// <returns>A <see cref="ErrorCode.CompileError"/>.</returns>
-    internal static QueryError Shape(IEnumerable<QueryProblem> problems) => Create(
+    internal static QueryError Shape(IEnumerable<QueryProblem> problems, CompileContract contract = CompileContract.Query) => Create(
         ErrorCode.CompileError,
-        "The query must be C# statements ending in `return …;`, or one expression, and it did not parse as that:",
+        contract == CompileContract.Script ? "The script must be a synchronous C# method body:" : "The query must be C# statements ending in `return …;`, or one expression, and it did not parse as that:",
         problems,
         hint: null);
 
     /// <summary>The query compiled with errors.</summary>
     /// <param name="diagnostics">The compilation's diagnostics; only errors are kept.</param>
+    /// <param name="contract">The source contract and its diagnostic wording.</param>
     /// <returns>A <see cref="ErrorCode.CompileError"/>.</returns>
-    internal static QueryError Compile(IEnumerable<Diagnostic> diagnostics)
+    internal static QueryError Compile(IEnumerable<Diagnostic> diagnostics, CompileContract contract = CompileContract.Query)
     {
         var errors = diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
         var problems = errors.Select(d =>
         {
-            var (line, column) = QuerySource.Locate(d.Location);
+            var (line, column) = QuerySource.Locate(d.Location, contract);
             return new QueryProblem(d.Id, d.Id + ": " + d.GetMessage(CultureInfo.InvariantCulture), line, column);
         });
         // CS0161 is "not all code paths return a value", reported on the wrapper's Run().
-        var hint = errors.Any(d => d.Id == "CS0161")
+        var hint = contract == CompileContract.Query && errors.Any(d => d.Id == "CS0161")
             ? "A query of several statements ends with `return …;`; a single expression needs neither `return` nor `;`."
             : null;
-        return Create(ErrorCode.CompileError, "The query did not compile:", problems, hint);
+        return Create(ErrorCode.CompileError, Header(contract), problems, hint);
     }
 
     /// <summary>The query could not be compiled, for a reason that is not a diagnostic.</summary>
     /// <param name="reason">Why.</param>
+    /// <param name="contract">The source contract and its diagnostic wording.</param>
     /// <returns>A <see cref="ErrorCode.CompileError"/>.</returns>
-    internal static QueryError Compile(string reason) =>
-        Create(ErrorCode.CompileError, "The query did not compile:", [new QueryProblem("compile", reason, null, null)], hint: null);
+    internal static QueryError Compile(string reason, CompileContract contract = CompileContract.Query) =>
+        Create(ErrorCode.CompileError, Header(contract), [new QueryProblem("compile", reason, null, null)], hint: null);
 
     /// <summary>The query uses constructs or members a read-only query may not use.</summary>
     /// <param name="problems">Each rejected construct or member, named.</param>
@@ -62,6 +65,10 @@ internal sealed record QueryError(ErrorCode Code, string Message, ImmutableArray
         problems,
         "A query may use Kit.Read, LINQ, the common collections, strings, Math and Regex (kit_help lists Kit.Read). " +
         "Code that needs more than reading goes through sw_run_snippet, which is not available yet.");
+
+    private static string Header(CompileContract contract) => contract == CompileContract.Script
+        ? "The script did not compile:"
+        : "The query did not compile:";
 
     private static QueryError Create(ErrorCode code, string header, IEnumerable<QueryProblem> problems, string? hint)
     {

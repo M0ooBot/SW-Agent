@@ -46,4 +46,9 @@
     <PackageReference Include="Basic.Reference.Assemblies.Net100" />
     <EmbeddedResource Include="Query\allowlist.txt" LogicalName="SwAgent.Host.Query.allowlist.txt" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Query/ScriptWrapper.cs.template" LogicalName="SwAgent.ScriptWrapper.cs" WithCulture="false" />
+    <None Update="Query/ScriptWrapper.cs.template" TargetPath="ScriptWrapper.cs.template"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

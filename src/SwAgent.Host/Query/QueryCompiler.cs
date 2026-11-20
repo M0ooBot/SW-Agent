@@ -61,12 +61,19 @@ internal sealed class QueryCompiler : IDisposable
 
     /// <summary>The cache key of <paramref name="code"/>: SHA-256 (hex) of the Kit version and the code.</summary>
     /// <param name="code">The agent's code.</param>
+    /// <param name="contract">The active query or script contract.</param>
     /// <returns>The key.</returns>
-    internal string KeyFor(string code)
+    internal string KeyFor(string code, CompileContract contract = CompileContract.Query)
     {
         ArgumentNullException.ThrowIfNull(code);
-        // Length-prefixed, so no version/code pair can collide with another.
-        var text = KitVersion.Length.ToString(CultureInfo.InvariantCulture) + ":" + KitVersion + "\n" + code;
+        var wrapper = contract == CompileContract.Script ? ScriptContract.Template.Value.Identity : QuerySource.Identity;
+        var interop = contract == CompileContract.Script ? ScriptContract.ReferenceIdentity.Value : "";
+        // The Host module version includes the build's compiler and pinned framework references
+        // without loading their embedded metadata into the worker.
+        var compiler = typeof(QueryCompiler).Module.ModuleVersionId;
+        var kit = typeof(Kit).Module.ModuleVersionId;
+        var text = string.Create(CultureInfo.InvariantCulture,
+            $"{contract}\n{wrapper}\n{compiler}\n{kit}\n{interop.Length}:{interop}{KitVersion.Length}:{KitVersion}{code}");
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
@@ -79,7 +86,7 @@ internal sealed class QueryCompiler : IDisposable
     /// <returns>The compiled query, or a <c>compile_error</c> / <c>rejected_symbol</c> error.</returns>
     /// <exception cref="InvalidOperationException">Called on an STA thread.</exception>
     internal QueryCompileResult Compile(string code, CancellationToken cancellationToken = default) =>
-        Compile(code, KeyFor(code), cancellationToken);
+        Compile(code, KeyFor(code), CompileContract.Query, cancellationToken);
 
     /// <summary>
     /// Starts and warms the compile server at worker start, and warms the worker's side (a small
@@ -107,7 +114,7 @@ internal sealed class QueryCompiler : IDisposable
     /// <summary>Compiles a query whose key the caller already computed.</summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     /// <exception cref="InvalidOperationException">Called on an STA thread.</exception>
-    internal QueryCompileResult Compile(string code, string key, CancellationToken cancellationToken)
+    internal QueryCompileResult Compile(string code, string key, CompileContract contract, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(code);
         // Compiling waits for the server for up to ServerWallClockLimit; on an STA thread that wait
@@ -117,13 +124,13 @@ internal sealed class QueryCompiler : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var started = Stopwatch.GetTimestamp();
         if (code.Length > Limits.MaxCodeLength)
-            return QueryCompileResult.Failed(QueryEmitter.TooLong(code.Length, Limits), Stopwatch.GetElapsedTime(started));
+            return QueryCompileResult.Failed(QueryEmitter.TooLong(code.Length, Limits, contract), Stopwatch.GetElapsedTime(started));
 
-        var response = _server.Compile(new CompileRequest(code, key, Limits), cancellationToken);
+        var response = _server.Compile(new CompileRequest(code, key, Limits, contract), cancellationToken);
         switch (response)
         {
             case CompileResponse.Compiled compiled:
-                return QueryCompileResult.Compiled(Load(key, compiled), fromCache: false, Stopwatch.GetElapsedTime(started), response.ServerElapsed);
+                return QueryCompileResult.Compiled(Load(key, compiled, contract), fromCache: false, Stopwatch.GetElapsedTime(started), response.ServerElapsed);
             case CompileResponse.Refused refused:
                 return QueryCompileResult.Failed(refused.Error, Stopwatch.GetElapsedTime(started), response.ServerElapsed);
             case CompileResponse.Exhausted { Costly: true } costly:
@@ -139,7 +146,7 @@ internal sealed class QueryCompiler : IDisposable
     public void Dispose() => _server.Dispose();
 
     /// <summary>Loads emitted bytes into a collectible context of their own.</summary>
-    private static CompiledQuery Load(string key, CompileResponse.Compiled compiled)
+    private static CompiledQuery Load(string key, CompileResponse.Compiled compiled, CompileContract contract)
     {
         var context = new QueryLoadContext("SwAgentQuery " + key[..Math.Min(16, key.Length)]);
         try
@@ -147,10 +154,13 @@ internal sealed class QueryCompiler : IDisposable
             using var image = new MemoryStream(compiled.Image, writable: false);
             using var symbols = new MemoryStream(compiled.Symbols, writable: false);
             var assembly = context.LoadFromStream(image, symbols);
-            var run = assembly.GetType(QuerySource.ClassName, throwOnError: true)!
-                .GetMethod(QuerySource.MethodName, BindingFlags.Public | BindingFlags.Static)!
-                .CreateDelegate<Func<object?>>();
-            return new CompiledQuery(key, context, run, compiled.Image.LongLength + compiled.Symbols.LongLength);
+            var isScript = contract == CompileContract.Script;
+            var method = assembly.GetType(isScript ? ScriptContract.ClassName : QuerySource.ClassName, throwOnError: true)!
+                .GetMethod(QuerySource.MethodName, BindingFlags.Public | BindingFlags.Static)!;
+            var bytes = compiled.Image.LongLength + compiled.Symbols.LongLength;
+            return isScript
+                ? new CompiledQuery(key, context, method.CreateDelegate<Action<ScriptContext>>(), bytes)
+                : new CompiledQuery(key, context, method.CreateDelegate<Func<object?>>(), bytes);
         }
         catch
         {

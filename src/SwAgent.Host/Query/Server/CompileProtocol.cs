@@ -8,7 +8,8 @@ namespace SwAgent.Host.Query.Server;
 /// <param name="Code">The agent's code.</param>
 /// <param name="Key">Its cache key (names the assembly).</param>
 /// <param name="Limits">What the compilation may cost.</param>
-internal sealed record CompileRequest(string Code, string Key, QueryLimits Limits);
+/// <param name="Contract">Which source and reference contract to compile.</param>
+internal sealed record CompileRequest(string Code, string Key, QueryLimits Limits, CompileContract Contract = CompileContract.Query);
 
 /// <summary>What the compile server answers.</summary>
 internal abstract record CompileResponse
@@ -43,6 +44,7 @@ internal static class CompileProtocol
     internal const int MaxFrameBytes = 64 * 1024 * 1024;
 
     private const byte RequestCompile = 1;
+    private const byte RequestCompileScript = 2;
     private const byte ResponseCompiled = 1;
     private const byte ResponseRefused = 2;
     private const byte ResponseExhausted = 3;
@@ -54,7 +56,7 @@ internal static class CompileProtocol
         ArgumentNullException.ThrowIfNull(request);
         WriteFrame(stream, writer =>
         {
-            writer.Write(RequestCompile);
+            writer.Write(request.Contract == CompileContract.Script ? RequestCompileScript : RequestCompile);
             writer.Write(request.Code);
             writer.Write(request.Key);
             var l = request.Limits;
@@ -80,8 +82,12 @@ internal static class CompileProtocol
         using var reader = ReadFrame(stream);
         if (reader is null)
             return null;
-        if (reader.ReadByte() != RequestCompile)
-            throw new InvalidDataException("Not a compile request.");
+        var contract = reader.ReadByte() switch
+        {
+            RequestCompile => CompileContract.Query,
+            RequestCompileScript => CompileContract.Script,
+            _ => throw new InvalidDataException("Not a compile request."),
+        };
         var code = reader.ReadString();
         var key = reader.ReadString();
         var limits = new QueryLimits
@@ -99,7 +105,7 @@ internal static class CompileProtocol
             ServerWallClockLimit = TimeSpan.FromTicks(reader.ReadInt64()),
             ServerMemoryLimitBytes = reader.ReadInt64(),
         };
-        return new CompileRequest(code, key, limits);
+        return new CompileRequest(code, key, limits, contract);
     }
 
     /// <summary>Writes a response frame.</summary>
