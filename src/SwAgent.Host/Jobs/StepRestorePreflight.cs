@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Win32.Files;
 
@@ -18,19 +19,30 @@ internal static class StepRestorePreflight
         if (prior.ChangeId != target.ChangeId)
             throw new IOException("The prior STEP publication has a different change ID.");
         using var archive = StepOutputChange.OpenArchive(prior, previous);
-        using var current = output.Find(target.FileName) is null ? null : output.Open(target.FileName);
-        ClosedStepAct.RequireOutputTree(target.OutputFolder, target.FileName, current is not null);
+        var protectedFiles = new HashSet<FileObjectIdentity>();
+        var inventory = WritePreflight.Inventory(output.Path, protectedFiles, cancel);
+        var files = inventory.Where(entry => !entry.Directory).Select(entry => entry.Path).ToArray();
+        using var observation = files.Length == 0 ? null : FileWriteObservation.Arm(files, cancel);
+        observation?.CaptureBaseline(cancel);
+        var tree = StepOutputInventory.Read(output, protectedFiles, cancel);
+        var selected = tree.SingleOrDefault(entry => PathIdentity.Comparer.Equals(entry.RelativePath, target.FileName));
+        if (selected is { IsDirectory: true })
+            throw new IOException("The selected STEP destination is an existing directory.");
+        var current = selected is null ? null : new WriteFileState(selected.Identity, selected.Length!.Value, selected.Sha256!);
+        if (!WritePreflight.Inventory(output.Path, protectedFiles, cancel).SequenceEqual(inventory) ||
+            observation?.Verify(cancel) is { Count: > 0 })
+            throw new IOException("The output tree changed while it was inspected before restore.");
         if (archive is null && current is null)
             throw new IOException("The STEP destination is already absent, so there is nothing to restore.");
-        var bytes = checked((current?.State.Length ?? 0) + (archive?.State.Length ?? 0));
+        var bytes = checked(tree.Sum(entry => entry.Length ?? 0) + (archive?.State.Length ?? 0));
         if (output.Identity.Volume != previous.Identity.Volume ||
             bytes > new DriveInfo(Path.GetPathRoot(previousPath)!).AvailableFreeSpace / 2)
             throw new IOException("The STEP restore requires enough space for its private backups on the same volume.");
         cancel.ThrowIfCancellationRequested();
         var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
-            target.FileName, State(current), State(archive));
+            target.FileName, current, State(archive), tree);
         var inputs = new StepRestoreInputs(plan, archive is null ? null : Path.Combine(previousPath, StepOutputChange.BackupLeaf),
-            current?.State != prior.Staged);
+            ClosedStepAct.ExistingState(current) != prior.Staged);
         return new JsonObject
         {
             ["summary"] = "Inspected the current STEP output and its previous backup.",

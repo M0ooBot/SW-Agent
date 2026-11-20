@@ -25,7 +25,8 @@ internal static class ClosedStepAct
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
             throw new IOException("Closed STEP export is verified only on SolidWorks 2026 SP0.");
         RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: true, cancel);
-        RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
+        if (plan.OutputTree is null)
+            RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
 
         using var backup = NewBackupDirectory(data, request.ChangeId);
         var work = backup.Path;
@@ -35,13 +36,16 @@ internal static class ClosedStepAct
         if (snapshot.Baseline.Length != plan.SourceState.Length ||
             !snapshot.Baseline.Sha256.Equals(plan.SourceState.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("The approved source bytes changed before backup.");
+        using var tree = plan.OutputTree is null ? null : StepOutputBackup.Capture(output, backup, plan.FileName,
+            new HashSet<FileObjectIdentity> { snapshot.Baseline.Identity }, plan.OutputTree, cancel);
         var transaction = new StepOutputChange(output, backup, plan.FileName);
         var manifest = transaction.BackUp(request.ChangeId, plan.Source, snapshot.Baseline, snapshot.BackupState, snapshot.ModifiedUtc,
-            ExistingState(plan.ExistingOutput));
+            ExistingState(plan.ExistingOutput), tree);
 
         using var ui = new UiDocumentScope();
         var before = CaptureSession(app, ui, cancel);
         RequireOriginal(snapshot, cancel);
+        CheckTree(plan.ExistingOutput is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
 
         var runtime = new ExportRuntime(app, caller, plan, snapshot, hidden, work, cancel);
@@ -57,7 +61,6 @@ internal static class ClosedStepAct
         snapshot.VerifyCopies();
         CheckSession(cancel);
         RequireOriginal(snapshot, cancel);
-        RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
         manifest = transaction.Publish(manifest,
             () => CheckBeforePublication(plan.ExistingOutput is not null),
             () => CheckBeforePublication(destinationPresent: false));
@@ -66,7 +69,8 @@ internal static class ClosedStepAct
         CheckSession(CancellationToken.None);
         manifest = transaction.Verify(manifest, () =>
         {
-            RequireOutputTree(plan.OutputFolder, plan.FileName, present: true);
+            tree?.VerifyArchive(CancellationToken.None);
+            CheckTree(present: true, requireApproved: false, CancellationToken.None);
             RequireOriginal(snapshot, CancellationToken.None);
         });
         var report = transaction.Report(manifest);
@@ -76,19 +80,31 @@ internal static class ClosedStepAct
             ["sessionPreserved"] = true,
             ["stepHashMatched"] = true,
             ["geometryImported"] = false,
+            ["outputTree"] = tree is null ? "selected leaf only" : "approved inventory, verified backups and final comparison",
+            ["outputNamespaceCoverage"] = "sampled without checking transient unrelated names",
         };
         return report;
 
         void CheckBeforePublication(bool destinationPresent)
         {
             cancel.ThrowIfCancellationRequested();
+            CheckTree(destinationPresent, requireApproved: true, cancel);
             // The original already passed dependency preflight and its bytes remain observed.
             // Re-run live ownership without attempting exclusive FileShare.None against our observer.
             RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
-            RequireOutputTree(plan.OutputFolder, plan.FileName, destinationPresent);
             CheckSession(cancel);
             RequireOriginal(snapshot, cancel);
+            tree?.RequireCoverage(reportFinding, cancel);
+            if (ui.Active(app) != before.Active || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(before.Models.Keys))
+            {
+                var changed = new JobFinding("changedDuringJob", "(session)", "The open documents or activation changed immediately before publication.");
+                reportFinding(changed);
+                throw new IOException(changed.Detail);
+            }
+            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
         }
+        void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
+            StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
 
         void CheckSession(CancellationToken token)
         {
@@ -134,7 +150,7 @@ internal static class ClosedStepAct
 
     private static void RequireSpace(string work, ClosedStepPlan plan)
     {
-        var backups = checked(plan.SourceState.Length + (plan.ExistingOutput?.Length ?? 0));
+        var backups = checked(plan.SourceState.Length + (plan.OutputTree?.Sum(entry => entry.Length ?? 0) ?? plan.ExistingOutput?.Length ?? 0));
         if (backups > new DriveInfo(Path.GetPathRoot(work)!).AvailableFreeSpace / 2)
             throw new IOException("There is insufficient free space for verified source and output backups.");
     }

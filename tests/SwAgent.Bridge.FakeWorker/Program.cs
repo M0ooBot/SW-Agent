@@ -591,16 +591,25 @@ internal static class Program
     {
         var source = new WriteFileState(new WriteFileIdentity(1, 2, 3), 100, new string('a', 64));
         var destination = new WriteFileState(new WriteFileIdentity(1, 4, 5), 200, new string('b', 64));
-        return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, destination);
+        return new(scope.Targets[0], source, scope.OutputFolder, new WriteFileIdentity(1, 6, 7), leaf, destination,
+            _stepRestore ? FakeOutputTree(leaf, destination) : null);
     }
 
     private static StepRestoreInputs FakeRestoreInputs(WriteRecoveryRequest target)
     {
         var current = new WriteFileState(new WriteFileIdentity(1, 9, 10), 3, new string('d', 64));
         var archived = new WriteFileState(new WriteFileIdentity(1, 11, 12), 2, new string('e', 64));
-        var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity, target.FileName, current, archived);
+        var plan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
+            target.FileName, current, archived, FakeOutputTree(target.FileName, current));
         return new(plan, Path.Combine(@"C:\Work\backups", target.ChangeId, "original-backup.step"), CurrentChanged: true);
     }
+
+    private static WriteOutputEntry[] FakeOutputTree(string leaf, WriteFileState selected) =>
+        new WriteOutputEntry[]
+        {
+            new(leaf, selected.Identity, false, selected.Length, DateTime.UnixEpoch, selected.Sha256),
+            new("sibling.txt", new(1, 13, 14), false, 14, DateTime.UnixEpoch, new string('f', 64)),
+        }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
         InstanceRef instance, string fileName, CancellationToken cancel)

@@ -4,4 +4,4 @@ The supported closed STEP snippet supplies one closed standalone part in targets
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-Use sw_undo_change with the backup route to request a separate confirmed restore for an eligible STEP change.
+The approval lists existing output entries that the worker inventories and backs up. The export publishes only the selected STEP. Use sw_undo_change with the backup route to request a separate confirmed restore for an eligible STEP change.

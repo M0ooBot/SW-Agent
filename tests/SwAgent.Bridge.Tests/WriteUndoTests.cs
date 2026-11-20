@@ -37,7 +37,10 @@ public sealed class WriteUndoTests
             @params = new { fileName = Leaf },
         });
         var exportId = export["id"]!.GetValue<string>();
-        (await presenter.Next()).Decision.SetResult(true);
+        var (exportReview, exportDecision) = await presenter.Next();
+        Assert.Contains(exportReview.Paths, path => path.Path == Path.Combine(Output, "sibling.txt") &&
+            path.BeforeSha256 == new string('f', 64));
+        exportDecision.SetResult(true);
         var exported = await Final(client, exportId);
         Assert.Equal("backup", exported["undo"]!.GetValue<string>());
 
@@ -55,10 +58,12 @@ public sealed class WriteUndoTests
         Assert.Contains("separate backup", review.Purpose, StringComparison.Ordinal);
         Assert.Null(review.Code);
         Assert.Collection(review.Paths, current => Assert.Equal(new string('d', 64), current.BeforeSha256),
-            archive => Assert.Equal(new string('e', 64), archive.BeforeSha256));
+            archive => Assert.Equal(new string('e', 64), archive.BeforeSha256),
+            sibling => Assert.Equal(Path.Combine(Output, "sibling.txt"), sibling.Path));
         var record = bridge.Host.Changes.Find(undoId)!;
         var approved = WriteRestoreRequest.Parse(record.Approval!.Value);
         Assert.Equal(exportId, approved.Plan.PriorChangeId);
+        Assert.Contains(approved.Plan.OutputTree!, entry => entry.RelativePath == "sibling.txt");
         Assert.Equal(review.PlanSha256, approved.PlanHash);
         confirm.SetResult(true);
         var restored = await Final(client, undoId);

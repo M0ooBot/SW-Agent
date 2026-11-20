@@ -96,7 +96,7 @@ internal partial class WriteApprovalWindow : Window
             .AppendLine();
         foreach (var path in approval.Paths)
             if (path.BeforeSha256 is { } hash)
-                text.AppendLine(path.Role + " SHA-256 · " + hash);
+                text.AppendLine(path.Path + " SHA-256 · " + hash);
         text.AppendLine("Plan SHA-256 · " + approval.PlanSha256);
         return text.ToString();
     }

@@ -15,11 +15,12 @@ internal static class StepRestoreAct
     private sealed class RecoveryOwnershipException(IOException inner) : IOException(inner.Message, inner);
 
     internal static JsonObject Run(WriteRestoreRequest request, AttachedInstance instance, DataRoot data,
-        Action<ChangeBoundary> acknowledge, CancellationToken cancel)
+        Action<ChangeBoundary> acknowledge, Action<JobFinding> reportFinding, CancellationToken cancel)
     {
         var plan = request.Plan;
         ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
-        ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
+        if (plan.OutputTree is null)
+            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
         var previousDirectory = Path.Combine(data.BackupsDir, plan.PriorChangeId);
         using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         var work = backup.Path;
@@ -31,28 +32,39 @@ internal static class StepRestoreAct
         if (prior.ChangeId != plan.PriorChangeId ||
             prior.OriginalBackup != archive)
             throw new IOException("The approved restore plan no longer matches the previous verified change.");
-        var bytes = checked((plan.Current?.Length ?? 0) + (plan.Archived?.Length ?? 0));
+        var bytes = checked((plan.OutputTree?.Sum(entry => entry.Length ?? 0) ?? plan.Current?.Length ?? 0) +
+            (plan.Archived?.Length ?? 0));
         if (bytes > new DriveInfo(Path.GetPathRoot(work)!).AvailableFreeSpace / 2)
             throw new IOException("There is insufficient free space for verified restore backups.");
+        using var tree = plan.OutputTree is null ? null : StepOutputBackup.Capture(output, backup, plan.FileName,
+            new HashSet<FileObjectIdentity>(), plan.OutputTree, cancel);
         var transaction = new StepOutputChange(output, backup, plan.FileName);
-        var manifest = transaction.StageRestore(request.ChangeId, prior, previous, ClosedStepAct.ExistingState(plan.Current));
+        var manifest = transaction.StageRestore(request.ChangeId, prior, previous, ClosedStepAct.ExistingState(plan.Current), tree);
         cancel.ThrowIfCancellationRequested();
+        CheckTree(plan.Current is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
         manifest = transaction.Publish(manifest,
             () => CheckBeforePublication(plan.Current is not null),
             () => CheckBeforePublication(destinationPresent: false));
         acknowledge(ChangeBoundary.Verifying);
         manifest = transaction.Verify(manifest, () =>
-            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Archived is not null));
+        {
+            tree?.VerifyArchive(CancellationToken.None);
+            CheckTree(plan.Archived is not null, requireApproved: false, CancellationToken.None);
+        });
         return transaction.Report(manifest);
+
+        void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
+            StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
 
         void CheckBeforePublication(bool destinationPresent)
         {
             cancel.ThrowIfCancellationRequested();
+            CheckTree(destinationPresent, requireApproved: true, cancel);
             ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
-            ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, destinationPresent);
+            tree?.RequireCoverage(reportFinding, cancel);
+            WritePreflight.RequireOnlyAttachedProcess(instance.Pid);
         }
-
     }
 
     internal static JsonObject Recover(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data,

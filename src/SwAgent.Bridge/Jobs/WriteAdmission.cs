@@ -458,17 +458,18 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             throw new ArgumentException("This executor supports only the guarded compiled single-part STEP route with complete file evidence.");
         var code = running.Original.GetProperty("code").GetString()!;
         var plan = new ClosedStepPlan(running.Instance, code, inputs.Source, inputs.SourceState, inputs.OutputFolder,
-            inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default");
+            inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree);
         var nonce = Guid.NewGuid();
         var intent = new WriteActRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
         _ = WriteActRequest.Parse(payload);
         var destination = Path.Combine(plan.OutputFolder, leaf);
-        var paths = new WriteApprovalPath[]
+        var paths = new List<WriteApprovalPath>
         {
             new("Closed source", plan.Source, plan.SourceState.Sha256),
             new(plan.ExistingOutput is null ? "Create STEP" : "Replace STEP", destination, plan.ExistingOutput?.Sha256),
         };
+        AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
         var review = Approval(running, "writes-new-files", running.Original.GetProperty("purpose").GetString()!,
             plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
@@ -494,12 +495,26 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         };
         if (inputs.ArchivePath is { } archive)
             paths.Add(new("Restore from backup", archive, plan.Archived?.Sha256));
+        AddSiblingApprovalPaths(paths, plan.OutputFolder, plan.FileName, plan.OutputTree);
         var purpose = $"Restore the STEP output from change {plan.PriorChangeId}.";
         if (inputs.CurrentChanged)
             purpose += " The current destination differs from the published receipt. This change takes a separate backup of the observed current state before restoring.";
         var review = Approval(running, "restore from backup", purpose, plan.Archived is null ? "Remove" : "Restore",
             target, null, paths, plan.OutputFolder, intent.PlanHash);
         return new(WriteRestoreRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
+    private static void AddSiblingApprovalPaths(List<WriteApprovalPath> paths, string root, string leaf,
+        IReadOnlyList<WriteOutputEntry>? tree)
+    {
+        if (tree is null)
+            return;
+        foreach (var entry in tree)
+        {
+            if (!PathIdentity.Comparer.Equals(entry.RelativePath, leaf))
+                paths.Add(new(entry.IsDirectory ? "Record existing directory" : "Back up existing sibling",
+                    Path.Combine(root, entry.RelativePath), entry.Sha256));
+        }
     }
 
     private static WriteRecoveryRequest ApprovedOutput(ChangeRecord previous, InstanceRef attached)
