@@ -30,6 +30,7 @@ internal static class Program
                SwAgent.Smoke undo-probe --sw-pid <pid> --fixture-run <spike02-run-id> [--worker <SwAgent.Host.exe>]
                SwAgent.Smoke recipe-evidence <pid> <start-iso-O> <material-library> <distro> <db-checkout>
                        <candidate-zip> <package-version> <zip-sha256> <new-evidence-directory>
+               SwAgent.Smoke assembly-timing <pid> <start-iso-O> <new-timing-log> [--reads-only]
           worker           the worker (build step 3) against a SolidWorks 2026 Smoke starts and closes itself
           query            sw_query (SPEC/01 §14 item 3) through the worker, and the deadline kill through the real bridge, against Smoke's own SolidWorks 2026
           phase-b          SPEC/02 §16's cases through the real bridge and shim, in §17's order, against SolidWorks 2026 instances Smoke starts;
@@ -57,6 +58,8 @@ internal static class Program
                 return UndoProbe.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (args.Length > 0 && args[0] == "recipe-evidence")
                 return RecipeEvidenceSmoke.RunAsync(args[1..]).GetAwaiter().GetResult();
+            if (args.Length > 0 && args[0] == "assembly-timing")
+                return AssemblyTimingSmoke.RunAsync(args[1..]).GetAwaiter().GetResult();
             if (Parse(args) is not { } options)
             {
                 Console.Error.WriteLine(Usage.Replace("CASES", string.Join(", ", PhaseBSmoke.Cases.Select(c => c.Name)), StringComparison.Ordinal));

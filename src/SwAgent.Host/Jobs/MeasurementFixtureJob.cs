@@ -187,7 +187,7 @@ internal static class MeasurementFixtureJob
         finally { ComObjects.Release(properties); }
     }
 
-    private static void Extrude(ModelDoc2 doc, double[] bounds)
+    internal static void Extrude(ModelDoc2 doc, double[] bounds)
     {
         var plane = (Feature)((PartDoc)doc).FeatureByName("Front Plane");
         var sketches = doc.SketchManager;
