@@ -9,7 +9,8 @@ namespace SwAgent.Core.Ipc;
 public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId, string OutputFolder,
     WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current = null, WriteFileState? Archived = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -20,7 +21,8 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
         if (Instance is not { Pid: > 0, Start: var start } || start == default ||
             !WriteActRequest.IsChangeId(PriorChangeId) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(OutputFolder) || !ClosedStepPlan.IsIdentity(OutputIdentity) ||
-            !ClosedStepPlan.IsStepLeaf(FileName) || (Current is null && Archived is null) ||
+            !(NativePart ? ClosedStepPlan.IsPartLeaf(FileName) : ClosedStepPlan.IsStepLeaf(FileName)) ||
+            (Current is null && Archived is null) || (NativePart && (Package is not null || OutputTree is not null || Archived is null)) ||
             (Current is not null && !ClosedStepPlan.IsFingerprint(Current)) ||
             (Archived is not null && !ClosedStepPlan.IsFingerprint(Archived)))
             throw new ArgumentException("The approved STEP restore scope is invalid.");

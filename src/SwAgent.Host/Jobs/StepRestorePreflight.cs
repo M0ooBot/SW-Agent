@@ -19,6 +19,25 @@ internal static class StepRestorePreflight
         if (prior.ChangeId != target.ChangeId)
             throw new IOException("The prior STEP publication has a different change ID.");
         using var archive = StepOutputChange.OpenArchive(prior, previous);
+        if (target.NativePart)
+        {
+            var currentIdentity = output.Find(target.FileName);
+            using var pinnedCurrent = currentIdentity is null ? null : output.OpenForBackup(target.FileName);
+            if (pinnedCurrent?.State.Identity != currentIdentity || archive is null)
+                throw new IOException("The current part or the original native backup could not be established.");
+            WritePreflight.RequireBackupCapability(data, output.Identity,
+                checked((pinnedCurrent?.State.Length ?? 0) + archive.State.Length));
+            var nativePlan = new StepRestorePlan(target.Instance, target.ChangeId, target.OutputFolder, target.OutputIdentity,
+                target.FileName, State(pinnedCurrent), State(archive), NativePart: true);
+            var nativeInputs = new StepRestoreInputs(nativePlan,
+                Path.Combine(previousPath, StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.FileName)),
+                pinnedCurrent?.State != prior.Staged);
+            return new JsonObject
+            {
+                ["summary"] = "Inspected the closed native part and its previous backup.",
+                ["stepRestoreInputs"] = nativeInputs.ToJson(),
+            };
+        }
         var protectedFiles = new HashSet<FileObjectIdentity>();
         var inventory = WritePreflight.Inventory(output.Path, protectedFiles, cancel);
         var files = inventory.Where(entry => !entry.Directory).Select(entry => entry.Path).ToArray();
