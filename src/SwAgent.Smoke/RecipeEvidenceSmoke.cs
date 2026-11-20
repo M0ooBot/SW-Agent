@@ -281,7 +281,8 @@ internal static class RecipeEvidenceSmoke
         {
             var id = string.Create(CultureInfo.InvariantCulture, $"{date}-{subject}-cs-{major}");
             var record = new { id, subject, language = "csharp", swRevision = revision, major, date, method = "smoke", result = "pass", scope = "full", observed };
-            File.WriteAllText(Path.Combine(staged, id + ".json"), JsonSerializer.Serialize(record, RecordOptions) + "\n");
+            File.WriteAllText(Path.Combine(staged, id + ".json"),
+                JsonSerializer.Serialize(record, RecordOptions).ReplaceLineEndings("\n") + "\n");
         }
         Directory.Move(staged, destination);
     }
