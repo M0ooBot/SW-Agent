@@ -83,7 +83,7 @@ internal static class KnowledgeSmoke
             (string?)result["summary"] ?? result.ToJsonString());
     }
 
-    private static async Task<(int ExitCode, string Output)> InstallAsync(string instance, string zip)
+    internal static async Task<(int ExitCode, string Output)> InstallAsync(string instance, string zip)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "SwAgent.Bridge.exe");
         var start = new ProcessStartInfo(exe)
