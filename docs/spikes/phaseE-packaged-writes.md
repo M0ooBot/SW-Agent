@@ -40,6 +40,8 @@ On 2026-11-20 the user approved `export-closed-step` by package ID in the Window
 
 The user approved backup undo `c_01M7X6SV0559T2S425G71M2ZHA`. The worker verified the destination's original absence. Its retained copy matched the exported bytes. The write slot cleared and the same SolidWorks process finished with zero open documents. The archived STEP, geometry, tool transcripts, package receipt, change records and final inventory are under `C:\SwAgentSpikes\e1-package-effectful-6d719a5`. Database commit `cb2d7b8` records passing evidence for the unchanged script source on major 34.
 
+The same public entry point ran with the local candidate `2.2.0-e1.2`, built from the new evidence. Archive SHA-256 was `029fe407990eb7449facb1b4b01eb3e8010c81b2f13b5b2bc0a81f90e31930a7`. On the matching major, change `c_01M7X70NWHEB15RD9HY4STPAB0` progressed directly from preflight to backup and act. It retained the source backup, preserved the session and produced an independently measured solid of the same volume. The durable stages and geometry are under `C:\SwAgentSpikes\e1-package-auto-6d719a5`.
+
 ## Registered Codex and Claude Code clients
 
 The developer installer installed the candidate, Native AOT shim, WSL launcher and four generated plugins in isolated client profiles. Native Codex on each platform used the app-server tool interface. Claude Code used a loopback model fixture that requested the public tools through its installed plugin. Each client discovered the candidate script, supplied native Windows or Ubuntu paths to the released importer’s dry run, and obtained its verified report again from `sw_change`.
@@ -52,3 +54,5 @@ The developer installer installed the candidate, Native AOT shim, WSL launcher a
 | Ubuntu Claude Code | `c_01M7X6WFPSRCESZ7VA10E2BSV4` |
 
 All four reported the expected platform, SolidWorks process and package. They obtained the same plan hash, two input backups, one output backup and preserved session state. Install output, individual tool transcripts and independent checks are under `C:\SwAgentSpikes\e1-registered-clients-6d719a5`.
+
+All four generated shell hooks accepted an ordinary shell command silently and returned an advisory for the direct-COM input. The check passed the command text to the installed hook on stdin, then verified its response and exit code. Results are in `hook-results.json` beside the client transcripts.

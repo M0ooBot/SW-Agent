@@ -5,8 +5,8 @@ description: How to work with SolidWorks through the SW-Agent tools (sw_*, db_*,
 
 # SW-Agent
 
-SW-Agent's bridge owns the connection to SolidWorks. Its tools read models and look things up in
-SW-Macro-Database; none of them changes a model. In Claude Code, use
+SW-Agent's bridge owns the connection to SolidWorks. It reads models, looks up automation recipes
+and runs supported file changes through its write gate. In Claude Code, use
 `mcp__plugin_sw-agent_swagent__<tool>`. In Codex, use the tools listed for the SW-Agent plugin.
 Knowledge package: SW-Macro-Database {{PACKAGE}}.
 
@@ -30,9 +30,13 @@ others, by API member or by topic.
   `gotchas_for` for its pitfalls. Trust an entry no further than its status: `verified` was seen
   working on the listed majors (32 = SolidWorks 2024, 34 = 2026); the C# recipe has its own status;
   an entry with no recipe needs translating, and the translation is unverified until it runs.
-- **Prefer a dedicated tool**, `sw_feature_tree` or `sw_references`, then `sw_query` for every
-  other read. `scripts_list` lists the database's prebuilt scripts and their status; no SW-Agent tool
-  runs them.
+- **Choose the tool for the operation.** Use `sw_feature_tree` or `sw_references` for those reads.
+  Check `scripts_list` for an installed script, its parameter roles, effect and evidence. Run a
+  supported script by ID with `sw_run_script`. Use `sw_query` for other verified reads. The
+  discovery text for `sw_run_snippet` gives the supported write scope on the attached worker.
+- **Before a write**, explain the intended change and name its targets and output folder. Prefer
+  a new output folder. Supply the declared effect and use the tray for any required approval.
+  A supported packaged dry run takes a backup and verifies an empty diff.
 - **`sw_query` code reads through `Kit.Read`:** `OpenDocuments()`, `References(path)`,
   `FeatureTree(path, filter)`, `Properties(path, configuration)`, `Configurations(path)`. `kit_help`
   documents them and their result types.
@@ -43,3 +47,7 @@ others, by API member or by topic.
 - **With sub-agents,** run lookups and planning in parallel, but keep SolidWorks calls to one agent.
 - **On `{pending: true, id}`, poll with `sw_change(id)`** until the result arrives; `sw_cancel(id)`
   stops a call you started.
+- **Check the outcome and verification** before reporting success. On `write_busy`, wait for the
+  active job, then read the current state and plan again. After a restart or lost response, use
+  `sw_changes_list` to find the original change before retrying. An eligible file change has a
+  backup undo route through `sw_undo_change`, with a separate confirmation.
