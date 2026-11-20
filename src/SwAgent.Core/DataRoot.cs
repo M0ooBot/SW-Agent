@@ -79,6 +79,21 @@ public sealed class DataRoot
     /// <summary><c>skills\</c>: installed knowledge packages.</summary>
     public string SkillsDir => Path.Combine(Root, "skills");
 
+    /// <summary><c>skills\current.json</c>: which installed package is current, which is previous, which versions are skipped (SPEC/03 §13.1).</summary>
+    public string CurrentJsonPath => Path.Combine(SkillsDir, "current.json");
+
+    /// <summary><c>skills.pending\</c>: one verified package waiting for the user's review, and its release record (SPEC/03 §13.1).</summary>
+    public string SkillsPendingDir => Path.Combine(Root, "skills.pending");
+
+    /// <summary><c>skills.staging\</c>: downloads and extractions in progress; emptied at every start of a knowledge operation (SPEC/03 §13.1).</summary>
+    public string SkillsStagingDir => Path.Combine(Root, "skills.staging");
+
+    /// <summary><c>knowledge.lock</c>: the knowledge lock, a file held open with no sharing by whoever writes the knowledge folders (SPEC/03 §13.1).</summary>
+    public string KnowledgeLockPath => Path.Combine(Root, "knowledge.lock");
+
+    /// <summary><c>cache\knowledge-update.json</c>: the update check's ETag, last check and outcome, retry time and last refusal (SPEC/03 §13.1).</summary>
+    public string KnowledgeUpdatePath => Path.Combine(CacheDir, "knowledge-update.json");
+
     /// <summary><c>index\</c>: search indexes built from packages.</summary>
     public string IndexDir => Path.Combine(Root, "index");
 
@@ -149,6 +164,16 @@ public sealed class DataRoot
     /// <param name="version">The package version, for example <c>0.0.0+1a2b3c4</c>.</param>
     /// <returns>The folder path.</returns>
     public string SkillsVersionDir(string version) => Path.Combine(SkillsDir, CheckVersion(version));
+
+    /// <summary><c>skills.pending\&lt;version&gt;\</c>: a package waiting for review.</summary>
+    /// <param name="version">The package version.</param>
+    /// <returns>The folder path.</returns>
+    public string PendingVersionDir(string version) => Path.Combine(SkillsPendingDir, CheckVersion(version));
+
+    /// <summary><c>skills.pending\&lt;version&gt;.release.json</c>: the release record of a package waiting for review.</summary>
+    /// <param name="version">The package version.</param>
+    /// <returns>The file path.</returns>
+    public string PendingReleasePath(string version) => Path.Combine(SkillsPendingDir, CheckVersion(version) + ".release.json");
 
     /// <summary>
     /// <c>index\&lt;version&gt;-&lt;sha8&gt;.db</c>: the search index of one package, named by its version and

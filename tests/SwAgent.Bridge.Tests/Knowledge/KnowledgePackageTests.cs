@@ -117,7 +117,7 @@ public sealed class KnowledgePackageTests : IDisposable
 
         var dir = Write(TestPackageBuilder.Standard());
         File.Delete(Path.Combine(dir, "skills", "sw-macro-database", "gotchas.json"));
-        Assert.StartsWith("skills/sw-macro-database/gotchas.json: cannot be read", Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message, StringComparison.Ordinal);
+        Assert.StartsWith("skills/sw-macro-database/gotchas.json: is missing", Assert.Throws<KnowledgePackageException>(() => KnowledgePackage.Load(dir)).Message, StringComparison.Ordinal);
     }
 
     [Theory]

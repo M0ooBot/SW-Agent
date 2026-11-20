@@ -1,5 +1,3 @@
-using System.IO;
-using Microsoft.Data.Sqlite;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
@@ -8,69 +6,147 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Knowledge;
 
 /// <summary>
-/// The bridge's knowledge tools over the installed package (SPEC/01 §9, SPEC/03 §11–§12): the package is
-/// <c>&lt;data root&gt;\skills\&lt;version&gt;\</c> and its index <c>&lt;data root&gt;\index\&lt;version&gt;-&lt;sha8&gt;.db</c>,
-/// built if missing. Loaded on first use (the bridge calls <see cref="TryLoad"/> at start, off the UI
-/// thread, so the first call does not pay for an index build); while the package is missing or
-/// unreadable every tool answers <c>not_found</c> saying so, and the next call tries again, so a
-/// package installed while the bridge runs is picked up. Knowledge tools answer in every worker
-/// state (SPEC/01 §5.4): nothing here touches the worker. Thread-safe.
+/// The bridge's knowledge tools over the current package (SPEC/01 §9, SPEC/03 §11–§13.4): the package the knowledge
+/// queue (<see cref="KnowledgeUpdater"/>) switches it to, under <c>&lt;data root&gt;\skills\&lt;version&gt;\</c> with its index
+/// <c>index\&lt;version&gt;-&lt;sha8&gt;.db</c>. <b>The switch</b> (SPEC/03 §13.4): the new package's index is opened (built if
+/// missing) before the service's lock is taken, then one reference is swapped; lookups in flight finish on the old one,
+/// whose connection pool is cleared when the last of them ends. Lookups never wait for a download, a verification or an
+/// install, only for that swap. While no package is loaded every tool answers <c>not_found</c> with the reason the queue
+/// gave (<see cref="Unavailable"/>). Knowledge tools answer in every worker state (SPEC/01 §5.4). Thread-safe.
 /// </summary>
 internal sealed class KnowledgeService : IDisposable
 {
+    /// <summary>What lookups answer before the queue's first operation has loaded the current package.</summary>
+    public const string LoadingProblem = "The knowledge package is loading; try again in a moment.";
+
     private readonly Lock _gate = new();
-    private readonly string _packageDir;
-    private readonly string _skillsDir;
-    private readonly string _cloneDir;
     private readonly DataRoot _dataRoot;
-    private readonly string? _instance;
     private readonly IPathSystem? _drives;
-    private KnowledgeTools? _tools;
-    private KnowledgeIndex? _index;
+    private Loaded? _loaded;
+    private readonly List<Loaded> _retired = [];
+    private string _problem = LoadingProblem;
     private bool _disposed;
 
-    /// <summary>The knowledge tools for one package version under a data root.</summary>
+    /// <summary>The knowledge tools of a data root, with nothing loaded yet.</summary>
     /// <param name="dataRoot">The data root.</param>
-    /// <param name="packageVersion">The package version, such as <see cref="KnowledgePin.PackageVersion"/>.</param>
     /// <param name="drives">Mapped-drive answers for paths rendered for WSL callers; null treats every drive as fixed.</param>
-    public KnowledgeService(DataRoot dataRoot, string packageVersion, IPathSystem? drives)
+    public KnowledgeService(DataRoot dataRoot, IPathSystem? drives)
     {
-        ArgumentNullException.ThrowIfNull(dataRoot);
-        PackageVersion = packageVersion;
+        _dataRoot = dataRoot ?? throw new ArgumentNullException(nameof(dataRoot));
         _drives = drives;
-        _packageDir = dataRoot.SkillsVersionDir(packageVersion);
-        _skillsDir = dataRoot.SkillsDir;
-        _cloneDir = Path.Combine(dataRoot.CacheDir, "SW-Macro-Database");
-        _instance = dataRoot.Instance;
-        _dataRoot = dataRoot;
     }
 
-    /// <summary>The package version this service reads.</summary>
-    public string PackageVersion { get; }
+    /// <summary>The service the product uses.</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <returns>The service.</returns>
+    public static KnowledgeService ForProduct(DataRoot dataRoot) => new(dataRoot, new WindowsPathSystem());
 
-    /// <summary>Whether the package is loaded and its index open.</summary>
+    /// <summary>The version lookups answer from now, or null (read live: <c>sw_status</c>'s <c>versions.package</c>).</summary>
+    public string? PackageVersion
+    {
+        get
+        {
+            lock (_gate)
+                return _loaded?.Package.Version;
+        }
+    }
+
+    /// <summary>The package lookups answer from now, or null.</summary>
+    public KnowledgePackage? Package
+    {
+        get
+        {
+            lock (_gate)
+                return _loaded?.Package;
+        }
+    }
+
+    /// <summary>Versions that still have open lookups, plus the loaded version for new lookups.</summary>
+    public HashSet<string> ProtectedVersions()
+    {
+        lock (_gate)
+        {
+            _retired.RemoveAll(loaded => !loaded.InUse);
+            var versions = _retired.Select(loaded => loaded.Package.Version).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (_loaded is { } loaded)
+                versions.Add(loaded.Package.Version);
+            return versions;
+        }
+    }
+
+    /// <summary>Whether a package is loaded.</summary>
     public bool IsLoaded
     {
         get
         {
             lock (_gate)
-                return _tools is not null;
+                return _loaded is not null;
         }
     }
 
-    /// <summary>The service for the package pinned in <c>knowledge.pin</c>.</summary>
-    /// <param name="dataRoot">The data root.</param>
-    /// <returns>The service.</returns>
-    public static KnowledgeService ForPinnedPackage(DataRoot dataRoot) =>
-        new(dataRoot, KnowledgePin.PackageVersion, new WindowsPathSystem());
-
-    /// <summary>Loads the package and opens its index, building the index when it is missing. Idempotent.</summary>
-    /// <param name="problem">Why the package could not be loaded, for the agent and the tray.</param>
-    /// <returns>Whether the tools are ready.</returns>
-    public bool TryLoad(out string? problem)
+    /// <summary>Why nothing is loaded (what lookups answer), or null when a package is.</summary>
+    public string? Problem
     {
+        get
+        {
+            lock (_gate)
+                return _loaded is null ? _problem : null;
+        }
+    }
+
+    /// <summary>
+    /// Switches lookups to a package: opens its index (building it when missing) first, then swaps (SPEC/03 §13.4). Call
+    /// under the knowledge lock (it may write <c>index\</c>).
+    /// </summary>
+    /// <param name="package">The package, loaded from its installed folder.</param>
+    /// <exception cref="KnowledgePackageException">The package's index cannot be built from its <c>search.sql</c>.</exception>
+    /// <exception cref="Microsoft.Data.Sqlite.SqliteException">The index cannot be opened.</exception>
+    /// <exception cref="System.IO.IOException">The index cannot be written.</exception>
+    public void Switch(KnowledgePackage package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        var index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_dataRoot, package), package);
+        var next = new Loaded(package, index, new KnowledgeTools(package, index, _drives));
+        Loaded? old;
         lock (_gate)
-            return LoadLocked(out problem) is not null;
+        {
+            if (_disposed)
+            {
+                next.Retire();
+                throw new ObjectDisposedException(nameof(KnowledgeService));
+            }
+            old = _loaded;
+            _loaded = next;
+            if (old is not null)
+                _retired.Add(old);
+        }
+        old?.Retire();
+    }
+
+    /// <summary>Drops the loaded package (if any): lookups answer <c>not_found</c> with this text until the next switch.</summary>
+    /// <param name="problem">Why there is no package, for the agent.</param>
+    public void Unavailable(string problem)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(problem);
+        Loaded? old;
+        lock (_gate)
+        {
+            old = _loaded;
+            _loaded = null;
+            _problem = problem;
+            if (old is not null)
+                _retired.Add(old);
+        }
+        old?.Retire();
+    }
+
+    /// <summary>Sets what lookups answer while nothing is loaded, keeping a loaded package.</summary>
+    /// <param name="problem">The text.</param>
+    public void SetProblem(string problem)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(problem);
+        lock (_gate)
+            _problem = problem;
     }
 
     /// <inheritdoc cref="KnowledgeTools.DbSearch"/>
@@ -88,69 +164,89 @@ internal sealed class KnowledgeService : IDisposable
     /// <inheritdoc cref="KnowledgeTools.GotchasFor"/>
     public ToolResult GotchasFor(IReadOnlyList<string>? members, string? topic, string? language) => Run(t => t.GotchasFor(members, topic, language));
 
-    /// <summary>Closes the index's pooled connections.</summary>
+    /// <summary>Closes the index's pooled connections (once the lookups in flight end).</summary>
     public void Dispose()
     {
+        Loaded? old;
         lock (_gate)
         {
             if (_disposed)
                 return;
             _disposed = true;
-            _tools = null;
-            _index?.Dispose();
-            _index = null;
+            old = _loaded;
+            _loaded = null;
         }
+        old?.Retire();
     }
-
-    /// <summary>
-    /// How to install the pinned package (SPEC/01 §9, §10): the dev install, which builds it (for this
-    /// data root's test instance, if it has one), or the package script on its own.
-    /// </summary>
-    /// <param name="replace">Whether a folder of the wrong package is in the way, which the scripts replace only when forced.</param>
-    private string InstallHint(bool replace) =>
-        $"Install it on Windows from the SW-Agent repository with tools\\dev-install.ps1{(_instance is null ? "" : " -Instance " + _instance)}{(replace ? " -ForceKnowledge" : "")}, " +
-        $"or build only the package with tools\\build-knowledge-package.ps1 -Clone \"{_cloneDir}\" -SkillsDir \"{_skillsDir}\"{(replace ? " -Force" : "")}; then restart SW-Agent.";
 
     private ToolResult Run(Func<KnowledgeTools, ToolResult> call)
     {
-        KnowledgeTools? tools;
-        string? problem;
+        Loaded? loaded;
+        string problem;
         lock (_gate)
-            tools = LoadLocked(out problem);
-        return tools is null ? ToolResult.Failure(ErrorCode.NotFound, problem!) : call(tools);
-    }
-
-    /// <summary>The loaded tools, loading them first if needed; null with the reason when they cannot be loaded. Holds <see cref="_gate"/>.</summary>
-    private KnowledgeTools? LoadLocked(out string? problem)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        problem = null;
-        if (_tools is not null)
-            return _tools;
-        if (!File.Exists(Path.Combine(_packageDir, "package.json")))
         {
-            // A folder without package.json is in the way of the script unless it is told to replace it.
-            problem = $"The knowledge package {PackageVersion} is not installed (expected at {_packageDir}). {InstallHint(replace: Directory.Exists(_packageDir))}";
-            return null;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            loaded = _loaded;
+            problem = _problem;
+            loaded?.Enter();
         }
+        if (loaded is null)
+            return ToolResult.Failure(ErrorCode.NotFound, problem);
         try
         {
-            var package = KnowledgePackage.Load(_packageDir);
-            if (!string.Equals(package.Version, PackageVersion, StringComparison.Ordinal))
-            {
-                problem = $"The knowledge package at {_packageDir} is version {package.Version} (its package.json), not {PackageVersion} as this bridge expects (knowledge.pin). {InstallHint(replace: true)}";
-                return null;
-            }
-            _index = KnowledgeIndex.OpenOrBuild(KnowledgeIndex.PathFor(_dataRoot, package), package);
-            return _tools = new KnowledgeTools(package, _index, _drives);
+            return call(loaded.Tools);
         }
-        catch (Exception ex) when (ex is KnowledgePackageException or SqliteException or IOException or UnauthorizedAccessException)
+        finally
         {
-            // A malformed package needs replacing; an index or file-system error does not call for a rebuild.
-            problem = ex is KnowledgePackageException
-                ? $"The knowledge package {PackageVersion} at {_packageDir} cannot be used: {ex.Message} {InstallHint(replace: true)}"
-                : $"The knowledge package {PackageVersion} at {_packageDir} cannot be used: {ex.Message}";
-            return null;
+            loaded.Exit();
+        }
+    }
+
+    /// <summary>A loaded package with its index and the lookups using it; its pool is cleared once retired and unused.</summary>
+    private sealed class Loaded(KnowledgePackage package, KnowledgeIndex index, KnowledgeTools tools)
+    {
+        private readonly Lock _gate = new();
+        private int _users;
+        private bool _retired;
+
+        public KnowledgePackage Package => package;
+
+        public KnowledgeTools Tools => tools;
+
+        public bool InUse
+        {
+            get
+            {
+                lock (_gate)
+                    return _users > 0;
+            }
+        }
+
+        public void Enter()
+        {
+            lock (_gate)
+                _users++;
+        }
+
+        public void Exit()
+        {
+            lock (_gate)
+            {
+                if (--_users > 0 || !_retired)
+                    return;
+            }
+            index.Dispose();
+        }
+
+        public void Retire()
+        {
+            lock (_gate)
+            {
+                _retired = true;
+                if (_users > 0)
+                    return;
+            }
+            index.Dispose();
         }
     }
 }

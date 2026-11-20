@@ -22,7 +22,7 @@ public sealed class KnowledgeToolsTests : IDisposable
     {
         _dataRoot = new DataRoot(_temp.Path);
         TestPackages.Install(_dataRoot);
-        _service = new KnowledgeService(_dataRoot, TestPaths.FixtureVersion, drives: null);
+        _service = TestPackages.Service(_dataRoot);
     }
 
     public void Dispose()
@@ -32,16 +32,54 @@ public sealed class KnowledgeToolsTests : IDisposable
     }
 
     [Fact]
-    public void Loading_builds_the_index_under_the_data_root()
+    public void A_switch_builds_the_index_under_the_data_root()
     {
-        Assert.False(_service.IsLoaded);
-        Assert.True(_service.TryLoad(out var problem), problem);
-        Assert.Null(problem);
         Assert.True(_service.IsLoaded);
+        Assert.Null(_service.Problem);
+        Assert.Equal(TestPaths.FixtureVersion, _service.PackageVersion);
         var package = KnowledgePackage.Load(_dataRoot.SkillsVersionDir(TestPaths.FixtureVersion));
         var index = KnowledgeIndex.PathFor(_dataRoot, package);
         Assert.Equal($"{TestPaths.FixtureVersion}-{package.PackageJsonSha256[..8]}.db", Path.GetFileName(index));
         Assert.Equal([index], Directory.GetFiles(_dataRoot.IndexDir));
+    }
+
+    [Fact]
+    public void Until_a_package_is_switched_in_every_tool_answers_why_not()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        using var service = new KnowledgeService(root, drives: null);
+
+        Assert.False(service.IsLoaded);
+        Assert.Null(service.PackageVersion);
+        Assert.Equal(KnowledgeService.LoadingProblem, (string?)Error(service.DbSearch("title"), ErrorCode.NotFound)["message"]);
+
+        service.Unavailable("No knowledge package in this test instance.");
+        foreach (var result in new[] { service.DbSearch("title"), service.DbEntry("x", null, CallerInfo.Windows), service.ScriptsList(), service.ApiStatus("GetTitle"), service.GotchasFor(null, "always", null) })
+            Assert.Equal("No knowledge package in this test instance.", (string?)Error(result, ErrorCode.NotFound)["message"]);
+
+        TestPackages.Install(root);
+        service.Switch(KnowledgePackage.Load(root.SkillsVersionDir(TestPaths.FixtureVersion)));
+        Assert.Equal("reading-01-read-the-title", (string?)Rows(Ok(service.DbSearch("title")))[0][0]);
+        Assert.Null(service.Problem);
+    }
+
+    [Fact]
+    public void A_broken_search_statement_fails_the_switch_and_the_old_package_keeps_answering()
+    {
+        using var temp = new TempFolder();
+        var root = new DataRoot(temp.Path);
+        TestPackages.Install(root);
+        using var service = TestPackages.Service(root);
+        var builder = TestPackageBuilder.Standard("2.0.0");
+        builder.SearchSql = builder.SearchSql.Replace("SELECT id FROM entries", "SELECT nothing FROM entries", StringComparison.Ordinal);
+        var broken = KnowledgePackage.Load(builder.WriteFolder(root.SkillsVersionDir("2.0.0")));
+
+        var ex = Assert.Throws<KnowledgePackageException>(() => service.Switch(broken));
+
+        Assert.Contains("search.sql: entries.search fails (", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(TestPaths.FixtureVersion, service.PackageVersion);
+        Assert.True(service.DbSearch("title").Ok);
     }
 
     [Fact]
@@ -197,7 +235,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
         builder.Entries[2] = builder.Entries[2] with { SupersededBy = "connect-01-attach" };
         TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         var result = Ok(service.DbEntry("features-01-fillet", null, CallerInfo.Windows));
 
@@ -218,7 +256,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         var file = Path.Combine(dir, "skills", "sw-macro-database", "entries", "features", "01-fillet.md");
         var whole = File.ReadAllText(file);
         Assert.True(whole.Length > ResultText.MaxResultChars);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         var wsl = service.DbEntry("features-01-fillet", null, CallerInfo.Wsl("Ubuntu"));
         var json = Ok(wsl);
@@ -245,7 +283,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         var code = recipe.Code + string.Concat(Enumerable.Range(1, 800).Select(i => $"var x{i} = \"a line of code\";\n\n"));
         builder.Entries[0] = builder.Entries[0] with { Recipe = recipe with { Code = code } };
         var dir = TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         var result = service.DbEntry("reading-01-read-the-title", "recipe", CallerInfo.Windows);
         var json = Ok(result);
@@ -268,7 +306,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         Assert.True(code.Length > 25_000);
         builder.Entries[0] = builder.Entries[0] with { Recipe = recipe with { Code = code } };
         TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         var result = service.DbEntry("reading-01-read-the-title", "full", CallerInfo.Windows);
         var json = Ok(result);
@@ -294,7 +332,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         var sections = Enumerable.Range(1, 40).Select(i => $"## Section {i}\n\n" + string.Concat(Enumerable.Repeat("A line of text.\n", 40)) + "\n");
         builder.Entries[0] = builder.Entries[0] with { Body = builder.Entries[0].Body + string.Concat(sections) };
         TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         var result = service.DbEntry("reading-01-read-the-title", "full", CallerInfo.Windows);
         var json = Ok(result);
@@ -319,39 +357,12 @@ public sealed class KnowledgeToolsTests : IDisposable
         var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
         builder.Entries[2] = builder.Entries[2] with { Title = "Fillet\nthe edges" };
         TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         var result = Ok(service.DbEntry("features-01-fillet", null, CallerInfo.Windows));
 
         Assert.StartsWith("Entry features-01-fillet: Fillet the edges (", (string?)result["summary"], StringComparison.Ordinal);
         Assert.Equal("Fillet\nthe edges", (string?)result["title"]);
-    }
-
-    [Fact]
-    public void A_package_of_another_version_is_reported()
-    {
-        using var temp = new TempFolder();
-        var root = new DataRoot(temp.Path);
-        var builder = TestPackageBuilder.Standard("2.0.0");
-        builder.WriteFolder(root.SkillsVersionDir(TestPaths.FixtureVersion));
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
-
-        var error = Error(service.DbSearch("title"), ErrorCode.NotFound);
-        Assert.Contains("is version 2.0.0", (string?)error["message"], StringComparison.Ordinal);
-        Assert.Contains("not " + TestPaths.FixtureVersion, (string?)error["message"], StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void A_schema_1_package_is_refused()
-    {
-        using var temp = new TempFolder();
-        var root = new DataRoot(temp.Path);
-        var dir = TestPackages.Install(root);
-        File.WriteAllText(Path.Combine(dir, "package.json"), $$"""{"schema": 1, "version": "{{TestPaths.FixtureVersion}}"}""");
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
-
-        var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
-        Assert.Contains("package.json: schema 1 is not supported; this bridge reads schema 2", (string?)error["message"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -511,7 +522,7 @@ public sealed class KnowledgeToolsTests : IDisposable
         var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
         builder.Gotchas.AddRange(Enumerable.Range(20, 8).Select(n => new TestGotcha(n, $"Rebuild trap {n}", false, [], [n % 2 == 0 ? "all" : "pywin32"], "\nA rebuild trap.\n")));
         TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
+        using var service = TestPackages.Service(root);
 
         Assert.Equal([20, 22, 24, 26], Rows(Ok(service.GotchasFor(null, "rebuild", null))).Select(r => (int)r[0]!).Order());
         Assert.Equal(KnowledgeTools.TopicLimit, Rows(Ok(service.GotchasFor(null, "rebuild", "any"))).Count);
@@ -540,69 +551,6 @@ public sealed class KnowledgeToolsTests : IDisposable
         Error(_service.GotchasFor(["Name", "not a member"], null, null), ErrorCode.InvalidArgument);
         Error(_service.GotchasFor(["Name"], null, "vba"), ErrorCode.InvalidArgument);
         Error(_service.GotchasFor(null, "names", "all"), ErrorCode.InvalidArgument);
-    }
-
-    [Fact]
-    public void A_missing_package_is_reported_and_picked_up_once_installed()
-    {
-        using var temp = new TempFolder();
-        var root = new DataRoot(temp.Path);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
-
-        var error = Error(service.DbSearch("title"), ErrorCode.NotFound);
-        Assert.Contains(root.SkillsVersionDir(TestPaths.FixtureVersion), (string?)error["message"], StringComparison.Ordinal);
-        Assert.False(service.TryLoad(out var problem));
-        Assert.Contains("not installed", problem, StringComparison.Ordinal);
-        Assert.Contains("tools\\dev-install.ps1,", problem, StringComparison.Ordinal);
-
-        // A folder without package.json is in the way: the scripts replace it only when forced.
-        Directory.CreateDirectory(root.SkillsVersionDir(TestPaths.FixtureVersion));
-        Assert.False(service.TryLoad(out problem));
-        Assert.Contains("dev-install.ps1 -ForceKnowledge,", problem, StringComparison.Ordinal);
-        Directory.Delete(root.SkillsVersionDir(TestPaths.FixtureVersion));
-
-        TestPackages.Install(root);
-
-        Assert.Equal("reading-01-read-the-title", (string?)Rows(Ok(service.DbSearch("title")))[0][0]);
-    }
-
-    [Fact]
-    public void A_test_instance_is_told_to_install_that_instance()
-    {
-        using var temp = new TempFolder();
-        var root = new DataRoot(temp.Path, "smoke1");
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
-
-        Assert.False(service.TryLoad(out var problem));
-        Assert.Contains("tools\\dev-install.ps1 -Instance smoke1,", problem, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void A_broken_search_statement_is_reported_at_load_not_at_the_first_lookup()
-    {
-        using var temp = new TempFolder();
-        var root = new DataRoot(temp.Path);
-        var builder = TestPackageBuilder.Standard(TestPaths.FixtureVersion);
-        builder.SearchSql = builder.SearchSql.Replace("SELECT id FROM entries", "SELECT nothing FROM entries", StringComparison.Ordinal);
-        TestPackages.Install(root, builder);
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
-
-        var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
-        Assert.Contains("search.sql: entries.search fails (", (string?)error["message"], StringComparison.Ordinal);
-        Assert.False(service.TryLoad(out _));
-    }
-
-    [Fact]
-    public void A_malformed_package_is_reported()
-    {
-        using var temp = new TempFolder();
-        var root = new DataRoot(temp.Path);
-        var dir = TestPackages.Install(root);
-        File.WriteAllText(Path.Combine(dir, "skills", "sw-macro-database", "manifest.json"), """{"schema": 2, "entries": [{"id": 3}]}""");
-        using var service = new KnowledgeService(root, TestPaths.FixtureVersion, drives: null);
-
-        var error = Error(service.ApiStatus("GetTitle"), ErrorCode.NotFound);
-        Assert.Contains("manifest.json entry 1: 'id' must be a string", (string?)error["message"], StringComparison.Ordinal);
     }
 
     private string SkillFile(params string[] parts) =>

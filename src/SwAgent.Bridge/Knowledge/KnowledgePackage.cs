@@ -307,7 +307,12 @@ internal sealed class KnowledgePackage
     private static string FullPath(string root, string relative) =>
         Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
 
-    /// <summary>A package file's bytes; one that starts with a UTF-8 byte-order mark is refused (SPEC/03 §8.3).</summary>
+    /// <summary>
+    /// A package file's bytes; one that starts with a UTF-8 byte-order mark is refused (SPEC/03 §8.3). A file that is not
+    /// there is the package's fault; one that cannot be read (locked, denied, a disk error) is not a verdict on the
+    /// content (SPEC/03 §13.4, C2 review R2): that <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/>
+    /// reaches the caller as it is.
+    /// </summary>
     private static byte[] ReadBytes(string root, string relative)
     {
         byte[] bytes;
@@ -315,9 +320,9 @@ internal sealed class KnowledgePackage
         {
             bytes = File.ReadAllBytes(FullPath(root, relative));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new KnowledgePackageException($"{relative}: cannot be read ({ex.Message}).", ex);
+            throw new KnowledgePackageException($"{relative}: is missing.", ex);
         }
         if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
             throw new KnowledgePackageException($"{relative}: starts with a byte-order mark; package files are UTF-8 without one.");

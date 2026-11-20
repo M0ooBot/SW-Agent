@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.Data.Sqlite;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Core;
 using SwAgent.Tests.Shared;
 
@@ -22,8 +23,8 @@ internal static class TestPackages
 {
     /// <summary>
     /// Writes a package (by default <see cref="TestPackageBuilder.Standard"/> at
-    /// <see cref="TestPaths.FixtureVersion"/>) as an installed package of the data root, in
-    /// <c>skills\&lt;its version&gt;\</c>.
+    /// <see cref="TestPaths.FixtureVersion"/>) as the current installed package of the data root, in
+    /// <c>skills\&lt;its version&gt;\</c>, with a current.json naming it.
     /// </summary>
     /// <param name="dataRoot">The data root.</param>
     /// <param name="builder">The package; null for the standard one.</param>
@@ -31,7 +32,20 @@ internal static class TestPackages
     public static string Install(DataRoot dataRoot, TestPackageBuilder? builder = null)
     {
         builder ??= TestPackageBuilder.Standard(TestPaths.FixtureVersion);
-        return builder.WriteFolder(dataRoot.SkillsVersionDir(builder.Version));
+        var folder = builder.WriteFolder(dataRoot.SkillsVersionDir(builder.Version));
+        new CurrentState(builder.Version, null, []).Write(dataRoot.CurrentJsonPath);
+        return folder;
+    }
+
+    /// <summary>A knowledge service switched to the package installed in <c>skills\&lt;version&gt;\</c>.</summary>
+    /// <param name="dataRoot">The data root.</param>
+    /// <param name="version">The installed version.</param>
+    /// <returns>The service.</returns>
+    public static KnowledgeService Service(DataRoot dataRoot, string version = TestPaths.FixtureVersion)
+    {
+        var service = new KnowledgeService(dataRoot, drives: null);
+        service.Switch(KnowledgePackage.Load(dataRoot.SkillsVersionDir(version)));
+        return service;
     }
 }
 

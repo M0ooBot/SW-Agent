@@ -133,7 +133,7 @@ internal sealed class KnowledgeIndex : IDisposable
         {
             found = search();
         }
-        catch (Exception ex) when (ex is SqliteException or InvalidCastException or FormatException or OverflowException)
+        catch (Exception ex) when ((ex is SqliteException sqlite && IsStatementError(sqlite)) || ex is InvalidCastException or FormatException or OverflowException)
         {
             throw new KnowledgePackageException($"{KnowledgePackage.SkillFolder}/search.sql: {block} fails ({ex.Message}).", ex);
         }
@@ -186,8 +186,14 @@ internal sealed class KnowledgeIndex : IDisposable
     /// </summary>
     private static bool IsCurrent(string path, KnowledgePackage package)
     {
-        if (!File.Exists(path))
+        try
+        {
+            _ = File.GetAttributes(path);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
             return false;
+        }
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = path,
@@ -204,10 +210,14 @@ internal sealed class KnowledgeIndex : IDisposable
                 && Scalar(connection, "SELECT count(*) FROM entries") == package.Entries.Count
                 && Scalar(connection, "SELECT count(*) FROM gotchas") == package.Gotchas.Count;
         }
-        catch (SqliteException)
+        catch (SqliteException ex) when (ex.SqliteErrorCode is 1 or 11 or 26)
         {
-            // Not a database, a missing table, a locked file: rebuild it.
+            // A missing table, a corrupt database, or a file that is not a database: rebuild it.
             return false;
+        }
+        catch (SqliteException ex)
+        {
+            throw new IOException($"The knowledge index at {path} cannot be read: {ex.Message}", ex);
         }
     }
 
@@ -289,10 +299,22 @@ internal sealed class KnowledgeIndex : IDisposable
         {
             create();
         }
-        catch (SqliteException ex)
+        catch (SqliteException ex) when (IsStatementError(ex))
         {
             throw new KnowledgePackageException($"{KnowledgePackage.SkillFolder}/search.sql: {block} does not make the table SPEC/03 §8.3 describes ({ex.Message}).", ex);
         }
+    }
+
+    /// <summary>
+    /// Whether an SQLite error is the statement's (SQLITE_ERROR: bad SQL, a missing column), so the package's
+    /// <c>search.sql</c> is at fault; a busy, locked, unopenable or full database, or an I/O error, is not (SPEC/03 §13.4).
+    /// </summary>
+    /// <param name="ex">The error.</param>
+    /// <returns>True for the statement's fault.</returns>
+    internal static bool IsStatementError(SqliteException ex)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+        return ex.SqliteErrorCode == 1;
     }
 
     /// <summary>Deletes temporary files an interrupted build of this index left behind; one still in use is left alone.</summary>

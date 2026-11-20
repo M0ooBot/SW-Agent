@@ -27,14 +27,21 @@ internal sealed record StatusView(
     Job? Running,
     int AgentSessions,
     DateTimeOffset? LastCallAt,
-    bool Stopped = false);
+    bool Stopped = false)
+{
+    /// <summary>The knowledge package lookups answer from, or null (SPEC/03 §17).</summary>
+    public string? KnowledgeVersion { get; init; }
+
+    /// <summary>The knowledge update waiting for review, or null.</summary>
+    public string? KnowledgePending { get; init; }
+}
 
 /// <summary>
 /// <c>&lt;data root&gt;\status.json</c> (SPEC/02 §12.2, DESIGN.md §13.2): rewritten on every change of what it holds, at most
 /// every <see cref="MinInterval"/> (the last change of a burst is always written), by temp file and move. When a reader
 /// holds the file and the move fails, it is tried again every <see cref="RetryInterval"/> with the newest state until it
 /// succeeds, so it is never left stale. At Quit a last state says <c>stopped</c>. A write that fails is logged, never
-/// fatal. Windows paths, UTF-8, <c>schema: 1</c>.
+/// fatal. Windows paths, UTF-8, <c>schema: 1</c>; SPEC/03 §17 adds <c>knowledge: {version, pending}</c>.
 /// </summary>
 internal sealed class StatusFile : IDisposable
 {
@@ -186,6 +193,7 @@ internal sealed class StatusFile : IDisposable
             ["lastCallAt"] = view.LastCallAt is { } last ? Time(last) : null,
             ["flags"] = 0,
             ["sessions"] = new JsonObject { ["agent"] = view.Stopped ? 0 : view.AgentSessions },
+            ["knowledge"] = new JsonObject { ["version"] = view.KnowledgeVersion, ["pending"] = view.KnowledgePending },
         };
     }
 

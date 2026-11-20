@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Slots;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Ipc;
@@ -10,20 +11,17 @@ using SwAgent.Win32.Processes;
 
 namespace SwAgent.Bridge.Tools;
 
-/// <summary>The versions <c>sw_status</c> reports.</summary>
+/// <summary>The versions <c>sw_status</c> reports beside the Kit's (the worker's) and the package's (read live, SPEC/03 §17).</summary>
 /// <param name="Bridge">The bridge's version.</param>
 /// <param name="Protocol">The agent-pipe protocol version.</param>
-/// <param name="Package">The knowledge package version the bridge expects.</param>
-internal sealed record BridgeVersions(string Bridge, int Protocol, string Package)
+internal sealed record BridgeVersions(string Bridge, int Protocol)
 {
     /// <summary>This bridge's versions.</summary>
-    /// <param name="package">The knowledge package version.</param>
     /// <returns>The versions.</returns>
-    public static BridgeVersions Current(string package) => new(
+    public static BridgeVersions Current() => new(
         typeof(BridgeVersions).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             ?? typeof(BridgeVersions).Assembly.GetName().Version?.ToString(3) ?? "unknown",
-        HelloLine.ProtocolVersion,
-        package);
+        HelloLine.ProtocolVersion);
 }
 
 /// <summary>What <c>sw_status</c> takes from the bridge beside the slot (SPEC/02 §12.1).</summary>
@@ -36,7 +34,8 @@ internal sealed record StatusExtras(int Sessions, bool BridgeElevated, bool Full
 /// <c>sw_status()</c> (SPEC/01 §7.2): from the bridge's cache only, never queued: the connection or
 /// recovery state, the SolidWorks revision and PID, the active document, the open-document count,
 /// <c>asOf</c> (the worker's last <c>status</c>), the caller, and the bridge, protocol, Kit and package
-/// versions.
+/// versions; a knowledge update waiting for review is said in the summary, and <c>detail: "full"</c> adds the knowledge
+/// state (SPEC/03 §17).
 /// </summary>
 internal static class StatusTool
 {
@@ -45,13 +44,14 @@ internal static class StatusTool
     /// <param name="running">The job the slot's worker is running, if any.</param>
     /// <param name="caller">The calling session's caller.</param>
     /// <param name="versions">The versions.</param>
-    /// <param name="packageLoaded">Whether the knowledge package is loaded.</param>
+    /// <param name="knowledge">The knowledge state, its <c>Current</c> the package lookups answer from now.</param>
     /// <param name="drives">Mapped-drive answers for rendering paths for WSL callers.</param>
     /// <param name="bridge">What the bridge adds: its sessions and elevation, and how much detail was asked for.</param>
     /// <returns>The result.</returns>
-    public static ToolResult Answer(SupervisorSnapshot snapshot, Job? running, CallerInfo caller, BridgeVersions versions, bool packageLoaded, IPathSystem? drives, StatusExtras? bridge = null)
+    public static ToolResult Answer(SupervisorSnapshot snapshot, Job? running, CallerInfo caller, BridgeVersions versions, KnowledgeStatus knowledge, IPathSystem? drives, StatusExtras? bridge = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(knowledge);
         bridge ??= new StatusExtras(0, false, false);
         ArgumentNullException.ThrowIfNull(caller);
         ArgumentNullException.ThrowIfNull(versions);
@@ -144,6 +144,14 @@ internal static class StatusTool
             })])));
             if (snapshot.Instances is { } seenAt)
                 fields.Add(("instancesAsOf", Time(seenAt.AsOf)));
+            fields.Add(("knowledge", new JsonObject
+            {
+                ["current"] = knowledge.Current,
+                ["previous"] = knowledge.Previous,
+                ["pending"] = knowledge.Pending,
+                ["lastCheck"] = knowledge.LastCheck is { } check ? Time(check) : null,
+                ["lastOutcome"] = knowledge.LastOutcome,
+            }));
         }
         fields.Add(("caller", new JsonObject { ["kind"] = caller.Kind == CallerPlatform.Wsl ? "wsl" : "windows", ["distro"] = caller.Distro }));
         fields.Add(("versions", new JsonObject
@@ -151,10 +159,11 @@ internal static class StatusTool
             ["bridge"] = versions.Bridge,
             ["protocol"] = versions.Protocol,
             ["kit"] = snapshot.KitVersion,
-            ["package"] = versions.Package,
-            ["packageInstalled"] = packageLoaded,
+            ["package"] = knowledge.Current,
+            ["packageInstalled"] = knowledge.Current is not null,
         }));
-        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + Elevation(bridge, unreachable), fields);
+        var update = knowledge.Pending is { } pending ? $" Knowledge update {pending} waiting for review (the user reviews it from the SW-Agent tray)." : "";
+        return ToolResult.Success(Summary(snapshot, attached, status, activePath) + Watched(snapshot) + Elevation(bridge, unreachable) + update, fields);
     }
 
     // The SolidWorks processes SW-Agent sees but cannot reach (SPEC/02 §9.3), from the instances report.

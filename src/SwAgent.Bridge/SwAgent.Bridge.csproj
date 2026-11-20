@@ -53,9 +53,10 @@
   </ItemGroup>
 
   <!--
-    The SW-Macro-Database commit Phase A uses (knowledge.pin, SPEC/01 §3, §9), compiled in so the
-    bridge knows which package folder to open (KnowledgePin). Read at evaluation time, so a changed
-    pin changes the generated assembly info and the bridge recompiles.
+    The pinned SW-Macro-Database release (knowledge.pin, SPEC/03 §13.5): one line, "<tag> <digest>", compiled in
+    (KnowledgePin): the package the bridge installs as its floor. Read at evaluation time, so a changed pin changes
+    the generated assembly info and the bridge recompiles. Beside it the Kit version, which a package's minKit must
+    not exceed (BuiltKit, SPEC/03 §13.3 step 4).
   -->
   <PropertyGroup>
     <SwAgentKnowledgePinFile>$(RepoRoot)knowledge.pin</SwAgentKnowledgePinFile>
@@ -63,10 +64,11 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="SwAgent.KnowledgePin" Value="$(SwAgentKnowledgePin)" />
+    <AssemblyMetadata Include="SwAgent.KitVersion" Value="$(SwAgentKitVersion)" />
   </ItemGroup>
   <Target Name="SwAgentCheckKnowledgePin" BeforeTargets="CoreCompile">
-    <Error Condition="!Exists('$(SwAgentKnowledgePinFile)')" Text="knowledge.pin is missing at '$(SwAgentKnowledgePinFile)' (SPEC/01 section 3)." />
-    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(SwAgentKnowledgePin)', '^[0-9a-f]{40}$'))"
-           Text="knowledge.pin must hold one line with a 40-hex-digit commit id (got '$(SwAgentKnowledgePin)')." />
+    <Error Condition="!Exists('$(SwAgentKnowledgePinFile)')" Text="knowledge.pin is missing at '$(SwAgentKnowledgePinFile)' (SPEC/03 section 13.5)." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(SwAgentKnowledgePin)', '^v[0-9A-Za-z.+-]+ sha256:[0-9a-f]{64}$'))"
+           Text="knowledge.pin must hold one line, '&lt;tag&gt; sha256:&lt;64 lower-case hex digits&gt;', such as 'v2.0.0 sha256:...' (got '$(SwAgentKnowledgePin)')." />
   </Target>
 </Project>

@@ -1,3 +1,4 @@
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tests.Support;
 using Xunit;
 
@@ -199,4 +200,57 @@ public sealed class BridgeOptionsTests
         Assert.NotNull(config.Catalog.Find(Bridge.Mcp.ToolCatalog.TestJobTool));
         Assert.Contains("\"slot\"", config.Catalog.Find("sw_query")!.InputSchema.GetRawText(), StringComparison.Ordinal);
     }
+
+    private const string Digest = "sha256:83ef6f9de027bc1d5267168de907190a2d72c50995d85734bddf18c26b7aa456";
+
+    [Fact]
+    public void The_knowledge_switches_are_read()
+    {
+        var options = BridgeOptions.Parse(
+            ["--instance", "e2e", "--test-knowledge-feed", "http://localhost:4242", "--test-knowledge-pin", "v2.0.0 " + Digest, "--test-kit-version", "0.2.0"],
+            testSwitchesAllowed: true);
+        Assert.Equal(("http://localhost:4242", "v2.0.0 " + Digest, "0.2.0"), (options.TestKnowledgeFeed, options.TestKnowledgePin, options.TestKitVersion));
+
+        var updates = KnowledgeUpdaterOptions.ForBridge(options);
+        Assert.True(updates.Source!.TestFeed);
+        Assert.Equal("http://localhost:4242/releases/latest", updates.Source.LatestUrl.ToString());
+        Assert.Equal("v2.0.0", updates.Pin.Tag);
+        Assert.Equal("0.2.0", updates.Kit.Text);
+        Assert.EndsWith(" (Kit 0.2.0)", updates.RefusalKey, StringComparison.Ordinal); // a refusal by the built Kit is offered again
+
+        Assert.Equal(@"C:\p.zip", BridgeOptions.Parse(["--install-knowledge-zip", @"C:\p.zip", "--instance", "smoke"], testSwitchesAllowed: true).InstallKnowledgeZipPath);
+    }
+
+    [Fact]
+    public void A_test_instance_without_the_feed_has_no_knowledge_source_and_the_product_has_github()
+    {
+        Assert.Null(KnowledgeUpdaterOptions.ForBridge(BridgeOptions.Parse(["--instance", "e2e"], testSwitchesAllowed: true)).Source);
+        var product = KnowledgeUpdaterOptions.ForBridge(BridgeOptions.Parse([], testSwitchesAllowed: false));
+        Assert.Equal(KnowledgeSource.GitHubApi, product.Source!.ApiBase);
+        Assert.Equal(KnowledgePin.Compiled.Tag, product.Pin.Tag);
+        Assert.Equal(BuiltKit.Version.Text, product.Kit.Text);
+        Assert.Null(BridgeConfig.ForProduct(BridgeOptions.Parse(["--instance", FakeWorkers.NewInstance()], testSwitchesAllowed: true), new MemoryLog()).KnowledgeUpdates.Source);
+    }
+
+    [Fact]
+    public void Install_pinned_knowledge_is_accepted_by_every_build_and_the_rest_only_by_debug()
+    {
+        Assert.True(BridgeOptions.Parse(["--install-pinned-knowledge"], testSwitchesAllowed: false).InstallPinnedKnowledge);
+        foreach (var args in new[] { new[] { "--install-knowledge-zip", "a.zip" }, ["--test-knowledge-feed", "http://localhost:4242"], ["--test-kit-version", "0.2.0"] })
+            Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: false));
+    }
+
+    [Theory]
+    [InlineData("--install-pinned-knowledge", "--install-knowledge-zip", "a.zip")]
+    [InlineData("--install-pinned-knowledge", "--dump-tools", "t.json")]
+    [InlineData("--install-knowledge-zip", "a.zip", "--write-tools-json", "t.json")]
+    [InlineData("--test-knowledge-pin", "v2.0.0 " + Digest)]
+    [InlineData("--test-knowledge-feed", "https://localhost:4242")]
+    [InlineData("--test-knowledge-feed", "http://localhost")]
+    [InlineData("--test-knowledge-feed", "http://example.com:4242")]
+    [InlineData("--test-knowledge-feed", "http://localhost:4242", "--test-knowledge-pin", "2.0.0 " + Digest)]
+    [InlineData("--test-kit-version", "1.0")]
+    [InlineData("--install-pinned-knowledge", "--instance", "e2e")]
+    public void Bad_knowledge_switches_are_refused(params string[] args) =>
+        Assert.Throws<ArgumentException>(() => BridgeOptions.Parse(args, testSwitchesAllowed: true));
 }

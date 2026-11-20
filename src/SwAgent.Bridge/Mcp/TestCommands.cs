@@ -10,7 +10,8 @@ namespace SwAgent.Bridge.Mcp;
 /// <summary>
 /// The Debug pipe commands (SPEC/02 §16, <c>--test-commands</c>, Debug bridges only): a connection whose
 /// hello has role <c>test</c> sends <b>one command line</b> (words separated by spaces); the bridge answers one
-/// line, <c>{"ok": true}</c> or <c>{"ok": false, "error": "…"}</c>, and closes. Each command calls the handler
+/// line, <c>{"ok": true}</c> (with <c>"message": "…"</c> when the command answers with words, as <c>knowledge-check</c>
+/// and <c>knowledge-status</c> do, SPEC/03 §17) or <c>{"ok": false, "error": "…"}</c>, and closes. Each command calls the handler
 /// the tray uses and answers when its action has finished, within <see cref="Limit"/>. Batch B2 has
 /// <c>quit-by-user</c>; B3 adds the others.
 /// </summary>
@@ -99,6 +100,8 @@ internal sealed class TestCommands
             w.WriteBoolean("ok", outcome.Error is null);
             if (outcome.Error is { } error)
                 w.WriteString("error", error);
+            else if (outcome.Message is { } message)
+                w.WriteString("message", message);
             w.WriteEndObject();
         }
         return buffer.WrittenSpan.ToArray();
@@ -135,12 +138,18 @@ internal sealed class TestCommands
 /// <summary>How a Debug pipe command ended.</summary>
 /// <param name="Error">Null when it worked; else why not.</param>
 /// <param name="After">What to do once the answer is written (<c>quit-by-user</c> answers, then quits).</param>
-internal sealed record TestCommandOutcome(string? Error, Action? After = null)
+/// <param name="Message">What it answers with when it worked, or null.</param>
+internal sealed record TestCommandOutcome(string? Error, Action? After = null, string? Message = null)
 {
     /// <summary>It worked.</summary>
     /// <param name="after">What to do once the answer is written.</param>
     /// <returns>The outcome.</returns>
     public static TestCommandOutcome Ok(Action? after = null) => new(null, after);
+
+    /// <summary>It worked, and answers with words.</summary>
+    /// <param name="message">The words.</param>
+    /// <returns>The outcome.</returns>
+    public static TestCommandOutcome Answer(string message) => new(null, null, message);
 
     /// <summary>It failed.</summary>
     /// <param name="error">Why.</param>

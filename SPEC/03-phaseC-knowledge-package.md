@@ -583,9 +583,11 @@ extracted:
 Then: checks run only once a `current` exists (until then the pinned install of §13.5 runs instead). If
 the set of scripts (ids and hashes) equals `current`'s, install at once (§13.4) with a balloon
 "Knowledge updated to 2.1.0". If any script was added, changed or removed, it becomes pending: write
-`skills.pending\<version>.release.json` first, then rename the folder to `skills.pending\<version>\`
-(an older pending one and its release file are deleted), then a balloon "Knowledge update 2.1.0 changes
-scripts: review it" and the tray status line (§17).
+`skills.pending\<version>.release.json` first, then rename the folder to `skills.pending\<version>\`.
+Keep the older pending package and its release file until both steps commit. If a step fails, repair
+keeps the older pair and removes the incomplete replacement. If the bridge stops after committing
+the new pair, repair keeps the newer complete pair. After replacement, show the balloon "Knowledge
+update 2.1.0 changes scripts: review it" and the tray status line (§17).
 
 ### 13.4 Install, switch, rollback, repair
 
@@ -597,7 +599,9 @@ scripts: review it" and the tray status line (§17).
   version at or below the new `current`; delete installed packages other than `current` and
   `previous`, and index files other than those of `current`, `previous` and pending (any `<version>-<sha8>.db` whose
   hash is not theirs included), skipping (and
-  retrying at the next start) any that cannot be deleted.
+  retrying at the next start) any that cannot be deleted. Preserve package folders while an older
+  lookup still uses them. Compare installed folder paths case-insensitively on Windows, even when
+  SemVer orders their names differently.
 - **Switch:** `KnowledgeService` loads the new package and opens its index **before** taking its
   lock, then swaps one reference; lookups in flight finish on the old one, whose connection pool is
   cleared afterwards. Lookups never wait for a download, a verification or an install, only for the
@@ -614,7 +618,9 @@ scripts: review it" and the tray status line (§17).
   2.1.0…").
 - **Repair at start** (under the lock): empty `skills.staging\`; delete a pending folder without its
   release file, a release file without its folder, and a pending version at or below `current`. Then
-  trust `current.json` and delete a `skills\<version>\` it does not name. **`current` unusable** (no
+  delete unreferenced installed folders and indexes when `current.json` names a usable current
+  package. With missing, malformed, or empty state and no usable fallback, keep the installed
+  folders and indexes until an install commits a usable current package. **`current` unusable** (no
   `current.json`, unreadable JSON, a missing folder, a `Load` failure, or a `minKit` above the running
   `Kit`, as after an older bridge build was installed): fall back to `previous` if it is usable, else
   to the pinned install (§13.5); `current.json` is rewritten with the unusable version in `skipped` (a

@@ -58,6 +58,12 @@ internal sealed record BridgeSetup
 
     /// <summary>The dialog texts the reader finds; none when null.</summary>
     public FakeDialogText? DialogText { get; init; }
+
+    /// <summary>The knowledge updater's options; the compiled pin and Kit and no source (no HTTP) when null.</summary>
+    public KnowledgeUpdaterOptions? KnowledgeUpdates { get; init; }
+
+    /// <summary>Whether the standard test package is installed before the start (it is by default).</summary>
+    public bool InstallPackage { get; init; } = true;
 }
 
 /// <summary>A whole bridge (pipe, sessions, slots with their queues and supervisors, knowledge) over fake workers, on its own pipe and data root.</summary>
@@ -68,7 +74,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
     private BridgeUnderTest(BridgeSetup setup)
     {
         DataRoot = new DataRoot(Path.Combine(_temp.Path, "data"));
-        TestPackages.Install(DataRoot);
+        if (setup.InstallPackage)
+            TestPackages.Install(DataRoot);
         var kitXmlPath = Path.Combine(_temp.Path, "SwAgent.Kit.xml");
         if (setup.KitXml is not null)
             File.WriteAllText(kitXmlPath, setup.KitXml);
@@ -81,12 +88,13 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             return options with { Launch = options.Launch with { Slot = slot } };
         }
         setup.BeforeStart?.Invoke(DataRoot); // before the host: it reads settings.json when it is built
+        Knowledge = new KnowledgeService(DataRoot, null);
         Host = new BridgeHost(new BridgeConfig(
             DataRoot,
             PipeName,
             ToolCatalog.ForBridge(includeTestSleep: true, includeTestJob: setup.TestJobs, includeSlotArgument: setup.TestSlots.Count > 0),
             Options(SlotId.User, setup.WorkerArgs),
-            new KnowledgeService(DataRoot, TestPaths.FixtureVersion, null),
+            Knowledge,
             new KitHelp(kitXmlPath, null),
             Log,
             null,
@@ -101,6 +109,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             IsRunning = setup.IsRunning ?? ((_, _) => true),
             Windows = setup.Windows ?? new FakeWindows(),
             DialogText = setup.DialogText ?? new FakeDialogText(),
+            KnowledgeUpdates = setup.KnowledgeUpdates ?? new KnowledgeUpdaterOptions(KnowledgePin.Compiled, BuiltKit.Version, "0.1.0-test"),
         });
         Host.QuitRequested += why => QuitRequests.Enqueue(why);
     }
@@ -145,6 +154,9 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
 
     public BridgeHost Host { get; }
 
+    /// <summary>The bridge's knowledge lookups.</summary>
+    public KnowledgeService Knowledge { get; }
+
     public static Task<BridgeUnderTest> StartAsync(TimeSpan? inlineWindow = null, TimeSpan? queueWait = null, string? kitXml = null, params string[] workerArgs) =>
         StartAsync(inlineWindow, queueWait, kitXml, testCommands: false, beforeStart: null, workerArgs);
 
@@ -167,6 +179,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         var bridge = new BridgeUnderTest(setup);
         _ = bridge.Host.Start();
         await FakeWorkers.Until(() => bridge.Host.Slots.All.All(s => s.Supervisor.Snapshot().State == BridgeState.Ready), TimeSpan.FromSeconds(30), "every slot's worker to be ready");
+        await FakeWorkers.Until(() => bridge.Knowledge.Problem != KnowledgeService.LoadingProblem, TimeSpan.FromSeconds(30), "the knowledge queue's first operation");
         return bridge;
     }
 
