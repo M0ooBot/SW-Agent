@@ -47,3 +47,13 @@ and unions the approximate
 of all solid bodies. An initial check of the entire mass-property array
 rejected a successful calculation. The reader validates the required volume,
 mass and center coordinates.
+
+The coordinator repeated the four numeric cases on integration commit `a6f0053`.
+One worker prepared a fresh disposable two-body part and sampled its state. A
+separate shim, bridge, and worker built from that commit ran the public queries.
+All four returned 0.07020000000000001 kg and 0.000009 m³, and met the center and
+box tolerances. The before and after samples matched for each open case,
+including selection, body visibility, configuration, dirty flag and update stamp.
+After the closed case, a fresh worker found zero open documents and all three
+visibility defaults enabled. The local run and final inventory are in
+`C:/SwAgentBuild/d5-integrated-verification/verify.log` and `after.json`.
