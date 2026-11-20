@@ -35,8 +35,17 @@ A fresh worker confirmed an empty session and the original visibility defaults.
 covers ordinary files on local fixed NTFS volumes on supported Windows builds and refuses
 preflight when it cannot establish coverage. The verification pass waits for pending write
 notifications before declaring a watched file clean. The [observer tests and timing
-samples](spikes/09-file-observation.md) use disposable files. The full-API read still
-needs its own SolidWorks save and dependency checks.
+samples](spikes/09-file-observation.md) cover ordinary files and the first hidden-open
+failure on a real model. Keep coverage active across loading. A closed target refuses
+preflight whenever that coverage is unavailable.
+
+**Phase D read-in-place verification.** The Debug worker verifier merged at `818f905`.
+The [SolidWorks run](spikes/phaseD-read-in-place.md) returned 0.020 m after an unrelated
+unsaved edit. It withheld the value after a save, an edit to the target, and an edit to a
+loaded dependency. A nested assembly and an edit reversed during the final comparison
+were also exercised. Drawing inputs and references whose measured configuration cannot
+be established refuse preflight. The public snippet and packaged-script tools still
+require their compilation, dispatch, result handling and acceptance work.
 
 Follow the coordinator and independent Sol review rules in `AGENTS.md`. The sections below
 record the earlier Phase B handoff.
