@@ -16,7 +16,7 @@ internal static class ClosedStepAct
 {
     internal static JsonObject Run(WriteActRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
         HiddenDoc<ModelDoc2> hidden, Action<ChangeBoundary> acknowledge, Action<IDocumentExportRuntime, ScriptParams> execute,
-        CancellationToken cancel)
+        Action<JobFinding> reportFinding, CancellationToken cancel)
     {
         var plan = request.Plan;
         if (plan.Instance != new InstanceRef(instance.Pid, instance.Started))
@@ -24,7 +24,7 @@ internal static class ClosedStepAct
         var app = (ISldWorks)instance.App;
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
             throw new IOException("Closed STEP export is verified only on SolidWorks 2026 SP0.");
-        RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, cancel);
+        RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: true, cancel);
         RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
 
         using var backup = NewBackupDirectory(data, request.ChangeId);
@@ -55,17 +55,15 @@ internal static class ClosedStepAct
         if (!runtime.Exported)
             throw new IOException("The approved snippet did not stage its export.");
         snapshot.VerifyCopies();
-        RequireSession(app, ui, before, cancel);
+        CheckSession(cancel);
         RequireOriginal(snapshot, cancel);
         RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
-        manifest = transaction.Publish(manifest, () =>
-        {
-            cancel.ThrowIfCancellationRequested();
-            RequireOriginal(snapshot, cancel);
-        });
+        manifest = transaction.Publish(manifest,
+            () => CheckBeforePublication(plan.ExistingOutput is not null),
+            () => CheckBeforePublication(destinationPresent: false));
         acknowledge(ChangeBoundary.Verifying);
         snapshot.VerifyCopies();
-        RequireSession(app, ui, before, CancellationToken.None);
+        CheckSession(CancellationToken.None);
         manifest = transaction.Verify(manifest, () =>
         {
             RequireOutputTree(plan.OutputFolder, plan.FileName, present: true);
@@ -80,6 +78,28 @@ internal static class ClosedStepAct
             ["geometryImported"] = false,
         };
         return report;
+
+        void CheckBeforePublication(bool destinationPresent)
+        {
+            cancel.ThrowIfCancellationRequested();
+            // The original already passed dependency preflight and its bytes remain observed.
+            // Re-run live ownership without attempting exclusive FileShare.None against our observer.
+            RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, verifyClosedDependencies: false, cancel);
+            RequireOutputTree(plan.OutputFolder, plan.FileName, destinationPresent);
+            CheckSession(cancel);
+            RequireOriginal(snapshot, cancel);
+        }
+
+        void CheckSession(CancellationToken token)
+        {
+            try { RequireSession(app, ui, before, token); }
+            catch (SessionChangedException changed)
+            {
+                reportFinding(new JobFinding("changedDuringJob", changed.Model, changed.Message));
+                throw;
+            }
+        }
+
     }
 
     internal static OutputDirectory NewBackupDirectory(DataRoot data, string changeId)
@@ -90,12 +110,12 @@ internal static class ClosedStepAct
     }
 
     internal static void RecheckOwnership(InstanceRef approved, IReadOnlyList<string> targets, string outputFolder,
-        AttachedInstance instance, DataRoot data, CancellationToken cancel)
+        AttachedInstance instance, DataRoot data, bool verifyClosedDependencies, CancellationToken cancel)
     {
         if (approved != new InstanceRef(instance.Pid, instance.Started))
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var request = new WritePreflightRequest(approved, targets, outputFolder);
-        var current = WritePreflight.Inspect(request, instance, data.Root, cancel);
+        var current = WritePreflight.Inspect(request, instance, data.Root, verifyClosedDependencies, cancel);
         if (current["unverifiedOwnership"] is not JsonArray { Count: 0 })
             throw new IOException("Write ownership has not been verified for the full scope.");
         if (!PathIdentity.Comparer.Equals(current["outputFolder"]?.GetValue<string>(), outputFolder))
@@ -132,6 +152,11 @@ internal static class ClosedStepAct
     internal static OutputFileState? ExistingState(WriteFileState? state) => state is null ? null :
         new(Identity(state.Identity), state.Length, state.Sha256.ToUpperInvariant());
 
+    private sealed class SessionChangedException(string model, string message) : IOException(message)
+    {
+        internal string Model { get; } = model;
+    }
+
     private sealed record SessionModel(UiSelection Selection, bool Visible, ReadModelState State);
     private sealed record SessionState(UiDocument? Active, IReadOnlyDictionary<Guid, SessionModel> Models)
     {
@@ -156,12 +181,12 @@ internal static class ClosedStepAct
                     (!expected.Models.TryGetValue(selection.Document.Identity, out var earlier) ||
                     !earlier.State.SameAs(current.State) || earlier.Visible != current.Visible ||
                     !earlier.Selection.Matches(ui, current.Selection, model)))
-                    throw new IOException($"The open SolidWorks model '{selection.Document.Title}' changed during export.");
+                    throw new SessionChangedException(selection.Document.Title, $"The open SolidWorks model '{selection.Document.Title}' changed during export.");
                 models.Add(selection.Document.Identity, current);
             }
             if (active != ui.Active(app) || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(models.Keys) ||
                 (expected is not null && (active != expected.Active || models.Count != expected.Count)))
-                throw new IOException("The SolidWorks session or its active document changed during export.");
+                throw new SessionChangedException("(session)", "The SolidWorks session or its active document changed during export.");
             return new(active, models);
         }
         finally

@@ -18,7 +18,10 @@ internal static class WritePreflight
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
 
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
-        string dataRoot, CancellationToken cancel)
+        string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
+
+    internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, bool verifyClosedDependencies, CancellationToken cancel)
     {
         var app = (ISldWorks)instance.App;
         var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
@@ -64,7 +67,8 @@ internal static class WritePreflight
         foreach (var path in targetPaths)
         {
             cancel.ThrowIfCancellationRequested();
-            RequireClosedIndependentPart(app, path);
+            if (verifyClosedDependencies)
+                RequireClosedIndependentPart(app, path);
             if (!targetIdentities.Contains(FileObjectIdentity.Read(path)))
                 throw new IOException($"Target '{path}' changed its physical identity during preflight.");
         }
