@@ -46,18 +46,22 @@ public sealed class BridgeHostTests
         // SPEC/01 §14 item 7, scaled: a job much longer than the client's per-call timeout.
         await using var bridge = await BridgeUnderTest.StartAsync(inlineWindow: TimeSpan.FromMilliseconds(500));
         await using var client = await bridge.ConnectAsync();
-        var clientTimeout = TimeSpan.FromSeconds(3);
+        var initialClientTimeout = TimeSpan.FromSeconds(3);
 
         var clock = Stopwatch.StartNew();
-        var (pending, _) = await client.CallAsync("test_sleep", new { seconds = 5 }, clientTimeout);
+        var (pending, _) = await client.CallAsync("test_sleep", new { seconds = 5 }, initialClientTimeout);
         Assert.True(pending["pending"]!.GetValue<bool>());
         Assert.Equal("running", pending["stage"]!.GetValue<string>());
         var id = pending["id"]!.GetValue<string>();
 
+        // Subsequent polls check completion and retention, not the initial client timeout.
+        var finishBy = clock.Elapsed + TimeSpan.FromSeconds(15);
         JsonObject final;
         do
         {
-            (final, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 }, clientTimeout);
+            var remaining = finishBy - clock.Elapsed;
+            Assert.True(remaining > TimeSpan.Zero, "The job never reached a final result through sw_change.");
+            (final, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 1 }, remaining);
         }
         while (final["pending"] is not null);
         Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
