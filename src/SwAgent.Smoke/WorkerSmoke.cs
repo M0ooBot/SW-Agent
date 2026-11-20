@@ -557,7 +557,7 @@ internal static class WorkerSmoke
         var left = await sw.RunAsync(SessionSnapshot.Of).ConfigureAwait(false);
         var entries = journal.Load()?.EntriesFor(sw.Pid, sw.Started) ?? [];
         var asFound = left.Documents.Contains(fixtures.Assembly, StringComparer.OrdinalIgnoreCase) && left.Visible.All(v => !v)
-            && entries.OfType<HiddenOpenEntry>().Any() && entries.OfType<DocumentVisibleEntry>().Count() == 3;
+            && entries.OfType<HiddenOpenEntry>().Any() && SwHiddenOpen.HiddenOpenLock.NeedsRepair((sw.Pid, sw.Started));
         checks.Check($"the kill left what spike 1 found: the assembly loaded hidden, DocumentVisible off, both in the journal{label}", asFound,
             $"{left}; journal: {string.Join(", ", entries.Select(e => e.GetType().Name))}");
         return asFound;

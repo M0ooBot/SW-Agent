@@ -21,6 +21,9 @@ internal interface IWorkerJournal
     /// <param name="entryIds">Their ids; ids not in the journal are ignored.</param>
     /// <exception cref="IOException">The journal could not be written.</exception>
     void Remove(IReadOnlyCollection<string> entryIds);
+
+    /// <summary>Atomically replaces the entry with the same ID.</summary>
+    void Replace(JournalEntry entry);
 }
 
 /// <summary>
@@ -218,6 +221,15 @@ internal sealed class WorkerJournal : IWorkerJournal
         var next = _document;
         foreach (var entry in entries)
             next = next.WithEntry(_swPid, _swStart, entry, _swMajor);
+        _store.Save(next);
+        _document = next;
+    }
+
+    /// <inheritdoc/>
+    public void Replace(JournalEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var next = _document.WithoutEntries(_swPid, _swStart, [entry.Id]).WithEntry(_swPid, _swStart, entry, _swMajor);
         _store.Save(next);
         _document = next;
     }

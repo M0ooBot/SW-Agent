@@ -35,6 +35,17 @@ public sealed class KitReaderFeatureTypeTests : IDisposable
         Assert.Equal("[Hole]", Queries.Run(code, Runtime(part)));
     }
 
+    [Fact]
+    public void An_invisible_existing_target_must_go_through_the_worker_hidden_open_gate()
+    {
+        var part = PartFile();
+        var code = $"Read.FeatureTree(@\"{part}\").Select(f => f.Name)";
+
+        var error = Assert.Throws<InvalidOperationException>(() => Queries.Run(code, Runtime(part, visible: false)));
+
+        Assert.Contains("stand-in has every document open", error.Message, StringComparison.Ordinal);
+    }
+
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
     private string PartFile()
@@ -45,7 +56,7 @@ public sealed class KitReaderFeatureTypeTests : IDisposable
     }
 
     /// <summary>One part open, whose tree is two extrudes, a cut and a plane, as SolidWorks 2026 names them.</summary>
-    private static StandInRuntime Runtime(string part)
+    private static StandInRuntime Runtime(string part, bool visible = true)
     {
         Feature? next = null;
         foreach (var (name, typeName2, typeName) in new[]
@@ -72,6 +83,7 @@ public sealed class KitReaderFeatureTypeTests : IDisposable
         var first = next;
         var doc = StandIn.Create<ModelDoc2>(
             ("GetPathName", _ => part),
+            ("get_Visible", _ => visible),
             ("GetTitle", _ => "a.SLDPRT"),
             ("FirstFeature", _ => first));
         return new StandInRuntime(StandIn.Create<ISldWorks>(("GetDocuments", _ => new object[] { doc })));

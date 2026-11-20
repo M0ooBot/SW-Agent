@@ -73,7 +73,7 @@ internal sealed class FakeHiddenDocHost(List<string> events) : IHiddenDocHost<Fa
         events.Add($"dependencies {System.IO.Path.GetFileName(path)}");
         if (DependenciesThrow is { } ex)
             throw ex;
-        return Deps.GetValueOrDefault(path) ?? [];
+        return Deps.GetValueOrDefault(path) ?? Drags.GetValueOrDefault(path)?.Select(d => d.Path).ToList() ?? [];
     }
 
     /// <summary>Paths whose open fails, with the load error.</summary>

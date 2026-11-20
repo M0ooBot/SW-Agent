@@ -100,6 +100,13 @@ internal sealed class JournalReplayer<TDoc>(
         try
         {
             using var gate = HiddenOpenLock.Enter(host.SessionIdentity, message => log.Event("replay.mutex", message));
+            foreach (var pending in state.Journal.Entries.OfType<ScopedHiddenOpenEntry>().Where(e => e.OwnedPaths is null).ToList())
+            {
+                if (!gate.OwnsRecord(pending.Id))
+                    continue;
+                var eligible = Newcomers(pending, host);
+                state.Journal.Replace(pending with { OwnedPaths = eligible });
+            }
             gate.Repair(host.SetDocumentVisible, host.GetDocumentVisible, message => log.Event("replay.mutex", message));
             if (state.Unrestored.Any && RestoreVisibility(instance, state, host) == OutstandingVisibility.SolidWorksLost)
                 return new ReplayPass(ReplayOutcome.SolidWorksLost, "SolidWorks went away while DocumentVisible was being set back");
@@ -134,15 +141,46 @@ internal sealed class JournalReplayer<TDoc>(
                     report.Add($"a hidden open of '{entry.Path}' recorded {entry.At:u} is older than {_maxEntryAge.TotalHours:0} h: not replayed, what it opened is left as it is");
                     continue;
                 }
-                var scope = ScopeOf(entry, host);
+                if (entry is ScopedHiddenOpenEntry { OwnedPaths: null } pending)
+                {
+                    var uncertain = Newcomers(pending, host);
+                    if (uncertain.Count == 0)
+                    {
+                        state.Journal.Remove([entry.Id]);
+                        continue;
+                    }
+                    stillOpen.Add($"ownership unproven after an interrupted open of '{entry.Path}': {string.Join(", ", uncertain)}");
+                    continue;
+                }
+
+                var scope = entry is ScopedHiddenOpenEntry { OwnedPaths: { } owned } scoped
+                    ? new HashSet<string>(owned.Intersect(scoped.Scope, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)
+                    : ScopeOf(entry, host);
                 accountedFor.UnionWith(scope);
+                using var claim = new HiddenOpenClaim();
+                using (var gate = HiddenOpenLock.Enter(host.SessionIdentity, message => log.Event("replay.mutex", message)))
+                {
+                    var active = gate.ActiveNames();
+                    var disputed = scope.Where(path => active.Contains(Path.GetFileName(path))).ToList();
+                    if (disputed.Count > 0)
+                    {
+                        var originalScope = scope.ToList();
+                        scope.ExceptWith(disputed);
+                        // A peer may have replaced the old load. Drop the disputed evidence before
+                        // another replay can see the path after that peer releases its claim.
+                        var restricted = new ScopedHiddenOpenEntry(entry.Id, entry.At, entry.Path, entry.OpenBefore, originalScope, [.. scope]);
+                        state.Journal.Replace(restricted);
+                        report.Add($"Left documents claimed by another hidden read: {string.Join(", ", disputed)}.");
+                    }
+                    claim.Acquire(gate, scope);
+                }
                 stillOpen.AddRange(hidden.Replay(entry, scope));
             }
             catch (Exception ex) when (ComErrors.IsDisconnect(ex))
             {
                 return new ReplayPass(ReplayOutcome.SolidWorksLost, $"SolidWorks went away while the open of '{entry.Path}' was being closed");
             }
-            catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is COMException or InvalidComObjectException or IOException or UnauthorizedAccessException or HiddenOpenBusyException)
             {
                 // The entry stays; the next pass tries it again. Other entries are still replayed.
                 log.Event("replay.failed", $"the open of '{entry.Path}' (entry {entry.Id}): {ex.GetType().Name} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
@@ -273,6 +311,14 @@ internal sealed class JournalReplayer<TDoc>(
 
     // The open's own documents: what it opened and that file's dependencies, the recorded paths and the
     // paths SolidWorks' search rules give (either may be what was loaded). A disconnect is thrown on.
+    private static IReadOnlyList<string> Newcomers(ScopedHiddenOpenEntry entry, IHiddenDocHost<TDoc> host)
+    {
+        var before = new HashSet<string>(entry.OpenBefore.Select(Path.GetFileName)!, StringComparer.OrdinalIgnoreCase);
+        var scope = new HashSet<string>(entry.Scope, StringComparer.OrdinalIgnoreCase);
+        return [.. host.OpenDocuments().Where(doc => doc.Path.Length > 0 && scope.Contains(doc.Path)
+            && !before.Contains(Path.GetFileName(doc.Path))).Select(doc => doc.Path)];
+    }
+
     private HashSet<string> ScopeOf(HiddenOpenEntry entry, IHiddenDocHost<TDoc> host)
     {
         if (_scopes.TryGetValue(entry.Id, out var known))

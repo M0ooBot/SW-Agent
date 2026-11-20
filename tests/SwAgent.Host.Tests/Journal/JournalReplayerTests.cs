@@ -67,6 +67,43 @@ public sealed class JournalReplayerTests : IDisposable
     }
 
     [Fact]
+    public void Replay_recovers_an_in_flight_open_when_its_shared_record_still_identifies_it()
+    {
+        var instance = Instance with { Pid = Environment.ProcessId, Started = DateTimeOffset.UtcNow };
+        var identity = (instance.Pid, instance.Started);
+        _host.SessionIdentity = identity;
+        var entry = new ScopedHiddenOpenEntry(JournalEntry.NewId(), _clock.Now, Assembly, [User], [Assembly, Part]);
+        Store.Save(JournalDocument.Empty.WithEntry(instance.Pid, instance.Started, entry));
+        using (var gate = SwHiddenOpen.HiddenOpenLock.Enter(identity, _ => { }, TestContext.Current.CancellationToken))
+            gate.Record(_ => true, entry.Id);
+        _host.Visible[1] = false;
+        _host.AddDocument(new FakeDoc(Assembly) { Visible = false });
+        _host.AddDocument(new FakeDoc(Part) { Visible = false });
+
+        var pass = Replayer().Replay(instance);
+
+        Assert.Equal(ReplayOutcome.Done, pass.Outcome);
+        Assert.Equal([User], _host.Documents.Select(d => d.Path));
+        Assert.All(_host.Visible.Values, Assert.True);
+        Assert.False(SwHiddenOpen.HiddenOpenLock.NeedsRepair(identity));
+    }
+
+    [Fact]
+    public void Replay_preserves_and_names_residual_documents_when_pending_ownership_is_unproven()
+    {
+        var pending = new ScopedHiddenOpenEntry(JournalEntry.NewId(), _clock.Now, Assembly, [User], [Assembly, Part]);
+        Store.Save(JournalDocument.Empty.WithEntry(Instance.Pid, Instance.Started, pending));
+        _host.AddDocument(new FakeDoc(Assembly) { Visible = false });
+
+        var pass = Replayer().Replay(Instance);
+
+        Assert.Equal(ReplayOutcome.Incomplete, pass.Outcome);
+        Assert.Contains(Assembly, pass.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(Store.Load()!.EntriesFor(Instance.Pid, Instance.Started));
+        Assert.DoesNotContain(_events, e => e.StartsWith("quit", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Documents_the_user_has_are_never_closed()
     {
         // Open before the hidden open (by file name, even invisible now), opened by the user since

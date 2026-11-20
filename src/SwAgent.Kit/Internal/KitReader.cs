@@ -226,8 +226,12 @@ internal static class KitReader
                     continue;
                 if (docPath.Length > 0 && KitPaths.FromSolidWorks(docPath) == path)
                 {
-                    match = doc;
-                    keep = true;
+                    // Only visible documents are safe to read outside the shared hidden-open gate.
+                    if (doc.Visible)
+                    {
+                        match = doc;
+                        keep = true;
+                    }
                 }
                 else
                 {

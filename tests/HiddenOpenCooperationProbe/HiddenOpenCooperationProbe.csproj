@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/SwAgent.Host/SwAgent.Host.csproj" />
+    <Reference Include="SwFm.Core" HintPath="$(FileManagerCoreAssembly)" />
+  </ItemGroup>
+</Project>
