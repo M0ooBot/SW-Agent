@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using SwAgent.Bridge.Plugin;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 
@@ -53,6 +54,12 @@ internal enum KnowledgeNoticeKind
 
     /// <summary>The current package cannot be used.</summary>
     CurrentUnusable,
+
+    /// <summary>A plugin marketplace could not be regenerated.</summary>
+    PluginFailed,
+
+    /// <summary>A generated Codex marketplace has a newer source ready to refresh.</summary>
+    PluginRefresh,
 }
 
 /// <summary>A knowledge balloon.</summary>
@@ -114,6 +121,9 @@ internal sealed record KnowledgeUpdaterOptions(KnowledgePin Pin, SemanticVersion
     /// <summary>How long after a transient failure it is tried again (1 h).</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromHours(1);
 
+    /// <summary>How often the bridge checks for a stale local marketplace.</summary>
+    public TimeSpan PluginCheckInterval { get; init; } = TimeSpan.FromHours(1);
+
     /// <summary>How long an operation waits for the knowledge lock; null until stopped (the bridge), 5 minutes for a CLI mode.</summary>
     public TimeSpan? LockWait { get; init; }
 
@@ -166,6 +176,10 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     private readonly HashSet<(KnowledgeNoticeKind, string)> _announced = [];
     private readonly ITimer _timer;
     private readonly ITimer _reloadTimer;
+    private readonly ITimer _pluginTimer;
+    private readonly PluginGenerator _pluginGenerator;
+    private DateTimeOffset? _pluginRetryAt;
+    private string? _pluginPackageHash;
     private FileSystemWatcher? _watcher;
     private RefusedRelease? _repairRefusal;
     private KnowledgeStatus _status = KnowledgeStatus.None with { Loading = true };
@@ -193,6 +207,8 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         _store = new KnowledgeStore(root, options.Pin, options.Kit, log, deletePackages: !options.Cli);
         _timer = time.CreateTimer(_ => OnTimer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _reloadTimer = time.CreateTimer(_ => Reload(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _pluginTimer = time.CreateTimer(_ => CheckPlugin(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _pluginGenerator = PluginGenerator.ForThisBridge(log);
     }
 
     /// <summary>Raised, on any thread, when <see cref="Status"/> may have changed.</summary>
@@ -248,6 +264,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 RecordFailure($"start failed: {ex.Message}");
             }
             Reschedule(atStart: true);
+            SchedulePluginCheck();
         });
     }
 
@@ -407,6 +424,83 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         return (review, outcome.Kind == KnowledgeOutcomeKind.Failed ? outcome.Text : null);
     }
 
+    /// <summary>Regenerates every configured plugin side under the same lock as package changes.</summary>
+    public Task<KnowledgeOutcome> GeneratePluginAsync(CancellationToken cancellationToken = default) =>
+        RunAsync("generate-plugin", (_, _) => Task.FromResult(RegeneratePlugin(force: true)), cancellationToken, regenerate: false);
+
+    private KnowledgeOutcome RegeneratePlugin(bool force)
+    {
+        var package = _service.Package;
+        var identity = package?.PackageJsonSha256;
+        var version = package?.Version ?? "without knowledge";
+        if (!force && _pluginRetryAt is { } retry && _pluginPackageHash == identity && retry > _time.GetUtcNow())
+            return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "Plugin regeneration is waiting to retry.");
+
+        _pluginPackageHash = identity;
+        try
+        {
+            if (!force && _pluginGenerator.StaleSides(_root, package).Count == 0)
+                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "Plugin marketplaces are current.");
+            var result = _pluginGenerator.GenerateSides(_root, package);
+            if (!result.Configured)
+                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No plugin generation is configured.");
+            if (result.Sides.Count == 0)
+                return new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No plugin marketplaces are selected.");
+            var refresh = result.Sides.Where(side => side.RefreshCommand is not null).ToList();
+            if (refresh.Count > 0)
+            {
+                var platforms = string.Join(" and ", refresh.Select(side => side.Side == PluginSides.CodexWindowsSide ? "Windows" : "WSL"));
+                Announce(KnowledgeNoticeKind.PluginRefresh, version + "/" + platforms,
+                    $"Codex plugin updated. Run {refresh[0].RefreshCommand} in {platforms}, then open a new session.");
+            }
+            var details = result.Sides.Select(side =>
+                $"{side.Side}: {side.Detail}" +
+                (side.Warning is not null ? $" ({side.Warning})" : string.Empty) +
+                (side.RefreshCommand is not null ? $". Refresh with {side.RefreshCommand}, then open a new session." : string.Empty));
+            foreach (var side in result.Sides.Where(side => side.Outcome != PluginSideOutcome.Generated || side.Warning is not null))
+                Announce(KnowledgeNoticeKind.PluginFailed, version + "/" + side.Side,
+                    $"Plugin {side.Side} needs regeneration. {side.Warning ?? side.Detail}");
+            _pluginRetryAt = result.Sides.Any(side => side.Outcome != PluginSideOutcome.Generated || side.Warning is not null)
+                ? _time.GetUtcNow() + _options.PluginCheckInterval : null;
+            return new KnowledgeOutcome(result.AllGenerated ? KnowledgeOutcomeKind.NothingToDo : KnowledgeOutcomeKind.Failed, string.Join(Environment.NewLine, details));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PluginGenerationException)
+        {
+            _pluginRetryAt = _time.GetUtcNow() + _options.PluginCheckInterval;
+            _log.Event("plugin.failed", ex.Message);
+            Announce(KnowledgeNoticeKind.PluginFailed, version, $"The local plugins could not be regenerated. {ex.Message}");
+            return new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, ex.Message);
+        }
+    }
+
+    private void SchedulePluginCheck()
+    {
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _stopped) == 0)
+                _pluginTimer.Change(_options.PluginCheckInterval, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void CheckPlugin() => _ = Task.Run(async () =>
+    {
+        try
+        {
+            await RunAsync("check-plugin", (_, _) => Task.FromResult(RegeneratePlugin(force: false)), CancellationToken.None,
+                regenerate: false).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A background plugin check must leave the bridge running.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("plugin.checkFailed", ex.ToString());
+        }
+        finally
+        {
+            SchedulePluginCheck();
+        }
+    });
+
     /// <summary>Stops the schedule and waits (10 s at most) for the operation under way, which is cancelled.</summary>
     /// <returns>A task that ends when stopped.</returns>
     public async Task StopAsync()
@@ -415,6 +509,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             return;
         _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _reloadTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _pluginTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         lock (_gate)
         {
             _watcher?.Dispose();
@@ -433,6 +528,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         await StopAsync().ConfigureAwait(false);
         await _timer.DisposeAsync().ConfigureAwait(false);
         await _reloadTimer.DisposeAsync().ConfigureAwait(false);
+        await _pluginTimer.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>
@@ -513,7 +609,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     }
 
     // The queue: one operation at a time, each under the knowledge lock, after the repair (SPEC/03 §13.1, §13.4).
-    private async Task<KnowledgeOutcome> RunAsync(string what, Func<RepairOutcome, CancellationToken, Task<KnowledgeOutcome>> operation, CancellationToken cancellationToken, bool scheduled = false)
+    private async Task<KnowledgeOutcome> RunAsync(string what, Func<RepairOutcome, CancellationToken, Task<KnowledgeOutcome>> operation, CancellationToken cancellationToken, bool scheduled = false, bool regenerate = true)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stop.Token);
         var cancel = linked.Token;
@@ -536,7 +632,10 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             try
             {
                 var repair = await Task.Run(Prepare, cancel).ConfigureAwait(false);
-                return await operation(repair, cancel).ConfigureAwait(false);
+                var result = await operation(repair, cancel).ConfigureAwait(false);
+                if (regenerate && !_options.Cli && !cancel.IsCancellationRequested)
+                    RegeneratePlugin(force: false);
+                return result;
             }
             finally
             {
