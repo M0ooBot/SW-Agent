@@ -186,11 +186,15 @@ internal static class PackageVerifier
     {
         ArgumentNullException.ThrowIfNull(dataRoot);
         var packageBytes = ReadPackageJson(folder);
-        if (expectedPackageSha256 is not null && !string.Equals(Sha256(packageBytes), expectedPackageSha256, StringComparison.Ordinal))
+        var sha256 = Sha256(packageBytes);
+        if (expectedPackageSha256 is not null && !string.Equals(sha256, expectedPackageSha256, StringComparison.Ordinal))
             throw new KnowledgeRefusedException("package.json is not the one expected");
         var packageJson = CheckPackageJson(packageBytes, version, kit);
         CheckFiles(folder, packageJson);
-        return LoadAndIndex(dataRoot, folder, version);
+        var loaded = LoadAndIndex(dataRoot, folder, version);
+        if (loaded.PackageJsonSha256 != sha256)
+            throw new KnowledgeRefusedException("package.json changed during verification");
+        return loaded;
     }
 
     /// <summary>Whether a package's <c>minKit</c> is newer than the Kit (SPEC/03 §13.3 step 4, §13.4's unusable current).</summary>

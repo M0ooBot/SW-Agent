@@ -431,6 +431,13 @@ public sealed class KnowledgeUpdaterTests
         Assert.Equal(new CurrentState("2.1.0", "2.0.0", []).ToString(), rig.Current!.ToString());
         Assert.Equal(KnowledgeOutcomeKind.NothingToDo, (await rig.Updater.InstallZipAsync(zip, Ct)).Kind);
 
+        // A pre-execution installation can regain its verified manifest from the original ZIP.
+        var installed = rig.Current!;
+        Assert.NotNull(installed.CurrentManifestSha256);
+        (installed with { CurrentManifestSha256 = null }).Write(rig.Root.CurrentJsonPath);
+        Assert.Equal(KnowledgeOutcomeKind.NothingToDo, (await rig.Updater.InstallZipAsync(zip, Ct)).Kind);
+        Assert.Equal(installed.CurrentManifestSha256, rig.Current!.CurrentManifestSha256);
+
         var other = Path.Combine(temp.Path, "other.zip");
         KnowledgeRig.Release("2.1.0").WriteZip(other);
         Assert.Equal(KnowledgeOutcomeKind.Refused, (await rig.Updater.InstallZipAsync(other, Ct)).Kind);

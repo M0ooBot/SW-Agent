@@ -567,7 +567,7 @@ public enum JobKind
     [JsonStringEnumMemberName("query")]
     Query,
 
-    /// <summary>A trusted verified read from a snippet.</summary>
+    /// <summary>A trusted verified read from a snippet or an installed script.</summary>
     [JsonStringEnumMemberName("snippet")]
     Snippet,
 

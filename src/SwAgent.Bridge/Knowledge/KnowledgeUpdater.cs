@@ -304,13 +304,22 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 var version = verified.Package.Version;
                 if (version == repair.State.Current)
                 {
+                    var digest = verified.Package.PackageJsonSha256;
+                    if (repair.Current?.PackageJsonSha256 != digest)
+                    {
+                        _store.EmptyStaging();
+                        return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Refused, $"another package of version {version} is current; not replaced"));
+                    }
+                    if (repair.State.CurrentManifestSha256 is null)
+                    {
+                        var (next, _) = _store.Install(verified.Folder, version, repair.State, _service, digest);
+                        SetState(next);
+                    }
                     _store.EmptyStaging();
-                    return Task.FromResult(repair.Current?.PackageJsonSha256 == verified.Package.PackageJsonSha256
-                        ? new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, $"knowledge {version} is installed already")
-                        : new KnowledgeOutcome(KnowledgeOutcomeKind.Refused, $"another package of version {version} is current; not replaced"));
+                    return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, $"knowledge {version} is installed already"));
                 }
                 SetInstalling(version);
-                Install(verified.Folder, version, repair.State, $"Knowledge {version} installed");
+                Install(verified.Folder, version, verified.Package.PackageJsonSha256, repair.State, $"Knowledge {version} installed");
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed knowledge {version} from {zipPath}"));
             }
             catch (KnowledgeRefusedException ex)
@@ -348,7 +357,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             try
             {
                 SetInstalling(version);
-                Install(folder, version, repair.State, $"Knowledge updated to {version}");
+                Install(folder, version, packageSha256, repair.State, $"Knowledge updated to {version}");
                 WriteCache(c => c with { LastOutcome = $"installed {version} (reviewed)" });
                 return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Installed, $"installed {version}"));
             }
@@ -693,9 +702,9 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         }
         if (repair.Current is { } current)
         {
-            if (!ReferenceEquals(current, _service.Package))
+            if (!_service.IsCurrent(current, repair.State.CurrentManifestSha256))
             {
-                _service.Switch(current);
+                _service.Switch(current, repair.State.CurrentManifestSha256);
                 _log.Event("knowledge.loaded", current.Version);
             }
         }
@@ -747,7 +756,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
             CurrentState state;
             lock (_gate)
                 state = _state;
-            var announced = await Task.Run(() => Install(verified.Folder, pin.Version.Text, state, $"Knowledge {pin.Version.Text} installed"), cancel).ConfigureAwait(false);
+            var announced = await Task.Run(() => Install(verified.Folder, pin.Version.Text, verified.Package.PackageJsonSha256, state, $"Knowledge {pin.Version.Text} installed"), cancel).ConfigureAwait(false);
             lock (_gate)
                 _pinnedFailure = null;
             ClearRetry();
@@ -822,7 +831,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
                 return End(answer.ETag, release, $"{version.Text} waits for review ({string.Join(", ", changes.Select(c => $"{c.Id} {c.Kind.ToString().ToLowerInvariant()}"))})", KnowledgeOutcomeKind.Pending) with { Announced = announced };
             }
             SetInstalling(version!.Text);
-            var announcedInstall = await Task.Run(() => Install(verified.Folder, version.Text, repair.State, $"Knowledge updated to {version.Text}"), cancel).ConfigureAwait(false);
+            var announcedInstall = await Task.Run(() => Install(verified.Folder, version.Text, verified.Package.PackageJsonSha256, repair.State, $"Knowledge updated to {version.Text}"), cancel).ConfigureAwait(false);
             return End(answer.ETag, release, $"installed {version.Text}", KnowledgeOutcomeKind.Installed) with { Announced = announcedInstall };
         }
         catch (KnowledgeRefusedException ex)
@@ -842,9 +851,9 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     }
 
     // An install (SPEC/03 §13.4), with its balloon.
-    private bool Install(string folder, string version, CurrentState state, string balloon)
+    private bool Install(string folder, string version, string verifiedManifestSha256, CurrentState state, string balloon)
     {
-        var (next, _) = _store.Install(folder, version, state, _service);
+        var (next, _) = _store.Install(folder, version, state, _service, verifiedManifestSha256);
         SetState(next);
         return Announce(KnowledgeNoticeKind.Installed, version, balloon + ".");
     }

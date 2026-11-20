@@ -98,7 +98,7 @@ internal sealed class KnowledgeStore
         if (state.Current is null)
             return new RepairOutcome(state, null, null) { HasKnownState = false };
 
-        var (current, why, needsNewerKit) = Usable(state.Current, loaded);
+        var (current, why, needsNewerKit) = Usable(state.Current, loaded, state.CurrentManifestSha256);
         if (current is not null)
             return new RepairOutcome(state, current, null);
 
@@ -107,11 +107,13 @@ internal sealed class KnowledgeStore
         KnowledgePackage? fallback = null;
         if (state.Previous is not null)
         {
-            (fallback, var previousWhy, _) = Usable(state.Previous, null);
+            (fallback, var previousWhy, _) = Usable(state.Previous, null, state.PreviousManifestSha256);
             if (fallback is null)
                 _log.Event("knowledge.unusable", $"{state.Previous} (previous): {previousWhy}");
         }
-        var repaired = fallback is not null ? new CurrentState(state.Previous, null, skipped) : new CurrentState(null, null, skipped);
+        var repaired = fallback is not null
+            ? new CurrentState(state.Previous, null, skipped) { CurrentManifestSha256 = state.PreviousManifestSha256 }
+            : new CurrentState(null, null, skipped);
         repaired.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.repaired", fallback is not null ? $"back to {state.Previous}" : "no usable package; the pinned install follows");
         return new RepairOutcome(repaired, fallback, (state.Current, why!)) { NeedsNewerKit = needsNewerKit, HasKnownState = fallback is not null };
@@ -171,8 +173,9 @@ internal sealed class KnowledgeStore
     /// <param name="version">Its version.</param>
     /// <param name="state">current.json now.</param>
     /// <param name="service">The service to switch, or null (a CLI mode).</param>
+    /// <param name="verifiedManifestSha256">The digest from verification, if available.</param>
     /// <returns>current.json after the install, and the package as installed.</returns>
-    public (CurrentState State, KnowledgePackage Package) Install(string folder, string version, CurrentState state, KnowledgeService? service)
+    public (CurrentState State, KnowledgePackage Package) Install(string folder, string version, CurrentState state, KnowledgeService? service, string? verifiedManifestSha256 = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         var target = _root.SkillsVersionDir(version);
@@ -195,10 +198,17 @@ internal sealed class KnowledgeStore
             Rename(folder, target, keep);
             installed = Load(target);
         }
-        var next = new CurrentState(version, state.Current is { } old && old != version ? old : state.Previous, [.. state.Skipped.Where(s => s != version)]);
+        if (verifiedManifestSha256 is not null && installed.PackageJsonSha256 != verifiedManifestSha256)
+            throw new IOException($"The manifest for {version} changed during installation.");
+        var retiringCurrent = state.Current is { } old && old != version;
+        var next = new CurrentState(version, retiringCurrent ? state.Current : state.Previous, [.. state.Skipped.Where(s => s != version)])
+        {
+            CurrentManifestSha256 = verifiedManifestSha256,
+            PreviousManifestSha256 = retiringCurrent ? state.CurrentManifestSha256 : state.PreviousManifestSha256,
+        };
         next.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.installed", $"{version} (previous {next.Previous ?? "none"})");
-        service?.Switch(installed);
+        service?.Switch(installed, next.CurrentManifestSha256);
         Cleanup(next, service?.ProtectedVersions() ?? []);
         return (next, installed);
     }
@@ -268,16 +278,20 @@ internal sealed class KnowledgeStore
         ArgumentNullException.ThrowIfNull(state);
         if (RollbackTarget(state) is not { } target || state.Current is not { } current)
             throw new KnowledgePackageException("there is no installed package to roll back to (the previous one is missing or older than the pinned one)");
-        var (package, why, _) = Usable(target, null);
+        var (package, why, _) = Usable(target, null, state.PreviousManifestSha256);
         if (package is null)
             throw new KnowledgePackageException($"{target} cannot be used: {why}");
         var skipped = state.Skipped.Where(s => s != target).ToList();
         if (IsNewer(current, target) && !skipped.Contains(current, StringComparer.Ordinal))
             skipped.Add(current);
-        var next = new CurrentState(target, current, skipped);
+        var next = new CurrentState(target, current, skipped)
+        {
+            CurrentManifestSha256 = state.PreviousManifestSha256,
+            PreviousManifestSha256 = state.CurrentManifestSha256,
+        };
         next.Write(_root.CurrentJsonPath);
         _log.Event("knowledge.rolledBack", $"{current} -> {target} (skipped: {string.Join(", ", skipped)})");
-        service?.Switch(package);
+        service?.Switch(package, next.CurrentManifestSha256);
         Cleanup(next, service?.ProtectedVersions() ?? []);
         return (next, package);
     }
@@ -289,8 +303,9 @@ internal sealed class KnowledgeStore
     /// </summary>
     /// <param name="version">The version.</param>
     /// <param name="loaded">A package already loaded, or null.</param>
+    /// <param name="verifiedManifestSha256">The digest recorded at installation, if available.</param>
     /// <returns>The package, or null and why not.</returns>
-    public (KnowledgePackage? Package, string? Why, bool NeedsNewerKit) Usable(string version, KnowledgePackage? loaded)
+    public (KnowledgePackage? Package, string? Why, bool NeedsNewerKit) Usable(string version, KnowledgePackage? loaded, string? verifiedManifestSha256)
     {
         string folder;
         try
@@ -304,10 +319,15 @@ internal sealed class KnowledgeStore
         var packageJson = Path.Combine(folder, "package.json");
         try
         {
-            if (loaded is not null && loaded.Version == version && PackageVerifier.Sha256File(packageJson) == loaded.PackageJsonSha256
+            var sha256 = PackageVerifier.Sha256File(packageJson);
+            if (verifiedManifestSha256 is not null && sha256 != verifiedManifestSha256)
+                return (null, "package.json no longer matches the verified installation", false);
+            if (loaded is not null && loaded.Version == version && sha256 == loaded.PackageJsonSha256
                 && string.Equals(Path.GetFullPath(loaded.Root), Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase))
                 return (loaded, null, false);
             var package = KnowledgePackage.Load(folder);
+            if (verifiedManifestSha256 is not null && package.PackageJsonSha256 != verifiedManifestSha256)
+                return (null, "package.json no longer matches the verified installation", false);
             if (package.Version != version)
                 return (null, $"its package.json says version {package.Version}", false);
             if (PackageVerifier.KitProblem(package.MinKit, _kit) is { } kitProblem)

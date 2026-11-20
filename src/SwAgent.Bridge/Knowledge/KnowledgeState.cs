@@ -50,6 +50,10 @@ internal sealed class KnowledgeTransientException : Exception
 /// <param name="Skipped">Versions not offered again.</param>
 internal sealed record CurrentState(string? Current, string? Previous, IReadOnlyList<string> Skipped)
 {
+    // Optional for installations made before packaged execution was supported.
+    public string? CurrentManifestSha256 { get; init; }
+    public string? PreviousManifestSha256 { get; init; }
+
     /// <summary>The file's schema.</summary>
     public const int Schema = 1;
 
@@ -88,7 +92,11 @@ internal sealed record CurrentState(string? Current, string? Previous, IReadOnly
                 Version(json, "previous"),
                 [.. skipped.Select(s => s is JsonValue v && v.TryGetValue<string>(out var text) && IsVersion(text)
                     ? text
-                    : throw new KnowledgePackageException("current.json: 'skipped' must hold versions."))]);
+                    : throw new KnowledgePackageException("current.json: 'skipped' must hold versions."))])
+            {
+                CurrentManifestSha256 = ManifestHash(json, "currentManifestSha256"),
+                PreviousManifestSha256 = ManifestHash(json, "previousManifestSha256"),
+            };
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -107,6 +115,10 @@ internal sealed record CurrentState(string? Current, string? Previous, IReadOnly
             ["previous"] = Previous,
             ["skipped"] = new JsonArray([.. Skipped.Select(s => (JsonNode?)s)]),
         };
+        if (CurrentManifestSha256 is not null)
+            json["currentManifestSha256"] = CurrentManifestSha256;
+        if (PreviousManifestSha256 is not null)
+            json["previousManifestSha256"] = PreviousManifestSha256;
         AtomicFile.Write(path, Encoding.UTF8.GetBytes(json.ToJsonString() + "\n"));
     }
 
@@ -115,6 +127,14 @@ internal sealed record CurrentState(string? Current, string? Previous, IReadOnly
         null => null,
         JsonValue v when v.TryGetValue<string>(out var text) && IsVersion(text) => text,
         _ => throw new KnowledgePackageException($"current.json: '{name}' must be a version or null."),
+    };
+
+    private static string? ManifestHash(JsonObject json, string name) => json[name] switch
+    {
+        null => null,
+        JsonValue v when v.TryGetValue<string>(out var sha) && sha.Length == 64 &&
+            sha.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f')) => sha,
+        _ => throw new KnowledgePackageException($"current.json: '{name}' must be a SHA-256 digest or null."),
     };
 
     private static bool IsVersion(string text) => SemanticVersion.TryParse(text, out _);

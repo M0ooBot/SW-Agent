@@ -64,7 +64,7 @@ internal sealed record QueryError(ErrorCode Code, string Message, ImmutableArray
         "The query uses what a read-only query may not:",
         problems,
         "A query may use Kit.Read, LINQ, the common collections, strings, Math and Regex (kit_help lists Kit.Read). " +
-        "Code that needs more than reading goes through sw_run_snippet, which is not available yet.");
+        "For a verified read that needs the full API, use sw_run_snippet with explicit targets.");
 
     private static string Header(CompileContract contract) => contract == CompileContract.Script
         ? "The script did not compile:"

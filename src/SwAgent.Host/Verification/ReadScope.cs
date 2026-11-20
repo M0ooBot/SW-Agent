@@ -13,7 +13,7 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
         new Dictionary<string, string>(PathIdentity.Comparer);
 
     internal static ReadScope Resolve(ISldWorks app, IReadOnlyList<string> targets, UiDocument[] inventory,
-        UiDocumentScope identities, CallerContext caller, CancellationToken cancel)
+        UiDocumentScope identities, CallerContext caller, CancellationToken cancel, bool allowOpenTargets = true)
     {
         if (targets.Count == 0)
             throw new InvalidOperationException("Supply at least one explicit target.");
@@ -49,6 +49,18 @@ internal sealed record ReadScope(ReadTarget[] Targets, HashSet<string> Inputs, R
         }
 
         var distinct = resolved.DistinctBy(target => target.Identity, PathIdentity.Comparer).ToArray();
+        if (!allowOpenTargets)
+        {
+            var openFiles = inventory.Where(document => !string.IsNullOrEmpty(document.Path))
+                .Select(document => Canonical(document.Path)).ToHashSet(PathIdentity.Comparer);
+            var openTarget = distinct.FirstOrDefault(candidate => candidate.OpenIdentity is not null || openFiles.Contains(candidate.Identity));
+            if (openTarget is not null)
+            {
+                var name = openTarget.File is null ? openTarget.Identity
+                    : PathTranslator.ToCaller(openTarget.File, caller.ToCallerInfo(), new WindowsPathSystem());
+                throw new InvalidOperationException($"'{name}' is open, but this script requires its targets to be closed.");
+            }
+        }
         var inputs = new HashSet<string>(PathIdentity.Comparer);
         var references = new List<ReadReference>();
         var pending = new Queue<string>(distinct.Select(target => target.File).OfType<string>());

@@ -121,6 +121,37 @@
       }
     },
     {
+      "name": "sw_run_script",
+      "title": "Run an installed SolidWorks read script",
+      "description": "Run a verified read with a script from the active SW-Macro-Database package. Use scripts_list for IDs and parameter declarations. Choose a read-only script with an explicit targets parameter and openTargets enabled. Targets must already be open for verified execution. Returns JSON and findings once verification passes. Poll sw_change(id) if pending.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The installed script ID, as listed by scripts_list.",
+            "maxLength": 150
+          },
+          "params": {
+            "type": "object",
+            "description": "Declared parameters by name, including the explicit model target or targets. Use Windows or WSL paths."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Set ctx.DryRun for scripts that declare support.",
+            "default": false
+          }
+        },
+        "required": [
+          "id",
+          "params"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
       "name": "sw_feature_tree",
       "title": "Feature tree",
       "description": "The feature tree of a part or assembly, open or not (a closed file is opened hidden and closed again). Columns name, type, suppressed, error. At most 500 rows unless detail is \"full\". A call still running after 20 s returns {pending: true, id}: poll sw_change(id).",
