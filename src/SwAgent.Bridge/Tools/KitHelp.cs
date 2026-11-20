@@ -3,18 +3,16 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Bridge.Tools;
 
 /// <summary>
-/// <c>kit_help(name?)</c> (SPEC/01 §7.2): the <c>Kit.Read</c> reference from <c>SwAgent.Kit.xml</c>, which
-/// the dev install copies next to the bridge (SPEC/01 §3; the bridge does not reference Kit). It covers
-/// what a query may use (SPEC/01 §8.2's starting allowlist on the Kit side): <c>Kit.Read</c>, its record
-/// and enum types, and <c>SwPath</c>. With no name, an index; with a name, every type or member it
-/// names. Without the file it answers <c>not_found</c> saying the reference is not installed. The file
-/// is read once, on first use. Thread-safe.
+/// Renders the Kit reference from the installed XML documentation without loading Kit or its
+/// interop dependencies into the bridge. Availability is per type. Entry status comes from the
+/// active knowledge package on each call, including after a rollback.
 /// </summary>
 internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 {
@@ -27,6 +25,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         "SwAgent.Kit.Read", "SwAgent.DocInfo", "SwAgent.RefInfo", "SwAgent.FeatureInfo", "SwAgent.PropInfo",
         "SwAgent.ConfigInfo", "SwAgent.MassPropertiesInfo", "SwAgent.BoundingBoxInfo", "SwAgent.PointMetres",
         "SwAgent.DocType", "SwAgent.Traverse", "SwAgent.SwPath",
+        "SwAgent.Kit.Docs", "SwAgent.Kit.Features",
     ];
 
     private readonly Lazy<Reference?> _reference = new(() => Load(xmlPath), LazyThreadSafetyMode.ExecutionAndPublication);
@@ -39,8 +38,9 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
     /// <summary>Answers <c>kit_help</c>.</summary>
     /// <param name="name">A type or member name (<c>FeatureInfo</c>, <c>References</c>, <c>Kit.Read.FeatureTree</c>); null for the index.</param>
     /// <param name="caller">Who asks, for rendering <c>fullResultPath</c>.</param>
+    /// <param name="package">A snapshot of the current installed knowledge package, if available.</param>
     /// <returns>The reference text, cut at a heading past the result cap.</returns>
-    public ToolResult Answer(string? name, CallerInfo caller)
+    public ToolResult Answer(string? name, CallerInfo caller, KnowledgePackage? package = null)
     {
         ArgumentNullException.ThrowIfNull(caller);
         if (_reference.Value is not { } reference)
@@ -54,15 +54,15 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
         string summary;
         if (string.IsNullOrWhiteSpace(name))
         {
-            text = reference.Index();
-            summary = "The Kit.Read reference: the methods a query calls and the types they return. kit_help(name) gives one in full.";
+            text = reference.Index(package);
+            summary = "The Kit reference lists availability for queries and full-API calls. kit_help(name) gives a type or member in full.";
         }
         else
         {
             var matches = reference.Find(name.Trim());
             if (matches.Count == 0)
-                return ToolResult.Failure(ErrorCode.NotFound, $"Kit has no type or member named '{name.Trim()}' in the query reference. kit_help() lists them.");
-            text = string.Join("\n", matches.Select(m => m.Render()));
+                return ToolResult.Failure(ErrorCode.NotFound, $"Kit has no type or member named '{name.Trim()}' in the reference. kit_help() lists them.");
+            text = string.Join("\n", matches.Select(m => m.Render(package)));
             summary = matches.Count == 1 ? $"Kit reference for {matches[0].DisplayName}." : $"{matches.Count} Kit reference entries match '{name.Trim()}'.";
         }
 
@@ -111,19 +111,24 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
     private sealed class Reference(IReadOnlyList<Entry> entries)
     {
-        public string Index()
+        public string Index(KnowledgePackage? package)
         {
             var text = new StringBuilder();
-            text.Append("# Kit.Read reference\n\nQueries call these as Kit.Read.X(), Read.X() or X(). Paths may be Windows paths or, from WSL, POSIX paths.\n");
+            text.Append("# Kit reference\n\nQueries call Kit.Read methods as Kit.Read.X(), Read.X() or X(). Paths may be Windows paths or, from WSL, POSIX paths.\n");
             foreach (var type in Types)
             {
                 if (entries.FirstOrDefault(e => e.Kind == 'T' && e.FullName == type) is not { } typeEntry)
                     continue;
                 text.Append("\n## ").Append(typeEntry.DisplayName).Append("\n\n");
+                text.Append(typeEntry.Availability).Append("\n\n");
                 if (typeEntry.Summary.Length > 0)
                     text.Append(typeEntry.Summary).Append("\n\n");
                 foreach (var member in entries.Where(e => e.Kind != 'T' && e.TypeName == type))
+                {
                     text.Append("- ").Append(member.Signature).Append(member.Summary.Length > 0 ? ": " + FirstSentence(member.Summary) : "").Append('\n');
+                    if (member.Status(package) is { } status)
+                        text.Append("  - ").Append(status).Append('\n');
+                }
             }
             return text.ToString();
         }
@@ -152,6 +157,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             DisplayName = FullName.Replace("SwAgent.", "", StringComparison.Ordinal);
             Summary = Text(element.Element("summary"));
             Returns = Text(element.Element("returns"));
+            DatabaseId = (string?)element.Element("entry")?.Attribute("id");
             Parameters = [.. element.Elements("param").Select(p => ((string?)p.Attribute("name") ?? "", Text(p)))];
             Signature = Kind switch
             {
@@ -177,6 +183,31 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
 
         public string Returns { get; }
 
+        private string? DatabaseId { get; }
+
+        public string Availability => TypeName is "SwAgent.Kit.Docs" or "SwAgent.Kit.Features"
+            ? "Available in full-API calls."
+            : "Available in sw_query and full-API calls.";
+
+        public string? Status(KnowledgePackage? package)
+        {
+            if (DatabaseId is null)
+                return null;
+
+            var prefix = $"Database entry `{DatabaseId}`";
+            if (package?.FindEntry(DatabaseId) is not { } entry)
+                return prefix + " (status unknown).";
+
+            var source = entry.Language.Count == 0 ? "entry" : string.Join(", ", entry.Language);
+            var languages = entry.Recipe is { } recipe
+                ? $"C# recipe: {FormatStatus(recipe.Status, recipe.Majors)}"
+                : "C# recipe: status unknown";
+            return $"{prefix} (package {package.Version}): {source}: {FormatStatus(entry.Status, entry.Majors)} · {languages}.";
+        }
+
+        private static string FormatStatus(string status, IReadOnlyList<int> majors) =>
+            majors.Count == 0 ? status : $"{status} (SolidWorks revision majors {string.Join(", ", majors)})";
+
         public IReadOnlyList<(string Name, string Text)> Parameters { get; }
 
         public bool Matches(string wanted) =>
@@ -184,11 +215,14 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             || string.Equals(MemberName, wanted, StringComparison.OrdinalIgnoreCase)
             || DisplayName.EndsWith("." + wanted, StringComparison.OrdinalIgnoreCase);
 
-        public string Render()
+        public string Render(KnowledgePackage? package)
         {
             var text = new StringBuilder();
             var kind = Kind switch { 'T' => "type", 'M' => "method", 'P' => "property", 'F' => "value", _ => "member" };
             text.Append("## ").Append(Kind == 'T' ? DisplayName : TypeName.Replace("SwAgent.", "", StringComparison.Ordinal) + "." + Signature).Append(" (").Append(kind).Append(")\n\n");
+            text.Append(Availability).Append("\n\n");
+            if (Status(package) is { } status)
+                text.Append(status).Append("\n\n");
             if (Summary.Length > 0)
                 text.Append(Summary).Append("\n\n");
             foreach (var (name, about) in Parameters)
@@ -233,7 +267,7 @@ internal sealed partial class KitHelp(string xmlPath, IPathSystem? drives)
             "System.Int32" => "int",
             "System.Double" => "double",
             "System.Object" => "object",
-            _ => type.Replace("SwAgent.", "", StringComparison.Ordinal).Replace("System.", "", StringComparison.Ordinal).Replace('{', '<').Replace('}', '>'),
+            _ => type.Replace("SolidWorks.Interop.sldworks.", "", StringComparison.Ordinal).Replace("SwAgent.", "", StringComparison.Ordinal).Replace("System.", "", StringComparison.Ordinal).Replace('{', '<').Replace('}', '>'),
         };
 
         private static string Text(XElement? element)

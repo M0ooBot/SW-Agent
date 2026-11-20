@@ -33,6 +33,10 @@ public interface IKitRuntime
 /// <summary>The document reads of a full-API job are limited to its verified scope.</summary>
 internal interface IScopedKitRuntime : IKitRuntime
 {
+    ModelDoc2? FindOpenDocument(string titleSubstring);
+
+    Feature? FindFeature(ModelDoc2 document, string name);
+
     T WithDocument<T>(SwPath path, Func<ModelDoc2, T> read);
 
     IReadOnlyList<DocInfo> OpenDocuments();

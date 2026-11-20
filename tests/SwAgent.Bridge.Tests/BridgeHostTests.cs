@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Core.Ipc;
+using SwAgent.Tests.Shared;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -182,6 +184,38 @@ public sealed class BridgeHostTests
         Assert.Equal(["kit_help", "kit_help", "kit_help", "scripts_list"], lines.Select(l => l["tool"]!.GetValue<string>()));
         Assert.Equal("not_found", lines[2]["outcome"]!.GetValue<string>());
         Assert.All(lines, l => Assert.True(l["resultChars"]!.GetValue<int>() > 0));
+    }
+
+    [Fact]
+    public async Task Kit_help_reads_current_recipe_status_and_reports_an_unknown_id_after_rollback()
+    {
+        const string Id = "connect-07-find-open-document";
+        const string KitXml = """
+            <doc><members>
+            <member name="T:SwAgent.Kit.Docs"><summary>Document lookups.</summary></member>
+            <member name="M:SwAgent.Kit.Docs.FindOpenDocument(System.String)"><summary>Finds an open document.</summary><entry id="connect-07-find-open-document" /></member>
+            </members></doc>
+            """;
+        await using var bridge = await BridgeUnderTest.StartAsync(kitXml: KitXml);
+        var current = TestPackageBuilder.Standard("2.1.0");
+        current.Entries.Add(current.Entries[0] with
+        {
+            Id = Id, Category = "connect", Status = "verified", Language = ["vbscript", "python"],
+            Recipe = current.Entries[0].Recipe! with { Status = "unverified", Majors = [] },
+        });
+        var rolledBack = TestPackageBuilder.Standard();
+        await using var client = await bridge.ConnectAsync();
+
+        bridge.Knowledge.Switch(KnowledgePackage.Load(current.WriteFolder(Path.Combine(bridge.DataRoot.Root, "next"))));
+        var (help, _) = await client.CallAsync("kit_help", new { name = "Kit.Docs.FindOpenDocument" });
+        var text = help["text"]!.GetValue<string>();
+        Assert.Contains("Available in full-API calls.", text, StringComparison.Ordinal);
+        Assert.Contains("vbscript, python: verified (SolidWorks revision majors 34)", text, StringComparison.Ordinal);
+        Assert.Contains("C# recipe: unverified", text, StringComparison.Ordinal);
+
+        bridge.Knowledge.Switch(KnowledgePackage.Load(rolledBack.WriteFolder(Path.Combine(bridge.DataRoot.Root, "previous"))));
+        var (after, _) = await client.CallAsync("kit_help");
+        Assert.Contains($"Database entry `{Id}` (status unknown).", after["text"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]

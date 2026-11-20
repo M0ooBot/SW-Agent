@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
@@ -105,6 +106,28 @@ public sealed class RealPackageTests(RealPackageFixture fixture) : IClassFixture
             Assert.True(tools.DbEntry(entry.Id, "recipe", CallerInfo.Windows).Ok, entry.Id);
             Assert.True(tools.DbEntry(entry.Id, "full", CallerInfo.Windows).Ok, entry.Id);
         }
+    }
+
+    [Fact]
+    public void Kit_entry_ids_exist_in_the_pinned_manifest_and_match_the_help_metadata()
+    {
+        // The normal CI build does not have SolidWorks interop. Validate the Kit source annotations
+        // and the XML metadata used by the bridge against the hash-pinned release instead.
+        var sources = Directory.EnumerateFiles(Path.Combine(TestPaths.RepoRoot, "src", "SwAgent.Kit"), "*.cs", SearchOption.AllDirectories);
+        var attributes = new List<string>();
+        foreach (var path in sources)
+        {
+            var source = File.ReadAllText(path);
+            var ids = Regex.Matches(source, """\[Entry(?:Attribute)?\s*\(\s*"([^"]+)"\s*\)\s*\]""")
+                .Select(match => match.Groups[1].Value).ToArray();
+            var helpIds = Regex.Matches(source, """<entry id="([^"]+)"\s*/>""")
+                .Select(match => match.Groups[1].Value);
+            Assert.Equal(ids, helpIds);
+            attributes.AddRange(ids);
+        }
+
+        Assert.NotEmpty(attributes);
+        Assert.All(attributes, id => Assert.Contains(fixture.Package.Entries, entry => entry.Id == id));
     }
 
     [Fact]

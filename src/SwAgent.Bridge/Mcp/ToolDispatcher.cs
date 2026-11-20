@@ -156,7 +156,7 @@ internal sealed class ToolDispatcher(DispatcherServices services)
             case "sw_cancel":
                 return Cancel(session, args.String("id")!);
             case "kit_help":
-                return await OffThread(() => services.KitHelp.Answer(args.String("name"), session.Caller), session, cancellationToken).ConfigureAwait(false);
+                return await OffThread(() => services.KitHelp.Answer(args.String("name"), session.Caller, services.Knowledge.Package), session, cancellationToken).ConfigureAwait(false);
             case "db_search":
                 return await OffThread(() => services.Knowledge.DbSearch(args.String("query"), args.Int("k", KnowledgeTools.DefaultK)), session, cancellationToken).ConfigureAwait(false);
             case "db_entry":
