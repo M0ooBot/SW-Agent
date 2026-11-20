@@ -9,6 +9,19 @@ follow-up during everyday CAD use. Phase E1 covers the file-change gate. See the
 [Phase C acceptance and live installation record](reviews/2026-11-19-phasec-smoke-verification.md).
 The Codex file guard still needs the user's trust decision on each platform.
 
+**Phase E overnight work.** Start E1 on `codex/phase-e` with the closed-part STEP export in
+[SPEC/05 §5](../SPEC/05-phaseE-writes-and-clients.md#5-e1-build-and-acceptance). First prove
+observation across hidden open, export and close. This work can proceed unattended. The E1
+confirmation dialog still needs its installed-client focus, keyboard and deliberate confirmation checks.
+
+The E2 hands-on session verified a committed edit through a floating PropertyManager while model
+input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
+backup limitation: silent SaveAs copied the live geometry correctly and dirtied the original.
+E2 still needs a preserving backup route, the restore round trip and its remaining input checks.
+E3's visible edit during an actual Sim study follows the working client integration.
+[Hold-off observations](spikes/06-input-holdoff.md#2026-11-20-host-owned-hold-off) ·
+[Live backup observations](spikes/phaseE-live-part-capture.md)
+
 **Phase D batch 1.** The [UI ownership investigation](spikes/phaseD-ui-ownership.md)
 and reviewed worker foundation merged at `664aec2`. The live worker saw an interactive-only
 selection event when the user picked Right Plane. Programmatic picks and a raw clear produced
