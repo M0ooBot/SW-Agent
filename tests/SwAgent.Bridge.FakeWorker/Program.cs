@@ -92,6 +92,7 @@ internal static class Program
     private static bool _packagedStepExport;
     private static bool _closedStepPreferences;
     private static bool _nativeClosedPart;
+    private static bool _packagedNativeClosedPart;
     private static bool _wrongPackagedReceipt;
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
@@ -157,6 +158,7 @@ internal static class Program
                 case "--fake-packaged-step-export": _packagedStepExport = true; break;
                 case "--fake-closed-step-preferences": _closedStepPreferences = true; break;
                 case "--fake-native-closed-part": _nativeClosedPart = true; break;
+                case "--fake-packaged-native-closed-part": _packagedNativeClosedPart = true; break;
                 case "--fake-wrong-packaged-receipt": _wrongPackagedReceipt = true; break;
                 case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
@@ -259,6 +261,8 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.ClosedStepPreferences);
                 if (_nativeClosedPart)
                     capabilities.Add(WriteCapabilities.NativeClosedPart);
+                if (_packagedNativeClosedPart)
+                    capabilities.Add(WriteCapabilities.PackagedNativeClosedPart);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -671,7 +675,7 @@ internal static class Program
         }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
-        InstanceRef instance, string fileName, PackagedExportProvenance? package, CancellationToken cancel)
+        InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);

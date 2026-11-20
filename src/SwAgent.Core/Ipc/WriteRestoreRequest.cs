@@ -9,7 +9,7 @@ namespace SwAgent.Core.Ipc;
 public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId, string OutputFolder,
     WriteFileIdentity OutputIdentity, string FileName, WriteFileState? Current = null, WriteFileState? Archived = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false)
 {
     /// <summary>Hashes the exact restore plan approved for this change.</summary>
@@ -22,13 +22,15 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
             !WriteActRequest.IsChangeId(PriorChangeId) || string.IsNullOrWhiteSpace(OutputFolder) ||
             !Path.IsPathFullyQualified(OutputFolder) || !ClosedStepPlan.IsIdentity(OutputIdentity) ||
             !(NativePart ? ClosedStepPlan.IsPartLeaf(FileName) : ClosedStepPlan.IsStepLeaf(FileName)) ||
-            (Current is null && Archived is null) || (NativePart && (Package is not null || OutputTree is not null || Archived is null)) ||
+            (Current is null && Archived is null) || (NativePart && (OutputTree is not null || Archived is null)) ||
             (Current is not null && !ClosedStepPlan.IsFingerprint(Current)) ||
             (Archived is not null && !ClosedStepPlan.IsFingerprint(Archived)))
-            throw new ArgumentException("The approved STEP restore scope is invalid.");
+            throw new ArgumentException("The approved file restore scope is invalid.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
         Package?.ValidateArchived();
+        if (Package is { } package && (package.Id == PackagedFileProvenance.NativeDimensionScriptId) != NativePart)
+            throw new ArgumentException("The archived package does not match the restore profile.");
     }
 }
 

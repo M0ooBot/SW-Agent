@@ -16,7 +16,7 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     WriteFileState SourceState, string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<WriteOutputEntry>? OutputTree = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedExportProvenance? Package = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PackagedFileProvenance? Package = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
@@ -46,10 +46,11 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
         if (NativeEdit is not null)
         {
             NativeEdit.Validate();
-            if (Code?.Trim() != ClosedPartEdit.Code || Package is not null || OutputTree is not null ||
+            if (Code?.Trim() != ClosedPartEdit.Code || OutputTree is not null ||
                 !IsPartLeaf(FileName) || SourceState != ExistingOutput ||
                 !string.Equals(Source, Path.Combine(OutputFolder, FileName), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("The native model edit must replace its exact approved closed part.");
+            Package?.Validate(Code);
             return;
         }
         if (!SupportsCode(Code) || !IsStepLeaf(FileName))

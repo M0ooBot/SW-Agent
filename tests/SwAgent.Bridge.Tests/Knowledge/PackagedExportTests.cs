@@ -13,7 +13,7 @@ namespace SwAgent.Bridge.Tests.Knowledge;
 
 public sealed class PackagedExportTests
 {
-    private const string Script = PackagedExportProvenance.ScriptId;
+    private const string Script = PackagedFileProvenance.ScriptId;
     private const string Source = @"C:\Work\sample.SLDPRT";
     private const string Output = @"C:\Work\export";
     private const string FileName = "sample.step";
@@ -44,14 +44,14 @@ public sealed class PackagedExportTests
         Assert.Equal(id, review.ChangeId);
         Assert.Equal("packaged export test client", review.Owner);
         Assert.Contains(Script, review.Purpose, StringComparison.Ordinal);
-        Assert.Equal(PackagedExportProvenance.SourceCode, review.Code);
+        Assert.Equal(PackagedFileProvenance.SourceCode, review.Code);
         Assert.Equal(Path.Combine(Output, FileName), review.Destination);
         Assert.Contains(review.Paths, path => path.Role == "Closed source" && path.Path == Source);
         var waiting = bridge.Host.Changes.Find(id)!;
         Assert.Equal(ChangeStage.Confirming, waiting.Stage);
         Assert.Equal(review.Owner, waiting.Owner.Client);
         var authorized = WriteActRequest.Parse(waiting.Approval!.Value);
-        var package = Assert.IsType<PackagedExportProvenance>(authorized.Plan.Package);
+        var package = Assert.IsType<PackagedFileProvenance>(authorized.Plan.Package);
         Assert.Equal(CurrentState.Read(bridge.DataRoot.CurrentJsonPath)!.CurrentManifestSha256, package.ManifestSha256);
         Assert.Equal(review.PlanSha256, authorized.PlanHash);
         Assert.Equal(FileName, authorized.Plan.FileName);
@@ -89,7 +89,7 @@ public sealed class PackagedExportTests
     [Fact]
     public async Task The_AP214_candidate_uses_its_distinct_script_ID_and_restores_through_the_existing_undo_gate()
     {
-        const string script = PackagedExportProvenance.PreferenceScriptId;
+        const string script = PackagedFileProvenance.PreferenceScriptId;
         var presenter = new Presenter();
         await using var bridge = await Start(presenter, data =>
         {
@@ -103,7 +103,7 @@ public sealed class PackagedExportTests
         var id = await Submit(client, script);
         var (review, decision) = await presenter.Next();
         Assert.Contains(script, review.Purpose, StringComparison.Ordinal);
-        Assert.Equal(PackagedExportProvenance.PreferenceSourceCode, review.Code);
+        Assert.Equal(PackagedFileProvenance.PreferenceSourceCode, review.Code);
         var package = WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value).Plan.Package!;
         Assert.Equal(script, package.Id);
         decision.SetResult(true);
@@ -117,6 +117,56 @@ public sealed class PackagedExportTests
         Assert.Equal(script, WriteRestoreRequest.Parse(bridge.Host.Changes.Find(undo)!.Approval!.Value).Plan.Package!.Id);
         approval.SetResult(true);
         AssertReceipt(await Final(client, undo), package, "restored", script);
+    }
+
+    [Fact]
+    public async Task A_packaged_dimension_edit_requires_confirmation_and_keeps_provenance_through_restore()
+    {
+        const string script = PackagedFileProvenance.NativeDimensionScriptId;
+        var presenter = new Presenter();
+        await using var bridge = await Start(presenter, data => InstallNative(data), native: true);
+        await using var client = await bridge.ConnectAsync();
+        var (started, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool,
+            new { id = script, @params = new { targets = new[] { Source }, dimension = "D1@Boss-Extrude1", metres = 0.025 } });
+        Assert.False(error, started.ToJsonString());
+        var id = (started["id"] ?? started["changeId"])!.GetValue<string>();
+        var (review, decision) = await presenter.Next();
+        Assert.Contains(script, review.Purpose, StringComparison.Ordinal);
+        Assert.Contains("D1@Boss-Extrude1", review.Purpose, StringComparison.Ordinal);
+        Assert.Equal(PackagedFileProvenance.NativeDimensionSourceCode, review.Code);
+        Assert.Equal(Source, review.Destination);
+        var approval = WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+        var package = Assert.IsType<PackagedFileProvenance>(approval.Plan.Package);
+        Assert.Equal(new ClosedPartEdit("D1@Boss-Extrude1", 0.025), approval.Plan.NativeEdit);
+        Assert.Equal(review.PlanSha256, approval.PlanHash);
+        decision.SetResult(true);
+        AssertReceipt(await Final(client, id), package, "ok", script);
+
+        var (pending, undoError) = await client.CallAsync("sw_undo_change", new { changeId = id });
+        Assert.False(undoError, pending.ToJsonString());
+        var undo = pending["id"]!.GetValue<string>();
+        var (undoReview, undoDecision) = await presenter.Next();
+        Assert.Contains(script, undoReview.Purpose, StringComparison.Ordinal);
+        var restore = WriteRestoreRequest.Parse(bridge.Host.Changes.Find(undo)!.Approval!.Value);
+        Assert.True(restore.Plan.NativePart);
+        Assert.Equal(package.ScriptSha256, restore.Plan.Package!.ScriptSha256);
+        undoDecision.SetResult(true);
+        AssertReceipt(await Final(client, undo), package, "restored", script);
+    }
+
+    [Fact]
+    public async Task An_older_native_worker_refuses_packaged_dimension_edit_before_approval()
+    {
+        await using var bridge = await Start(new Presenter(), data => InstallNative(data), native: true, packagedNative: false);
+        await using var client = await bridge.ConnectAsync();
+        var (result, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new
+        {
+            id = PackagedFileProvenance.NativeDimensionScriptId,
+            @params = new { targets = new[] { Source }, dimension = "D1@Boss-Extrude1", metres = 0.025 },
+        });
+        Assert.True(error);
+        Assert.Equal("bridge_unavailable", result["error"]!["code"]!.GetValue<string>());
+        Assert.Null(bridge.Host.Changes.SlotStatus);
     }
 
     [Fact]
@@ -198,7 +248,7 @@ public sealed class PackagedExportTests
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
-    private static void AssertReceipt(JsonObject receipt, PackagedExportProvenance package, string outcome, string script = Script)
+    private static void AssertReceipt(JsonObject receipt, PackagedFileProvenance package, string outcome, string script = Script)
     {
         Assert.True(receipt["ok"]!.GetValue<bool>(), receipt.ToJsonString());
         Assert.Equal(outcome, receipt["outcome"]!.GetValue<string>());
@@ -210,13 +260,17 @@ public sealed class PackagedExportTests
     }
 
     private static async Task<BridgeUnderTest> Start(Presenter? presenter, Action<DataRoot> install,
-        bool capability = true, bool wrongReceipt = false, bool preferences = false)
+        bool capability = true, bool wrongReceipt = false, bool preferences = false, bool native = false, bool packagedNative = true)
     {
         string[] flags = capability ? ["--fake-packaged-step-export"] : [];
         if (wrongReceipt)
             flags = [.. flags, "--fake-wrong-packaged-receipt"];
         if (preferences)
             flags = [.. flags, "--fake-closed-step-preferences"];
+        if (native)
+            flags = [.. flags, "--fake-native-closed-part"];
+        if (native && packagedNative)
+            flags = [.. flags, "--fake-packaged-native-closed-part"];
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
@@ -234,7 +288,7 @@ public sealed class PackagedExportTests
     {
         var builder = TestPackageBuilder.Standard("2.2.0");
         var code = fault == "code" ? "ctx.Log(\"different code\");\n" :
-            scriptId == Script ? PackagedExportProvenance.SourceCode : PackagedExportProvenance.PreferenceSourceCode;
+            scriptId == Script ? PackagedFileProvenance.SourceCode : PackagedFileProvenance.PreferenceSourceCode;
         var roles = fault == "roles" ? Roles.Replace("\"output\",\"type", "\"destination\",\"type", StringComparison.Ordinal) : Roles;
         builder.Scripts.Add(new TestScript(scriptId, "Export one closed part", "writes-new-files", false,
             majors.Length == 0 ? "unverified" : "verified", roles, majors, code)
@@ -253,6 +307,33 @@ public sealed class PackagedExportTests
                 ["scope"] = fault == "partial-evidence" ? "partial" : "full",
                 ["observed"] = "Test fixture for the bridge consent policy. No CAD writes are performed.",
             })],
+        });
+        using var temp = new TempFolder();
+        var path = Path.Combine(temp.Path, "package.zip");
+        builder.WriteZip(path);
+        InstallZip(data, path);
+    }
+
+    private static void InstallNative(DataRoot data)
+    {
+        var actual = Environment.GetEnvironmentVariable("SWAGENT_TEST_NATIVE_PART_PACKAGE");
+        if (actual is not null)
+        {
+            InstallZip(data, actual);
+            return;
+        }
+        var builder = TestPackageBuilder.Standard("2.2.0");
+        const string roles = """
+            [
+              {"name":"targets","type":"files","required":true,"role":"targets"},
+              {"name":"dimension","type":"string","required":true},
+              {"name":"metres","type":"number","required":true}
+            ]
+            """;
+        builder.Scripts.Add(new(PackagedFileProvenance.NativeDimensionScriptId, "Set one driving dimension",
+            "modifies-models", false, "unverified", roles, [], PackagedFileProvenance.NativeDimensionSourceCode)
+        {
+            SupportsDryRun = false,
         });
         using var temp = new TempFolder();
         var path = Path.Combine(temp.Path, "package.zip");
