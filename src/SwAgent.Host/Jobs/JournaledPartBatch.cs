@@ -41,16 +41,16 @@ internal sealed class JournaledPartBatch : IDisposable
     internal static JournaledPartBatch Begin(ISldWorks app, ModelDoc2 part, string path, WorkerJournal journal,
         Action requireOwned, Action<RebuildIssue[]> completed, CancellationToken cancel) =>
         Begin(new SldWorksSettings(app), journal, path, () => ReadIssues(part),
-            part.EditRebuild3, requireOwned, completed, cancel);
+            part.EditRebuild3, requireOwned, completed, cancel, hasTreeWindow: part.Visible);
 
     internal static JournaledPartBatch Begin(ISolidWorksSettings settings, WorkerJournal journal, string document,
         Func<RebuildIssue[]> issues, Func<bool> rebuild, Action requireOwned, Action<RebuildIssue[]> completed,
-        CancellationToken cancel)
+        CancellationToken cancel, bool hasTreeWindow = true)
     {
         var batch = new JournaledPartBatch(settings, journal, document, issues, rebuild, requireOwned, completed, cancel);
         try
         {
-            batch.SuppressUpdates();
+            batch.SuppressUpdates(hasTreeWindow);
             return batch;
         }
 #pragma warning disable CA1031 // Try all readback-verified cleanup before propagating a failed begin.
@@ -62,8 +62,19 @@ internal sealed class JournaledPartBatch : IDisposable
         }
     }
 
-    private void SuppressUpdates()
+    private void SuppressUpdates(bool hasTreeWindow)
     {
+        if (!hasTreeWindow)
+        {
+            // Hidden documents have no interactive feature-tree window. SolidWorks ignores its setter.
+            var original = ReadGraphics(GraphicsTarget.FeatureTreeWindow);
+            _restore.Add(() =>
+            {
+                _requireOwned();
+                if (!ReadGraphics(GraphicsTarget.FeatureTreeWindow).SequenceEqual(original))
+                    throw new IOException($"The hidden feature-tree window flag changed for '{_document}'.");
+            });
+        }
         if (!_settings.CommandInProgress)
         {
             var command = _journal.BeforeCommandInProgress(false);
@@ -77,8 +88,9 @@ internal sealed class JournaledPartBatch : IDisposable
 
         foreach (var target in new[] { GraphicsTarget.View, GraphicsTarget.FeatureTree, GraphicsTarget.FeatureTreeWindow })
         {
-            var original = _settings.GetGraphics(_document, target)?.ToArray()
-                ?? throw new IOException($"Cannot read {target} for '{_document}'.");
+            if (target == GraphicsTarget.FeatureTreeWindow && !hasTreeWindow)
+                continue;
+            var original = ReadGraphics(target);
             if (!original.Contains(true))
                 continue;
             var entry = _journal.BeforeGraphics(_document, target, original);
@@ -150,6 +162,10 @@ internal sealed class JournaledPartBatch : IDisposable
         if (_settings.CommandInProgress != value)
             throw new IOException($"CommandInProgress did not read back as {value}.");
     }
+
+    private bool[] ReadGraphics(GraphicsTarget target) =>
+        _settings.GetGraphics(_document, target)?.ToArray()
+        ?? throw new IOException($"Cannot read {target} for '{_document}'.");
 
     private void SetGraphics(GraphicsTarget target, bool[] values)
     {
