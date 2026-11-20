@@ -79,6 +79,27 @@ public sealed class ScopedWriteClaimTests
         var replacement = await Export("verified.step", "ctx.Modified(destination);");
         Assert.True((bool?)replacement["ok"], replacement.ToJsonString());
         Assert.Contains("reportedModification", replacement.ToJsonString(), StringComparison.Ordinal);
+        var sibling = Path.Combine(output, "independent.txt");
+        await File.WriteAllTextAsync(sibling, "before", TestContext.Current.CancellationToken);
+        var watchedFailure = Export("watched-failure.step", """
+            System.Threading.Thread.Sleep(3000);
+            ctx.Failed(destination, "primary watched failure");
+            """);
+        await FakeWorkers.Until(() => bridge.Host.Changes.Active() is { Stage: ChangeStage.Acting },
+            TimeSpan.FromSeconds(10), "the declared job to begin with the output watch armed");
+        await File.WriteAllTextAsync(sibling, "third-party change", TestContext.Current.CancellationToken);
+        var partial = await watchedFailure;
+        Assert.Equal("partial", (string?)partial["outcome"]);
+        Assert.Equal("restored", (string?)partial["recovery"]?["stage"]);
+        Assert.Equal("approved destinations", (string?)partial["restoreScope"]);
+        Assert.Contains("primary watched failure", (string?)partial["interruption"]?["error"]?["message"], StringComparison.Ordinal);
+        var unresolved = Assert.IsType<JsonArray>(partial["unreconciledFindings"]);
+        Assert.Contains(unresolved, finding => Path.GetFileName((string?)finding?["path"]) == "independent.txt");
+        Assert.Contains(Assert.IsType<JsonArray>(partial["interruption"]?["findings"]), finding =>
+            (string?)finding?["kind"] == "changedDuringJob" && Path.GetFileName((string?)finding?["path"]) == "independent.txt");
+        Assert.Equal("third-party change", await File.ReadAllTextAsync(sibling, TestContext.Current.CancellationToken));
+        Assert.False(File.Exists(Path.Combine(output, "watched-failure.step")));
+
         var clean = await Complete(await Call("sw_query", new { code = "OpenDocuments().Count" }));
         Assert.Equal(0, (int?)clean["value"]);
 

@@ -279,11 +279,22 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return;
             }
 
-            var outcome = state switch { "restored" => "restored", "conflict" => "partial", _ => "verify_incomplete" };
+            var observations = record.Interruption?["findings"] as JsonArray;
+            var unreconciled = observations?.OfType<JsonObject>()
+                .Where(finding => ReceiptText(finding, "kind") == "writeScopeUnreconciled").ToArray() ?? [];
+            var selectedRestoredOnly = state == "restored" && unreconciled.Length > 0;
+            var outcome = state switch
+            {
+                "restored" when !selectedRestoredOnly => "restored",
+                "restored" or "conflict" => "partial",
+                _ => "verify_incomplete",
+            };
             var wireCode = record.Interruption?["error"]?["code"]?.GetValue<string>();
             var cause = ErrorCodes.TryParse(wireCode, out var original) ? original : ErrorCode.BridgeRestarted;
             var message = state switch
             {
+                "restored" when selectedRestoredOnly =>
+                    "The approved destinations were reconciled. Other watched state remains unresolved.",
                 "restored" => "The interrupted file change was rolled back and verified.",
                 "conflict" => "Recovery preserved paths whose ownership or expected content could not be established. See the affected files in the recovery report.",
                 _ => "A completed publication receipt was found and its output was retained.",
@@ -291,6 +302,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var report = ToolResult.Failure(cause, message).WithField("recovery", result);
             if (record.Interruption is { } interruption)
                 report = report.WithField("interruption", interruption.DeepClone());
+            if (unreconciled.Length > 0)
+                report = report.WithField("unreconciledFindings", new JsonArray([.. unreconciled.Select(finding => finding.DeepClone())]));
+            if (selectedRestoredOnly)
+                report = report.WithField("restoreScope", JsonValue.Create("approved destinations"));
             var canRestore = state == "conflict" && target.Request.NativeBatch is not null;
             changes.Finish(id, ChangeStage.RestorePending, outcome, undoAvailable: canRestore,
                 WithPackage(canRestore ? WithUndoRoute(report, id) : WithBackupDirectory(report, id), target.Package));

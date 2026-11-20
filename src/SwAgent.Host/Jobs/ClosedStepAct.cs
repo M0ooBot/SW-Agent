@@ -66,16 +66,24 @@ internal static class ClosedStepAct
         };
         if (plan.StepProtocol is { } protocol)
             scriptValues["stepProtocol"] = protocol;
-        execute(runtime, new ScriptParams(scriptValues));
-        if (runtime.Denied)
-            throw new IOException("The C# body attempted a Kit operation outside its approved export grant.");
-        if (!runtime.Staged)
-            throw new IOException("The approved C# body did not stage its output.");
-        snapshot.VerifyCopies();
-        CheckSession(cancel);
-        RequireOriginal(snapshot, cancel);
-        if (scriptObservation is not null)
-            RequireCompleteScriptObservation(scriptObservation.Verify(cancel), reportFinding);
+        try
+        {
+            execute(runtime, new ScriptParams(scriptValues));
+            if (runtime.Denied)
+                throw new IOException("The C# body attempted a Kit operation outside its approved export grant.");
+            if (!runtime.Staged)
+                throw new IOException("The approved C# body did not stage its output.");
+            snapshot.VerifyCopies();
+            CheckSession(cancel);
+            RequireOriginal(snapshot, cancel);
+            if (scriptObservation is not null)
+                RequireCompleteScriptObservation(scriptObservation.Verify(cancel), reportFinding);
+        }
+        catch
+        {
+            RecordFailedAct();
+            throw;
+        }
         manifest = transaction.Publish(manifest,
             () => CheckBeforePublication(plan.ExistingOutput is not null),
             () => CheckBeforePublication(destinationPresent: false));
@@ -107,6 +115,41 @@ internal static class ClosedStepAct
             report["verification"]!["volumeM3"] = volume;
         }
         return report;
+
+        void RecordFailedAct()
+        {
+            var destination = Path.Combine(plan.OutputFolder, plan.FileName);
+            InspectFailedWrite(plan.Source, () => RequireOriginal(snapshot, CancellationToken.None), reportFinding);
+            InspectFailedWrite(destination, () =>
+            {
+                using var current = output.Find(plan.FileName) is null ? null : output.OpenForBackup(plan.FileName);
+                if (current?.State != ExistingState(plan.ExistingOutput))
+                    ReportUnreconciledOutput(new("changedDuringJob", destination,
+                        "The selected output changed before the gate started publication."));
+            }, reportFinding);
+            if (tree is not null)
+                InspectFailedWrite(plan.OutputFolder, () =>
+                {
+                    foreach (var finding in tree.FindChanges(CancellationToken.None))
+                        ReportUnreconciledOutput(finding);
+                }, reportFinding);
+            if (scriptObservation is not null)
+                InspectFailedWrite(plan.OutputFolder, () =>
+                {
+                    foreach (var finding in scriptObservation.Verify(CancellationToken.None))
+                    {
+                        ReportUnreconciledOutput(new(finding.Kind == FileObservationFindingKind.CoverageLost
+                            ? "outputCoverageLost" : "changedDuringJob", finding.Path, finding.Evidence));
+                    }
+                }, reportFinding);
+            InspectFailedWrite("(session)", () => RequireSession(app, ui, before, CancellationToken.None), reportFinding);
+        }
+
+        void ReportUnreconciledOutput(JobFinding finding)
+        {
+            reportFinding(Unreconciled(finding.Path, finding.Detail));
+            reportFinding(finding);
+        }
 
         void Recheck(bool verifyClosedDependencies, CancellationToken token) =>
             RecheckOwnership(plan.Instance, plan.ImportsPart ? [] : [plan.Source], plan.OutputFolder, instance, data,
@@ -142,6 +185,21 @@ internal static class ClosedStepAct
         }
 
     }
+
+    internal static void InspectFailedWrite(string path, Action inspect, Action<JobFinding> report)
+    {
+#pragma warning disable CA1031 // Diagnostics during unwinding must not replace the original act failure.
+        try { inspect(); }
+        catch (Exception error)
+        {
+            var target = error is SessionChangedException changed ? changed.Model : path;
+            report(Unreconciled(target, VerifiedReadFindings.Diagnosis(error)));
+        }
+#pragma warning restore CA1031
+    }
+
+    private static JobFinding Unreconciled(string path, string detail) =>
+        new("writeScopeUnreconciled", path, detail);
 
     private static FileWriteObservation? RequireScriptOutputObservation(ClosedStepPlan plan, CancellationToken cancel)
     {

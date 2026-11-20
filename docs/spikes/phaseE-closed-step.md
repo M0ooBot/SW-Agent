@@ -212,11 +212,22 @@ The same regression after the fix exercised the following cases.
 | Creation claimed for an occupied approved leaf | `c_01M7XNBE1JFNE0G0XEPS1GM4Y9` | Failed and preserved the existing output byte for byte. |
 | Modification claimed for the approved existing leaf | `c_01M7XNBEPJMS0Z13YH912J0V0J` | Verified replacement and retained the matching claim. |
 
-A claim is evidence about what the script reported. The actor must still
-establish the actual file outcome. Early script or claim failure can
-interrupt the normal post-body observation. Recovery then reports the
-attributable selected-file state within its recorded evidence. Trusted raw
-effects outside that evidence remain unverified.
+A claim records what the script reported. The actor independently establishes
+the actual file outcome before reporting success. On an early failure it
+retains the first error and checks the armed source, output and session
+observations before releasing them. An outstanding change or unavailable
+required comparison is named in the final report. A selected-file restore
+with unresolved watched state is a terminal partial result.
+
+One further regression wrote `independent.txt` from the test process while
+the actor was running, then made the script report a failure. Before this
+fix the report claimed a full restore. After the fix, change
+`c_01M7XNNZK6BPDSYDPP6YQ7Y9ME` retained the original script error, named the
+sibling under `changedDuringJob`, and reported `partial` with a verified
+restore of the selected destination's absence. The sibling kept the
+independent writer's exact contents. The before and after logs are
+`C:\SwAgentSpikes\e1-scoped-claims-watched-red.log` and
+`C:\SwAgentSpikes\e1-scoped-claims-watched-final.log`.
 
 The source and all outputs were disposable. The test ended with zero
 documents open. The red and green logs are at

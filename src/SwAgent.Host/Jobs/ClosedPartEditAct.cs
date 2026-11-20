@@ -26,8 +26,16 @@ internal static class ClosedPartEditAct
         prepared.CheckBeforeAct();
         acknowledge(ChangeBoundary.Acting);
         var runtime = prepared.Start(caller, hidden, journal, report);
-        execute(runtime, Parameters(request.Plan, [request.Plan.Source]));
-        prepared.CheckStage(runtime, hidden);
+        try
+        {
+            execute(runtime, Parameters(request.Plan, [request.Plan.Source]));
+            prepared.CheckStage(runtime, hidden);
+        }
+        catch
+        {
+            prepared.RecordFailedAct(report);
+            throw;
+        }
         prepared.Publish();
         acknowledge(ChangeBoundary.Verifying);
         return prepared.Verify();
@@ -71,11 +79,20 @@ internal static class ClosedPartEditAct
             acknowledge(ChangeBoundary.Acting);
             var runtimes = entries.Select(item => item.Start(caller, hidden, journal, report)).ToArray();
             var batchRuntime = new BatchRuntime(caller, runtimes);
-            execute(batchRuntime, Parameters(request.Plan, scope.Targets.ToArray()));
-            if (batchRuntime.Denied)
-                throw new IOException("The C# body attempted a Kit operation outside its approved native batch.");
-            for (var i = 0; i < entries.Count; i++)
-                entries[i].CheckStage(runtimes[i], hidden);
+            try
+            {
+                execute(batchRuntime, Parameters(request.Plan, scope.Targets.ToArray()));
+                if (batchRuntime.Denied)
+                    throw new IOException("The C# body attempted a Kit operation outside its approved native batch.");
+                for (var i = 0; i < entries.Count; i++)
+                    entries[i].CheckStage(runtimes[i], hidden);
+            }
+            catch
+            {
+                foreach (var item in entries)
+                    item.RecordFailedAct(report);
+                throw;
+            }
             foreach (var item in entries)
                 item.Publish();
             acknowledge(ChangeBoundary.Verifying);
@@ -195,7 +212,7 @@ internal static class ClosedPartEditAct
             return new(_app, caller, _plan, _edit, path, staged, hidden, journal,
                 () =>
                 {
-                    RequireSource();
+                    RequireInputs();
                     if (prior is not null)
                         closure!.RequirePrivateDocuments(_host, path, prior);
                 }, report, cancel);
@@ -291,19 +308,32 @@ internal static class ClosedPartEditAct
             return result;
         }
 
-        private void RequireSource()
+        private void RequireSource(CancellationToken token)
         {
-            cancel.ThrowIfCancellationRequested();
-            if (!snapshot.VerifySource(cancel).IsUnchanged(snapshot.Baseline))
+            token.ThrowIfCancellationRequested();
+            if (!snapshot.VerifySource(token).IsUnchanged(snapshot.Baseline))
                 throw new IOException($"Continuous observation rejected a change to '{_plan.Source}'.");
+        }
+
+        private void RequireInputs()
+        {
+            RequireSource(cancel);
             closure?.VerifyProtectedFiles(cancel);
+        }
+
+        internal void RecordFailedAct(Action<JobFinding> report)
+        {
+            ClosedStepAct.InspectFailedWrite(_plan.Source, () => RequireSource(CancellationToken.None), report);
+            if (closure is not null)
+                ClosedStepAct.InspectFailedWrite(_plan.Source, () => closure.VerifyProtectedFiles(CancellationToken.None), report);
+            ClosedStepAct.InspectFailedWrite("(session)", () => RequireSessionStillClosed(CancellationToken.None), report);
         }
 
         internal void CheckBeforeAct()
         {
             snapshot.VerifyCopies();
             RequireSessionStillClosed(cancel);
-            RequireSource();
+            RequireInputs();
         }
 
         private void RequireSessionStillClosed(CancellationToken token)
