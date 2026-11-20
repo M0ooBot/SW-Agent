@@ -1,0 +1,112 @@
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using SwAgent.Bridge.Jobs;
+using SwAgent.Bridge.Tray;
+using SwAgent.Core.Ipc;
+using Xunit;
+
+namespace SwAgent.Bridge.Tests.Tray;
+
+public sealed class WriteApprovalRenderTests
+{
+    private static readonly int[] RenderDpis = [96, 144];
+
+    [Fact]
+    public void Detached_view_holds_approval_and_renders_at_both_dpis_when_requested()
+    {
+        var folder = Environment.GetEnvironmentVariable("SWAGENT_WRITE_APPROVAL_SCREENSHOTS");
+        RunSta(() =>
+        {
+            if (!string.IsNullOrWhiteSpace(folder))
+                Directory.CreateDirectory(folder);
+            foreach (var dpi in RenderDpis)
+                InspectDetachedView(folder, dpi);
+        });
+    }
+
+    private static void InspectDetachedView(string? folder, int dpi)
+    {
+        const int width = 880;
+        const int height = 505;
+        var hash = new string('a', 64);
+        var approval = new WriteApproval("c_01JD0000000000000000000000", "Codex", "Windows", "writes-new-files",
+            "Create the STEP handoff for the milling fixture review.", "Replace", @"C:\Work\Exports\Milling fixture.step", ClosedStepPlan.SupportedCode,
+            [new("Closed source", @"C:\Work\Fixtures\Milling fixture.SLDPRT", hash), new("Replace STEP", @"C:\Work\Exports\Milling fixture.step", hash)],
+            @"C:\Work\Exports", @"C:\Users\Designer\AppData\Local\SwAgent\backups\c_01JD0000000000000000000000", hash);
+        var window = new WriteApprovalWindow(approval);
+        try
+        {
+            var confirm = Assert.IsType<Button>(window.FindName("ConfirmButton"));
+            var heading = Assert.IsType<TextBlock>(window.FindName("Heading"));
+            Assert.Equal("Replace Milling fixture.step?", heading.Text);
+            Assert.False(window.ShowActivated);
+            Assert.True(window.Topmost);
+            Assert.False(window.ShowInTaskbar);
+            Assert.False(confirm.IsDefault);
+            Assert.False(confirm.Focusable);
+            Assert.True(WriteApprovalWindow.BlocksApprovalKey(Key.Enter));
+            Assert.True(WriteApprovalWindow.BlocksApprovalKey(Key.Space));
+            Assert.False(WriteApprovalWindow.BlocksApprovalKey(Key.Tab));
+            Assert.False(confirm.IsEnabled);
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(window.Approved);
+
+            // Drive the WPF timer on its dispatcher with no Window.Show and no desktop activation.
+            var elapsed = Stopwatch.StartNew();
+            window.BeginArming();
+            var frame = new DispatcherFrame();
+            var observer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromMilliseconds(25) };
+            observer.Tick += (_, _) => frame.Continue = !confirm.IsEnabled && elapsed.Elapsed < TimeSpan.FromSeconds(6);
+            observer.Start();
+            Dispatcher.PushFrame(frame);
+            observer.Stop();
+            Assert.True(confirm.IsEnabled);
+            Assert.True(elapsed.Elapsed >= WriteApprovalWindow.ArmDelay - TimeSpan.FromMilliseconds(25));
+
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                var content = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
+                content.Measure(new Size(width, height));
+                content.Arrange(new Rect(0, 0, width, height));
+                content.UpdateLayout();
+                var bitmap = new RenderTargetBitmap(width * dpi / 96, height * dpi / 96, dpi, dpi, PixelFormats.Pbgra32);
+                bitmap.Render(content);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(bitmap));
+                using var stream = File.Create(Path.Combine(folder, $"write-approval-{dpi}.png"));
+                png.Save(stream);
+            }
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(window.Approved);
+        }
+        finally
+        {
+            if (!window.Approved)
+                window.Close();
+        }
+    }
+
+    private static void RunSta(Action action)
+    {
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { action(); }
+#pragma warning disable CA1031 // Propagate an assertion or WPF failure to the test thread.
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+#pragma warning restore CA1031
+            finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "The detached WPF test did not stop.");
+        failure?.Throw();
+    }
+
+}

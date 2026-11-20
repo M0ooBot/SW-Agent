@@ -72,9 +72,11 @@ internal sealed class BridgeHost : IAsyncDisposable
         Versions = versions;
         Sessions = new SessionRegistry(_log, config.Time, config.SessionGrace);
         Changes = new ChangeHistory(_dataRoot.ChangesDir, config.Time);
-        Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time);
+        Writes = new WriteAdmission(Changes, Slots.User, _log, config.Time, _dataRoot.BackupsDir,
+            config.WriteApprovalPresenter, config.WriteApprovalTimeout);
         Writes.SettleInterruptedPreflight();
         Sessions.Expired += Writes.SessionExpired;
+        Supervisor.CommitWriteBoundary = Writes.CommitBoundary;
         var dispatcher = new ToolDispatcher(new DispatcherServices(
             config.Catalog,
             Slots,
@@ -195,7 +197,7 @@ internal sealed class BridgeHost : IAsyncDisposable
     /// waited for first.
     /// </summary>
     /// <returns>Null once the worker has been stopped; else why not.</returns>
-    public Task<string?> StopNowAsync() => UserSlot.StopNowAsync();
+    public Task<string?> StopNowAsync() => Writes.StopConfirmation() ? Task.FromResult<string?>(null) : UserSlot.StopNowAsync();
 
     /// <summary>Tray Restart worker (SPEC/02 §8; the Debug <c>restart-worker</c> command calls this too): now if idle, else after the running job.</summary>
     /// <returns>Null once the new worker is ready; else why not.</returns>
@@ -253,6 +255,7 @@ internal sealed class BridgeHost : IAsyncDisposable
 
     private async Task StopCoreAsync()
     {
+        _ = Writes.StopConfirmation();
         _log.Event("bridge.stop");
         await _stop.CancelAsync().ConfigureAwait(false);
         if (_pipeTask is { } pipe)
@@ -289,6 +292,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         _dialogReader.Dispose();
         _knowledge.Dispose();
         Sessions.Expired -= Writes.SessionExpired;
+        Supervisor.CommitWriteBoundary = null;
         Sessions.Dispose();
         _job?.Dispose(); // ends any worker still running
         _stop.Dispose();
@@ -553,6 +557,10 @@ internal sealed record BridgeConfig(
     public const string WorkerFileName = "SwAgent.Host.exe";
 
     public TimeSpan? SessionGrace { get; init; }
+
+    public IWriteApprovalPresenter? WriteApprovalPresenter { get; init; }
+
+    public TimeSpan? WriteApprovalTimeout { get; init; }
 
     /// <summary>The knowledge updater's pin, Kit and source (SPEC/03 §13); by default the compiled pin and Kit and no source (no HTTP).</summary>
     public KnowledgeUpdaterOptions KnowledgeUpdates { get; init; } = new(KnowledgePin.Compiled, BuiltKit.Version, BridgeVersions.Current().Bridge);

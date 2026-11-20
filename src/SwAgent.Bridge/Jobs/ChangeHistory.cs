@@ -43,7 +43,8 @@ internal sealed record HeldWrite(string Session, string Agent, string ChangeId, 
 internal sealed record ChangeRecord(
     string Id, ChangeOwner Owner, ChangeInstance Instance, string Tool, string Summary,
     DateTimeOffset Started, JsonElement Request, ChangeStep[] Stages, string? Outcome = null,
-    bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null)
+    bool UndoAvailable = false, JsonObject? Report = null, ErrorCode? ReportError = null, JsonElement? Approval = null,
+    JsonObject? Interruption = null)
 {
     [JsonIgnore]
     public ChangeStage Stage => Stages[^1].Stage;
@@ -53,7 +54,10 @@ internal sealed record ChangeRecord(
         if (Report is { } report)
             return ToolResult.FromPersisted(report, ReportError);
         var stage = ChangeHistory.StageName(Stage);
-        return ToolResult.Success($"Change {Id} is at {stage}.", ("pending", true), ("id", Id), ("stage", stage));
+        var summary = Stage == ChangeStage.Confirming ? $"Change {Id} is waiting for confirmation in SW-Agent." :
+            $"Change {Id} is at {stage}.";
+        var result = ToolResult.Success(summary, ("pending", true), ("id", Id), ("stage", stage));
+        return Interruption is { } interruption ? result.WithField("interruption", interruption.DeepClone()) : result;
     }
 }
 
@@ -119,14 +123,24 @@ internal sealed class ChangeHistory(string directory, TimeProvider time)
     }
 
     /// <summary>Persist a boundary synchronously before its caller starts the next stage.</summary>
-    public ChangeRecord Advance(string id, ChangeStage expected, ChangeStage next)
+    public ChangeRecord Advance(string id, ChangeStage expected, ChangeStage next, JsonElement? approval = null,
+        ToolResult? interruption = null)
     {
         lock (_gate)
         {
             var current = RequireStage(id, expected);
             if (!CanAdvance(current, next))
                 throw new InvalidOperationException($"Cannot advance a change from {expected} to {next}.");
-            var updated = current with { Stages = [.. current.Stages, new(next, time.GetUtcNow())] };
+            if (approval is not null && (next != ChangeStage.Confirming || current.Approval is not null))
+                throw new InvalidOperationException("The exact approval may only be bound once when confirming starts.");
+            if (interruption is not null && next != ChangeStage.NeedsRecovery)
+                throw new InvalidOperationException("Interruption evidence belongs to the recovery boundary.");
+            var updated = current with
+            {
+                Approval = approval?.Clone() ?? current.Approval,
+                Interruption = interruption?.ToJson() ?? current.Interruption,
+                Stages = [.. current.Stages, new(next, time.GetUtcNow())],
+            };
             Write(updated);
             return updated;
         }

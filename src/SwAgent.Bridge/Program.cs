@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tools;
@@ -77,7 +78,10 @@ internal static class Program
         BridgeHost host;
         try
         {
-            host = new BridgeHost(BridgeConfig.ForProduct(options, log));
+            host = new BridgeHost(BridgeConfig.ForProduct(options, log) with
+            {
+                WriteApprovalPresenter = options.TestHeadless ? null : new WriteApprovalPresenter(Dispatcher.CurrentDispatcher),
+            });
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
