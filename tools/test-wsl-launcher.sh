@@ -110,20 +110,20 @@ check_distro "no distro to be found"         ""        'C:\'                    
 # The WSL deny check (sw-agent-deny-check.sh): the shim's answer passes through; when the shim
 # cannot run, the extension check still denies SolidWorks paths by name.
 deny_json='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"SolidWorks files are binary; use the sw_* tools"}}'
-check_hook() { # name, stub mode ("missing": no shim at all), hook input, expected stdout, expected exit, expected stderr part
+check_hook() { # name, stub mode ("missing": no shim at all), input, stdout, exit, stderr part, optional hook mode
   root_for_hook=$sed_escaped
   [ "$2" = "missing" ] && root_for_hook="$scratch/no such data root"
   hook="$scratch/deny-check.sh"
   sed -e "s|^shim=.*|shim='$root_for_hook/bin/SwAgent.Shim.exe'|" "$hook_template" > "$hook"
   rm -f "$scratch/seen" "$scratch/args"
-  out=$(printf '%s' "$3" | STUB_MODE="$2" STUB_SEEN="$scratch/seen" STUB_ARGS="$scratch/args" sh "$hook" 2> "$scratch/err") && code=0 || code=$?
+  out=$(printf '%s' "$3" | STUB_MODE="$2" STUB_SEEN="$scratch/seen" STUB_ARGS="$scratch/args" sh "$hook" ${7:+"$7"} 2> "$scratch/err") && code=0 || code=$?
   ok=1
   [ "$out" = "$4" ] || ok=0
   [ "$code" = "$5" ] || ok=0
   [ -z "$6" ] || grep -qF -- "$6" "$scratch/err" || ok=0
   if [ "$2" = "deny" ]; then
     [ "$(cat "$scratch/seen")" = "$3" ] || ok=0
-    [ "$(cat "$scratch/args")" = "--deny-check" ] || ok=0
+    [ "$(cat "$scratch/args")" = "${7:---deny-check}" ] || ok=0
   fi
   if [ "$ok" = 1 ]; then
     echo "ok   $1"
@@ -147,6 +147,10 @@ check_hook "hook: no shim, trailing separator"       missing '{"tool_name":"Writ
 check_hook "hook: no shim, content mentions only"    missing '{"tool_name":"Write","tool_input":{"file_path":"notes.md","content":"see x.sldprt"}}' "" 0 ""
 check_hook "hook: no shim, other extension"          missing '{"tool_name":"Read","tool_input":{"file_path":"a.sldprt.bak"}}' "" 0 ""
 check_hook "hook: no shim, Grep without a path"      missing '{"tool_name":"Grep","tool_input":{"pattern":"sldprt"}}' "" 0 ""
+shell='{"tool_name":"Bash","tool_input":{"command":"echo inert"}}'
+check_hook "shell warning: uses the advisory argument" deny "$shell" "DENY-FROM-SHIM" 0 "" --shell-warning
+check_hook "shell warning: an unavailable shim allows the command" missing "$shell" "" 0 "" --shell-warning
+check_hook "shell warning: shim failure allows the command" block "$shell" "" 0 "" --shell-warning
 
 # The dev install's WSL helper (tools/dev-install-wsl.sh) installs the launcher into a scratch
 # HOME, and never replaces a file there that is not an SW-Agent launcher.

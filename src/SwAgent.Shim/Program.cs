@@ -35,7 +35,11 @@ internal static class Program
         if (command!.Mode == ShimMode.DenyCheck)
             return DenyCheck.Run(stdin, stdout, Console.Error);
         if (command.Mode == ShimMode.CodexDenyCheck)
-            return CodexDenyCheck.Run(stdin, Console.Out, Console.Error);
+            return CodexDenyCheck.Run(stdin, Console.Out, Console.Error,
+                tool => ShellComWarning.Record("codex", tool, AppContext.BaseDirectory));
+        if (command.Mode == ShimMode.ShellWarning)
+            return ShellComWarning.Run(stdin, Console.Out,
+                tool => ShellComWarning.Record("claude-code", tool, AppContext.BaseDirectory));
 
         var caller = command.Caller!;
         var sid = CurrentUser.Sid();

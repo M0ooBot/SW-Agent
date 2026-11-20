@@ -14,6 +14,9 @@ internal enum ShimMode
 
     /// <summary>The Codex PreToolUse guard for shell commands and patches.</summary>
     CodexDenyCheck,
+
+    /// <summary>The advisory PreToolUse hook for Claude Code shell commands.</summary>
+    ShellWarning,
 }
 
 /// <summary>A parsed command line.</summary>
@@ -39,6 +42,7 @@ internal static class CommandLine
                SwAgent.Shim --caller wsl --distro <name> --automount <root>
                SwAgent.Shim --deny-check
                SwAgent.Shim --codex-deny-check
+               SwAgent.Shim --shell-warning
 
         """ + (testSwitches
             ? "  Debug build: --instance <name> with --caller connects to that test instance's bridge.\n"
@@ -61,14 +65,19 @@ internal static class CommandLine
             return false;
         }
 
-        if (args.Contains("--deny-check") || args.Contains("--codex-deny-check"))
+        if (args.Any(arg => arg is "--deny-check" or "--codex-deny-check" or "--shell-warning"))
         {
             if (args.Count != 1)
             {
-                error = "Deny check modes take no other options.";
+                error = "Hook modes take no other options.";
                 return false;
             }
-            command = new ShimCommand(args[0] == "--deny-check" ? ShimMode.DenyCheck : ShimMode.CodexDenyCheck);
+            command = new ShimCommand(args[0] switch
+            {
+                "--deny-check" => ShimMode.DenyCheck,
+                "--codex-deny-check" => ShimMode.CodexDenyCheck,
+                _ => ShimMode.ShellWarning,
+            });
             return true;
         }
 

@@ -3,27 +3,22 @@ using System.Text.RegularExpressions;
 
 namespace SwAgent.Shim;
 
-/// <summary>Codex PreToolUse guard for explicit SolidWorks filenames and direct COM commands.</summary>
+/// <summary>Codex PreToolUse guard for explicit SolidWorks filenames and advisory for direct COM commands.</summary>
 internal static partial class CodexDenyCheck
 {
-    public static int Run(Stream input, TextWriter output, TextWriter log)
+    public static int Run(Stream input, TextWriter output, TextWriter log, Action<string>? record = null)
     {
         try
         {
             using var document = JsonDocument.Parse(input);
-            var root = document.RootElement;
-            if (root.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("tool_name", out var toolName)
-                && toolName.ValueKind == JsonValueKind.String
-                && toolName.GetString() is "Bash" or "apply_patch"
-                && root.TryGetProperty("tool_input", out var toolInput)
-                && toolInput.ValueKind == JsonValueKind.Object
-                && toolInput.TryGetProperty("command", out var command)
-                && command.ValueKind == JsonValueKind.String)
+            if (ShellComWarning.TryReadCommand(document.RootElement, out var tool, out var command) &&
+                tool is "Bash" or "apply_patch")
             {
-                var pattern = toolName.GetString() == "apply_patch" ? ProtectedPatchPath() : ProtectedCommand();
-                if (pattern.IsMatch(command.GetString()!))
+                var pattern = tool == "apply_patch" ? ProtectedPatchPath() : ProtectedCommand();
+                if (pattern.IsMatch(command!))
                     output.WriteLine(DenyCheck.DenyJson);
+                else if (tool == "Bash")
+                    ShellComWarning.Warn(tool!, command!, output, record);
                 return DenyCheck.ExitDecided;
             }
         }
@@ -38,9 +33,9 @@ internal static partial class CodexDenyCheck
         return DenyCheck.ExitDecided;
     }
 
-    // Match explicit paths in shell commands and the SolidWorks COM ProgID.
+    // Match explicit protected file paths in shell commands.
     // Shell indirection (variables, globs, scripts, and aliases) is outside the guard's coverage.
-    [GeneratedRegex(@"\.(?:sldprt|sldasm|slddrw)(?:[^\p{L}\p{N}_-]|$)|\bSldWorks\.Application\b",
+    [GeneratedRegex(@"\.(?:sldprt|sldasm|slddrw)(?:[^\p{L}\p{N}_-]|$)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ProtectedCommand();
 

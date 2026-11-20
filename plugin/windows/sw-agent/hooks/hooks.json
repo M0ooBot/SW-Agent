@@ -11,6 +11,17 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@SHIM@",
+            "args": ["--shell-warning"],
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

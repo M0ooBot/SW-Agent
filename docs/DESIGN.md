@@ -81,8 +81,10 @@ Mitigations, none of them a hard block on a determined agent:
 - The `sw-agent` skill says never to drive COM outside the bridge.
 - A plugin `PreToolUse` hook on the shell tool recognises commands that look like direct COM
   (`win32com`, `GetActiveObject`, `SldWorks.Application`, `cscript` on a SolidWorks script). It
-  warns: one line added to the agent's context and a monitor flag. It does not block, because
-  SW-Macro-Database development legitimately uses pywin32.
+  adds one advisory line to the agent's context and records a local monitor flag. The warning
+  lets the original permission flow continue for legitimate development such as pywin32 in
+  SW-Macro-Database. The shim writes flag metadata under `logs/direct-com`, and the
+  `--timing-report` command counts it.
 - A plugin `PreToolUse` hook denies `Read`/`Edit`/`Write` on `.sldprt/.sldasm/.slddrw`.
 - A call that declared no disk writes fails verification, by name, on any save it can be tied to
   and on any change to a target's file or its closure (§12.6).
@@ -1722,8 +1724,9 @@ if it failed, and decide about `sw_undo_change` with the user; after a restart o
   `plugin\codex-windows` and `plugin\codex-wsl`. It runs `codex plugin marketplace add` and
   `codex plugin add` on each selected side, using the Windows shim or the distro's WSL launcher.
   The plugin packages the same skill, local MCP server, and a `PreToolUse` guard. The guard blocks
-  shell and patch inputs that explicitly name a SolidWorks binary or its COM application. Globs,
-  variables, script contents, aliases, and other sources of indirect paths require the skill's
+  shell and patch inputs that explicitly name a SolidWorks binary. It gives the same advisory
+  as Claude Code for plausible direct COM commands. Globs, variables, script contents, aliases,
+  and other sources of indirect paths require the skill's
   rules. Use `/hooks` in Codex CLI or **Settings > Hooks** in the desktop app to review and trust
   the generated guard. In Phase F the tray can use the same registration commands. The current
   Codex CLI installs a cached plugin copy. Refresh it using `codex plugin add sw-agent@sw-agent-codex`
