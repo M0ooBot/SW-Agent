@@ -1,0 +1,50 @@
+# Verified read-in-place worker probe
+
+The internal executor brackets a synchronous callback on the worker STA. It requires live
+targets, resolves the model-file scope, arms NTFS observation for input files and all saved
+open documents, and reconciles the inventory. It compares model content and ordered UI state.
+The final pass checks the SolidWorks notification epoch through the disk cutoff and retries
+when a notice could invalidate an earlier sample. A job with unresolved evidence withholds
+its JSON value. Only the Debug test job uses this executor. The callback receives borrowed
+explicit targets and must leave the session UI unchanged.
+
+## Live results
+
+SolidWorks 2026 revision 34.0.0, PID 14944, on Windows build 26300. The worker used an
+isolated pinned instance with no documents open before or after the run. Fixtures were
+fresh SolidWorks SaveAs copies of the validated Spike 02 part in run
+`20261119-031926-spike02`. A new scratch assembly was made on the worker STA from the
+default assembly template and saved with a reference to the disposable part. The file
+contents were only handled by SolidWorks.
+
+| Worker Debug job case | Result |
+|---|---|
+| Read the already-open shaft | Default configuration, 49 feature rows, 11 dimension rows, depth 0.020 m. |
+| Rename an unrelated open part's extrusion without saving | The same 0.020 m result and one `changedDuringJob` finding naming that part. |
+| Rename the already-dirty unrelated extrusion again and save with SolidWorks `Save3` | `verify_failed`, value withheld. The completion fence, file metadata, and `FileSavePostNotify` all supplied evidence for that path. |
+| Rename the declared shaft's extrusion without saving | `verify_failed`, value withheld. |
+| Read the already-open scratch assembly with a loaded part | Default configuration, 23 feature rows, empty findings. |
+| Rename the already-dirty loaded part through a job that declares only its assembly | `verify_failed`, value withheld, naming the loaded dependency. |
+| Missing target or closed target | `preflight_failed`, value withheld. The final boundary refused closed targets before invoking a hidden open. |
+
+The log is `C:SwAgentBuildphaseD-verificationloaded-dependency-evidence.log`. The
+worker's Debug `verifiedReadProbe` accepts `targets` and an optional `holdMs`. Its optional
+`editFixture` and `saveFixture` controls accept only part paths prepared by `undoProbe` in
+the same worker and instance. The mutation controls are for negative tests.
+
+## Closed-input blocker and remaining integration
+
+In earlier runs, the production RH observer broke during nominal hidden read-only
+`OpenDoc6`. The instrumented output reported a downgrade from RH to R, flags 3 and an
+exclusive access request of `0x00120196` including write data and append data. The disk
+observer therefore lost clean coverage even though no model save was observed. Two scratch
+checks showed an unchanged forced per-file USN across the open. That alone is insufficient
+evidence of continuous observation. The executor refuses closed declared targets until this
+gap is resolved.
+
+Before public dispatch, the worker still needs the verified hidden-open boundary and a
+fresh per-owned-input comparison at each release, embedded ownership, conservative handling
+of unsaved reference topology across loaded descendants, and the corresponding live
+acceptance. The D1 evidence is used for positive part selection and window takeover. Other
+unattributed UI changes fail verification. This slice does not restore script-installed UI
+state or publish structured findings on the external failure wire.

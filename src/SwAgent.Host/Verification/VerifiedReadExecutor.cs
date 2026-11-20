@@ -1,0 +1,302 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Errors;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Verification;
+
+internal sealed record VerifiedReadFinding(string Kind, string Identity, string Evidence);
+
+internal sealed record VerifiedReadOutcome(JsonNode? Value, ErrorCode? Error, IReadOnlyList<VerifiedReadFinding> Findings)
+{
+    internal JsonObject ToJson() => new()
+    {
+        ["value"] = Value,
+        ["findings"] = JsonSerializer.SerializeToNode(Findings, JsonSerializerOptions.Web),
+    };
+}
+
+/// <summary>Models are borrowed for the synchronous callback. Only JSON results may leave it.</summary>
+internal sealed class VerifiedReadContext(IReadOnlyDictionary<string, ModelDoc2> targets, Action<string> reportWrite)
+{
+    internal IReadOnlyDictionary<string, ModelDoc2> Targets { get; } = targets;
+    internal void ReportWrite(string identity) => reportWrite(identity);
+}
+
+/// <summary>Verifies a synchronous read of already-loaded inputs on the worker STA.
+/// The callback may not perform worker-owned opens or UI mutations.</summary>
+internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, CancellationToken cancel)
+{
+    internal VerifiedReadOutcome Execute(IReadOnlyList<string> names, Func<VerifiedReadContext, JsonNode?> work)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(work);
+        CheckSta();
+        using var identities = new UiDocumentScope();
+        var findings = new List<VerifiedReadFinding>();
+        var liveBaseline = new Dictionary<Guid, LiveState>();
+        var retainedForNotices = new List<ModelDoc2>();
+        var baselinePartNotices = new Dictionary<Guid, PartUiObservation.Sample>();
+        var borrowed = new Dictionary<string, ModelDoc2>(PathIdentity.Comparer);
+        FileWriteObservation? disk = null;
+        ReadSessionNotices? notices = null;
+        JsonNode? staged = null;
+        var dispatched = false;
+        var completed = false;
+        ReadScope? plan = null;
+        UiSessionSnapshot? ui = null;
+        try { return ExecuteCore(); }
+        finally
+        {
+            try { notices?.Dispose(); }
+            finally
+            {
+                foreach (var model in retainedForNotices)
+                    ComObjects.Release(model);
+                disk?.Dispose();
+            }
+        }
+
+        VerifiedReadOutcome ExecuteCore()
+        {
+            try
+            {
+                var initial = identities.Inventory(app);
+                plan = ReadScope.Resolve(app, names, initial, caller, cancel);
+                foreach (var target in plan.Targets)
+                {
+                    if (!initial.Any(document => IsTarget(target, document)))
+                        throw new InvalidOperationException($"'{Display(target.Identity)}' is closed. Continuous observation across a SolidWorks hidden open is unavailable.");
+                }
+                var watched = plan.Inputs.Concat(initial.Select(doc => doc.Path).Where(path => !string.IsNullOrEmpty(path))
+                    .Select(ReadScope.Canonical)).Distinct(PathIdentity.Comparer);
+                disk = FileWriteObservation.Arm(watched, cancel);
+                var afterArm = identities.Inventory(app);
+                if (!initial.ToHashSet().SetEquals(afterArm))
+                    throw new InvalidOperationException("The open document inventory changed while arming disk observation.");
+                var reconciled = ReadScope.Resolve(app, names, afterArm, caller, cancel);
+                if (!plan.Inputs.SetEquals(reconciled.Inputs) || !plan.References.SequenceEqual(reconciled.References))
+                    throw new InvalidOperationException("The dependency inventory changed while arming disk observation.");
+
+                notices = new ReadSessionNotices(app);
+                VisitModels((model, identity) =>
+                {
+                    retainedForNotices.Add(model);
+                    notices.Track(app, model, identity);
+                }, retain: () => retainedForNotices);
+
+                var baselineEpoch = notices.Epoch;
+                ui = UiSessionSnapshot.Capture(app, identities);
+                if (!initial.ToHashSet().SetEquals(ui.Documents.Select(state => state.Selection.Document)))
+                    throw new InvalidOperationException("The UI baseline does not match the armed open document inventory.");
+                disk.CaptureBaseline(cancel);
+                VisitModels((model, identity) =>
+                {
+                    var key = Key(identity);
+                    var isInput = IsInput(identity, key);
+                    liveBaseline.Add(identity.Identity, new(identity, key, isInput, ReadModelState.Capture(model, isInput, cancel)));
+                    if (notices.PartSample(identity.Identity) is { } sample)
+                        baselinePartNotices.Add(identity.Identity, sample);
+                });
+                if (!initial.ToHashSet().SetEquals(liveBaseline.Values.Select(state => state.Identity)))
+                    throw new InvalidOperationException("The live content baseline does not match the open document inventory.");
+
+                if (notices.Epoch != baselineEpoch)
+                    throw new InvalidOperationException("SolidWorks changed while the live baseline was being read.");
+
+                foreach (var target in plan.Targets)
+                {
+                    var matches = retainedForNotices.Where(model => IsTarget(target, identities.Identify(model))).ToArray();
+                    if (matches.Length != 1)
+                        throw new InvalidOperationException($"'{Display(target.Identity)}' no longer identifies one loaded target.");
+                    borrowed.Add(target.Identity, matches[0]);
+                }
+                var earlyChanges = disk.Verify(cancel);
+                if (earlyChanges.Count != 0)
+                {
+                    foreach (var finding in earlyChanges)
+                        findings.Add(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
+                    throw new InvalidOperationException("Disk observation changed before the callback could run.");
+                }
+                if (notices.Epoch != baselineEpoch)
+                    throw new InvalidOperationException("SolidWorks changed before the callback could run.");
+
+                dispatched = true;
+                staged = work(new(borrowed, identity =>
+                    findings.Add(new("reportedWrite", Display(identity), "The read reported a write."))))?.DeepClone();
+                completed = true;
+            }
+#pragma warning disable CA1031 // Preflight and callback failures are classified without releasing a value.
+            catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+            {
+                if (error is OperationCanceledException && !dispatched)
+                    throw;
+                var diagnosis = dispatched ? "callbackFailed" : "preflight";
+                findings.Add(new(diagnosis, string.Join(", ", names), error.Message));
+                if (!dispatched)
+                    return new(null, ErrorCode.PreflightFailed, findings);
+            }
+
+            try
+            {
+                cancel.ThrowIfCancellationRequested();
+                VerifyCoherently();
+            }
+            catch (OperationCanceledException)
+            {
+                return new(null, completed ? ErrorCode.VerifyIncomplete : ErrorCode.Cancelled, findings);
+            }
+#pragma warning disable CA1031 // A comparison that could not be read invalidates verification.
+            catch (Exception error) when (!ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+            {
+                findings.Add(new("comparisonUnavailable", string.Join(", ", names), error.Message));
+            }
+
+            var verificationFailed = findings.Any(finding =>
+                finding.Kind is not ("changedDuringJob" or "userActivation" or "userSelection" or "callbackFailed"));
+            if (verificationFailed)
+                return new(null, ErrorCode.VerifyFailed, findings);
+            return completed ? new(staged, null, findings) : new(null, ErrorCode.QueryFailed, findings);
+        }
+
+        void CompareSurvivingModels()
+        {
+            var final = UiSessionSnapshot.Capture(app, identities);
+            var seen = new HashSet<Guid>();
+            var oldUi = ui!.Documents.ToDictionary(state => state.Selection.Document.Identity);
+            var finalUi = final.Documents.ToDictionary(state => state.Selection.Document.Identity);
+            if (ui.Active != final.Active)
+            {
+                var takeover = final.Active is { } active &&
+                    baselinePartNotices.TryGetValue(active.Identity, out var before) &&
+                    notices!.PartSample(active.Identity) is { } after && after.ShowsActiveTakeoverAfter(before);
+                findings.Add(new(takeover ? "userActivation" : "activationUnattributed",
+                    final.Active?.Title ?? "(none)", takeover ? "Kept the user's active window." :
+                    "The active window changed without verified user ownership."));
+            }
+            VisitModels((model, identity) =>
+            {
+                seen.Add(identity.Identity);
+                if (liveBaseline.TryGetValue(identity.Identity, out var original))
+                {
+                    Compare(model, original);
+                    if (!finalUi.TryGetValue(identity.Identity, out var currentUi) ||
+                        oldUi[identity.Identity].Visible != currentUi.Visible)
+                    {
+                        findings.Add(new("uiChanged", Display(original.Key), "The document visibility changed."));
+                    }
+                    else if (!oldUi[identity.Identity].Selection.Matches(identities, currentUi.Selection, model))
+                    {
+                        var user = identity == final.Active &&
+                            baselinePartNotices.TryGetValue(identity.Identity, out var before) &&
+                            notices!.PartSample(identity.Identity) is { } after && after.ShowsInteractivePickAfter(before);
+                        findings.Add(new(user ? "userSelection" : "uiChanged", Display(original.Key),
+                            user ? "Kept the user's ordered selection." : "Ordered selection changed without verified ownership."));
+                    }
+                }
+                else
+                {
+                    findings.Add(new("unexpectedDocument", Display(Key(identity)), "A new document appeared outside the expected cleanup inventory."));
+                }
+            });
+            foreach (var missing in liveBaseline.Values.Where(state => !seen.Contains(state.Identity.Identity)))
+                findings.Add(new("missingDocument", Display(missing.Key), "The document disappeared before final verification."));
+            if (!final.Documents.Select(state => state.Selection.Document.Identity).ToHashSet().SetEquals(seen))
+                findings.Add(new("inventoryChanged", "(session)", "The open document inventory changed during final verification."));
+
+            var finalScope = ReadScope.Resolve(app, names, identities.Inventory(app), caller, cancel);
+            if (!plan!.Inputs.SetEquals(finalScope.Inputs) || !plan.References.SequenceEqual(finalScope.References))
+                findings.Add(new("dependencyInventoryChanged", string.Join(", ", names), "The recorded or resolved dependency inventory changed."));
+        }
+
+        void VerifyCoherently()
+        {
+            var firstComparison = findings.Count;
+            for (var pass = 0; pass < 3; pass++)
+            {
+                var epoch = notices!.Epoch;
+                try { CompareSurvivingModels(); }
+#pragma warning disable CA1031 // Preserve disk findings when a live comparison cannot be completed.
+                catch (Exception error) when (error is not OperationCanceledException && !ComErrors.IsDisconnect(error))
+#pragma warning restore CA1031
+                {
+                    findings.Add(new("comparisonUnavailable", "(session)", error.Message));
+                }
+                foreach (var finding in disk!.Verify(cancel))
+                    findings.Add(new(finding.Kind.ToString(), Display(finding.Path), finding.Evidence));
+                var saves = notices.Saves;
+                if (notices.Epoch == epoch)
+                {
+                    foreach (var path in saves.Distinct(PathIdentity.Comparer))
+                        findings.Add(new("solidWorksSave", Display(path), "SolidWorks reported a completed save."));
+                    return;
+                }
+
+                // A change during the comparison can invalidate an earlier read in the pass.
+                // Disk breaks are sticky and the next pass will still return them.
+                findings.RemoveRange(firstComparison, findings.Count - firstComparison);
+            }
+
+            findings.Add(new("comparisonUnavailable", "(session)", "SolidWorks kept changing during final verification."));
+        }
+
+        void Compare(ModelDoc2 model, LiveState baseline)
+        {
+            var now = ReadModelState.Capture(model, baseline.State.Content is not null, cancel);
+            if (baseline.State.SameAs(now) && identities.Identify(model) == baseline.Identity)
+                return;
+            findings.Add(new(baseline.Input ? "inputChanged" : "changedDuringJob", Display(baseline.Key),
+                "The live document identity, configuration, stamp, save state or content changed."));
+        }
+
+        void VisitModels(Action<ModelDoc2, UiDocument> visit, Func<IReadOnlyCollection<ModelDoc2>>? retain = null)
+        {
+            var open = ComObjects.AsArray(app.GetDocuments());
+            try
+            {
+                foreach (var item in open)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (item is not ModelDoc2 model)
+                        throw new InvalidOperationException("An open document could not be identified.");
+                    visit(model, identities.Identify(model));
+                }
+            }
+            finally
+            {
+                var retained = retain?.Invoke();
+                foreach (var item in open)
+                    if (item is not ModelDoc2 model || retained?.Contains(model) != true)
+                        ComObjects.Release(item);
+            }
+        }
+
+        bool IsInput(UiDocument identity, string key) => plan!.Inputs.Contains(key) ||
+            plan.Targets.Any(target => target.OpenIdentity == identity.Identity);
+
+        static bool IsTarget(ReadTarget target, UiDocument document) => target.OpenIdentity is { } id
+            ? id == document.Identity
+            : PathIdentity.Comparer.Equals(Key(document), target.Identity);
+
+        static string Key(UiDocument document) =>
+            string.IsNullOrEmpty(document.Path) ? "doc:" + document.Title : ReadScope.Canonical(document.Path);
+
+        string Display(string value) => value.StartsWith("doc:", StringComparison.OrdinalIgnoreCase) ||
+            !Path.IsPathFullyQualified(value) ? value : PathTranslator.ToCaller(value, caller.ToCallerInfo());
+    }
+
+    private static void CheckSta()
+    {
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            throw new InvalidOperationException("Verified reads must run on the worker STA.");
+    }
+
+    private sealed record LiveState(UiDocument Identity, string Key, bool Input, ReadModelState State);
+}

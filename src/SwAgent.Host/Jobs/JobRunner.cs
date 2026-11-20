@@ -119,6 +119,20 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
 #if DEBUG
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var verify) &&
+                verify.ValueKind == JsonValueKind.String && verify.GetString() == "verifiedReadProbe")
+            {
+                var app = (ISldWorks)instance.App;
+                var caller = CallerContext.FromCallerInfo(run.Caller);
+                var executor = new Verification.VerifiedReadExecutor(app, caller, cancel);
+                var result = VerifiedReadProbeJob.Run(executor, app, run.Payload.GetProperty("args"), cancel);
+                if (result.Error is { } error)
+                {
+                    var details = string.Join(" ", result.Findings.Select(finding => $"{finding.Identity}: {finding.Evidence}"));
+                    return Outcome.Failed(new JobError(error, details), clock.ElapsedMilliseconds);
+                }
+                return new Outcome(result.ToJson(), null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var probe) && probe.ValueKind == JsonValueKind.String && probe.GetString() == "uiOwnershipProbe")
             {
                 var sample = UiOwnershipProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));

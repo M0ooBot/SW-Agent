@@ -16,6 +16,7 @@ internal static class UndoProbeJob
     private const string SpikeRoot = @"C:\SwAgentSpikes";
     private static string? _folder;
     private static int _pid;
+    private static readonly HashSet<string> PreparedPaths = new(StringComparer.OrdinalIgnoreCase);
 
     internal static JsonObject Run(ISldWorks app, JsonElement payload)
     {
@@ -39,11 +40,54 @@ internal static class UndoProbeJob
         return action switch
         {
             "open" => ReadOpened(app, path, readOnly: false, close: false),
+            "openAdditional" => InspectPrepared(app, path, open: true),
+            "closeFixture" => InspectPrepared(app, path, open: false),
             "sample" => ReadActive(app, path, close: false),
             "reopen" => Reopen(app, path),
             "close" => ReadActive(app, path, close: true),
             _ => throw new InvalidOperationException($"Unknown undo probe action {action}."),
         };
+    }
+
+    internal static void RequirePreparedPath(ISldWorks app, string path)
+    {
+        if (_pid != app.GetProcessID() || !PreparedPaths.Contains(path))
+            throw new InvalidOperationException("The probe can act only on a fixture it prepared in this SolidWorks instance.");
+    }
+
+    private static JsonObject InspectPrepared(ISldWorks app, string path, bool open)
+    {
+        RequirePreparedPath(app, path);
+        var inventory = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            foreach (var item in inventory)
+            {
+                if (item is not ModelDoc2 model)
+                    throw new InvalidOperationException("The fixture inventory could not be read.");
+                RequirePreparedPath(app, model.GetPathName());
+            }
+
+            if (open)
+            {
+                var model = Open(app, path, readOnly: false);
+                try { return Read(model); }
+                finally { ComObjects.Release(model); }
+            }
+
+            var existing = inventory.OfType<ModelDoc2>().SingleOrDefault(model =>
+                string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase));
+            if (existing is null)
+                throw new InvalidOperationException($"The prepared fixture '{path}' is not open.");
+            var result = Read(existing);
+            app.QuitDoc(path);
+            return result;
+        }
+        finally
+        {
+            foreach (var item in inventory)
+                ComObjects.Release(item);
+        }
     }
 
     private static JsonObject Prepare(ISldWorks app, string fixtureRun)
@@ -55,6 +99,7 @@ internal static class UndoProbeJob
         var folder = Path.Combine(fixtures, "phaseD-undo-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var sourceBefore = DiskStat(source);
+        PreparedPaths.Clear();
         var model = Open(app, source, readOnly: true);
         try
         {
@@ -75,6 +120,7 @@ internal static class UndoProbeJob
                         null, null, ref errors, ref warnings);
                     if (!saved || errors != 0 || warnings != 0 || !File.Exists(path))
                         throw new IOException($"SaveAs Copy failed for {path} (errors {errors}, warnings {warnings}).");
+                    PreparedPaths.Add(path);
                 }
             }
             finally
