@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tray;
+using SwAgent.Bridge.Worker;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests.Tray;
@@ -46,6 +47,48 @@ public sealed class TrayIconTests
                 }
             }
         });
+    }
+
+    [Fact]
+    public async Task The_named_windows_menu_stops_a_real_worker_and_recovers_without_solidworks()
+    {
+        var worker = Environment.GetEnvironmentVariable("SWAGENT_TEST_REAL_TRAY_WORKER");
+        Assert.SkipUnless(Live && !string.IsNullOrWhiteSpace(worker),
+            "Set SWAGENT_TRAY_LIVE=1 and SWAGENT_TEST_REAL_TRAY_WORKER to the checked Debug Host executable.");
+        Assert.True(Path.IsPathFullyQualified(worker!));
+        Assert.True(File.Exists(worker));
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            InstallPackage = false,
+            KillEnabled = true,
+            AllowedOnly = [],
+            Supervisor = options => options with { Launch = new WorkerLaunch(worker!, ["--test-sleep-job"]) },
+        });
+        await using var client = await bridge.ConnectAsync();
+        var initial = bridge.Host.Supervisor.Snapshot().WorkerPid;
+        Assert.NotNull(initial);
+        var outstanding = client.CallAsync("test_sleep", new { seconds = 120 });
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot().RunningJob is not null,
+            TimeSpan.FromSeconds(5), "the real worker's quiet job");
+
+        OnSta(() =>
+        {
+            using var tray = new TrayIcon(bridge.Host, "real-tray-stop", () => { }, bridge.Log);
+            var items = tray.NotifyIcon.ContextMenuStrip!.Items;
+            Assert.StartsWith("SW-Agent (real-tray-stop): ", items[0].Text, StringComparison.Ordinal);
+            var stop = items.Cast<System.Windows.Forms.ToolStripItem>().Single(item => item.Text == "Stop now");
+            Assert.True(stop.Available);
+            Assert.True(stop.Enabled);
+            stop.PerformClick();
+        });
+
+        var (reply, error) = await outstanding.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+        Assert.True(error, reply.ToJsonString());
+        Assert.Equal("cancelled", reply["error"]!["code"]!.GetValue<string>());
+        Assert.Contains("stopped from the tray", reply["error"]!["message"]!.GetValue<string>(), StringComparison.Ordinal);
+        await FakeWorkers.Until(() => bridge.Host.Supervisor.Snapshot() is { State: BridgeState.Ready, WorkerPid: { } current } &&
+            current != initial, TimeSpan.FromSeconds(15), "the replacement real worker");
+        Assert.Contains(bridge.Log.Lines, line => line.Contains("worker.stopNow", StringComparison.Ordinal));
     }
 
     [Fact]
