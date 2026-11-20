@@ -47,16 +47,22 @@ two-file restart recovery and a late takeover have since passed live checks.
 The user approved one two-part native edit through the tray. Both parts measured
 25 mm afterward and retained their individual backups. Dirty, suppressed and
 lightweight dependencies each produced a named preflight refusal on real fixtures.
-Tray Stop now and elevated-instance ownership still need acceptance.
+The actual tray Stop now action restored an interrupted public export and released the slot for a verified successor. Elevated-instance ownership still needs an attended check.
 [Native edit and AP214 measurements](spikes/phaseE-packaged-writes.md#closed-native-dimension-and-ap214-recipes)
 · [Multi-file and process-loss evidence](spikes/phaseE-closed-step.md#multi-file-recovery-and-solidworks-process-loss)
 · [Dependency ownership evidence](spikes/phaseE-dependency-ownership.md)
 
-Two additional contract checks are open. A read of a write target must identify
-the current change in its own result. The installed `kit_help` resolves the
-write helpers, but the linked database entries for the new feature and batch
-helpers still need C# sidecars and smoke evidence. The packaged write scripts
-have separate execution evidence on major 34.
+Reads now retain the active change ID and stage when their declared paths
+overlap. The Kit helpers have six new C# recipe sidecars with SolidWorks 34.0.0
+smoke evidence. The Windows and Ubuntu installations resolve their major-34
+status through `kit_help`. The packaged write scripts have separate execution
+evidence.
+[Kit recipe and help results](spikes/phaseE-kit-recipe-smoke.md)
+
+Two E1 capabilities remain open beyond the tested independent-part profile.
+Resolved, clean external dependencies currently prevent a native edit. An
+effectful output job with no native model targets also needs a supported
+executor. The existing `convert-step` dry run covers planning and backups.
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
