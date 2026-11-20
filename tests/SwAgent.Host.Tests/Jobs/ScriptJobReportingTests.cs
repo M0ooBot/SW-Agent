@@ -13,13 +13,15 @@ public sealed class ScriptJobReportingTests
     public void Progress_flood_produces_only_bounded_messages_and_one_notice()
     {
         var messages = new List<IpcMessage>();
-        var reporter = new ScriptJobReporter(JobId.New(), new TestLog(), messages.Add, _ => { });
+        var retained = new List<string>();
+        var reporter = new ScriptJobReporter(JobId.New(), new TestLog(), messages.Add, _ => { }, retained.Add);
         var text = new string('x', 50_000);
         for (var index = 0; index < 20_000; index++)
             reporter.Log(text);
         Assert.Equal(ScriptJobReporter.ProgressLimit + 1, messages.Count);
         Assert.Equal("Additional snippet progress was suppressed.", Assert.IsType<ProgressMessage>(messages[^1]).Line);
         Assert.All(messages, message => message.Validate());
+        Assert.Equal(messages.Cast<ProgressMessage>().Select(message => message.Line), retained);
     }
 
     [Fact]
