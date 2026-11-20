@@ -15,7 +15,7 @@ public sealed record PackagedExportProvenance(string PackageVersion, string Mani
     public const string SourceCode = ClosedStepPlan.SupportedCode + "\n";
 
     /// <summary>Checks the executable body, bound file hash and expected package parameter roles.</summary>
-    public string Validate(string code)
+    public string Validate(string? code)
     {
         if (code != SourceCode || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
             !IsDigest(ScriptSha256) || string.IsNullOrWhiteSpace(Metadata) ||
