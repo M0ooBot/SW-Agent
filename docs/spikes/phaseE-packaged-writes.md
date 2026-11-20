@@ -17,3 +17,15 @@ The v2.1.0 release archive SHA-256 is `11895eccef86f0db3ac5a0d74408a694ec04725ea
 The local Windows transcripts and manifests are under `C:\SwAgentSpikes\e1-package-v21-live\first-pass-evidence`. The Linux caller transcript is under `C:\SwAgentSpikes\e1-package-wsl-client`. These tests used the public stdio protocol. Acceptance from the installed Codex and Claude Code profiles is separate.
 
 The released script's effectful branch imports into native SolidWorks documents. E1 admits its reviewed dry-run branch. The [attended closed-part export](phaseE-closed-step.md#attended-public-step-export-and-restore) exercised the guarded exporter and backup undo through the snippet tool.
+
+With script logging enabled, change `c_01M7X49C10QW4TXSYRZFTTD2WA` returned both planned source paths and their output folders. Reading the change again returned the same log. The transcript is under `C:\SwAgentSpikes\e1-package-v21-live\final-log`.
+
+## Closed-part export candidate
+
+The separately reviewed database candidate `4debf0c180241fd1889f0d871afd1ad5f46faeb3` adds `export-closed-step`. Two builds from that commit produced the same `sw-macro-database-2.2.0-e1.1.zip`, SHA-256 `08656d0d313f61c921e752f3cfe88760bf84a1baa7974377f5b0e4f8739de283`. The package validator and 73 database tests passed. The release pin remains v2.1.0. A caller can check `scripts_list` to determine whether the export is installed.
+
+The candidate declares one closed target, an existing output folder and a single STEP filename. It uses the same Kit exporter as the attended snippet. Its metadata declares it unverified. With this exact archive installed in an isolated Windows instance, a public `sw_run_script` call reached the real tray confirmation for `packaged-dimension.step`. The dialog showed the source, destination, code, script version, backup path and plan hash. The keyboard focus stayed in the other application. The owner cancelled through `sw_cancel` while the change was confirming. The terminal change `c_01M7X4DDEJ2TTX7G73ZDQ5GJ4N` retained the package manifest and executable hashes. There was no backup directory or output file. SolidWorks ended with zero documents open.
+
+The Windows pipe tests installed the same candidate bytes and exercised approval, successful export receipt and separately approved backup undo using a test presenter and worker. Other fixtures checked automatic approval for a package carrying passing evidence for the running major, confirmation on another major and refusal of incompatible code, roles and worker versions. The live positive export and undo by package ID still require a user-approved run. The earlier attended result covers the snippet entry point.
+
+Candidate transcript, approval text and installed package receipt are under `C:\SwAgentSpikes\e1-package-export-live`.

@@ -33,6 +33,9 @@ on SolidWorks 2026 SP0. Both returned the same plan hash and three verified back
 transient output entry failed verification even after its directory timestamp was restored.
 A competing writer received `write_busy`, and an owner cancellation completed its empty-diff
 check before releasing the slot. The older v2.0.0 package also passed its flat traversal.
+The local `export-closed-step` database candidate reached real tray approval through
+`sw_run_script`. Cancelling there preserved the empty output folder. A user-approved
+export and backup undo by package ID are still open.
 [Packaged script evidence](spikes/phaseE-packaged-writes.md)
 
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
