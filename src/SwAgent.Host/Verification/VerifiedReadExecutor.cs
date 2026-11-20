@@ -250,32 +250,11 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             }
         }
 
-        void RecordNotices(Action<VerifiedReadFinding> report)
-        {
-            foreach (var notice in notices!.Notices)
-            {
-                var path = Display(notice.Identity);
-                switch (notice.Kind)
-                {
-                    case ReadNoticeKind.Save:
-                        report(new("solidWorksSave", path, "SolidWorks reported a completed save."));
-                        break;
-                    case ReadNoticeKind.Closed:
-                    case ReadNoticeKind.Opened:
-                        report(new("inventoryChanged", path, "SolidWorks reported a document open or close."));
-                        break;
-                    case ReadNoticeKind.Content:
-                    case ReadNoticeKind.Configuration:
-                        if (notice.Model is not { } model || !liveBaseline.TryGetValue(model, out var baseline))
-                            report(new("comparisonUnavailable", path, "The document notice has no matching baseline."));
-                        else
-                            report(new(baseline.Input ? "inputChanged" : "changedDuringJob", path,
-                                notice.Kind == ReadNoticeKind.Content ? "SolidWorks reported a content edit." :
-                                "SolidWorks reported a configuration change."));
-                        break;
-                }
-            }
-        }
+        void RecordNotices(Action<VerifiedReadFinding> report) =>
+            DispatchNotices(notices!.Notices, Display,
+                model => liveBaseline.TryGetValue(model, out var baseline)
+                    ? (baseline.Input, baseline.State.Dirty) : null,
+                report);
 
         void Compare(ModelDoc2 model, LiveState baseline, Action<VerifiedReadFinding> report)
         {
@@ -322,18 +301,44 @@ internal sealed class VerifiedReadExecutor(ISldWorks app, CallerContext caller, 
             !Path.IsPathFullyQualified(value) ? value : PathTranslator.ToCaller(value, caller.ToCallerInfo());
     }
 
-    internal static VerifiedReadFinding? ModelNoticeFinding(ReadNoticeKind kind, string identity, bool input, bool wasDirty)
+    internal static void DispatchNotices(IEnumerable<ReadNotice> notices, Func<string, string> display,
+        Func<Guid, (bool Input, bool Dirty)?> baselineFor, Action<VerifiedReadFinding> report)
     {
-        // ModifyNotify identifies the first clean-to-dirty transition. For a previously dirty
-        // model require a specific notice or the ordinary live fingerprint comparison.
-        var evidence = kind switch
+        foreach (var notice in notices)
         {
-            ReadNoticeKind.Modified when !wasDirty => "SolidWorks reported the document becoming modified.",
-            ReadNoticeKind.Content => "SolidWorks reported a content edit.",
-            ReadNoticeKind.Configuration => "SolidWorks reported a configuration change.",
-            _ => null,
-        };
-        return evidence is null ? null : new(input ? "inputChanged" : "changedDuringJob", identity, evidence);
+            var path = display(notice.Identity);
+            switch (notice.Kind)
+            {
+                case ReadNoticeKind.Save:
+                    report(new("solidWorksSave", path, "SolidWorks reported a completed save."));
+                    break;
+                case ReadNoticeKind.Closed:
+                case ReadNoticeKind.Opened:
+                    report(new("inventoryChanged", path, "SolidWorks reported a document open or close."));
+                    break;
+                case ReadNoticeKind.Modified:
+                case ReadNoticeKind.Content:
+                case ReadNoticeKind.Configuration:
+                    if (notice.Model is not { } model || baselineFor(model) is not { } baseline)
+                    {
+                        report(new("comparisonUnavailable", path, "The document notice has no matching baseline."));
+                        break;
+                    }
+
+                    // ModifyNotify is first-dirty evidence for a clean baseline. A previously
+                    // dirty model needs a specific notice or the live fingerprint comparison.
+                    var evidence = notice.Kind switch
+                    {
+                        ReadNoticeKind.Modified when !baseline.Dirty => "SolidWorks reported the document becoming modified.",
+                        ReadNoticeKind.Content => "SolidWorks reported a content edit.",
+                        ReadNoticeKind.Configuration => "SolidWorks reported a configuration change.",
+                        _ => null,
+                    };
+                    if (evidence is not null)
+                        report(new(baseline.Input ? "inputChanged" : "changedDuringJob", path, evidence));
+                    break;
+            }
+        }
     }
 
     private static void CheckSta()

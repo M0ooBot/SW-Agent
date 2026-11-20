@@ -119,6 +119,8 @@ public sealed class ReadScopeReviewTests
 
         Assert.Throws<InvalidOperationException>(() => ReadScope.RequireLoadedEdges([edge], [], loaded));
         ReadScope.RequireLoadedEdges([edge with { Resolved = "unloaded source" }], [], loaded);
+        var alternate = edge with { Recorded = "source alias", RecordedFile = "source part", Resolved = "unloaded source" };
+        Assert.Throws<InvalidOperationException>(() => ReadScope.RequireLoadedEdges([alternate], [], loaded));
     }
 
     [Theory]
@@ -130,12 +132,19 @@ public sealed class ReadScopeReviewTests
         var restored = new ReadModelState(138, false, "Default", new([], [], []));
         Assert.True(initial.SameAs(restored));
 
-        var finding = VerifiedReadExecutor.ModelNoticeFinding(ReadNoticeKind.Modified, "part", input, initial.Dirty);
+        var model = Guid.NewGuid();
+        var notice = new ReadNotice(model, "part", ReadNoticeKind.Modified);
+        var findings = new List<VerifiedReadFinding>();
+        VerifiedReadExecutor.DispatchNotices([notice], path => path,
+            id => id == model ? (input, initial.Dirty) : null, findings.Add);
 
-        Assert.NotNull(finding);
+        var finding = Assert.Single(findings);
         Assert.Equal(expected, finding.Kind);
         Assert.Equal("part", finding.Identity);
-        Assert.Null(VerifiedReadExecutor.ModelNoticeFinding(ReadNoticeKind.Modified, "part", input, wasDirty: true));
+        findings.Clear();
+        VerifiedReadExecutor.DispatchNotices([notice], path => path,
+            id => id == model ? (input, true) : null, findings.Add);
+        Assert.Empty(findings);
     }
 
     private sealed record Node(LiveOccurrence Occurrence, Node[] Children);
