@@ -89,6 +89,7 @@ internal static class Program
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
     private static bool _packageDryRun;
+    private static bool _packagedStepExport;
     private static bool _packageDryRunWrites;
     private static bool _packageDryRunUnsealed;
     private static bool _packageDryRunVerifiedCancelled;
@@ -150,6 +151,7 @@ internal static class Program
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
                 case "--fake-package-dry-run": _packageDryRun = true; break;
+                case "--fake-packaged-step-export": _packagedStepExport = true; break;
                 case "--fake-package-dry-run-writes": _packageDryRun = _packageDryRunWrites = true; break;
                 case "--fake-package-dry-run-unsealed": _packageDryRun = _packageDryRunUnsealed = true; break;
                 case "--fake-package-dry-run-cancelled": _packageDryRun = _packageDryRunVerifiedCancelled = true; break;
@@ -245,6 +247,8 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.ClosedStepRecovery);
                 if (_packageDryRun)
                     capabilities.Add(WriteCapabilities.PackageStepDryRun);
+                if (_packagedStepExport)
+                    capabilities.Add(WriteCapabilities.PackagedStepExport);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)

@@ -27,7 +27,7 @@ public sealed class ToolCatalogTests
         foreach (var tool in catalog.List.Tools)
         {
             Assert.True(tool.Description!.Length < 2048, tool.Name);
-            if (tool.Name is "sw_run_snippet" or "sw_undo_change")
+            if (tool.Name is "sw_run_script" or "sw_run_snippet" or "sw_undo_change")
             {
                 Assert.False(tool.Annotations?.ReadOnlyHint, tool.Name);
                 Assert.True(tool.Annotations?.DestructiveHint, tool.Name);
