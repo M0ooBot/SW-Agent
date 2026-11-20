@@ -65,6 +65,15 @@ public sealed class OutputDirectory : IDisposable
             throw new IOException($"The directory identity changed for '{Path}'.");
     }
 
+    /// <summary>Creates a child relative to the held parent and pins its exact identity.</summary>
+    public OutputDirectory CreateChild(string name, bool allowExisting = false)
+    {
+        RequireLeaf(name);
+        RequireCurrent();
+        using var child = CreateOutputDirectory(_handle, name, allowExisting);
+        return Pin(System.IO.Path.Combine(Path, name), OutputIdentity(child));
+    }
+
     /// <summary>Reads the identity under the anchored directory, or null if the leaf is absent.</summary>
     public FileObjectIdentity? Find(string leaf)
     {
@@ -129,6 +138,7 @@ public sealed class OutputDirectory : IDisposable
             _handle = handle;
             var identity = OutputIdentity(handle);
             var length = OutputSize(handle);
+            RequireSingleDataStream(handle);
             using var borrowed = new SafeFileHandle(handle.DangerousGetHandle(), ownsHandle: false);
             using var stream = new FileStream(borrowed, FileAccess.Read, 4096, isAsync: false);
             State = new(identity, length, Convert.ToHexString(SHA256.HashData(stream)));

@@ -12,6 +12,7 @@ internal static partial class FileObservationNative
     private const uint FileSynchronousIoNonalert = 0x20;
     private const int FileRenameInformation = 10;
     private const int FileStandardInfo = 1;
+    private const int FileStreamInfo = 7;
 
     internal static unsafe void RequireDirectNtfs(string root)
     {
@@ -48,8 +49,26 @@ internal static partial class FileObservationNative
         }
     }
 
+    internal static SafeFileHandle CreateOutputDirectory(SafeFileHandle parent, string leaf, bool allowExisting)
+    {
+        const uint create = 2;
+        const uint openIf = 3;
+        var borrowed = false;
+        try
+        {
+            parent.DangerousAddRef(ref borrowed);
+            return OpenOutputPath(leaf, parent.DangerousGetHandle(), ReadAttributesAndSynchronize | ReadFileDataOrListDirectory,
+                FileShare.ReadWrite, FileDirectoryFile, allowExisting ? openIf : create);
+        }
+        finally
+        {
+            if (borrowed)
+                parent.DangerousRelease();
+        }
+    }
+
     private static unsafe SafeFileHandle OpenOutputPath(string path, nint root, uint access,
-        FileShare sharing, uint options)
+        FileShare sharing, uint options, uint disposition = FileOpen)
     {
         fixed (char* buffer = path)
         {
@@ -67,7 +86,7 @@ internal static partial class FileObservationNative
                 Attributes = ObjCaseInsensitive | ObjDontReparse,
             };
             var status = NtCreateFile(out var handle, access, &attributes, out _, 0, 0,
-                sharing, FileOpen, options | FileSynchronousIoNonalert, 0, 0);
+                sharing, disposition, options | FileSynchronousIoNonalert, 0, 0);
             if (status == 0 && !handle.IsInvalid)
                 return handle;
             handle.Dispose();
@@ -91,6 +110,27 @@ internal static partial class FileObservationNative
         if (info.Directory != 0 || info.DeletePending != 0 || info.NumberOfLinks != 1)
             throw new IOException("Output publication requires one ordinary, singly linked file.");
         return info.EndOfFile;
+    }
+
+    internal static unsafe void RequireSingleDataStream(SafeFileHandle handle)
+    {
+        Span<byte> buffer = stackalloc byte[64];
+        fixed (byte* bytes = buffer)
+        {
+            if (!GetFileStreamInfo(handle, FileStreamInfo, bytes, (uint)buffer.Length))
+            {
+                var error = Marshal.GetLastPInvokeError();
+                if (error == 234) // ERROR_MORE_DATA: a single default stream always fits.
+                    throw new IOException("The file has unsupported NTFS alternate data streams.");
+                throw new Win32Exception(error);
+            }
+            var next = *(uint*)bytes;
+            var nameBytes = *(uint*)(bytes + sizeof(uint));
+            const int streamNameOffset = 2 * sizeof(uint) + 2 * sizeof(long);
+            if (next != 0 || nameBytes != 7 * sizeof(char) ||
+                !new ReadOnlySpan<char>((char*)(bytes + streamNameOffset), 7).SequenceEqual("::$DATA"))
+                throw new IOException("The file has unsupported NTFS alternate data streams.");
+        }
     }
 
     internal static unsafe void RenameOutput(SafeFileHandle file, SafeFileHandle destination, string leaf)
@@ -145,6 +185,11 @@ internal static partial class FileObservationNative
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetFileStandardInfo(SafeFileHandle file, int informationClass,
         out StandardInformation info, uint size);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool GetFileStreamInfo(SafeFileHandle file, int informationClass,
+        void* info, uint size);
 
     [LibraryImport("ntdll.dll")]
     private static unsafe partial int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock ioStatusBlock,

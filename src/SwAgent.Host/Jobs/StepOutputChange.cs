@@ -81,11 +81,18 @@ internal sealed class StepOutputChange
     /// <summary>Takes a new backup and stages the original bytes of a prior verified change.</summary>
     internal StepOutputManifest StageRestore(string changeId, StepOutputManifest prior, OutputDirectory priorWork, OutputFileState? approvedCurrent)
     {
-        if (prior.Stage != OutputChangeStage.Verified || prior.OutputDirectoryIdentity != _output.Identity ||
+        if (prior.Stage is not (OutputChangeStage.Published or OutputChangeStage.Verified) ||
+            prior.OutputDirectoryIdentity != _output.Identity ||
             priorWork.Identity != prior.BackupDirectoryIdentity || priorWork.Identity == _work.Identity ||
             !string.Equals(prior.Destination, Path.Combine(_output.Path, _name), StringComparison.OrdinalIgnoreCase))
-            throw new IOException("The restore does not match a verified output and its backup.");
+            throw new IOException("The restore does not match a recorded publication and its backup.");
         using var archived = prior.Original is null ? null : priorWork.Open(BackupLeaf);
+        if (prior.Original is { } expectedOriginal)
+        {
+            using var displaced = priorWork.Open(DisplacedLeaf);
+            if (displaced.State != expectedOriginal)
+                throw new IOException("The displaced original failed its identity or content check.");
+        }
         if (archived is not null &&
             (prior.OriginalBackup != new FileFingerprint(archived.State.Identity, archived.State.Length, archived.State.Sha256) ||
              archived.State.Length != prior.Original!.Length || archived.State.Sha256 != prior.Original.Sha256))
@@ -180,7 +187,16 @@ internal sealed class StepOutputChange
                 return Finish(OutputChangeStage.Conflict);
             published.MoveNoReplace(_work, RecoveredLeaf);
         }
-        original?.MoveNoReplace(_output, _name);
+        if (original is not null)
+        {
+            try { original.MoveNoReplace(_output, _name); }
+            catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode is 80 or 183)
+            {
+                if (_output.Find(_name) is { } claimed && claimed != original.State.Identity)
+                    return Finish(OutputChangeStage.Conflict);
+                throw;
+            }
+        }
         return Finish(_output.Find(_name) == manifest.Original?.Identity
             ? OutputChangeStage.Restored : OutputChangeStage.Conflict);
 

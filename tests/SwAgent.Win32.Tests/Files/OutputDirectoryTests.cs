@@ -10,6 +10,31 @@ public sealed class OutputDirectoryTests : IDisposable
     private readonly DirectoryInfo _scratch = Directory.CreateTempSubdirectory("swagent-output-pin-");
 
     [Fact]
+    public void Backup_rejects_named_streams_without_changing_either_stream()
+    {
+        var (_, output) = MakeDirectories();
+        var file = Path.Combine(output, "destination");
+        File.WriteAllText(file, "primary");
+        File.WriteAllText(file + ":comment", "secondary");
+        using var outputPin = Pin(output);
+        Assert.Throws<IOException>(() => outputPin.Open("destination"));
+        Assert.Equal("primary", File.ReadAllText(file));
+        Assert.Equal("secondary", File.ReadAllText(file + ":comment"));
+    }
+
+    [Fact]
+    public void Private_child_creation_is_exclusive_and_pins_the_directory()
+    {
+        var (work, _) = MakeDirectories();
+        using var parent = Pin(work);
+        using var child = parent.CreateChild("private");
+        File.WriteAllText(Path.Combine(child.Path, "other-data"), "later contents");
+        Assert.Throws<Win32Exception>(() => parent.CreateChild("private"));
+        Assert.ThrowsAny<IOException>(() => Directory.Move(child.Path, Path.Combine(work, "displaced")));
+        Assert.Equal("later contents", File.ReadAllText(Path.Combine(child.Path, "other-data")));
+    }
+
+    [Fact]
     public void Publishing_a_new_leaf_moves_the_exact_staged_object()
     {
         var (work, output) = MakeDirectories();

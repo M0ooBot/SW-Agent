@@ -9,6 +9,8 @@ internal sealed record FileFingerprint(FileObjectIdentity Identity, long Length,
     {
         var identity = FileObjectIdentity.Read(path);
         using var input = ClosedPartSnapshot.OpenForBackup(path);
+        if (FileObjectIdentity.ReadSingleStream(input.SafeFileHandle) != identity)
+            throw new IOException("The file identity changed during fingerprinting.");
         return new(identity, input.Length, Convert.ToHexString(SHA256.HashData(input)));
     }
 }
@@ -105,6 +107,7 @@ internal sealed class ClosedPartSnapshot : IDisposable
     internal static void Copy(string source, string destination)
     {
         using var input = OpenForBackup(source);
+        _ = FileObjectIdentity.ReadSingleStream(input.SafeFileHandle);
         using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         input.CopyTo(output);
         output.Flush(flushToDisk: true);

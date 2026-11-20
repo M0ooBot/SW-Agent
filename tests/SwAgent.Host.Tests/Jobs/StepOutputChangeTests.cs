@@ -97,10 +97,11 @@ public sealed class StepOutputChangeTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void Explicit_restore_backs_up_the_approved_later_contents(bool hadOriginal, bool editedAfterApproval)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    public void Explicit_restore_backs_up_the_approved_later_contents(bool hadOriginal, bool editedAfterApproval, bool verified)
     {
         using var output = NewDirectory("output");
         using var export = NewDirectory("export");
@@ -114,7 +115,9 @@ public sealed class StepOutputChangeTests : IDisposable
         var publication = new StepOutputChange(output, export, name);
         var published = BackUp(publication, "export", original);
         File.WriteAllText(Path.Combine(export.Path, StepOutputChange.StagedLeaf), "exported");
-        published = publication.Verify(publication.Publish(published, static () => { }), static () => { });
+        published = publication.Publish(published, static () => { });
+        if (verified)
+            published = publication.Verify(published, static () => { });
 
         File.Delete(destination);
         File.WriteAllText(destination, "approved later file");

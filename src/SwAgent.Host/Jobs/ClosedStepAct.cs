@@ -27,9 +27,9 @@ internal static class ClosedStepAct
         RecheckOwnership(plan.Instance, [plan.Source], plan.OutputFolder, instance, data, cancel);
         RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
 
-        var work = NewBackupDirectory(data, request.ChangeId);
+        using var backup = NewBackupDirectory(data, request.ChangeId);
+        var work = backup.Path;
         using var output = OutputDirectory.Pin(plan.OutputFolder, Identity(plan.OutputIdentity));
-        using var backup = OutputDirectory.Pin(work, FileObjectIdentity.ReadDirectory(work));
         RequireSpace(work, plan);
         using var snapshot = ClosedPartSnapshot.Capture(plan.Source, Identity(plan.SourceState.Identity), work, cancel);
         if (snapshot.Baseline.Length != plan.SourceState.Length ||
@@ -82,13 +82,11 @@ internal static class ClosedStepAct
         return report;
     }
 
-    internal static string NewBackupDirectory(DataRoot data, string changeId)
+    internal static OutputDirectory NewBackupDirectory(DataRoot data, string changeId)
     {
-        var work = Path.Combine(data.BackupsDir, changeId);
-        if (Path.Exists(work))
-            throw new IOException("A backup already exists for the change. Check its durable state before retrying.");
-        Directory.CreateDirectory(work);
-        return work;
+        using var root = OutputDirectory.Pin(data.Root, FileObjectIdentity.ReadDirectory(data.Root));
+        using var backups = root.CreateChild(Path.GetFileName(data.BackupsDir), allowExisting: true);
+        return backups.CreateChild(changeId);
     }
 
     internal static void RecheckOwnership(InstanceRef approved, IReadOnlyList<string> targets, string outputFolder,

@@ -17,10 +17,10 @@ internal static class StepRestoreAct
         ClosedStepAct.RecheckOwnership(plan.Instance, [], plan.OutputFolder, instance, data, cancel);
         ClosedStepAct.RequireOutputTree(plan.OutputFolder, plan.FileName, plan.Current is not null);
         var previousDirectory = Path.Combine(data.BackupsDir, plan.PriorChangeId);
-        var work = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+        using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+        var work = backup.Path;
         using var output = OutputDirectory.Pin(plan.OutputFolder, ClosedStepAct.Identity(plan.OutputIdentity));
         using var previous = OutputDirectory.Pin(previousDirectory, FileObjectIdentity.ReadDirectory(previousDirectory));
-        using var backup = OutputDirectory.Pin(work, FileObjectIdentity.ReadDirectory(work));
         var prior = new StepOutputChange(output, previous, plan.FileName).Read();
         var archive = plan.Archived is null ? null : new FileFingerprint(ClosedStepAct.Identity(plan.Archived.Identity),
             plan.Archived.Length, plan.Archived.Sha256.ToUpperInvariant());
