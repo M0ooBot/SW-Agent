@@ -39,6 +39,8 @@ Compare live dimension values for targets and loaded dependencies in the measure
 
 Apply all rows. A failure takes precedence over a reportable change. Return all findings and withhold the measurement on failure, including in the full-result file. Stage measurements privately until verification succeeds. Never roll back a model edit to manufacture a clean comparison.
 
+The first real closed-part run interrupted the NTFS observer during `OpenDoc6`. On November 20 the user confirmed that coverage must still begin before the hidden open. Refuse a closed read if the worker cannot cover that interval. Starting a fresh observer once the model is in memory cannot validate the load. [File observation experiments](../docs/spikes/09-file-observation.md#first-solidworks-integration-and-usn-experiment)
+
 ## 4. The user's active document and selection
 
 Read an open document in place whenever the API allows. A passive read of an already-open model can run while the user works. Before a worker action that activates a document or changes a selection, apply the full busy precheck in DESIGN §8.4. Before a hidden open alone, apply the narrower dialog/Measure check immediately before the open. Return `user_busy` naming the observed window or command. Measure must still measure the next face. A passive hidden open during a sketch tool or Extrude may proceed.
