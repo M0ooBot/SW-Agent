@@ -348,7 +348,7 @@ internal sealed class TrayIcon : IDisposable
         var snapshot = _host.Supervisor.Snapshot();
         ScheduleWaitingNotice(snapshot);
         var line = StatusLine(snapshot);
-        _status.Text = Fit(line, 120);
+        _status.Text = Fit(_title == "SW-Agent" ? line : _title + ": " + line, 120);
         _icon.Text = Fit(_title + ": " + line, 127);
         var quitting = _host.Quitting || snapshot.State == BridgeState.Stopping;
         _stopNow.Visible = snapshot.RunningJob is not null;

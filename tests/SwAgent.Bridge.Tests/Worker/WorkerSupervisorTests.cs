@@ -333,6 +333,20 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Tray_observers_receive_both_running_job_transitions_without_a_status_change()
+    {
+        var supervisor = StartKillOff();
+        await Ready();
+        var observations = new System.Collections.Concurrent.ConcurrentQueue<SwAgent.Core.Jobs.JobId?>();
+        supervisor.Changed += () => observations.Enqueue(supervisor.Snapshot().RunningJob);
+
+        var job = await Done(Submit("sw_query", JobKind.Query, """{"code":"sleep:200"}"""));
+        Assert.True(job.Result!.Ok);
+        Assert.Contains((SwAgent.Core.Jobs.JobId?)job.Id, observations);
+        Assert.Null(observations.Last());
+    }
+
+    [Fact]
     public async Task With_the_kill_switched_off_a_job_past_its_deadline_is_asked_to_stop_and_ends_timeout()
     {
         var supervisor = StartKillOff();

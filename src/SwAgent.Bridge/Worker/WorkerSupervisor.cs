@@ -301,7 +301,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
     /// <inheritdoc/>
     public event Action<WorkerEnd>? WorkerEnded;
 
-    /// <summary>Raised when the state, the connection or the status changes (for the tray).</summary>
+    /// <summary>Raised when the state, connection, status or running job changes (for the tray).</summary>
     public event Action? Changed;
 
     /// <inheritdoc/>
@@ -682,6 +682,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         {
             if (attached is not null)
                 _inflight?.Write(run.JobId, attached, _time.GetUtcNow());
+            RaiseChanged(); // the tray can offer Stop now even if the job sends no status
             Raise(WatchTargetChanged, "watchTarget"); // the watchdog looks every 500 ms while a job runs
 #if DEBUG
             if (_options.BeforeRunSent is { } beforeSent)
@@ -703,6 +704,7 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
         }
         if (written)
             return true;
+        RaiseChanged();
         DeleteMarkerFor(run.JobId);
         return false;
     }
@@ -1569,10 +1571,12 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
 
             case ResultMessage result:
                 bool noticeCleared;
+                bool jobCompleted;
                 bool recycleDue;
                 lock (_gate)
                 {
-                    if (_jobInFlight == result.JobId)
+                    jobCompleted = _jobInFlight == result.JobId;
+                    if (jobCompleted)
                     {
                         _jobInFlight = null;
                         _heartbeat = null;
@@ -1584,8 +1588,8 @@ internal sealed class WorkerSupervisor : IWorkerPort, IAsyncDisposable
                     recycleDue = _recycleRequested is not null && _jobInFlight is null;
                 }
                 DeleteMarkerFor(result.JobId);
-                if (noticeCleared)
-                    RaiseChanged(); // the tray drops the "past its deadline" notice
+                if (jobCompleted || noticeCleared)
+                    RaiseChanged(); // the tray drops Stop now and any deadline notice
                 ResultReceived?.Invoke(result);
                 if (result.Findings is { Count: > 0 } findings)
                     Tell(string.Join(Environment.NewLine, findings.Select(finding =>
