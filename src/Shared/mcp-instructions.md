@@ -1,13 +1,15 @@
-SW-Agent connects you to the SolidWorks running on the user's Windows desktop. Start with sw_status. Use sw_query for reads (C# over Kit.Read; kit_help documents it), or sw_feature_tree and sw_references for those two. Use scripts_list for the installed scripts and their parameters. On a compatible worker, sw_run_script handles read-only scripts with explicit targets, reviewed convert-step dry runs and guarded export-closed-step, export-closed-step-ap214, set-closed-part-dimension, rename-closed-part-feature and group-closed-part-feature scripts when installed. For a guarded STEP snippet, use Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName"))); with the declared target and output. To request AP214 explicitly, wrap that statement in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... }); on a compatible worker. Before writing SolidWorks API code, look it up with db_search, db_entry, api_status and gotchas_for. Every call is self-contained. If a call returns {pending: true, id}, poll sw_change(id) or use sw_cancel(id). Never read or edit SolidWorks model files directly.
+Start with sw_status. Use sw_query with Kit.Read for reads, or sw_feature_tree and sw_references. See kit_help for the C# wrapper. Before writing SolidWorks API code, use db_search, db_entry, api_status and gotchas_for. Never read or edit native model files directly.
 
-The supported closed STEP snippet supplies one closed standalone part in targets, one existing outputFolder and params.fileName as a single STEP filename. Use the following exact body.
+Use scripts_list for installed scripts and parameters. Compatible workers support read-only scripts with explicit targets, convert-step dry runs, and the reviewed export-closed-step, export-closed-step-ap214, set-closed-part-dimension, rename-closed-part-feature and group-closed-part-feature writes when installed.
+
+For a writes-new-files STEP snippet, supply one independent closed part in targets, an existing outputFolder and params.fileName as one STEP filename. Use this exact body.
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-The approval lists existing output entries that the worker inventories and backs up. The export publishes only the selected STEP. Use sw_undo_change with the backup route to request a separate confirmed restore for an eligible STEP change.
+To request AP214 explicitly, wrap that body in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... }); on a compatible worker. The approval lists the output tree that is backed up. The export publishes the selected STEP.
 
-On a compatible worker, a modifies-models snippet can set the same driving length in multiple independent closed parts on the backup volume. Supply the ordered paths in targets, the full dimension name in params.dimension and its positive length in metres in params.metres. Omit outputFolder. Use this exact body for two or more parts.
+A native modifies-models snippet can set one driving length in multiple independent closed parts on the backup volume. Supply their ordered paths in targets, the full dimension name in params.dimension and a positive length in metres in params.metres. Omit outputFolder. For two or more parts use this exact body.
 
     foreach (var target in ctx.Params.GetFiles("targets")) { Kit.Docs.EditClosedPart(target, part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); }); }
 
-One approval covers every part. The result lists each file and its retained backup. Use sw_undo_change to review and confirm restoration of the file set.
+One approval lists every part. Poll a pending change with sw_change(id) or cancel with sw_cancel(id). Use sw_undo_change to review and confirm an eligible backup restore.
