@@ -150,6 +150,12 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var sample = MeasurementFixtureJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"));
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var timing) &&
+                timing.ValueKind == JsonValueKind.String && timing.GetString() == "assemblyTiming")
+            {
+                var sample = AssemblyTimingJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
