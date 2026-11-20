@@ -522,8 +522,9 @@ public sealed class KnowledgeUpdaterTests
 
         rig.Updater.Start();
 
-        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(() => rig.Service.PackageVersion == "2.1.0", TimeSpan.FromSeconds(30), "the scheduled check");
-        Assert.NotNull(rig.Cache.LastCheck);
+        await SwAgent.Bridge.Tests.Support.FakeWorkers.Until(
+            () => rig.Service.PackageVersion == "2.1.0" && rig.Cache.LastCheck is not null,
+            TimeSpan.FromSeconds(30), "the scheduled check to install the release and record its completion");
         Assert.Equal(1, rig.Feed.Requests.Count(r => r.Path == "/releases/latest")); // the next is a day later
     }
 
