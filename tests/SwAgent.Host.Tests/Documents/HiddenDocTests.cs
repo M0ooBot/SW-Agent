@@ -573,6 +573,40 @@ public sealed class HiddenDocTests
     }
 
     [Fact]
+    public void A_visibility_restore_failure_does_not_replace_cancellation()
+    {
+        using var cancel = new CancellationTokenSource();
+        _host.RestoreFailures[1] = 1;
+        _onOpening = () =>
+        {
+            cancel.Cancel();
+            cancel.Token.ThrowIfCancellationRequested();
+        };
+        var findings = new List<JobFinding>();
+
+        Assert.Throws<OperationCanceledException>(() => HiddenDoc(findings.Add).With(Assembly, _ => 0, cancel.Token));
+
+        Assert.Equal("visibilityNotRestored", Assert.Single(findings).Kind);
+        Assert.False(_host.Visible[1]);
+    }
+
+    [Fact]
+    public void A_prior_owned_leftover_has_its_own_finding_on_cleanup_retry()
+    {
+        var dependency = new FakeDoc(@"C:\Work\dependency") { Stuck = true };
+        _host.Drags[Assembly] = [dependency];
+        Assert.Throws<HiddenDocumentsLeftOpenException>(() => HiddenDoc().With(Assembly, _ => 0, CancellationToken.None));
+
+        _host.Drags.Remove(Assembly);
+        var findings = new List<JobFinding>();
+        HiddenDoc(findings.Add).With(Assembly, _ => 0, CancellationToken.None);
+
+        var finding = Assert.Single(findings);
+        Assert.Equal("priorOwnedDocumentLeftOpen", finding.Kind);
+        Assert.Equal(dependency.Path, finding.Path);
+    }
+
+    [Fact]
     public void A_hidden_open_waits_for_outstanding_visibility_to_be_restored()
     {
         _host.RestoreFailures[1] = 2;

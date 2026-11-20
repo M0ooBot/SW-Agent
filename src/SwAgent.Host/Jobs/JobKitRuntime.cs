@@ -46,6 +46,8 @@ internal sealed class JobKitRuntime : IKitRuntime
         }
     }
 
+    internal bool ReadVerificationLostConnection => _stamp?.Disconnected == true;
+
     internal void VerifyRead(bool workSucceeded)
     {
         _stamp?.Verify(workSucceeded && !Cancel.IsCancellationRequested, Cancel);

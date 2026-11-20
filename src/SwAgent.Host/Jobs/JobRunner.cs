@@ -254,10 +254,11 @@ internal sealed class JobRunner(JobRunnerServices services)
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            runtime.VerifyRead(workSucceeded: false);
             var lost = Lost(instance, ex);
+            runtime.VerifyRead(workSucceeded: false);
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
-            return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds, lost ? instance : null);
+            return Outcome.Failed(JobErrors.Classify(ex, cancel.IsCancellationRequested, lost), clock.ElapsedMilliseconds,
+                lost || runtime.ReadVerificationLostConnection ? instance : null);
         }
     }
 
@@ -300,7 +301,7 @@ internal sealed class JobRunner(JobRunnerServices services)
             services.Log.Event("job.exception", $"{run.JobId} {ex.GetType().FullName} {ComErrors.Hex(ex.HResult)}: {ex.Message}");
             runtime.VerifyRead(workSucceeded: false);
             var (ran, serialised) = runMs < 0 ? (clock.ElapsedMilliseconds, 0L) : (runMs, clock.ElapsedMilliseconds - runMs);
-            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost ? instance : null, serialised);
+            return Outcome.Failed(QueryFailure(ex, lost, cancel), ran, lost || runtime.ReadVerificationLostConnection ? instance : null, serialised);
         }
     }
 

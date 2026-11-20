@@ -105,6 +105,7 @@ public sealed class CheapReadStampTests
     [InlineData("hiddenCleanupUncertain")]
     [InlineData("visibilityNotRestored")]
     [InlineData("activationUncertain")]
+    [InlineData("outsideScopeUncertain")]
     public void A_kit_cleanup_failure_takes_precedence_over_an_observed_switch(string residual)
     {
         _findings.Add(new(residual, Shaft.Path, "Cleanup failed."));
@@ -146,6 +147,19 @@ public sealed class CheapReadStampTests
         Assert.Throws<OperationCanceledException>(() => stamp.Verify(workSucceeded: true, cancel.Token));
 
         Assert.Contains(_findings, finding => finding.Kind == "activeDocumentUncertain");
+    }
+
+    [Theory]
+    [InlineData("lateOutsideScope")]
+    [InlineData("priorOwnedDocumentLeftOpen")]
+    public void A_reportable_change_does_not_fail_the_read(string findingKind)
+    {
+        _findings.Add(new(findingKind, Shaft.Path, "Reported."));
+        var stamp = Start(new(1, Bracket), new(1, Bracket));
+
+        stamp.Verify(workSucceeded: true, Ct);
+
+        Assert.Equal(findingKind, Assert.Single(_findings).Kind);
     }
 
     private CheapReadStamp Start(ReadSessionStamp before, ReadSessionStamp after)

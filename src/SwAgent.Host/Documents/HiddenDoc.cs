@@ -210,7 +210,7 @@ internal sealed class HiddenDoc<TDoc>
             {
                 Report(new("visibilityNotRestored", path,
                     $"Could not confirm the visibility defaults were restored: {ex.Message}. The recovery record is retained."));
-                failure = ComErrors.IsDisconnect(ex) ? failure ?? ex : new VisibilityNotRestoredException(path, ex, failure);
+                failure ??= ComErrors.IsDisconnect(ex) ? ex : new VisibilityNotRestoredException(path, ex);
             }
 
             try
@@ -555,7 +555,7 @@ internal sealed class HiddenDoc<TDoc>
         {
             if (ComErrors.IsDisconnect(ex))
                 ExceptionDispatchInfo.Capture(ex).Throw();
-            throw new VisibilityNotRestoredException(path, ex, null);
+            throw new VisibilityNotRestoredException(path, ex);
         }
     }
 
@@ -813,6 +813,8 @@ internal sealed class HiddenDoc<TDoc>
                 if (outcome == CloseOutcome.Closed)
                     _log.Event("hidden.leftoverClosed", $"'{path}'");
             }
+            foreach (var path in remaining)
+                Report(new("priorOwnedDocumentLeftOpen", path, "This hidden document from an earlier read remained open after the cleanup retry."));
             if (_leftovers.Forget(entryId, paths.Where(path => !remaining.Contains(path))))
                 _journal.Remove([entryId]);
 

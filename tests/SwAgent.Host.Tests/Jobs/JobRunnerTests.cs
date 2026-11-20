@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ISldWorks = SolidWorks.Interop.sldworks.ISldWorks;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
@@ -148,6 +149,26 @@ public sealed class JobRunnerTests : IDisposable
         await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
 
         Assert.Equal(ErrorCode.SwLost, result.Error?.Code);
+        Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
+    }
+
+    [Fact]
+    public async Task A_disconnect_in_the_final_stamp_retains_the_read_error_and_releases_the_connection()
+    {
+        var reads = 0;
+        var app = StandIn.Create<ISldWorks>(
+            ("GetDocumentCount", _ => ++reads == 1 ? 0 : throw Marshal.GetExceptionForHR(unchecked((int)0x80010108))!),
+            ("get_ActiveDoc", _ => null),
+            ("GetDocuments", _ => throw new FormatException("primary read failure")));
+        _finder.Next(FakeFinder.Instance() with { App = app });
+        await _sta.RunAsync(_connection.TryAttach).WaitAsync(Generous, Ct);
+
+        var result = await Run(Tool("open_documents", new { }), Ct);
+        await _sta.RunAsync(() => { }).WaitAsync(Generous, Ct);
+
+        Assert.Equal(ErrorCode.QueryFailed, result.Error?.Code);
+        Assert.Contains("primary read failure", result.Error?.Message, StringComparison.Ordinal);
+        Assert.Equal("readStampUnavailable", Assert.Single(result.Findings!).Kind);
         Assert.Equal(ConnectionState.NoSolidWorks, _connection.State);
     }
 

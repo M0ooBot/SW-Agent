@@ -50,6 +50,8 @@ internal sealed class CheapReadStamp(Func<ReadSessionStamp> capture, List<JobFin
     private ReadSessionStamp? _before;
     private bool _verified;
 
+    internal bool Disconnected { get; private set; }
+
     internal void Begin() => _before ??= capture();
 
     internal void Verify(bool workSucceeded, CancellationToken cancel = default)
@@ -64,10 +66,11 @@ internal sealed class CheapReadStamp(Func<ReadSessionStamp> capture, List<JobFin
         }
         catch (Exception ex) when (ex is COMException or InvalidComObjectException or InvalidOperationException)
         {
+            Disconnected = ComErrors.IsDisconnect(ex);
             findings.Add(new("readStampUnavailable", string.Empty, $"Could not verify SolidWorks after the read: {ex.Message}"));
             if (workSucceeded)
             {
-                if (ComErrors.IsDisconnect(ex))
+                if (Disconnected)
                     throw;
                 cancel.ThrowIfCancellationRequested();
                 throw new ReadCleanupVerificationException("Could not verify SolidWorks after the read. Check sw_status before retrying.", ex);
@@ -79,7 +82,7 @@ internal sealed class CheapReadStamp(Func<ReadSessionStamp> capture, List<JobFin
 
         cancel.ThrowIfCancellationRequested();
         if (findings.Any(finding => finding.Kind is "ownedDocumentLeftOpen" or "hiddenCleanupUncertain"
-            or "visibilityNotRestored" or "activationUncertain" or "activeDocumentUncertain"))
+            or "visibilityNotRestored" or "activationUncertain" or "activeDocumentUncertain" or "outsideScopeUncertain"))
             throw new ReadCleanupVerificationException("SolidWorks read cleanup could not be verified. See the cleanup findings.");
     }
 
