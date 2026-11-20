@@ -31,6 +31,64 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
         { "wsl", true },
     };
 
+    public static TheoryData<string, bool> CodexSides => new()
+    {
+        { "codex-windows", false },
+        { "codex-wsl", false },
+        { "codex-windows", true },
+        { "codex-wsl", true },
+    };
+
+    [Theory]
+    [MemberData(nameof(CodexSides))]
+    public void Codex_marketplace_manifest_launcher_and_hook_match_the_native_client_contract(string side, bool instance)
+    {
+        var plugin = _generated.Plugin(side, instance);
+        var marketplace = ReadJson(_generated.Side(side, instance), ".agents", "plugins", "marketplace.json");
+        Assert.Equal(instance ? "sw-agent-codex-devtest" : "sw-agent-codex", marketplace.GetProperty("name").GetString());
+        var entry = Assert.Single(marketplace.GetProperty("plugins").EnumerateArray());
+        Assert.Equal("sw-agent", entry.GetProperty("name").GetString());
+        Assert.Equal("local", entry.GetProperty("source").GetProperty("source").GetString());
+        Assert.Equal("./" + Path.GetFileName(plugin), entry.GetProperty("source").GetProperty("path").GetString());
+
+        var manifest = ReadJson(plugin, ".codex-plugin", "plugin.json");
+        Assert.Equal("sw-agent", manifest.GetProperty("name").GetString());
+        Assert.Equal("0.1.0+8de34d4.k2.0.0", manifest.GetProperty("version").GetString());
+        Assert.Equal("./skills/", manifest.GetProperty("skills").GetString());
+        Assert.Equal("./.mcp.json", manifest.GetProperty("mcpServers").GetString());
+        Assert.True(manifest.GetProperty("requires_local_executor").GetBoolean());
+        var server = Assert.Single(ReadJson(plugin, ".mcp.json").GetProperty("mcpServers").EnumerateObject());
+        Assert.Equal("swagent", server.Name);
+        var args = server.Value.GetProperty("args").EnumerateArray().Select(arg => arg.GetString()).ToArray();
+        var group = Assert.Single(ReadJson(plugin, "hooks", "hooks.json").GetProperty("hooks").GetProperty("PreToolUse").EnumerateArray());
+        Assert.Equal("^(Bash|apply_patch)$", group.GetProperty("matcher").GetString());
+        var hook = Assert.Single(group.GetProperty("hooks").EnumerateArray());
+        Assert.Equal("command", hook.GetProperty("type").GetString());
+        var command = hook.GetProperty("command").GetString()!;
+        string[] instanceArgs = instance ? ["--instance", Generated.Instance] : [];
+        if (side == "codex-windows")
+        {
+            var shim = _generated.Root(instance).ShimPath;
+            Assert.Equal(shim, server.Value.GetProperty("command").GetString());
+            Assert.Equal(["--caller", "windows", .. instanceArgs], args);
+            const string prefix = "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ";
+            Assert.StartsWith(prefix, command, StringComparison.Ordinal);
+            Assert.Equal($"& '{shim.Replace("'", "''", StringComparison.Ordinal)}' --codex-deny-check",
+                Encoding.Unicode.GetString(Convert.FromBase64String(command[prefix.Length..])));
+        }
+        else
+        {
+            var launcher = instance ? "$HOME/.local/bin/sw-agent-shim-devtest" : "$HOME/.local/bin/sw-agent-shim";
+            Assert.Equal("/bin/sh", server.Value.GetProperty("command").GetString());
+            Assert.Equal(["-c", string.Join(' ', [$"exec \"{launcher}\"", .. instanceArgs])], args);
+            Assert.Equal($"\"{launcher}\" --codex-deny-check", command);
+        }
+
+        The_three_skill_folders_are_present(side, instance);
+        The_always_list_is_rendered(side, instance);
+        No_placeholder_is_left_in_SW_Agent_s_own_files(side, instance);
+    }
+
     [Theory]
     [MemberData(nameof(Sides))]
     public void Deny_hook_matches_exactly_the_file_tools(string side, bool instance)
@@ -175,10 +233,10 @@ public sealed class PluginTests : IClassFixture<PluginTests.Generated>
 
         public Generated()
         {
-            _product.WriteSides();
+            _product.WriteSides(codexWindows: true, codexWsl: true);
             Package = _product.Package();
             _product.Generate(Package);
-            _test.WriteSides(wslDataRoot: WslRoot(instance: true));
+            _test.WriteSides(wslDataRoot: WslRoot(instance: true), codexWindows: true, codexWsl: true);
             _test.Generate(_test.Package());
         }
 

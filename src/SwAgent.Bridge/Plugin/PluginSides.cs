@@ -12,8 +12,10 @@ namespace SwAgent.Bridge.Plugin;
 /// <c>"wsl": null</c> for no WSL side. The bridge never runs <c>wsl.exe</c> for this.
 /// </summary>
 /// <param name="Windows">Whether the Windows side, <c>plugin\windows\</c>, is generated.</param>
-/// <param name="WslDataRoot">The data root's WSL path for the WSL side, <c>plugin\wsl\</c>; null for none.</param>
-internal sealed record PluginSides(bool Windows, string? WslDataRoot)
+/// <param name="WslDataRoot">The data root's WSL path for the Claude Code WSL side; null for none.</param>
+/// <param name="CodexWindows">Whether the Windows Codex marketplace is generated.</param>
+/// <param name="CodexWsl">Whether the WSL Codex marketplace is generated. It uses the installed WSL launcher.</param>
+internal sealed record PluginSides(bool Windows, string? WslDataRoot, bool CodexWindows = false, bool CodexWsl = false)
 {
     /// <summary>The file's name in <c>plugin\</c>.</summary>
     public const string FileName = "generate.json";
@@ -24,9 +26,24 @@ internal sealed record PluginSides(bool Windows, string? WslDataRoot)
     /// <summary>The WSL side's folder name in <c>plugin\</c>.</summary>
     public const string WslSide = "wsl";
 
-    /// <summary>The sides to generate, Windows first.</summary>
+    /// <summary>The Windows Codex marketplace's side folder.</summary>
+    public const string CodexWindowsSide = "codex-windows";
+
+    /// <summary>The WSL Codex marketplace's side folder.</summary>
+    public const string CodexWslSide = "codex-wsl";
+
+    /// <summary>Whether the side names a Codex marketplace.</summary>
+    public static bool IsCodex(string side) => side is CodexWindowsSide or CodexWslSide;
+
+    /// <summary>The sides to generate, ordered by client and then platform.</summary>
     public IReadOnlyList<string> Names =>
-        [.. new[] { Windows ? WindowsSide : null, WslDataRoot is null ? null : WslSide }.OfType<string>()];
+        [.. new[]
+        {
+            Windows ? WindowsSide : null,
+            WslDataRoot is null ? null : WslSide,
+            CodexWindows ? CodexWindowsSide : null,
+            CodexWsl ? CodexWslSide : null,
+        }.OfType<string>()];
 
     /// <summary><c>&lt;data root&gt;\plugin\generate.json</c>.</summary>
     /// <param name="dataRoot">The data root.</param>
@@ -81,6 +98,16 @@ internal sealed record PluginSides(bool Windows, string? WslDataRoot)
             if (!wslDataRoot.StartsWith('/') || wslDataRoot.Contains('\n', StringComparison.Ordinal) || wslDataRoot.Contains('\r', StringComparison.Ordinal))
                 throw new PluginGenerationException($"{where}: 'wsl.dataRoot' must be an absolute WSL path on one line (got '{wslDataRoot}').");
         }
-        return new PluginSides(windowsValue.GetValue<bool>(), wslDataRoot);
+        return new PluginSides(windowsValue.GetValue<bool>(), wslDataRoot,
+            ReadSwitch(json, "codexWindows", where), ReadSwitch(json, "codexWsl", where));
+    }
+
+    private static bool ReadSwitch(JsonObject json, string name, string where)
+    {
+        if (!json.TryGetPropertyValue(name, out var node))
+            return false;
+        if (node is not JsonValue value || value.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
+            throw new PluginGenerationException($"{where}: '{name}' must be true or false.");
+        return value.GetValue<bool>();
     }
 }

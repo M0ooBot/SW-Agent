@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -23,18 +24,19 @@ internal enum PluginSideOutcome
 }
 
 /// <summary>One side's outcome.</summary>
-/// <param name="Side"><c>windows</c> or <c>wsl</c>.</param>
+/// <param name="Side">The client and platform marketplace folder.</param>
 /// <param name="Outcome">What happened.</param>
 /// <param name="Detail">The folder and plugin version when generated, else the reason.</param>
 /// <param name="Warning">
 /// For a side generated with something left undone that the next run repairs (its stamp could not be
 /// written, so it reads as stale and is generated again), what that was; else null.
 /// </param>
-internal sealed record PluginSideResult(string Side, PluginSideOutcome Outcome, string Detail, string? Warning = null);
+/// <param name="RefreshCommand">The command to refresh a registered Codex plugin after this switch.</param>
+internal sealed record PluginSideResult(string Side, PluginSideOutcome Outcome, string Detail, string? Warning = null, string? RefreshCommand = null);
 
 /// <summary>The outcome of one generation.</summary>
 /// <param name="Configured">False when the data root has no <c>plugin\generate.json</c>: nothing was done.</param>
-/// <param name="Sides">Each side's outcome, Windows first.</param>
+/// <param name="Sides">Each side's outcome in configuration order.</param>
 internal sealed record PluginGenerationResult(bool Configured, IReadOnlyList<PluginSideResult> Sides)
 {
     /// <summary>The result when <c>generate.json</c> is missing.</summary>
@@ -55,10 +57,8 @@ internal sealed record PluginGenerationResult(bool Configured, IReadOnlyList<Plu
 internal sealed record PluginStamp(string Bridge, string? Package, string? PackageSha256, int Generator);
 
 /// <summary>
-/// Generates SW-Agent's Claude Code plugin into the data root's two local marketplaces,
-/// <c>plugin\windows\</c> and <c>plugin\wsl\</c> (SPEC/03 §15, SPEC/01 §10), with what the dev
-/// install's PowerShell filled in before (tools/dev-install.ps1 <c>New-Marketplace</c>), plus Phase C's
-/// additions.
+/// Generates SW-Agent's Claude Code and Codex plugins into the data root's local marketplaces (SPEC/03 §15).
+/// Client registration and configuration are handled by the client, outside the bridge.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -76,13 +76,12 @@ internal sealed record PluginStamp(string Bridge, string? Package, string? Packa
 /// and <c>skills/sw-macro-contribute/</c> are copied beside it.
 /// </para>
 /// <para>
-/// <b>Generation folders</b> (SPEC/03 §15): a side holds its marketplace,
-/// <c>.claude-plugin\marketplace.json</c>, and the plugin in a generation folder <c>sw-agent-&lt;n&gt;\</c>
-/// that the marketplace's <c>source</c> names. Each generation writes a new folder, never renamed, and
-/// then replaces <c>marketplace.json</c> in one rename to point at it; Claude Code reads a local
-/// marketplace's plugin from the folder its source names at each session start, with no update command
-/// (docs/reviews/2026-11-19-c3a-source-switch-experiment.md). So a session holding files of the old
-/// generation never blocks a new one, and a failure leaves the side on its old generation. An older
+/// <b>Generation folders</b> (SPEC/03 §15): a side holds its marketplace and the plugin in a
+/// generation folder <c>sw-agent-&lt;n&gt;\</c> that the marketplace names. A new generation writes
+/// a new folder, then replaces the marketplace in one rename. Claude Code reads the marketplace's
+/// current source at each session start. Codex copies it into its cache on explicit refresh.
+/// A session holding files of an old generation never blocks a new one. A failed switch preserves
+/// the marketplace's old source. An older
 /// generation is deleted once its successor has been current for <see cref="RetiredGenerationGrace"/>
 /// (a running session reads its skills and, in WSL, its deny hook from the folder it started with) and
 /// it is not in use; the legacy <c>sw-agent\</c> folder of a dev-install generation counts as generation 0.
@@ -93,7 +92,7 @@ internal sealed record PluginStamp(string Bridge, string? Package, string? Packa
 internal sealed partial class PluginGenerator
 {
     /// <summary>The generator's format number, in each side's stamp: bumped when the output changes for the same bridge and package.</summary>
-    public const int Format = 2;
+    public const int Format = 3;
 
     /// <summary>The stamp's file name in each side's folder.</summary>
     public const string StampFileName = ".sw-agent-generated.json";
@@ -116,7 +115,8 @@ internal sealed partial class PluginGenerator
     /// <summary>How long an older generation is kept after its successor became current: sessions started on it still read it.</summary>
     public static readonly TimeSpan RetiredGenerationGrace = TimeSpan.FromDays(7);
 
-    private static readonly string MarketplaceRelativePath = Path.Combine(".claude-plugin", "marketplace.json");
+    private static readonly string ClaudeMarketplacePath = Path.Combine(".claude-plugin", "marketplace.json");
+    private static readonly string CodexMarketplacePath = Path.Combine(".agents", "plugins", "marketplace.json");
 
     private readonly string _sourceDir;
     private readonly string _bridgeVersion;
@@ -226,7 +226,10 @@ internal sealed partial class PluginGenerator
                 _log?.Event("plugin.generated", $"{side}: {detail}");
                 if (warning is not null)
                     _log?.Event("plugin.stampFailed", $"{side}: {warning}");
-                results.Add(new PluginSideResult(side, PluginSideOutcome.Generated, detail, warning));
+                var refresh = PluginSides.IsCodex(side) ? "codex plugin add sw-agent@" + MarketplaceName(dataRoot, codex: true) : null;
+                if (refresh is not null)
+                    _log?.Event("plugin.refresh", $"{side}: run {refresh} on this side and reload the session");
+                results.Add(new PluginSideResult(side, PluginSideOutcome.Generated, detail, warning, refresh));
             }
             catch (PluginFolderNotOwnedException ex)
             {
@@ -295,10 +298,11 @@ internal sealed partial class PluginGenerator
     {
         try
         {
-            var path = Path.Combine(sideDir, MarketplaceRelativePath);
+            var codex = PluginSides.IsCodex(Path.GetFileName(Path.TrimEndingDirectorySeparator(sideDir)));
+            var path = Path.Combine(sideDir, codex ? CodexMarketplacePath : ClaudeMarketplacePath);
             if (!File.Exists(path) || JsonNode.Parse(File.ReadAllText(path)) is not JsonObject marketplace
-                || marketplace["plugins"] is not JsonArray plugins || plugins.Count != 1
-                || plugins[0]?["source"] is not JsonValue source || source.GetValueKind() != JsonValueKind.String)
+                || marketplace["plugins"] is not JsonArray { Count: 1 } plugins || plugins[0] is not JsonObject plugin
+                || SourcePath(plugin, codex) is not JsonValue source || source.GetValueKind() != JsonValueKind.String)
                 return null;
             var name = source.GetValue<string>();
             return name.StartsWith("./", StringComparison.Ordinal) && GenerationNumber(name[2..]) is not null
@@ -326,6 +330,7 @@ internal sealed partial class PluginGenerator
     private (string Detail, string? Warning) GenerateSide(DataRoot dataRoot, string side, PluginSides sides, KnowledgePackage? package)
     {
         var version = PluginVersion(_bridgeVersion, package?.Version);
+        var codex = PluginSides.IsCodex(side);
         var sideDir = Path.Combine(dataRoot.PluginDir, side);
         // Refused before any work, so a foreign folder costs nothing.
         Directory.CreateDirectory(dataRoot.PluginDir);
@@ -346,10 +351,13 @@ internal sealed partial class PluginGenerator
         {
             Directory.CreateDirectory(generationDir);
             created = true;
-            var marketplace = Fill(generationDir, side, sides, dataRoot, package, version);
-            Directory.CreateDirectory(Path.Combine(sideDir, ".claude-plugin"));
+            var marketplace = codex
+                ? FillCodex(generationDir, side, dataRoot, package, version)
+                : Fill(generationDir, side, sides, dataRoot, package, version);
+            var marketplacePath = Path.Combine(sideDir, codex ? CodexMarketplacePath : ClaudeMarketplacePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(marketplacePath)!);
             // The switch: one rename replaces the marketplace, which now names the new generation.
-            PluginFolders.ReplaceFile(Path.Combine(sideDir, MarketplaceRelativePath), Marketplace(marketplace, dataRoot, generationName), _retryDelay);
+            PluginFolders.ReplaceFile(marketplacePath, Marketplace(marketplace, dataRoot, generationName, codex), _retryDelay);
         }
         catch
         {
@@ -431,16 +439,80 @@ internal sealed partial class PluginGenerator
             .Select(g => (g.Number!.Value, g.Path))
             .OrderBy(g => g.Item1)];
 
-    /// <summary>The marketplace text: the name filled in, and its one plugin's source set to the generation folder.</summary>
-    private static string Marketplace(JsonObject marketplace, DataRoot dataRoot, string generationName)
+    private static string MarketplaceName(DataRoot dataRoot, bool codex) =>
+        (codex ? "sw-agent-codex" : "sw-agent-local") + InstanceName.Suffix(dataRoot.Instance);
+
+    private static JsonNode? SourcePath(JsonObject plugin, bool codex)
     {
-        const string where = "the plugin sources' common/.claude-plugin/marketplace.json";
-        Set(marketplace, "name", "sw-agent-local" + InstanceName.Suffix(dataRoot.Instance), where);
-        if (marketplace["plugins"] is not JsonArray plugins || plugins.Count != 1 || plugins[0] is not JsonObject plugin
-            || plugin["source"] is not JsonValue source || source.GetValueKind() != JsonValueKind.String || source.GetValue<string>() != "./" + PluginFolderName)
-            throw new PluginGenerationException($"{where}: must list one plugin whose source is './{PluginFolderName}'.");
-        plugin["source"] = "./" + generationName;
+        if (!codex)
+            return plugin["source"];
+        return plugin["source"] is JsonObject source
+            && source["source"] is JsonValue kind && kind.TryGetValue<string>(out var value) && value == "local"
+            ? source["path"]
+            : null;
+    }
+
+    /// <summary>The marketplace text with its name and the path of its one local plugin filled in.</summary>
+    private static string Marketplace(JsonObject marketplace, DataRoot dataRoot, string generationName, bool codex)
+    {
+        var where = codex ? "the Codex marketplace template" : "the Claude Code marketplace template";
+        Set(marketplace, "name", MarketplaceName(dataRoot, codex), where);
+        if (marketplace["plugins"] is not JsonArray { Count: 1 } plugins || plugins[0] is not JsonObject plugin
+            || SourcePath(plugin, codex) is not JsonValue source || !source.TryGetValue<string>(out var path)
+            || path != "./" + PluginFolderName)
+            throw new PluginGenerationException($"{where}: must list one local plugin whose source is './{PluginFolderName}'.");
+        if (codex)
+            plugin["source"]!["path"] = "./" + generationName;
+        else
+            plugin["source"] = "./" + generationName;
         return PluginJson.Format(marketplace);
+    }
+
+    private JsonObject FillCodex(string generationDir, string side, DataRoot dataRoot, KnowledgePackage? package, string version)
+    {
+        var source = Source("codex");
+        var marketplace = PluginJson.ReadObject(Path.Combine(source, CodexMarketplacePath));
+        var plugin = PluginJson.ReadObject(Path.Combine(source, PluginFolderName, ".codex-plugin", "plugin.json"));
+        Set(plugin, "version", version, "the Codex plugin manifest");
+        Directory.CreateDirectory(Path.Combine(generationDir, ".codex-plugin"));
+        PluginJson.WriteFile(Path.Combine(generationDir, ".codex-plugin", "plugin.json"), plugin);
+
+        string[] instanceArgs = dataRoot.Instance is { } instance ? ["--instance", instance] : [];
+        var launcher = "\"$HOME/.local/bin/sw-agent-shim" + InstanceName.Suffix(dataRoot.Instance) + "\"";
+        var windows = side == PluginSides.CodexWindowsSide;
+        var shim = dataRoot.ShimPath;
+        PluginJson.WriteFile(Path.Combine(generationDir, ".mcp.json"), new JsonObject
+        {
+            ["mcpServers"] = new JsonObject
+            {
+                ["swagent"] = new JsonObject
+                {
+                    ["command"] = windows ? shim : "/bin/sh",
+                    ["args"] = windows ? Strings(["--caller", "windows", .. instanceArgs])
+                        : Strings(["-c", string.Join(' ', ["exec " + launcher, .. instanceArgs])]),
+                    ["tool_timeout_sec"] = 120,
+                },
+            },
+        });
+        var hookCommand = windows
+            ? "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " +
+                Convert.ToBase64String(Encoding.Unicode.GetBytes($"& '{shim.Replace("'", "''", StringComparison.Ordinal)}' --codex-deny-check"))
+            : launcher + " --codex-deny-check";
+        Directory.CreateDirectory(Path.Combine(generationDir, "hooks"));
+        PluginJson.WriteFile(Path.Combine(generationDir, "hooks", "hooks.json"), new JsonObject
+        {
+            ["hooks"] = new JsonObject
+            {
+                ["PreToolUse"] = new JsonArray(new JsonObject
+                {
+                    ["matcher"] = "^(Bash|apply_patch)$",
+                    ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = hookCommand, ["timeout"] = 5 }),
+                }),
+            },
+        });
+
+        FillSkill(generationDir, package);
+        return marketplace;
     }
 
     /// <summary>Writes the plugin into the new generation folder; returns the marketplace template, which the side's switch writes.</summary>
@@ -453,7 +525,7 @@ internal sealed partial class PluginGenerator
             foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
             {
                 var relative = Path.GetRelativePath(source, file);
-                if (relative == MarketplaceRelativePath)
+                if (relative == ClaudeMarketplacePath)
                 {
                     marketplace = PluginJson.ReadObject(file);
                     continue;
@@ -467,7 +539,7 @@ internal sealed partial class PluginGenerator
             }
         }
         if (marketplace is null)
-            throw new PluginGenerationException($"The plugin sources have no {Path.Combine(_sourceDir, "common", MarketplaceRelativePath)}.");
+            throw new PluginGenerationException($"The plugin sources have no {Path.Combine(_sourceDir, "common", ClaudeMarketplacePath)}.");
 
         var suffix = InstanceName.Suffix(dataRoot.Instance);
         string[] instanceArgs = dataRoot.Instance is { } instance ? ["--instance", instance] : [];
@@ -509,14 +581,23 @@ internal sealed partial class PluginGenerator
         PluginJson.WriteFile(mcpPath, mcp);
         PluginJson.WriteFile(hooksPath, hooks);
 
-        var skillPath = Path.Combine(generationDir, "skills", "sw-agent", "SKILL.md");
-        if (!File.Exists(skillPath))
-            throw new PluginGenerationException($"The plugin sources have no {Path.Combine(_sourceDir, "common", PluginFolderName, "skills", "sw-agent", "SKILL.md")}.");
-        PluginText.WriteFile(skillPath, SkillTemplate.Fill(PluginText.ReadFile(skillPath), package, skillPath).ReplaceLineEndings("\n"));
+        FillSkill(generationDir, package);
+        return marketplace;
+    }
+
+    private void FillSkill(string generationDir, KnowledgePackage? package)
+    {
+        var relative = Path.Combine("skills", "sw-agent", "SKILL.md");
+        var skillPath = Path.Combine(generationDir, relative);
+        // Codex uses the same skill template without inheriting Claude Code-specific metadata.
+        var template = File.Exists(skillPath) ? skillPath : Path.Combine(_sourceDir, "common", PluginFolderName, relative);
+        if (!File.Exists(template))
+            throw new PluginGenerationException($"The plugin sources have no {template}.");
+        Directory.CreateDirectory(Path.GetDirectoryName(skillPath)!);
+        PluginText.WriteFile(skillPath, SkillTemplate.Fill(PluginText.ReadFile(template), package, template).ReplaceLineEndings("\n"));
 
         if (package is not null)
             CopyPackageSkills(package, generationDir);
-        return marketplace;
     }
 
     /// <summary>The package's two skill folders, copied byte for byte into the plugin's <c>skills\</c>.</summary>

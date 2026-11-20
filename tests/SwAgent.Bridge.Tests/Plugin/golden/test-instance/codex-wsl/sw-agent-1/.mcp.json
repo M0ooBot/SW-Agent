@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "swagent": {
+      "command": "/bin/sh",
+      "args": ["-c", "exec \"$HOME/.local/bin/sw-agent-shim-devtest\" --instance devtest"],
+      "tool_timeout_sec": 120
+    }
+  }
+}

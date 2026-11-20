@@ -43,7 +43,7 @@
   </ItemGroup>
 
   <!--
-    The Claude Code plugin sources PluginGenerator reads beside the bridge (SPEC/03 §15): plugin/ into
+    The Claude Code and Codex plugin sources PluginGenerator reads beside the bridge (SPEC/03 §15): plugin/ into
     plugin\, and the shim's WSL deny-hook template into plugin\wsl-templates\. Published into app\plugin\,
     and copied into the build output too, so a bridge run from bin\ (tests, Debug) has them.
   -->

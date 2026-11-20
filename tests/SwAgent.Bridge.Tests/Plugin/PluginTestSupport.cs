@@ -49,7 +49,7 @@ internal sealed class PluginScratch : IDisposable
         PluginGenerator.CurrentGenerationFolder(Side(side)) ?? throw new InvalidOperationException($"{Side(side)} names no generation.");
 
     /// <summary>Writes <c>plugin\generate.json</c>.</summary>
-    public void WriteSides(bool windows = true, string? wslDataRoot = WslDataRoot)
+    public void WriteSides(bool windows = true, string? wslDataRoot = WslDataRoot, bool? codexWindows = null, bool? codexWsl = null)
     {
         Directory.CreateDirectory(DataRoot.PluginDir);
         var json = new JsonObject
@@ -57,6 +57,10 @@ internal sealed class PluginScratch : IDisposable
             ["windows"] = windows,
             ["wsl"] = wslDataRoot is null ? null : new JsonObject { ["dataRoot"] = wslDataRoot },
         };
+        if (codexWindows is { } win)
+            json["codexWindows"] = win;
+        if (codexWsl is { } wsl)
+            json["codexWsl"] = wsl;
         File.WriteAllText(PluginSides.PathFor(DataRoot), json.ToJsonString());
     }
 
@@ -156,9 +160,10 @@ internal static partial class Golden
     {
         var text = Encoding.UTF8.GetString(bytes);
         var escaped = dataRoot.Root.Replace("\\", "\\\\", StringComparison.Ordinal);
-        return text.Contains(escaped, StringComparison.Ordinal)
-            ? Encoding.UTF8.GetBytes(text.Replace(escaped, "<DATA_ROOT>", StringComparison.Ordinal))
-            : bytes;
+        // The Windows Codex hook encodes its PowerShell command. Normalize its path before comparing.
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes($"& '{dataRoot.ShimPath.Replace("'", "''", StringComparison.Ordinal)}' --codex-deny-check"));
+        var normalized = text.Replace(escaped, "<DATA_ROOT>", StringComparison.Ordinal).Replace(encoded, "<ENCODED_CODEX_HOOK>", StringComparison.Ordinal);
+        return ReferenceEquals(text, normalized) ? bytes : Encoding.UTF8.GetBytes(normalized);
     }
 }
 

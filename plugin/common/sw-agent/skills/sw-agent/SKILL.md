@@ -6,7 +6,8 @@ description: How to work with SolidWorks through the SW-Agent tools (sw_*, db_*,
 # SW-Agent
 
 SW-Agent's bridge owns the connection to SolidWorks. Its tools read models and look things up in
-SW-Macro-Database; none of them changes a model. Claude Code exposes them as `mcp__plugin_sw-agent_swagent__<tool>`. In Codex, use the tool names listed for the SW-Agent plugin.
+SW-Macro-Database; none of them changes a model. In Claude Code, use
+`mcp__plugin_sw-agent_swagent__<tool>`. In Codex, use the tools listed for the SW-Agent plugin.
 Knowledge package: SW-Macro-Database {{PACKAGE}}.
 
 - **Start with `sw_status`.** It answers at once: whether SolidWorks is attached, its version, the
