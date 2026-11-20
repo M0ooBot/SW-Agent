@@ -27,10 +27,10 @@ SW-Macro-Database, §19 Phase C, §20) and `SPEC/02-phaseB-robust-core.md` (the 
   was the initial client. The current scope includes Codex.
 - **Tray (merged 2026-11-19):** the icon showed all along (under ^); now the SW-Agent icon (design C, light
   tile), diagnostics, tooltip and elevation status line.
-- **Flaky test to fix:** `QueryCompilerLimitsTests.A_type_doubling_past_the_limit_is_refused_before_it_is_emitted(anon, 20)`
-  failed 4 in 70 full Host runs (0 in 40 alone): the compile server binds the whole body before the type-size
-  check, about 874 MB against its 768 MB heap limit, so it depends on the shared server's heap. Fix: check type
-  sizes before the full semantic walk (Host query compiler).
+- **Host compiler diagnostic (fixed):** The compiler-only interpolation handler check now compares symbol
+  identity without formatting unrelated inferred types. The existing anonymous-type doubling case allocated
+  about 6.82 GB during the semantic checks before the fix and about 270 KB after, on Windows. The type-size
+  diagnostic, compiler limits and process isolation are preserved.
 - **Tray follow-ups** (docs/reviews/2026-11-19-tray-code-review-opus.md, last section): with no taskbar yet,
   skip the re-add and log it truthfully; the tray line when SolidWorks runs but none is reachable; the elevation
   line cut at 120/127 characters (instruction first); record which path the live tray test took on CI.
