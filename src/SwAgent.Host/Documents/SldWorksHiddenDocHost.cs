@@ -78,6 +78,9 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     /// </remarks>
     public IReadOnlyList<OpenDocument> OpenDocuments() => ReadDocuments(null, null, out _);
 
+    internal IReadOnlyList<OpenDocument> OpenDocuments(Action<OpenDocument, ModelDoc2> observe) =>
+        ReadDocuments(null, observe, out _);
+
     public IReadOnlyList<OpenDocument> CaptureImmediate(Func<OpenDocument, bool> outside,
         Action<OpenDocument, ModelDoc2> observe, out IHiddenOpenPresentation? presentation) =>
         ReadDocuments(outside, observe, out presentation);
@@ -123,7 +126,11 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     /// (<c>ReferencedDocument</c>). A reference written in a file but not loaded holds nothing open.
     /// Needs verification on SolidWorks: that the views' models of a drawing come back this way.
     /// </remarks>
-    public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments()
+    public IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments() =>
+        ReferencedByVisibleDocuments(inspectUnloadedComponent: null);
+
+    internal IReadOnlyList<(string Held, string Holder)> ReferencedByVisibleDocuments(
+        Action<Component2, string>? inspectUnloadedComponent)
     {
         var held = new List<(string, string)>();
         foreach (var item in ComObjects.AsArray(app.GetDocuments()))
@@ -134,7 +141,7 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
                     continue;
                 var holder = model.GetPathName() is { Length: > 0 } saved ? saved : model.GetTitle() ?? string.Empty;
                 if (model is AssemblyDoc assembly)
-                    AddComponents(assembly, holder, held);
+                    AddComponents(assembly, holder, held, inspectUnloadedComponent);
                 else if (model is DrawingDoc drawing)
                     AddViewModels(drawing, holder, held);
             }
@@ -146,19 +153,22 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         return held;
     }
 
-    private static void AddComponents(AssemblyDoc assembly, string holder, List<(string, string)> held)
+    private static void AddComponents(AssemblyDoc assembly, string holder, List<(string, string)> held,
+        Action<Component2, string>? inspectUnloadedComponent)
     {
         foreach (var item in ComObjects.AsArray(assembly.GetComponents(false)))
         {
             object? loaded = null;
             try
             {
-                if (item is Component2 component && !component.IsSuppressed())
-                {
+                if (item is not Component2 component)
+                    continue;
+                if (!component.IsSuppressed())
                     loaded = component.GetModelDoc2();
-                    if (loaded is ModelDoc2 model && model.GetPathName() is { Length: > 0 } path)
-                        held.Add((path, holder));
-                }
+                if (loaded is ModelDoc2 model && model.GetPathName() is { Length: > 0 } path)
+                    held.Add((path, holder));
+                else
+                    inspectUnloadedComponent?.Invoke(component, holder);
             }
             finally
             {

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -11,8 +12,10 @@ namespace SwAgent.Host.Jobs;
 /// <summary>A read-only snapshot of SolidWorks document ownership on the worker STA.</summary>
 internal sealed class WriteOwnership
 {
-    internal sealed record Inventory(int Pid, DateTimeOffset Started, OpenDocument[] Documents,
-        (string Held, string Holder)[] References);
+    internal sealed record UnloadedReference(string Path, string Holder, string State);
+
+    internal sealed record Inventory(int Pid, DateTimeOffset Started, OpenDocument[] Documents, string[] DirtyDocuments,
+        (string Held, string Holder)[] References, UnloadedReference[] UnloadedReferences);
 
     internal sealed record Peer(int Pid, DateTimeOffset? Started, bool Registered, bool MayBind, string? Problem);
 
@@ -81,19 +84,41 @@ internal sealed class WriteOwnership
     internal bool Matches(WriteOwnership other) => Problems.SequenceEqual(other.Problems) &&
         Instances.Length == other.Instances.Length && Instances.Zip(other.Instances).All(pair =>
             pair.First.Pid == pair.Second.Pid && pair.First.Started == pair.Second.Started &&
-            pair.First.Documents.SequenceEqual(pair.Second.Documents) && pair.First.References.SequenceEqual(pair.Second.References));
+            pair.First.Documents.SequenceEqual(pair.Second.Documents) && pair.First.References.SequenceEqual(pair.Second.References) &&
+            pair.First.UnloadedReferences.SequenceEqual(pair.Second.UnloadedReferences));
 
     private static Inventory Read(ISldWorks app, int pid, DateTimeOffset started)
     {
         var host = new SldWorksHiddenDocHost(app, pid, started);
         var count = app.GetDocumentCount();
-        var documents = host.OpenDocuments().OrderBy(row => row.Path, StringComparer.Ordinal)
+        var dirty = new List<string>();
+        var unloaded = new List<UnloadedReference>();
+        var documents = host.OpenDocuments((row, model) =>
+            {
+                if (row.Path.Length != 0 && model.GetSaveFlag())
+                    dirty.Add(row.Path);
+            }).OrderBy(row => row.Path, StringComparer.Ordinal)
             .ThenBy(row => row.Title, StringComparer.Ordinal).ThenBy(row => row.Visible).ToArray();
-        var references = host.ReferencedByVisibleDocuments().OrderBy(row => row.Held, StringComparer.Ordinal)
+        var references = host.ReferencedByVisibleDocuments((component, holder) =>
+            {
+                var state = (swComponentSuppressionState_e)component.GetSuppression2() switch
+                {
+                    swComponentSuppressionState_e.swComponentSuppressed => "suppressed",
+                    swComponentSuppressionState_e.swComponentLightweight or
+                        swComponentSuppressionState_e.swComponentFullyLightweight => "lightweight",
+                    _ => null,
+                };
+                // For an unloaded component this is the as-saved path. It can establish a
+                // conflict, while a non-match cannot exclude unresolved or redirected references.
+                if (state is not null && component.GetPathName() is { } path && Path.IsPathFullyQualified(path))
+                    unloaded.Add(new(path, holder, state));
+            }).OrderBy(row => row.Held, StringComparer.Ordinal)
             .ThenBy(row => row.Holder, StringComparer.Ordinal).ToArray();
         if (count != documents.Length || app.GetDocumentCount() != count)
             throw new IOException($"The open document inventory could not be confirmed for SolidWorks PID {pid}.");
-        return new(pid, started, documents, references);
+        return new(pid, started, documents, [.. dirty.Order(StringComparer.Ordinal)], references,
+            [.. unloaded.OrderBy(row => row.Path, StringComparer.Ordinal).ThenBy(row => row.Holder, StringComparer.Ordinal)
+                .ThenBy(row => row.State, StringComparer.Ordinal)]);
     }
 
     private static Peer[] Roster(InstanceSelection selection) =>

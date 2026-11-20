@@ -80,7 +80,7 @@ internal static class WritePreflight
         {
             cancel.ThrowIfCancellationRequested();
             if (verifyClosedDependencies)
-                RequireClosedIndependentPart(app, path);
+                RequireClosedIndependentPart(app, path, ownership);
             if (!targetIdentities.Contains(FileObjectIdentity.Read(path)))
                 throw new IOException($"Target '{path}' changed its physical identity during preflight.");
         }
@@ -133,6 +133,8 @@ internal static class WritePreflight
         foreach (var inventory in ownership.Instances)
         {
             cancel.ThrowIfCancellationRequested();
+            foreach (var reference in inventory.UnloadedReferences)
+                CheckLoaded(reference.Path, reference.Path, reference.Holder, inventory.Pid, reference.State);
             foreach (var row in inventory.Documents.Where(row => row.Visible))
                 CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
             foreach (var (held, holder) in inventory.References)
@@ -142,7 +144,7 @@ internal static class WritePreflight
         }
         return unresolved;
 
-        void CheckLoaded(string path, string title, string? loadedBy, int pid)
+        void CheckLoaded(string path, string title, string? loadedBy, int pid, string? unloadedState = null)
         {
             cancel.ThrowIfCancellationRequested();
             if (string.IsNullOrEmpty(path))
@@ -151,7 +153,7 @@ internal static class WritePreflight
                 return;
             }
             var canonical = Resolve(path);
-            var affected = targets.Contains(canonical) || (output is not null && Contains(output, canonical));
+            var affected = targets.Contains(canonical) || (unloadedState is null && output is not null && Contains(output, canonical));
             if (!affected && File.Exists(canonical))
             {
                 try { affected = affectedFiles.Contains(FileObjectIdentity.Read(canonical)); }
@@ -161,8 +163,12 @@ internal static class WritePreflight
                 }
             }
             if (affected)
+            {
+                if (unloadedState is not null)
+                    throw new IOException($"'{canonical}' is a {unloadedState} component of '{loadedBy}' in SolidWorks (PID {pid}). Close the owning assembly first.");
                 throw LoadedTarget(canonical, loadedBy, pid);
-            if (!string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
+            }
+            if (unloadedState is null && !string.Equals(Path.GetExtension(canonical), ".sldprt", StringComparison.OrdinalIgnoreCase))
                 unresolved.Add($"SolidWorks PID {pid}: '{canonical}': suppressed, lightweight or other indirect ownership was not inspected.");
         }
     }
@@ -336,14 +342,27 @@ internal static class WritePreflight
         return [.. result.OrderBy(entry => entry.Path, PathIdentity.Comparer)];
     }
 
-    internal static void RequireClosedIndependentPart(ISldWorks app, string path)
+    internal static void RequireClosedIndependentPart(ISldWorks app, string path, WriteOwnership? ownership = null)
     {
         RequireFileAvailable(path);
         foreach (var search in new[] { false, true })
         {
             var references = app.GetDocumentDependencies2(path, true, search, false);
-            if (references is not null && references is not string[] { Length: 0 } && references is not object[] { Length: 0 })
-                throw new IOException($"Target '{path}' has external dependencies or an unreadable dependency inventory.");
+            if (references is null or object[] { Length: 0 })
+                continue;
+            if (references is not object[] values || values.Length % 2 != 0 ||
+                values.Any(value => value is not string { Length: > 0 }))
+                throw new IOException($"Target '{path}' has an unreadable dependency inventory.");
+            var dependencies = values.Cast<string>().Where((_, index) => index % 2 != 0).ToHashSet(PathIdentity.Comparer);
+            if (ownership is not null)
+            {
+                foreach (var instance in ownership.Instances)
+                {
+                    if (instance.DirtyDocuments.FirstOrDefault(dependencies.Contains) is { } dirty)
+                        throw new IOException($"Target '{path}' depends on '{dirty}', which has unsaved changes in SolidWorks (PID {instance.Pid}).");
+                }
+            }
+            throw new IOException($"Target '{path}' has external dependencies: {string.Join(", ", dependencies)}.");
         }
     }
 
