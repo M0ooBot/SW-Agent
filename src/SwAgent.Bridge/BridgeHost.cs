@@ -350,6 +350,14 @@ internal sealed class BridgeHost : IAsyncDisposable
             var outcome = await Knowledge.CheckAsync(fromTray: true, cancel).ConfigureAwait(false);
             return TestCommandOutcome.Answer($"{outcome.Kind.ToString().ToLowerInvariant()}: {outcome.Text}");
         });
+        commands.Add("knowledge-review", async (args, _) =>
+        {
+            if (args.Count != 0)
+                return TestCommandOutcome.Fail("knowledge-review takes no arguments");
+            return await Knowledge.RequestReviewAsync().ConfigureAwait(false)
+                ? TestCommandOutcome.Answer(Knowledge.StatusLine)
+                : TestCommandOutcome.Fail("no knowledge review window is available");
+        });
         commands.Add("knowledge-install-pending", async (args, cancel) =>
         {
             if (args.Count != 2)

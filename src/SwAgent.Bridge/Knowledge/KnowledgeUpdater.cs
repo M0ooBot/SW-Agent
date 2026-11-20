@@ -202,7 +202,7 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
     public event Action<KnowledgeNotice>? Notice;
 
     /// <summary>Raised, on any thread, when the user asks to review the pending update (tray item, balloon click); the review dialog (batch C3b) listens.</summary>
-    public event Action<string>? ReviewRequested;
+    public event Func<Task>? ReviewRequested;
 
     /// <summary>The knowledge state now.</summary>
     public KnowledgeStatus Status
@@ -377,13 +377,34 @@ internal sealed class KnowledgeUpdater : IAsyncDisposable
         return outcome.Kind == KnowledgeOutcomeKind.Installed ? null : outcome.Text;
     }
 
-    /// <summary>Tray Review knowledge update…, or that balloon's click: raises <see cref="ReviewRequested"/> while an update is pending.</summary>
-    public void RequestReview()
+    /// <summary>Tray Review knowledge update or balloon click.</summary>
+    public void RequestReview() => _ = RequestReviewAsync();
+
+    /// <summary>Opens the review for a pending release; the Debug pipe waits for the window.</summary>
+    public async Task<bool> RequestReviewAsync()
     {
-        if (Status.Pending is not { } pending)
-            return;
+        if (Status.Pending is not { } pending || ReviewRequested is not { } handlers)
+            return false;
         _log.Event("knowledge.reviewRequested", pending);
-        ReviewRequested?.Invoke(pending);
+        foreach (var handler in handlers.GetInvocationList().Cast<Func<Task>>())
+            await handler().ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Reads the current and pending files together under the knowledge lock.</summary>
+    public async Task<(KnowledgeReview? Review, string? Error)> ReadReviewAsync()
+    {
+        KnowledgeReview? review = null;
+        var outcome = await RunAsync("review", (repair, _) =>
+        {
+            if (_store.Pending() is not { } release)
+                return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, "No update is pending."));
+            if (_store.ReadPendingPackage(release.Version, release.PackageSha256) is not { } pending)
+                return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.Failed, "The pending update changed. Check for updates again."));
+            review = KnowledgeReview.Read(repair.Current, pending, release);
+            return Task.FromResult(new KnowledgeOutcome(KnowledgeOutcomeKind.NothingToDo, $"Reviewing knowledge {review.Version}."));
+        }, CancellationToken.None).ConfigureAwait(false);
+        return (review, outcome.Kind == KnowledgeOutcomeKind.Failed ? outcome.Text : null);
     }
 
     /// <summary>Stops the schedule and waits (10 s at most) for the operation under way, which is cancelled.</summary>

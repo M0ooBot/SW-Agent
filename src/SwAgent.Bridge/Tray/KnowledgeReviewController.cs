@@ -1,0 +1,89 @@
+using System.Windows.Threading;
+using SwAgent.Bridge.Knowledge;
+
+namespace SwAgent.Bridge.Tray;
+
+/// <summary>Owns the one review window for the bridge, including a headless Debug instance.</summary>
+internal sealed class KnowledgeReviewController : IDisposable
+{
+    private readonly KnowledgeUpdater _updater;
+    private readonly Dispatcher _dispatcher;
+    private readonly bool _activate;
+    private readonly IBridgeLog _log;
+    private KnowledgeReviewWindow? _window;
+    private bool _disposed;
+    private long _load;
+
+    public KnowledgeReviewController(KnowledgeUpdater updater, Dispatcher dispatcher, bool activate, IBridgeLog log)
+    {
+        _updater = updater;
+        _dispatcher = dispatcher;
+        _activate = activate;
+        _log = log;
+        updater.ReviewRequested += RequestAsync;
+        updater.Changed += OnKnowledgeChanged;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _updater.ReviewRequested -= RequestAsync;
+        _updater.Changed -= OnKnowledgeChanged;
+        _window?.Close();
+    }
+
+    private Task RequestAsync() => _dispatcher.InvokeAsync(OpenAsync).Task.Unwrap();
+
+    private async Task OpenAsync()
+    {
+        if (_disposed)
+            return;
+        if (_window is { } existing)
+        {
+            if (existing.WindowState == System.Windows.WindowState.Minimized)
+                existing.WindowState = System.Windows.WindowState.Normal;
+            if (_activate)
+                existing.Activate();
+            return;
+        }
+        var window = new KnowledgeReviewWindow(_updater, _activate);
+        _window = window;
+        window.Closed += (_, _) => _window = null;
+        await RefreshAsync(window, first: true).ConfigureAwait(true);
+        if (!_disposed && ReferenceEquals(_window, window))
+            window.Show();
+    }
+
+    private void OnKnowledgeChanged() => _dispatcher.BeginInvoke(() =>
+    {
+        if (_window is not { IsVisible: true } window)
+            return;
+        var status = _updater.Status;
+        if (window.Review?.Version != status.Pending || window.Review?.InstalledVersion != status.Current)
+            _ = RefreshAsync(window, first: false);
+    });
+
+    private async Task RefreshAsync(KnowledgeReviewWindow window, bool first)
+    {
+        var load = ++_load;
+        try
+        {
+            var (review, error) = await _updater.ReadReviewAsync().ConfigureAwait(true);
+            if (_disposed || !ReferenceEquals(_window, window) || load != _load)
+                return;
+            var previous = window.Review;
+            var message = error;
+            if (!first && previous is not null && previous.Version != review?.Version)
+                message = review is null ? $"Update {previous.Version} is no longer pending." : $"A newer update replaced {previous.Version}.";
+            window.Render(review, message);
+        }
+#pragma warning disable CA1031 // An unavailable package should leave the dialog open with a reason.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            _log.Event("knowledge.reviewFailed", ex.ToString());
+            if (!_disposed && ReferenceEquals(_window, window) && load == _load)
+                window.Render(null, $"The review could not be opened: {ex.Message}");
+        }
+    }
+}

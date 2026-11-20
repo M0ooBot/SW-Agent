@@ -46,6 +46,7 @@ namespace SwAgent.Bridge;
 /// <param name="TestKnowledgeFeed">The fake feed's URL (<c>--test-knowledge-feed</c>), or null.</param>
 /// <param name="TestKnowledgePin">The pin with the fake feed (<c>--test-knowledge-pin</c>), or null for the compiled one.</param>
 /// <param name="TestKitVersion">The Kit version to check packages against (<c>--test-kit-version</c>), or null for the built one.</param>
+/// <param name="TestDialogNoActivate">Show a review opened by a Debug test without taking focus.</param>
 internal sealed record BridgeOptions(
     string? DumpToolsPath = null,
     string? Instance = null,
@@ -67,7 +68,8 @@ internal sealed record BridgeOptions(
     string? InstallKnowledgeZipPath = null,
     string? TestKnowledgeFeed = null,
     string? TestKnowledgePin = null,
-    string? TestKitVersion = null)
+    string? TestKitVersion = null,
+    bool TestDialogNoActivate = false)
 {
     /// <summary>The most test slots a bridge takes.</summary>
     public const int MaxTestSlots = 8;
@@ -91,7 +93,7 @@ internal sealed record BridgeOptions(
         "Usage: SwAgent.Bridge [--dump-tools <file> | --write-tools-json <file> | --install-pinned-knowledge] [--started-by-task]\n" +
         "Debug builds only: [--instance <name>] [--sw-pid <pid>] [--test-crash-at-start] [--test-delay-open <seconds>] [--test-sleep-job] [--test-headless] [--test-crash-after <seconds>] [--test-commands] [--test-jobs]\n" +
         "  [--test-allow <pid>@<start>]... | [--test-allow-none]  [--test-slots <n>] [--test-slot-sw-pid test-<n>=<pid>]...\n" +
-        "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>]";
+        "  [--install-knowledge-zip <zip>] [--test-knowledge-feed http://localhost:<port>] [--test-knowledge-pin \"<tag> <digest>\"] [--test-kit-version <version>] [--test-dialog-no-activate]";
 
     /// <summary>The switches every build takes; the rest are Debug-only test switches.</summary>
     private static readonly HashSet<string> ReleaseSwitches = new(StringComparer.Ordinal) { "--dump-tools", "--write-tools-json", "--started-by-task", "--install-pinned-knowledge" };
@@ -253,6 +255,9 @@ internal sealed record BridgeOptions(
                         throw new ArgumentException($"--test-knowledge-pin: {ex.Message}", ex);
                     }
                     options = options with { TestKnowledgePin = pinText };
+                    break;
+                case "--test-dialog-no-activate":
+                    options = options with { TestDialogNoActivate = true };
                     break;
                 case "--test-kit-version":
                     var kitText = Value(args, ref i, name);

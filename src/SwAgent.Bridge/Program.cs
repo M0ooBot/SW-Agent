@@ -100,6 +100,7 @@ internal static class Program
                 await app.Dispatcher.BeginInvoke(() => app.Shutdown());
             }
         });
+        using var review = new KnowledgeReviewController(host.Knowledge, app.Dispatcher, !options.TestDialogNoActivate, log);
         int exitCode;
         quitEvent.Listen(() => host.RequestQuit("the quit event"));
         using (options.TestHeadless ? QuitWhenInputCloses(host, log) : new TrayIcon(host, options.Instance, host.QuitByUser, log))
