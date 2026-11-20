@@ -7,7 +7,7 @@ namespace SwAgent;
 /// The SW-Agent helper library (DESIGN.md §11.3). Queries (<c>sw_query</c>) see <see cref="Read"/>
 /// as <c>Kit.Read.X()</c>, <c>Read.X()</c> or plain <c>X()</c>.
 /// </summary>
-public static class Kit
+public static partial class Kit
 {
     /// <summary>
     /// The read-only query surface: open documents, references, feature tree, custom properties,

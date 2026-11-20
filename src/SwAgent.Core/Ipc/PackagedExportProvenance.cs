@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SwAgent.Core.Ipc;
 
@@ -11,28 +12,44 @@ public sealed record PackagedExportProvenance(string PackageVersion, string Mani
     /// <summary>The reviewed package script identifier accepted by the closed STEP actor.</summary>
     public const string ScriptId = "export-closed-step";
 
+    /// <summary>The separately reviewed script that explicitly sets the STEP AP214 protocol.</summary>
+    public const string PreferenceScriptId = "export-closed-step-ap214";
+
     /// <summary>The executable bytes produced for the reviewed body by the package builder.</summary>
     public const string SourceCode = ClosedStepPlan.SupportedCode + "\n";
+
+    /// <summary>The alternate reviewed export body that explicitly scopes the STEP protocol.</summary>
+    public const string PreferenceSourceCode = ClosedStepPlan.PreferenceCode + "\n";
+
+    /// <summary>The script identifier from the exact checked metadata.</summary>
+    [JsonIgnore]
+    public string Id
+    {
+        get
+        {
+            using var document = JsonDocument.Parse(Metadata);
+            return document.RootElement.GetProperty("id").GetString()!;
+        }
+    }
 
     /// <summary>Checks the executable body, bound file hash and expected package parameter roles.</summary>
     public string Validate(string? code)
     {
-        if (code != SourceCode || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
+        if (code is not (SourceCode or PreferenceSourceCode) || string.IsNullOrWhiteSpace(PackageVersion) || !IsDigest(ManifestSha256) ||
             !IsDigest(ScriptSha256) || string.IsNullOrWhiteSpace(Metadata) ||
             VerifiedMajors is null || VerifiedMajors.Any(major => major <= 0) || VerifiedMajors.Distinct().Count() != VerifiedMajors.Count)
             throw Invalid();
 
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        hash.AppendData(Encoding.UTF8.GetBytes(Metadata));
-        hash.AppendData(Encoding.UTF8.GetBytes(code));
-        if (Convert.ToHexStringLower(hash.GetHashAndReset()) != ScriptSha256)
+        if (!MatchesCode(code))
             throw Invalid();
 
         using var document = JsonDocument.Parse(Metadata);
         var metadata = SnippetRequest.Fields(document.RootElement, VerifiedScriptRequest.PackageTool);
         var title = SnippetRequest.Text(metadata.GetValueOrDefault("title"), "title", 4096, VerifiedScriptRequest.PackageTool);
         var status = String(metadata, "status");
-        if (String(metadata, "id") != ScriptId || String(metadata, "effects") != "writes-new-files" ||
+        var id = String(metadata, "id");
+        if (!(id == ScriptId && code == SourceCode || id == PreferenceScriptId && code == PreferenceSourceCode) ||
+            String(metadata, "effects") != "writes-new-files" ||
             status is not ("unverified" or "partly-verified" or "verified") ||
             metadata.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
             metadata.GetValueOrDefault("supportsDryRun").ValueKind != JsonValueKind.False ||
@@ -64,6 +81,21 @@ public sealed record PackagedExportProvenance(string PackageVersion, string Mani
     {
         using var document = JsonDocument.Parse(Metadata);
         return document.RootElement.GetProperty("status").GetString() == "verified" && VerifiedMajors.Contains(major);
+    }
+
+    internal void ValidateArchived()
+    {
+        _ = Validate(MatchesCode(SourceCode) ? SourceCode : PreferenceSourceCode);
+    }
+
+    private bool MatchesCode(string code)
+    {
+        if (Metadata is null)
+            return false;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(Metadata));
+        hash.AppendData(Encoding.UTF8.GetBytes(code));
+        return Convert.ToHexStringLower(hash.GetHashAndReset()) == ScriptSha256;
     }
 
     private static string? String(Dictionary<string, JsonElement> fields, string key) =>

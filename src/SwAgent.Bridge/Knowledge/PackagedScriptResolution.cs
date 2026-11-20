@@ -27,7 +27,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         if (script is null)
             return Failed(ErrorCode.NotFound, $"Package {package.Version} has no script '{id}'.");
         var write = script.Effects != "read-only";
-        if (write && (script.Id is not (PackageWriteBinding.SupportedId or PackagedExportProvenance.ScriptId) ||
+        if (write && (script.Id is not (PackageWriteBinding.SupportedId or PackagedExportProvenance.ScriptId or PackagedExportProvenance.PreferenceScriptId) ||
             script.Effects != "writes-new-files" ||
             script.Irreversible || script.OpenTargets))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
@@ -54,7 +54,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out var timeout) ||
                     timeout <= 0 || timeout > int.MaxValue / 60_000)
                     return Failed(ErrorCode.InvalidArgument, "The script timeout is outside the supported range.");
-                if (script.Id == PackagedExportProvenance.ScriptId)
+                if (script.Id is PackagedExportProvenance.ScriptId or PackagedExportProvenance.PreferenceScriptId)
                 {
                     if (dryRun)
                         return Failed(ErrorCode.InvalidArgument, $"Script '{id}' does not support dry runs.");

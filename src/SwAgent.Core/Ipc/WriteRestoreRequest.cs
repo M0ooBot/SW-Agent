@@ -26,7 +26,7 @@ public sealed record StepRestorePlan(InstanceRef Instance, string PriorChangeId,
             throw new ArgumentException("The approved STEP restore scope is invalid.");
         if (OutputTree is not null)
             WriteOutputTree.RequireSelected(OutputTree, OutputIdentity, FileName, Current);
-        Package?.Validate(PackagedExportProvenance.SourceCode);
+        Package?.ValidateArchived();
     }
 }
 

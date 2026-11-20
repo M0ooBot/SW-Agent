@@ -87,6 +87,39 @@ public sealed class PackagedExportTests
     }
 
     [Fact]
+    public async Task The_AP214_candidate_uses_its_distinct_script_ID_and_restores_through_the_existing_undo_gate()
+    {
+        const string script = PackagedExportProvenance.PreferenceScriptId;
+        var presenter = new Presenter();
+        await using var bridge = await Start(presenter, data =>
+        {
+            var actual = Environment.GetEnvironmentVariable("SWAGENT_TEST_AP214_PACKAGE");
+            if (actual is null)
+                Install(data, [], scriptId: script);
+            else
+                InstallZip(data, actual);
+        }, preferences: true);
+        await using var client = await bridge.ConnectAsync();
+        var id = await Submit(client, script);
+        var (review, decision) = await presenter.Next();
+        Assert.Contains(script, review.Purpose, StringComparison.Ordinal);
+        Assert.Equal(PackagedExportProvenance.PreferenceSourceCode, review.Code);
+        var package = WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value).Plan.Package!;
+        Assert.Equal(script, package.Id);
+        decision.SetResult(true);
+        AssertReceipt(await Final(client, id), package, "ok", script);
+
+        var (pending, error) = await client.CallAsync("sw_undo_change", new { changeId = id });
+        Assert.False(error, pending.ToJsonString());
+        var undo = pending["id"]!.GetValue<string>();
+        var (confirm, approval) = await presenter.Next();
+        Assert.Contains(script, confirm.Purpose, StringComparison.Ordinal);
+        Assert.Equal(script, WriteRestoreRequest.Parse(bridge.Host.Changes.Find(undo)!.Approval!.Value).Plan.Package!.Id);
+        approval.SetResult(true);
+        AssertReceipt(await Final(client, undo), package, "restored", script);
+    }
+
+    [Fact]
     public async Task Verified_major_automatically_binds_the_same_plan_and_runs_without_a_presenter()
     {
         await using var bridge = await Start(null, data => Install(data, [34]));
@@ -165,11 +198,11 @@ public sealed class PackagedExportTests
         Assert.Empty(bridge.Host.Changes.Recent(10));
     }
 
-    private static void AssertReceipt(JsonObject receipt, PackagedExportProvenance package, string outcome)
+    private static void AssertReceipt(JsonObject receipt, PackagedExportProvenance package, string outcome, string script = Script)
     {
         Assert.True(receipt["ok"]!.GetValue<bool>(), receipt.ToJsonString());
         Assert.Equal(outcome, receipt["outcome"]!.GetValue<string>());
-        Assert.Equal(Script, receipt["scriptId"]!.GetValue<string>());
+        Assert.Equal(script, receipt["scriptId"]!.GetValue<string>());
         Assert.Equal(package.PackageVersion, receipt["packageVersion"]!.GetValue<string>());
         Assert.Equal(package.ManifestSha256, receipt["manifestSha256"]!.GetValue<string>());
         Assert.Equal(package.ScriptSha256, receipt["scriptSha256"]!.GetValue<string>());
@@ -177,11 +210,13 @@ public sealed class PackagedExportTests
     }
 
     private static async Task<BridgeUnderTest> Start(Presenter? presenter, Action<DataRoot> install,
-        bool capability = true, bool wrongReceipt = false)
+        bool capability = true, bool wrongReceipt = false, bool preferences = false)
     {
         string[] flags = capability ? ["--fake-packaged-step-export"] : [];
         if (wrongReceipt)
             flags = [.. flags, "--fake-wrong-packaged-receipt"];
+        if (preferences)
+            flags = [.. flags, "--fake-closed-step-preferences"];
         var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
             InstallPackage = false,
@@ -195,12 +230,13 @@ public sealed class PackagedExportTests
         return bridge;
     }
 
-    private static void Install(DataRoot data, int[] majors, string? fault = null)
+    private static void Install(DataRoot data, int[] majors, string? fault = null, string scriptId = Script)
     {
         var builder = TestPackageBuilder.Standard("2.2.0");
-        var code = fault == "code" ? "ctx.Log(\"different code\");\n" : PackagedExportProvenance.SourceCode;
+        var code = fault == "code" ? "ctx.Log(\"different code\");\n" :
+            scriptId == Script ? PackagedExportProvenance.SourceCode : PackagedExportProvenance.PreferenceSourceCode;
         var roles = fault == "roles" ? Roles.Replace("\"output\",\"type", "\"destination\",\"type", StringComparison.Ordinal) : Roles;
-        builder.Scripts.Add(new TestScript(Script, "Export one closed part", "writes-new-files", false,
+        builder.Scripts.Add(new TestScript(scriptId, "Export one closed part", "writes-new-files", false,
             majors.Length == 0 ? "unverified" : "verified", roles, majors, code)
         {
             SupportsDryRun = false,
@@ -231,9 +267,9 @@ public sealed class PackagedExportTests
         store.Install(verified.Folder, verified.Package.Version, CurrentState.Empty, null, verified.Package.PackageJsonSha256);
     }
 
-    private static async Task<string> Submit(BridgeUnderTest.Client client)
+    private static async Task<string> Submit(BridgeUnderTest.Client client, string script = Script)
     {
-        var (result, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id = Script, @params = Args });
+        var (result, error) = await client.CallAsync(VerifiedScriptRequest.PackageTool, new { id = script, @params = Args });
         Assert.False(error, result.ToJsonString());
         return (result["id"] ?? result["changeId"])!.GetValue<string>();
     }

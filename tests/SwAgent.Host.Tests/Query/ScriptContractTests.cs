@@ -37,6 +37,24 @@ public sealed class ScriptContractTests
     }
 
     [Fact]
+    public async Task The_reviewed_preference_export_compiles_and_requires_the_preference_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(ClosedStepPlan.PreferenceCode, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        const string direct = "Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { });";
+        using var script = cache.GetOrCompileScript(direct, cancel);
+        Assert.True(script.Succeeded, script.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                script.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no application preference grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void Cache_keeps_full_api_scripts_out_of_the_query_contract()
     {
         using var compiler = new QueryCompiler();

@@ -1,4 +1,6 @@
+using System.Text.Json;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Journal;
 
 namespace SwAgent;
 
@@ -50,4 +52,10 @@ internal interface IScopedKitRuntime : IKitRuntime
 internal interface IDocumentExportRuntime : IKitRuntime
 {
     void Export(SwPath source, SwPath destination);
+}
+
+/// <summary>Reserved for worker runtimes with a specific application preference grant.</summary>
+internal interface IPreferenceRuntime : IKitRuntime
+{
+    void WithPreference(PreferenceType type, int id, JsonElement value, Action action);
 }
