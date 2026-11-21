@@ -97,6 +97,16 @@ reopens confirmed each pair. The later [Release standalone subset](../docs/spike
 Clean-flag divergence after hand Undo, loaded dependencies and unrelated
 non-geometric dirty edits remain outside this control. [Attended round trip](../docs/spikes/phaseE-live-part-write.md#attended-round-trip-with-separate-deadlines)
 
+On SOLIDWORKS 2026 SP0 the ordinary Release Host verified one in-memory
+dimension batch on each of two independently owned visible standalone
+parts and a confirmed in-place undo. Both saved files stayed exact, and
+undo recovered both original clean windows and their measured state.
+Registered Debug trials additionally verified one-member compensation
+and separately confirmed recovery and inverse after hard worker loss.
+Fresh recovery requires the exact durably verified first-member prefix
+and re-observes both native bodies, metadata and unchanged saved files
+in the original SOLIDWORKS process. [Paired standalone measurements](../docs/spikes/phaseE-live-part-write.md#two-standalone-edit-targets)
+
 On SOLIDWORKS 2026 SP0, the opt-in untitled-part trial recovered two unsaved sketches of 20 and 35 mm in a new visible, dirty part. SOLIDWORKS retained the created part's identity across a rename. After closing that part, the worker refused to close a different part that reused its title. The dirty bystander remained open during recovery. Creating the recovery template directly from the untitled source changed its title. Converting a private native copy preserved the source. The Debug worker subsequently passed public creation, confirmed close, and recovery of a renamed part with both sketches. An unrelated unsaved 22 mm part retained its original saved bytes throughout. [Untitled part measurements](../docs/spikes/phaseE-created-part.md#attended-public-result)
 
 The attended first-save candidate kept the same part window when the renamed sketch part acquired its first path. Its first restore left that path vacant and recovered both original sketches in a new dirty untitled window. The second restored the exact original file object and bytes at that path, with a later 41 mm sketch present only in memory. The dirty bystander retained its 22 mm live geometry and 25 mm disk file. This trial covers a new destination, the known sketch edit and one worker lifetime. [First-save measurements](../docs/spikes/phaseE-untitled-first-save.md#public-debug-candidate)

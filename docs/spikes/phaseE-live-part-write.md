@@ -580,3 +580,60 @@ body and native content. The disposable pair closed after the
 archive verified. The final registered inventory was empty and the
 isolated clients exited normally. See
 `public-paired-hard-loss-01.json` in the same evidence folder.
+
+The registered Debug worker then reproduced that exact hard prefix in
+`c_01M7ZB8HJCE6TQJWBR3W875EYY`. A new worker after a full Bridge
+restart re-observed both owned windows, both exact saved files and
+both retained oriented bodies on the same SOLIDWORKS process. Its
+separate confirmed recovery `c_01M7ZBE7R8ZRAQHGZH7ZWAHRR8` backed up
+both live and saved baselines and restored the first part's 20 mm
+clean state. Its durable checkpoint recorded an attempt on the
+first member only. The independently observed second row and both
+saved files stayed exact. A repeat request against the original
+interruption refused at preflight after the native first part had
+changed (`c_01M7ZBPQ50H6AKS8ZN5MQYAY7Q`).
+
+The separately confirmed inverse `c_01M7ZBQ7SQ1ZVY8TG5HWPV5R84`
+reproduced the exact 22 mm dirty first and 20 mm clean second rows
+that were observed after worker loss. Its checkpoint again recorded
+only the first member attempted. The first part's retained native
+copy independently verified before closure. Final registered inventory
+was empty and all isolated clients exited normally. The hard-loss,
+fresh recovery and inverse were measured using the Debug worker.
+Evidence is `public-paired-hard-loss-recovery-01.json` in the same
+folder. Both new confirmation headings and buttons have a detached
+WPF regression test after correcting the suffix seen in that trial.
+
+### Ordinary Release paired edit and undo
+
+A default Release Host built without opt-in build properties advertised
+the paired capability in a framed Ready check with all SOLIDWORKS
+attachments disallowed. It reported Kit 0.6.0 and 29 capabilities
+with test features disabled. The explicit Release opt-out and default
+Debug builds omitted the paired capability.
+
+For the native trial, a Debug worker prepared two guarded disposable
+parts and exited. The independently built Release Host ran through a
+process-pinned test transport with the ordinary public registered
+Windows client and visible confirmations. The transport bound the
+SOLIDWORKS process and recorded Release Host SHA-256
+`A68F23FF46ADD2315B626F46C76CCDAF56CB942EE687E218E1BD8DC12E80BC72`.
+The edit `c_01M7ZCAWHAQE09NC24DS41SVND` verified 22 mm and 23 mm
+unsaved in the original windows. Confirmed undo
+`c_01M7ZCJFFW5P67TAXJYVJWYSF9` restored both clean 20 mm parts in
+place. The independent public read matched both pre-edit rows,
+including original paths, viewports, update stamps, active member
+and configurations. The receipts verified both oriented bodies and
+the unchanged saved identities and hashes. Both parts closed cleanly
+and the final registered query showed zero documents. See
+`public-paired-ordinary-release-03.json` in the same evidence folder.
+
+The route admits the reviewed dimension Batch on each of two distinct
+visible standalone parts with clean, matching live and saved
+baselines. It preserves the saved files and the original active
+member. Fresh recovery after a worker loss is limited to the exact
+durable first-member prefix, unchanged saved files and newly
+re-observed original SOLIDWORKS process and native states. Other
+interruption states retain their archives and historical observations.
+The injected first-member compensation and hard-loss recovery
+controls above used Debug fixtures and a Debug worker.

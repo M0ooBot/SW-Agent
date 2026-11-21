@@ -24,7 +24,7 @@
   <PropertyGroup Condition="'$(EnableOpenPartVersionUpgradeCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);OPEN_PART_VERSION_UPGRADE_CANDIDATE</DefineConstants>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(EnablePairedStandaloneCandidate)' == 'true'">
+  <PropertyGroup Condition="'$(EnablePairedStandaloneCandidate)' == 'true' Or ('$(Configuration)' == 'Release' And '$(EnablePairedStandaloneCandidate)' != 'false')">
     <DefineConstants>$(DefineConstants);PAIRED_STANDALONE_CANDIDATE</DefineConstants>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
