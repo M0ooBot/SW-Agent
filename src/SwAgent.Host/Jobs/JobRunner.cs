@@ -115,6 +115,12 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
                 () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunActRequest.Tool => await RunPackageDryRunAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == ConfigurationSplitWriteRequest.Tool => await RunConfigurationSplitAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == ConfigurationSplitRestoreRequest.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteConfigurationSplitRestore(run, findings, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool is ConfigurationSplitRestoreScope.Tool or ConfigurationSplitRecovery.Tool or
+                ConfigurationSplitRecovery.InspectCompletedTool => await RunOnStaAsync(run, total,
+                () => InspectOrRecoverConfigurationSplit(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteActRequest.Tool => await RunWriteActAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == LivePartWriteScope.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
@@ -190,6 +196,103 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.Cancelled, "The packaged dry run was cancelled."),
                 new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+    }
+
+    private async Task<ResultMessage> RunConfigurationSplitAsync(RunMessage run, Stopwatch total, List<JobFinding> findings, CancellationToken cancel)
+    {
+        ConfigurationSplitWriteRequest request;
+        try { request = ConfigurationSplitWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+        if (!services.ClosedRecipePorts || services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The closed configuration split executor is unavailable."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(ConfigurationSplitInspection.SourceCode, cancel),
+                CancellationToken.None).ConfigureAwait(false);
+            if (!compiled.Succeeded)
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
+                    new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+            return await RunOnStaAsync(run, total, () => ExecuteConfigurationSplit(run, request, compiled.Query, findings, cancel))
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The configuration split was cancelled."),
+                new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
+        }
+    }
+
+    private Outcome ExecuteConfigurationSplit(RunMessage run, ConfigurationSplitWriteRequest request, CompiledQuery script,
+        List<JobFinding> findings, CancellationToken cancel)
+    {
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+        {
+            var app = (ISldWorks)instance.App;
+            var caller = CallerContext.FromCallerInfo(run.Caller);
+            var state = services.StateFor(instance);
+            var hiddenHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+            var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+            var hidden = new HiddenDoc<ModelDoc2>(hiddenHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+            var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+            return ClosedSplitAct.Run(request, instance, services.DataRoot, caller, hidden, writable, boundary, (runtime, parameters) =>
+            {
+                var notices = new VerifiedReadFindings(path => path, publish: null);
+                var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                    new ScriptJobReporter(run.JobId, services.Log, services.Send, notices.Add, _ => { }),
+                    value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                script.ExecuteScript(runtime, context);
+                if (notices.Items.Any(notice => notice.Kind is "reportedWrite" or "scriptFailed"))
+                    throw new IOException("The split script reported unexpected activity.");
+            }, cancel);
+        }, findings, cancel);
+    }
+
+    private Outcome ExecuteConfigurationSplitRestore(RunMessage run, List<JobFinding> findings, CancellationToken cancel)
+    {
+        ConfigurationSplitRestoreRequest request;
+        try { request = ConfigurationSplitRestoreRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Outcome.Failed(new JobError(ErrorCode.InvalidArgument, error.Message), 0);
+        }
+        if (!services.ClosedRecipePorts || services.AcknowledgeWriteBoundary is null)
+            return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed configuration restore executor is unavailable."), 0);
+        var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+            request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+        return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+            ClosedSplitRestore.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+    }
+
+    private Outcome InspectOrRecoverConfigurationSplit(RunMessage run, CancellationToken cancel)
+    {
+        var instance = services.Connection.Instance;
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            if (!services.ClosedRecipePorts || instance is null)
+                return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed configuration split executor is unavailable."), 0);
+            var report = run.Tool switch
+            {
+                ConfigurationSplitRecovery.Tool => ClosedSplitRestore.Recover(ConfigurationSplitRecovery.Parse(run.Payload), instance, services.DataRoot, cancel),
+                ConfigurationSplitRecovery.InspectCompletedTool => ClosedSplitRestore.InspectCompleted(ConfigurationSplitRecovery.Parse(run.Payload),
+                    instance, services.DataRoot, cancel),
+                _ => ClosedSplitRestore.Inspect(ConfigurationSplitRestoreScope.Parse(run.Payload), instance, services.DataRoot, cancel),
+            };
+            return new Outcome(report, null, timer.ElapsedMilliseconds, 0, null);
+        }
+        catch (Exception error)
+        {
+            var lost = Lost(instance, error);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, lost), timer.ElapsedMilliseconds,
+                lost ? instance : null);
         }
     }
 

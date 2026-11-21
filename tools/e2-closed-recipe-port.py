@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the installed Debug package upgrade against a disposable older native part."""
+"""Measure installed candidate closed-part package operations against disposable fixtures."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +26,10 @@ def main():
     parser.add_argument("zip", type=Path)
     parser.add_argument("approval_helper", type=Path)
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("--only-split", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--only-split", action="store_true")
+    mode.add_argument("--publish-split", action="store_true")
+    mode.add_argument("--interrupt-split", action="store_true")
     args = parser.parse_args()
     args.tray = True
     scripts = Path(__file__).resolve().parent
@@ -58,7 +61,29 @@ def main():
                 require(value.get("ok"), value)
                 return value["value"]
 
-            if args.only_split:
+            def approved(action, destination, name, expect_success=True, **parameters):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(tool, name, deadline=monotonic() + 120, **parameters)
+                    try:
+                        change = read_pending(changes, pending, name, args.pid)
+                        call = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", win_path(args.approval_helper),
+                                    "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
+                                    "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change,
+                                    "-Action", action, "-Destination", destination, "-AsJson"], capture_output=True, text=True, timeout=25)
+                        require(call.returncode == 0, call.stderr)
+                        invocation = json.loads(call.stdout)
+                        result = pending.result(timeout=100)
+                        evidence[action] = {"invocation": invocation, "result": result}
+                        if expect_success:
+                            require(result.get("ok") and invocation["planHash"] == result["planHash"], result)
+                        else:
+                            require(not result.get("ok") and result.get("changeId") == change, result)
+                        return result
+                    except Exception:
+                        stack.close()
+                        raise
+
+            if args.only_split or args.publish_split or args.interrupt_split:
                 prepared = tool("test_job", what="undoProbe", args=dict(action="prepare", pid=args.pid, fixtureRun=args.fixture_run),
                                 timeoutSeconds=60)
                 require(prepared.get("ok"), prepared)
@@ -68,11 +93,42 @@ def main():
                 planned = evidence["dryRun"] = tool("sw_run_script", dryRun=True, **body)
                 require(planned.get("dryRun") and planned.get("masterSha256") == baseline["masterState"]["sha256"] and
                         [row["configuration"] for row in planned["outputs"]] == ["Default", "Long"], planned)
-                refusal = evidence["publicWriteRefused"] = tool("sw_run_script", **body)
-                require(not refusal.get("ok") and tool("sw_query", code="OpenDocuments().Count").get("value") == 0,
-                        "The unpromoted public split accepted writes or left a document open.")
                 evidence["splitAfterDryRun"] = fixture("measureSplit", token=baseline["token"])
                 require(evidence["splitAfterDryRun"] == baseline, "Planning changed the exact source or output directory.")
+                if args.interrupt_split:
+                    require(fixture("armFirstSplitPublication", token=baseline["token"]).get("armed"), "The checkpoint did not arm.")
+                    interrupted = approved("Split configurations", planned["outputFolder"], "sw_run_script",
+                                           expect_success=False, **body)
+                    recovery = interrupted["recovery"]
+                    require(recovery["stage"] == "restored" and [item["stage"] for item in recovery["items"]] == ["restored", "restored"] and
+                            recovery["items"][0]["staged"] and recovery["items"][1]["staged"] is None, recovery)
+                    observed = evidence["afterInterruption"] = fixture("measurePublishedSplit", token=baseline["token"])
+                    require(observed["outputs"] == {} and observed["siblings"] == [] and observed["documentCount"] == 0, observed)
+                    evidence["passed"] = True
+                    return
+                if args.publish_split:
+                    output = planned["outputFolder"]
+                    published = approved("Split configurations", output, "sw_run_script", **body)
+                    sample = evidence["published"] = fixture("measurePublishedSplit", token=baseline["token"])
+                    require({name: state["depthMetres"] for name, state in sample["outputs"].items()} ==
+                            {"Default": .020, "Long": .032}, sample)
+                    require([state["disk"] for state in sample["outputs"].values()] ==
+                            [item["staged"] for item in published["items"]], "The reopened files differ from the publication receipt.")
+                    sibling = Path(run(["wslpath", "-u", output], check=True, text=True, capture_output=True).stdout.strip()) / "unrelated.txt"
+                    with sibling.open("x", encoding="utf-8") as handle:
+                        handle.write("A later unrelated file.\n")
+                    undone = approved("Withdraw configurations", output, "sw_undo_change", changeId=published["changeId"])
+                    withdrawn = evidence["withdrawn"] = fixture("measurePublishedSplit", token=baseline["token"])
+                    require(withdrawn["outputs"] == {} and withdrawn["siblings"] == [sibling.name], withdrawn)
+                    approved("Restore configurations", output, "sw_undo_change", changeId=undone["changeId"])
+                    restored = evidence["replayed"] = fixture("measurePublishedSplit", token=baseline["token"])
+                    require(restored["siblings"] == [sibling.name] and sibling.read_text() == "A later unrelated file.\n" and
+                            {name: (state["depthMetres"], state["disk"]["sha256"]) for name, state in restored["outputs"].items()} ==
+                            {name: (state["depthMetres"], state["disk"]["sha256"]) for name, state in sample["outputs"].items()},
+                            restored)
+                    require(tool("sw_query", code="OpenDocuments().Count").get("value") == 0, "A native fixture remained open.")
+                    evidence["passed"] = True
+                    return
                 measured = evidence["privateSplit"] = fixture("probeSplit", token=baseline["token"])
                 evidence["splitAfterStage"] = fixture("measureSplit", token=baseline["token"])
                 require(evidence["splitAfterStage"] == baseline, "The private stage changed the exact source or output directory.")
@@ -91,32 +147,16 @@ def main():
                     f"The older closed part did not produce a dry-run plan: {plan}")
             require(fixture("measureUpgrade", fixture=fixture_id) == old, "Dry run changed the fixture.")
 
-            def approved(action, name, **parameters):
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    pending = pool.submit(tool, name, deadline=monotonic() + 120, **parameters)
-                    try:
-                        change = read_pending(changes, pending, name, args.pid)
-                        call = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", win_path(args.approval_helper),
-                                    "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
-                                    "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change,
-                                    "-Action", action, "-Destination", path, "-AsJson"], capture_output=True, text=True, timeout=25)
-                        require(call.returncode == 0, call.stderr)
-                        invocation = json.loads(call.stdout)
-                        result = pending.result(timeout=100)
-                        require(result.get("ok") and invocation["planHash"] == result["planHash"], result)
-                        return {"invocation": invocation, "result": result}
-                    except Exception:
-                        stack.close()
-                        raise
-
-            up = evidence["upgrade"] = approved("Upgrade", "sw_run_script", **body)
+            up = evidence["upgrade"] = approved("Upgrade", path, "sw_run_script", **body)
+            evidence["upgrade"] = evidence.pop("Upgrade")
             new = evidence["upgraded"] = fixture("measureUpgrade", fixture=fixture_id)
             require(new["savedVersion"] == old["writerVersion"] and new["sha256"] != old["sha256"],
                     "The installed package did not publish a different file in the current writer version.")
             skipped = evidence["alreadyCurrent"] = tool("sw_run_script", **body)
             require(skipped.get("ok") and skipped.get("skipped") is True and fixture("measureUpgrade", fixture=fixture_id) == new,
                     "The already-current run did not skip without a write.")
-            evidence["undo"] = approved("Restore", "sw_undo_change", changeId=up["result"]["changeId"])
+            evidence["undo"] = approved("Restore", path, "sw_undo_change", changeId=up["changeId"])
+            evidence["undo"] = evidence.pop("Restore")
             restored = evidence["restored"] = fixture("measureUpgrade", fixture=fixture_id)
             require(restored["savedVersion"] == old["savedVersion"] and restored["sha256"] == old["sha256"],
                     "The closed restore did not recover the exact original older bytes.")

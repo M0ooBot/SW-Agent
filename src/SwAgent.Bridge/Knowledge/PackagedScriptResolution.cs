@@ -12,10 +12,11 @@ namespace SwAgent.Bridge.Knowledge;
 
 internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, PackagedFileProvenance Provenance,
     string Code, string Title, int TimeoutMinutes, bool DryRun = false);
+internal sealed record ResolvedConfigurationSplit(ConfigurationSplitInspection Scope, PackagedFileProvenance Package, int TimeoutMinutes);
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
     PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null, bool InspectUpgradeTargets = false,
-    IReadOnlyList<string>? ReadTargets = null, bool InspectConfigurationSplit = false)
+    IReadOnlyList<string>? ReadTargets = null, bool InspectConfigurationSplit = false, ResolvedConfigurationSplit? Split = null)
 {
     internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
@@ -58,10 +59,15 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                 if (script.Effects != "writes-new-files" || script.Irreversible || script.OpenTargets ||
                     !declared.TryGetProperty("supportsDryRun", out var supports) || supports.ValueKind != JsonValueKind.True)
                     return Failed(ErrorCode.PreflightFailed, "The split candidate does not declare the reviewed closed-source profile.");
-                if (!dryRun)
-                    return Failed(ErrorCode.InvalidArgument, "The closed split candidate currently supports dryRun: true only.");
                 var scope = ConfigurationSplitInspection.Bind(parameters, caller);
-                return new(scope.ToPayload(), 0, null, InspectConfigurationSplit: true);
+                if (dryRun)
+                    return new(scope.ToPayload(), 0, null, InspectConfigurationSplit: true);
+                if (!declared.TryGetProperty("timeoutMinutes", out var splitDuration) || splitDuration.ValueKind != JsonValueKind.Number ||
+                    !splitDuration.TryGetInt32(out var splitTimeout) || splitTimeout <= 0 || splitTimeout > int.MaxValue / 60_000)
+                    return Failed(ErrorCode.InvalidArgument, "The split timeout is outside the supported range.");
+                var splitPackage = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
+                    StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, declared), ConfigurationSplitInspection.SourceCode);
+                return new(default, splitTimeout, null, Split: new(scope with { IncludeWriteEvidence = true }, splitPackage, splitTimeout));
             }
             if (write)
             {

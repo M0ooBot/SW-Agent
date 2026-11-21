@@ -12,7 +12,7 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Stores the approved order and pinned directories for a group of independent file transactions.</summary>
 internal static class ClosedFileSetRecovery
 {
-    private const string ManifestLeaf = "files.json";
+    internal const string ManifestLeaf = "files.json";
     private static readonly JsonSerializerOptions Json = JsonSerializerOptions.Web;
 
     internal sealed record Target(string Parent, FileObjectIdentity Identity, string Leaf)
@@ -53,6 +53,10 @@ internal static class ClosedFileSetRecovery
     /// <summary>Resumes independent item manifests without undoing a later edit on any path.</summary>
     internal static JsonObject Recover(OutputDirectory group, string changeId, string planHash, IReadOnlyList<Target> expected,
         Action<Target> requireOwnership, CancellationToken cancel)
+        => Recover(group, changeId, planHash, expected, requireOwnership, static (_, _) => { }, cancel);
+
+    internal static JsonObject Recover(OutputDirectory group, string changeId, string planHash, IReadOnlyList<Target> expected,
+        Action<Target> requireOwnership, Action<int, StepOutputManifest> requireProfile, CancellationToken cancel)
     {
         var scope = Read(group, changeId, planHash, expected);
         var items = new JsonArray();
@@ -65,7 +69,7 @@ internal static class ClosedFileSetRecovery
             JsonObject result;
             try
             {
-                result = RecoverItem(group, changeId, i, entry, requireOwnership, out var original);
+                result = RecoverItem(group, changeId, i, entry, requireOwnership, requireProfile, out var original);
                 if (result["stage"]!.GetValue<string>() == "restored")
                     restored.Add((entry.Target, original));
             }
@@ -201,13 +205,14 @@ internal static class ClosedFileSetRecovery
     }
 
     private static JsonObject RecoverItem(OutputDirectory group, string changeId, int index, Entry entry, Action<Target> requireOwnership,
-        out OutputFileState? original)
+        Action<int, StepOutputManifest> requireProfile, out OutputFileState? original)
     {
         var target = entry.Target;
         using var output = OutputDirectory.Pin(target.Parent, target.Identity);
         using var work = PinItem(group, index, entry.BackupIdentity);
         var transaction = new StepOutputChange(output, work, target.Leaf);
         var prior = transaction.Read();
+        requireProfile(index, prior);
         original = prior.Original;
         if (prior.ChangeId != changeId || prior.Stage == OutputChangeStage.Verified)
             throw new IOException("The item does not belong to the interrupted acting file set.");

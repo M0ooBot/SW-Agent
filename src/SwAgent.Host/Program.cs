@@ -126,6 +126,7 @@ internal static class Program
 #endif
 #if CLOSED_RECIPE_PORT_CANDIDATE
                     WriteCapabilities.PackagedNativeUpgrade,
+                    ConfigurationSplitInspection.WriteCapability,
 #endif
                 ] : [],
             TestDelayWork = options.TestDelayWork,

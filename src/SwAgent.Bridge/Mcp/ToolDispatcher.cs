@@ -196,6 +196,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 if (packaged.InspectConfigurationSplit)
                     return await RunJobAsync(services.Slots.User, session, ConfigurationSplitInspection.Tool, JobKind.Tool,
                         packaged.Payload, ReadToolDeadlines, progress, cancellationToken).ConfigureAwait(false);
+                if (packaged.Split is { } split)
+                {
+                    if (services.Writes is not { } packageWrites)
+                        return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
+                    var report = await packageWrites.RunConfigurationSplitAsync(session, split,
+                        args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
+                }
                 if (packaged.Export is { } packagedExport)
                 {
                     if (services.Writes is not { } packageWrites)

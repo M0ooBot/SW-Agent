@@ -25,6 +25,7 @@ internal sealed class StepOutputChange
     internal const string DisplacedLeaf = "original-displaced.step";
     internal const string RecoveredLeaf = "recovered-published.step";
     internal const string BackupLeaf = "original-backup.step";
+    private const string ManifestLeaf = "manifest.json";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter<OutputChangeStage>(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false) },
@@ -47,7 +48,7 @@ internal sealed class StepOutputChange
         _output = output;
         _work = work;
         _name = name;
-        _manifestPath = Path.Combine(work.Path, "manifest.json");
+        _manifestPath = Path.Combine(work.Path, ManifestLeaf);
     }
 
     internal StepOutputManifest BackUp(string changeId, string source, FileFingerprint sourceState,
@@ -167,25 +168,64 @@ internal sealed class StepOutputChange
 
     internal StepOutputManifest Verify(StepOutputManifest manifest, Action finalCheck)
     {
-        RequireScope(manifest);
-        if (manifest.Stage != OutputChangeStage.Published)
-            throw new InvalidOperationException("Verification requires a completed publication.");
-        using var current = manifest.RemovesDestination ? null : _output.Open(_name);
-        if (!manifest.RemovesDestination && (manifest.Staged is null || current?.State != manifest.Staged))
-            throw new IOException("The published STEP no longer matches the staged artifact.");
-        if (manifest.Original is { } original)
-        {
-            using var displaced = _work.Open(StorageLeaf(DisplacedLeaf));
-            if (displaced.State != original ||
-                FileFingerprint.Read(Path.Combine(_work.Path, StorageLeaf(BackupLeaf))) != manifest.OriginalBackup)
-                throw new IOException("The original STEP and its backup could not be verified.");
-        }
+        using var evidence = PinPublication(manifest);
         finalCheck();
-        if (manifest.RemovesDestination && _output.Find(_name) is not null)
-            throw new IOException("The restored absence was replaced by another file.");
+        RequireAbsentIfRemoved(manifest);
         var verified = manifest with { Stage = OutputChangeStage.Verified };
         Save(verified);
         return verified;
+    }
+
+    internal IDisposable PinPublication(StepOutputManifest manifest)
+    {
+        RequireScope(manifest);
+        if (manifest.Stage != OutputChangeStage.Published)
+            throw new InvalidOperationException("Verification requires a completed publication.");
+        var evidence = new PublicationEvidence();
+        try
+        {
+            if (!manifest.RemovesDestination)
+            {
+                evidence.Current = _output.OpenForBackup(_name);
+                if (evidence.Current.State != manifest.Staged)
+                    throw new IOException("The published STEP no longer matches the staged artifact.");
+            }
+            if (manifest.Original is { } original)
+            {
+                evidence.Displaced = _work.OpenForBackup(StorageLeaf(DisplacedLeaf));
+                evidence.Backup = _work.OpenForBackup(StorageLeaf(BackupLeaf));
+                var copy = evidence.Backup.State;
+                if (evidence.Displaced.State != original || new FileFingerprint(copy.Identity, copy.Length, copy.Sha256) != manifest.OriginalBackup)
+                    throw new IOException("The original STEP and its backup could not be verified.");
+            }
+            RequireAbsentIfRemoved(manifest);
+            return evidence;
+        }
+        catch
+        {
+            evidence.Dispose();
+            throw;
+        }
+    }
+
+    private void RequireAbsentIfRemoved(StepOutputManifest manifest)
+    {
+        if (manifest.RemovesDestination && _output.Find(_name) is not null)
+            throw new IOException("The restored absence was replaced by another file.");
+    }
+
+    private sealed class PublicationEvidence : IDisposable
+    {
+        internal OutputDirectory.OutputFile? Current { get; set; }
+        internal OutputDirectory.OutputFile? Displaced { get; set; }
+        internal OutputDirectory.OutputFile? Backup { get; set; }
+
+        public void Dispose()
+        {
+            Current?.Dispose();
+            Displaced?.Dispose();
+            Backup?.Dispose();
+        }
     }
 
     /// <summary>Replays an interrupted publication only where exact file identity still proves ownership.</summary>
@@ -249,6 +289,7 @@ internal sealed class StepOutputChange
 
     internal StepOutputManifest Read()
     {
+        using var pinned = _work.OpenForBackup(ManifestLeaf);
         var manifest = JsonSerializer.Deserialize<StepOutputManifest>(File.ReadAllBytes(_manifestPath), Json) ??
             throw new IOException("The STEP publication manifest is unavailable.");
         RequireScope(manifest);

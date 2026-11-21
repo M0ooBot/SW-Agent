@@ -39,6 +39,15 @@ internal static class WritePreflight
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, CancellationToken cancel) => Inspect(request, instance, dataRoot, verifyClosedDependencies: true, cancel);
 
+    internal static void RequireSplitOutputClosed(string path, AttachedInstance instance, CancellationToken cancel)
+    {
+        var paths = new HashSet<string>(PathIdentity.Comparer) { path };
+        var identities = File.Exists(path) ? new HashSet<FileObjectIdentity> { FileObjectIdentity.Read(path) } : [];
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        RequireUnambiguousOwnership(InspectOwnership(ownership, paths, identities, output: null, cancel));
+        RequireUnchangedOwnership(ownership, instance, cancel);
+    }
+
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true)
     {

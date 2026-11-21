@@ -4,13 +4,18 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Core.Ipc;
 
 /// <summary>Binds a package dry run for one closed configuration master.</summary>
-public sealed record ConfigurationSplitInspection(string Master, string OutputFolder, string NameFormat)
+public sealed record ConfigurationSplitInspection(string Master, string OutputFolder, string NameFormat,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool IncludeWriteEvidence = false)
 {
     /// <summary>The package-facing script identifier.</summary>
     public const string ScriptId = "split-configurations";
 
     /// <summary>The internal worker planning tool.</summary>
     public const string Tool = "inspect_configuration_split";
+
+    /// <summary>Worker admission for reviewed closed configuration publication.</summary>
+    public const string WriteCapability = "closed-configuration-split";
 
     /// <summary>The exact candidate Kit-only script body.</summary>
     public const string SourceCode = """Kit.Docs.SplitClosedPartConfigurations(ctx.Params.GetFiles("masters").Single(), ctx.Params.GetFolder("outputFolder"), ctx.Params.GetString("nameFormat"));""" + "\n";
@@ -36,7 +41,7 @@ public sealed record ConfigurationSplitInspection(string Master, string OutputFo
     public static ConfigurationSplitInspection Parse(JsonElement payload) => Validate(
         payload.Deserialize(IpcJsonContext.Default.ConfigurationSplitInspection) ?? throw new ArgumentException("The split scope is missing."));
 
-    private static ConfigurationSplitInspection Validate(ConfigurationSplitInspection request)
+    internal static ConfigurationSplitInspection Validate(ConfigurationSplitInspection request)
     {
         if (!Path.IsPathFullyQualified(request.Master) || !ClosedStepPlan.IsPartLeaf(Path.GetFileName(request.Master)) ||
             !Path.IsPathFullyQualified(request.OutputFolder))

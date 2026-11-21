@@ -14,8 +14,29 @@ namespace SwAgent.Host.Jobs;
 internal static class ClosedPartConfigurationSplit
 {
     internal sealed record Staged(string Configuration, string Leaf, WriteFileState Disk, string Content);
+    internal sealed record Observed(WriteFileState Master, WriteFileIdentity OutputParent,
+        IReadOnlyList<ConfigurationSplitOutputs.Row> Outputs);
 
     internal static JsonObject Inspect(ConfigurationSplitInspection request, AttachedInstance instance, string protectedRoot,
+        CancellationToken cancel)
+    {
+        var observed = Observe(request, instance, protectedRoot, cancel);
+        var report = new JsonObject
+        {
+            ["summary"] = observed.Outputs.Count == 1 ? "The closed master has one configuration." : "Planned the closed configuration split.",
+            ["master"] = request.Master,
+            ["masterSha256"] = observed.Master.Sha256,
+            ["outputFolder"] = Path.Combine(request.OutputFolder, Path.GetFileNameWithoutExtension(request.Master)),
+            ["outputs"] = JsonSerializer.SerializeToNode(observed.Outputs, JsonSerializerOptions.Web),
+            ["skipped"] = observed.Outputs.Count == 1,
+            ["dryRun"] = true,
+        };
+        if (request.IncludeWriteEvidence)
+            report["writeEvidence"] = JsonSerializer.SerializeToNode(observed, JsonSerializerOptions.Web);
+        return report;
+    }
+
+    internal static Observed Observe(ConfigurationSplitInspection request, AttachedInstance instance, string protectedRoot,
         CancellationToken cancel)
     {
         var scope = new WritePreflightRequest(new(instance.Pid, instance.Started), [request.Master], request.OutputFolder,
@@ -28,7 +49,6 @@ internal static class ClosedPartConfigurationSplit
         var names = ComObjects.AsStrings(app.GetConfigurationNames(request.Master));
         var masterName = Path.GetFileNameWithoutExtension(request.Master);
         var plan = ConfigurationSplitOutputs.Plan(masterName, request.NameFormat, names);
-        var folder = Path.Combine(request.OutputFolder, masterName);
         if (plan.Count > 1 && HasOutputEntry())
             throw new IOException("The candidate requires a new per-master output directory.");
         if (LivePartWritePreflight.ReadFile(request.Master) != source)
@@ -39,16 +59,9 @@ internal static class ClosedPartConfigurationSplit
             !JsonNode.DeepEquals(confirmed["targets"], inspected["targets"]) ||
             LivePartWritePreflight.ReadFile(request.Master) != source || (plan.Count > 1 && HasOutputEntry()))
             throw new IOException("The exact closed split scope changed during planning.");
-        return new JsonObject
-        {
-            ["summary"] = plan.Count == 1 ? "The closed master has one configuration." : "Planned the closed configuration split.",
-            ["master"] = request.Master,
-            ["masterSha256"] = source.Sha256,
-            ["outputFolder"] = folder,
-            ["outputs"] = JsonSerializer.SerializeToNode(plan, JsonSerializerOptions.Web),
-            ["skipped"] = plan.Count == 1,
-            ["dryRun"] = true,
-        };
+        var outputParent = confirmed["outputIdentity"]?.Deserialize<WriteFileIdentity>(JsonSerializerOptions.Web)
+            ?? throw new IOException("The selected output parent could not be identified.");
+        return new(source, outputParent, plan);
 
         bool HasOutputEntry() => Directory.EnumerateFileSystemEntries(request.OutputFolder).Any(path =>
             string.Equals(Path.GetFileName(path), masterName, StringComparison.OrdinalIgnoreCase));

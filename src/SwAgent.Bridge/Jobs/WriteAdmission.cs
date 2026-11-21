@@ -51,6 +51,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new ExportSubmission(original, package.Scope, package), inlineWindow, clientCancel);
 
+    public Task<ToolResult> RunConfigurationSplitAsync(AgentSession session, ResolvedConfigurationSplit split, JsonElement original,
+        TimeSpan inlineWindow, CancellationToken clientCancel) =>
+        RunSubmissionAsync(session, new SplitSubmission(original, split), inlineWindow, clientCancel);
+
     private async Task<ToolResult> RunSubmissionAsync(AgentSession session, Submission request,
         TimeSpan inlineWindow, CancellationToken clientCancel)
     {
@@ -189,6 +193,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             }
             if (time.GetElapsedTime(waiting.Started) < RecoveryAttachGrace)
                 return;
+            if (HasSplitApproval(record))
+            {
+                var split = SplitRecoveryScope(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
+                FinishSplitRecovery(record, split, ToolResult.Failure(ErrorCode.SwLost,
+                    "No SolidWorks instance could verify recovery ownership."));
+                return;
+            }
             var target = ApprovedOutput(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
             var recovery = new JsonObject
             {
@@ -227,6 +238,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     {
         try
         {
+            if (changes.Find(id) is { } candidate && HasSplitApproval(candidate))
+            {
+                await ReconcileSplitAsync(candidate, attached, generation).ConfigureAwait(false);
+                return;
+            }
             ChangeRecord record;
             ApprovedStepOutput target;
             Job job;
@@ -321,6 +337,61 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
     }
 
+    private async Task ReconcileSplitAsync(ChangeRecord record, InstanceRef attached, string generation)
+    {
+        var scope = SplitRecoveryScope(record, attached);
+        Job job;
+        lock (_gate)
+        {
+            if (_stopping || changes.Find(record.Id) is not { Stage: ChangeStage.NeedsRecovery or ChangeStage.RestorePending } active ||
+                active.Stages.Any(step => step.Stage == ChangeStage.Verifying))
+                return;
+            if (!HasCapability(slot.Supervisor.Snapshot(), attached, generation, ConfigurationSplitInspection.WriteCapability))
+            {
+                FinishSplitRecovery(active, scope, ToolResult.Failure(ErrorCode.BridgeUnavailable,
+                    "The attached worker cannot verify configuration split recovery."));
+                return;
+            }
+            if (active.Stage == ChangeStage.NeedsRecovery)
+                active = changes.Advance(active.Id, active.Stage, ChangeStage.RestorePending);
+            record = active;
+            job = slot.Scheduler.Submit(new JobRequest(record.Owner.SessionId, ConfigurationSplitRecovery.Tool, JobKind.Tool,
+                scope.ToPayload(), CallerInfo.Windows, ToolDispatcher.ReadToolDeadlines));
+        }
+        var recovered = await JobResultAsync(job).ConfigureAwait(false);
+        if (ReceiptText(recovered.ToJson(), "stage") == "retryable" && ++_recoveryRetries <= 2)
+        {
+            changes.RecordRecoveryAttempt(record.Id, recovered);
+            await Task.Delay(TimeSpan.FromSeconds(1), time, CancellationToken.None).ConfigureAwait(false);
+            await ReconcileSplitAsync(record, attached, generation).ConfigureAwait(false);
+            return;
+        }
+        FinishSplitRecovery(record, scope, recovered);
+    }
+
+    private void FinishSplitRecovery(ChangeRecord record, ConfigurationSplitRecovery scope, ToolResult recovered)
+    {
+        var observed = recovered.ToJson();
+        var state = ReceiptText(observed, "stage");
+        var items = scope.Leaves.Select(leaf => Path.Combine(scope.OutputFolder, leaf)).ToArray();
+        var restored = state == "restored" && MatchesItemPaths(observed, record.Id, items, "restored");
+        var verified = recovered.Ok && ReceiptText(observed, "planHash") == scope.PlanHash && restored;
+        if (observed["items"] is null)
+            observed["items"] = new JsonArray([.. items.Select(path => new JsonObject
+            {
+                ["destination"] = path,
+                ["stage"] = "unobserved",
+            })]);
+        var wire = record.Interruption?["error"]?["code"]?.GetValue<string>();
+        var cause = ErrorCodes.TryParse(wire, out var code) ? code : recovered.Error ?? ErrorCode.BridgeRestarted;
+        var result = ToolResult.Failure(cause, verified
+            ? "The interrupted configuration change finished with its prior file states preserved."
+            : "The interrupted configuration change has unresolved paths. Recovery preserved current owners and retained verified artifacts.")
+            .WithField("recovery", observed);
+        changes.Finish(record.Id, record.Stage, verified ? "restored" : "partial", undoAvailable: false,
+            WithBackupDirectory(result, record.Id));
+    }
+
     public async Task<string?> PinAsync(InstanceRef? pin)
     {
         lock (_gate)
@@ -390,8 +461,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 {
                     var interrupted = WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
                         "The bridge restarted after the act ended and before verification finished."), verifying.Id);
-                    changes.Finish(verifying.Id, ChangeStage.Verifying, "verify_incomplete", undoAvailable: verifying.Approval is not null,
-                        verifying.Approval is null ? interrupted : WithUndoRoute(interrupted, verifying.Id));
+                    var canUndo = verifying.Approval is not null &&
+                        (!HasSplitApproval(verifying) || HasSplitRecoveryManifest(verifying.Id));
+                    changes.Finish(verifying.Id, ChangeStage.Verifying, "verify_incomplete", undoAvailable: canUndo,
+                        canUndo ? WithUndoRoute(interrupted, verifying.Id) : interrupted);
                 }
             }
             catch (Exception error) when (IsLedgerFailure(error)) { _ = PersistenceFailure(error); }
@@ -421,6 +494,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 PackageSubmission? package = null;
                 ResolvedPackagedFileWrite? packagedExport = null;
                 PackagedFileProvenance? provenance = null;
+                var split = (request as SplitSubmission)?.Split;
+                ConfigurationSplitRestoreScope? splitRestore = null;
+                ConfigurationSplitRecovery? splitIncomplete = null;
                 string preflightTool, publicTool, summary;
                 JsonElement preflight;
                 if (request is ExportSubmission snippet)
@@ -450,6 +526,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     (preflightTool, publicTool, summary) = packagedExport is null
                         ? (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope")
                         : (WritePreflightRequest.Tool, VerifiedScriptRequest.PackageTool, "Inspect packaged file write scope");
+                }
+                else if (split is not null)
+                {
+                    if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, ConfigurationSplitInspection.WriteCapability))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot publish a reviewed configuration split."));
+                    preflight = split.Scope.ToPayload();
+                    (preflightTool, publicTool, summary) = (ConfigurationSplitInspection.Tool,
+                        VerifiedScriptRequest.PackageTool, "Inspect closed configuration split");
                 }
                 else if (request is DocumentSubmission document)
                 {
@@ -503,7 +587,25 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
                     if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    if (HasFirstSaveApproval(prior))
+                    if (HasSplitApproval(prior))
+                    {
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, ConfigurationSplitInspection.WriteCapability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed configuration split restore is unavailable."));
+                        if (prior.Outcome == "verify_incomplete" && prior.Stages.Any(step => step.Stage == ChangeStage.Verifying))
+                        {
+                            splitIncomplete = SplitRecoveryScope(prior, instance);
+                            preflight = splitIncomplete.ToPayload();
+                            (preflightTool, publicTool, summary) = (ConfigurationSplitRecovery.InspectCompletedTool, UndoTool,
+                                "Re-establish completed configuration outputs");
+                        }
+                        else
+                        {
+                            splitRestore = SplitRestoreScope(prior, instance);
+                            preflight = splitRestore.ToPayload();
+                            (preflightTool, publicTool, summary) = (ConfigurationSplitRestoreScope.Tool, UndoTool, "Inspect configuration split restore");
+                        }
+                    }
+                    else if (HasFirstSaveApproval(prior))
                     {
                         if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, FirstSaveWriteScope.Capability))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled first-save inverse is unavailable."));
@@ -607,7 +709,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
-                { LivePart = livePart, CreatedPart = createdPart, FirstSave = firstSave };
+                { LivePart = livePart, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
+                    SplitRestore = splitRestore, SplitIncomplete = splitIncomplete };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -640,7 +743,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
-            var capability = running.FirstSave is not null ? FirstSaveWriteScope.Capability :
+            var capability = running.Split is not null || running.SplitRestore is not null || running.SplitIncomplete is not null
+                ? ConfigurationSplitInspection.WriteCapability :
+                running.FirstSave is not null ? FirstSaveWriteScope.Capability :
                 running.CreatedPart is { } createdCapability ? createdCapability.RequiredCapability :
                 running.LivePart is not null ? LivePartWriteScope.Capability :
                 running.Package is not null ? WriteCapabilities.PackageStepDryRun :
@@ -663,7 +768,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         ? "The closed part already uses the current file version." : "Planned the closed part file-version upgrade.",
                         ("source", upgradeInputs.Source), ("savedVersion", version.Saved), ("writerVersion", version.Latest),
                         ("dryRun", upgrade.DryRun), ("skipped", version.IsCurrent)));
-                prepared = running.FirstSave is { } firstSave ? PrepareFirstSave(running, firstSave, observed) :
+                if (running.Split is not null && observed["skipped"]?.GetValue<bool>() == true &&
+                    observed["outputs"] is JsonArray { Count: 1 })
+                    return Finish(running, ChangeStage.Preflight, check.WithField("dryRun", JsonValue.Create(false)!));
+                if (running.SplitIncomplete is { } incomplete)
+                    running.SplitRestore = ReestablishSplitRestore(incomplete, observed);
+                prepared = running.Split is { } split ? PrepareConfigurationSplit(running, split, observed) :
+                    running.SplitRestore is { } splitRestore ? PrepareConfigurationSplitRestore(running, splitRestore, observed) :
+                    running.FirstSave is { } firstSave ? PrepareFirstSave(running, firstSave, observed) :
                     running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
                     running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
                     running.Package is { } package ? PreparePackage(running, package, observed) :
@@ -712,13 +824,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.LoadedAssembly is not null ? 10 :
+                    var minutes = running.LoadedAssembly is not null || running.SplitRestore is not null ? 10 :
                         running.LivePart is not null || running.CreatedPart is not null || running.FirstSave is not null
                         ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId ?? running.FirstSave?.PriorChangeId) is null &&
                             running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
                             ? timeoutMinutes.GetInt32()
                             : 10
-                        : running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
+                        : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
                     var deadlines = minutes is { } timeout
                         ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;
@@ -763,6 +875,20 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             }
             WorkerChanged();
         }
+    }
+
+    private static ConfigurationSplitRestoreScope ReestablishSplitRestore(ConfigurationSplitRecovery expected, JsonObject observed)
+    {
+        if (observed["restoreScope"] is not JsonObject scope)
+            throw new ArgumentException("The exact completed configuration outputs could not be re-established.");
+        var selected = ConfigurationSplitRestoreScope.Parse(JsonSerializer.SerializeToElement(scope));
+        if (selected.Instance != expected.Instance || selected.PriorChangeId != expected.ChangeId ||
+            selected.PriorPlanHash != expected.PlanHash || selected.OutputFolder != expected.OutputFolder ||
+            selected.OutputParent != expected.OutputParent || expected.KnownOutput is { } output && selected.OutputIdentity != output ||
+            !selected.Items.Select(item => item.Leaf).SequenceEqual(expected.Leaves) ||
+            selected.Items.Where((item, index) => item.Archive != expected.OriginalRestore?[index].Current).Any())
+            throw new ArgumentException("The observed restore does not match the earlier approved configuration set.");
+        return selected;
     }
 
     public string? CommitBoundary(WriteBoundaryRequest transition)
@@ -1019,6 +1145,48 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return new(PackageDryRunActRequest.Tool, request.ToPayload(), nonce, request.PlanHash, Display: null);
     }
 
+    private PreparedWrite PrepareConfigurationSplit(RunningWrite running, ResolvedConfigurationSplit split, JsonObject observed)
+    {
+        if (observed["writeEvidence"] is not JsonObject evidence ||
+            evidence["master"]?.Deserialize<WriteFileState>(JsonSerializerOptions.Web) is not { } master ||
+            evidence["outputParent"]?.Deserialize<WriteFileIdentity>(JsonSerializerOptions.Web) is not { } outputParent ||
+            evidence["outputs"]?.Deserialize<ConfigurationSplitOutputs.Row[]>(JsonSerializerOptions.Web) is not { } outputs)
+            throw new ArgumentException("The worker did not establish the complete native configuration set.");
+        var plan = new ConfigurationSplitPlan(running.Instance, split.Scope, master, outputParent, outputs, split.Package);
+        var nonce = Guid.NewGuid();
+        var request = new ConfigurationSplitWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var payload = request.ToPayload();
+        _ = ConfigurationSplitWriteRequest.Parse(payload);
+        var output = Path.Combine(plan.Scope.OutputFolder, Path.GetFileNameWithoutExtension(plan.Scope.Master));
+        var paths = new List<WriteApprovalPath> { new("Closed master to preserve", plan.Scope.Master, master.Sha256) };
+        paths.AddRange(outputs.Select(row => new WriteApprovalPath("New configuration file", Path.Combine(output, row.Leaf), null)));
+        var review = Approval(running, "writes-new-files",
+            $"Run {ConfigurationSplitInspection.ScriptId} from package {split.Package.PackageVersion}. Publish one independently verified part for each configuration in a new folder. The master and existing files are protected.",
+            "Split configurations", output, ConfigurationSplitInspection.SourceCode, paths, output, request.PlanHash, outputs.Length);
+        return new(ConfigurationSplitWriteRequest.Tool, payload, nonce, request.PlanHash, review);
+    }
+
+    private PreparedWrite PrepareConfigurationSplitRestore(RunningWrite running, ConfigurationSplitRestoreScope scope, JsonObject observed)
+    {
+        var hash = scope.ComputeHash();
+        if (ReceiptText(observed, "planHash") != hash)
+            throw new ArgumentException("The worker did not verify the complete configuration restore preflight.");
+        var nonce = Guid.NewGuid();
+        var request = new ConfigurationSplitRestoreRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), hash, scope);
+        var payload = request.ToPayload();
+        _ = ConfigurationSplitRestoreRequest.Parse(payload);
+        var withdraw = scope.Items[0].Current is not null;
+        var paths = scope.Items.Select(item => new WriteApprovalPath(
+            withdraw ? "Configuration file to back up and withdraw" : "Vacant path for archived configuration file",
+            Path.Combine(scope.OutputFolder, item.Leaf), (item.Current ?? item.Archive)!.Sha256));
+        var review = Approval(running, "backup restore",
+            withdraw ? "Move the exact closed configuration files to verified backup. Leave the folder and other entries in place."
+                : "Restore the archived configuration-file bytes to the listed vacant paths.",
+            withdraw ? "Withdraw configurations" : "Restore configurations", scope.OutputFolder, null, paths, scope.OutputFolder,
+            request.PlanHash, scope.Items.Count);
+        return new(ConfigurationSplitRestoreRequest.Tool, payload, nonce, request.PlanHash, review);
+    }
+
     private PreparedWrite PrepareRestore(RunningWrite running, WriteRecoveryRequest previous, JsonObject observed)
     {
         if (observed["stepRestoreInputs"] is not { } node)
@@ -1208,6 +1376,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
+        if (running.Split is not null || running.SplitRestore is not null)
+            return FinishSplit(running, stage, result);
         if (running.FirstSave is { } firstSave)
             return FinishFirstSave(running, firstSave, stage, result);
         if (running.LoadedAssembly is { } loaded)
@@ -1285,8 +1455,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return FinishInterruptedLive(running.Id, stage, result.Ok
                     ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
                     : result);
+            var canUndo = receipt["automaticUndo"] is null ||
+                receipt["automaticUndo"] is JsonValue available && available.TryGetValue<bool>(out var allowed) && allowed;
             return changes.Finish(running.Id, stage, part.PriorChangeId is null ? "ok" : "restored",
-                undoAvailable: true, WithUndoRoute(result, running.Id)).ToResult();
+                canUndo, canUndo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id)).ToResult();
         }
         if (running.Package is { Binding: { DryRun: true } binding })
             return FinishDryRun(running, stage, result, binding);
@@ -1329,6 +1501,114 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 undoAvailable: true, report).ToResult();
         }
         return Finish(running, stage, result);
+    }
+
+    private ToolResult FinishSplit(RunningWrite running, ChangeStage stage, ToolResult result)
+    {
+        if (stage == ChangeStage.Backup)
+            return Finish(running, stage, result.Ok
+                ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The split executor did not acknowledge the act boundary.") : result);
+        if (stage == ChangeStage.Acting)
+            return changes.Advance(running.Id, stage, ChangeStage.NeedsRecovery, interruption: result).ToResult();
+
+        var receipt = result.ToJson();
+        try
+        {
+            var durable = changes.Find(running.Id) ?? throw new IOException("The recorded configuration split disappeared.");
+            if (result.Ok && stage == ChangeStage.Verifying && running.Boundary?.PlanSha256 == ReceiptText(receipt, "planHash"))
+            {
+                _ = SplitRestoreScope(durable, running.Instance, receipt);
+                return changes.Finish(running.Id, stage, running.SplitRestore is null ? "ok" : "restored",
+                    undoAvailable: true, WithUndoRoute(result, running.Id)).ToResult();
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException or InvalidOperationException)
+        {
+            result = ToolResult.Failure(ErrorCode.VerifyIncomplete, error.Message).WithField("observed", receipt);
+        }
+        var failure = result.Ok
+            ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The split receipt did not verify all approved outputs.").WithField("observed", receipt)
+            : result;
+        var canUndo = stage == ChangeStage.Verifying && HasSplitRecoveryManifest(running.Id);
+        return changes.Finish(running.Id, stage, "verify_incomplete", undoAvailable: canUndo,
+            canUndo ? WithUndoRoute(failure, running.Id) : WithBackupDirectory(failure, running.Id)).ToResult();
+    }
+
+    private bool HasSplitRecoveryManifest(string id) => File.Exists(Path.Combine(backupsDirectory, id, "files.json"));
+
+    private static bool HasSplitApproval(ChangeRecord change) => change.Approval is { ValueKind: JsonValueKind.Object } approval &&
+        (approval.TryGetProperty(ConfigurationSplitWriteRequest.ApprovalField, out _) ||
+         approval.TryGetProperty(ConfigurationSplitRestoreRequest.ApprovalField, out _));
+
+    private static ConfigurationSplitRestoreScope SplitRestoreScope(ChangeRecord record, InstanceRef instance, JsonObject? directReceipt = null)
+    {
+        var approval = record.Approval ?? throw new ArgumentException("The split has no retained approval.");
+        var receipt = directReceipt ?? record.Report ?? throw new ArgumentException("The split has no verified receipt.");
+        if (ReceiptText(receipt, "stage") != "verified" || ReceiptText(receipt, "changeId") != record.Id ||
+            receipt["outputIdentity"]?.Deserialize<WriteFileIdentity>(JsonSerializerOptions.Web) is not { } identity)
+            throw new ArgumentException("The split receipt does not establish its directory.");
+        var recordedInstance = new InstanceRef(record.Instance.Pid, record.Instance.Started);
+        var origin = SplitRecoveryScope(record, recordedInstance);
+        if (ReceiptText(receipt, "planHash") != origin.PlanHash || ReceiptText(receipt, "outputFolder") != origin.OutputFolder ||
+            (origin.KnownOutput is { } expected && expected != identity) || identity.Volume != origin.OutputParent.Volume ||
+            !MatchesItemPaths(receipt, record.Id, origin.Leaves.Select(leaf => Path.Combine(origin.OutputFolder, leaf)), "published") ||
+            receipt["items"] is not JsonArray observed)
+            throw new ArgumentException("The split receipt does not match the approved paths and plan.");
+        var earlier = approval.TryGetProperty(ConfigurationSplitRestoreRequest.ApprovalField, out _)
+            ? ConfigurationSplitRestoreRequest.Parse(approval).Plan : null;
+        var publication = earlier is null ? ConfigurationSplitWriteRequest.Parse(approval).Plan : null;
+        if (publication is { Package: var package } &&
+            (ReceiptText(receipt, "packageVersion") != package.PackageVersion ||
+             ReceiptText(receipt, "packageManifestSha256") != package.ManifestSha256 ||
+             ReceiptText(receipt, "scriptSha256") != package.ScriptSha256))
+            throw new ArgumentException("The split receipt does not match the approved package bytes.");
+        var items = new List<ConfigurationSplitRestoreItem>();
+        for (var i = 0; i < observed.Count; i++)
+        {
+            var node = (JsonObject)observed[i]!;
+            var original = node["original"]?.Deserialize<WriteFileState>(JsonSerializerOptions.Web);
+            var staged = node["staged"]?.Deserialize<WriteFileState>(JsonSerializerOptions.Web);
+            var expectedArchive = earlier?.Items[i].Archive;
+            if (ReceiptText(node, "destination") != Path.Combine(origin.OutputFolder, origin.Leaves[i]) ||
+                original != earlier?.Items[i].Current ||
+                (earlier is null ? staged is null : staged?.Sha256 != expectedArchive?.Sha256 || staged?.Length != expectedArchive?.Length) ||
+                (staged ?? original)?.Identity.Volume != identity.Volume ||
+                publication is not null && (ReceiptText(node, "configuration") != publication.Outputs[i].Configuration ||
+                    !IsSha256(ReceiptText(node, "contentSha256")) || staged?.Identity == publication.Master.Identity))
+                throw new ArgumentException("A configuration state did not match the approved inverse.");
+            items.Add(new(origin.Leaves[i], staged, original));
+        }
+        if (items.Select(item => (item.Current ?? item.Archive)!.Identity).Distinct().Count() != items.Count)
+            throw new ArgumentException("The split receipt contains aliased files.");
+        var scope = new ConfigurationSplitRestoreScope(instance, record.Id, origin.PlanHash, origin.OutputFolder, identity, origin.OutputParent, items);
+        return ConfigurationSplitRestoreScope.Parse(scope.ToPayload());
+    }
+
+    private static ConfigurationSplitRecovery SplitRecoveryScope(ChangeRecord record, InstanceRef attached)
+    {
+        var approval = record.Approval ?? throw new ArgumentException("The split has no retained approval.");
+        var originalInstance = new InstanceRef(record.Instance.Pid, record.Instance.Started);
+        ConfigurationSplitRecovery scope;
+        if (approval.TryGetProperty(ConfigurationSplitWriteRequest.ApprovalField, out _))
+        {
+            var request = ConfigurationSplitWriteRequest.Parse(approval);
+            if (request.ChangeId != record.Id || request.OwnerSessionId != record.Owner.SessionId || request.Plan.Instance != originalInstance)
+                throw new ArgumentException("The split approval belongs to a different change or process.");
+            var plan = request.Plan;
+            scope = new(record.Id, request.PlanHash, attached,
+                Path.Combine(plan.Scope.OutputFolder, Path.GetFileNameWithoutExtension(plan.Scope.Master)), plan.OutputParent, null,
+                plan.Outputs.Select(row => row.Leaf).ToArray());
+        }
+        else
+        {
+            var request = ConfigurationSplitRestoreRequest.Parse(approval);
+            if (request.ChangeId != record.Id || request.OwnerSessionId != record.Owner.SessionId || request.Plan.Instance != originalInstance)
+                throw new ArgumentException("The split restore approval belongs to a different change or process.");
+            var plan = request.Plan;
+            scope = new(record.Id, request.PlanHash, attached, plan.OutputFolder, plan.OutputParent, plan.OutputIdentity,
+                plan.Items.Select(row => row.Leaf).ToArray(), plan.Items);
+        }
+        return ConfigurationSplitRecovery.Parse(scope.ToPayload());
     }
 
     private static bool HasLiveApproval(ChangeRecord change) => change.Approval is { } approval &&
@@ -1540,6 +1820,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         UntitledPartFirstSave? FirstSave) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
     private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
+    private sealed record SplitSubmission(JsonElement Original, ResolvedConfigurationSplit Split) : Submission(Original);
 
     private sealed class RunningWrite(string id, Job job, AgentSession session, InstanceRef instance, WritePreflightRequest? export,
         WriteRecoveryRequest? previousOutput, PackageSubmission? package, ResolvedPackagedFileWrite? packagedExport,
@@ -1566,6 +1847,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public LivePartWriteScope? LivePart { get; init; }
         public CreatedPartWriteScope? CreatedPart { get; init; }
         public FirstSaveWriteScope? FirstSave { get; init; }
+        public ResolvedConfigurationSplit? Split { get; init; }
+        public ConfigurationSplitRestoreScope? SplitRestore { get; set; }
+        public ConfigurationSplitRecovery? SplitIncomplete { get; init; }
         public Task<ToolResult> Completion { get; set; } = null!;
     }
 }

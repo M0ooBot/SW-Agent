@@ -15,6 +15,7 @@ internal static class ClosedRecipePortProbe
     private const string Root = @"C:\SwAgentSpikes\fixtures";
     private static readonly string[] UpgradeSeedNames = ["knob-1.sldprt", "knob-2.sldprt"];
     [ThreadStatic] private static SplitWitness? _split;
+    [ThreadStatic] private static SplitWitness? _interruptSplit;
 
     internal static JsonObject Run(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> hidden,
         HiddenDoc<ModelDoc2> writableHidden, CancellationToken cancel)
@@ -28,7 +29,80 @@ internal static class ClosedRecipePortProbe
             "prepareSplit" => PrepareSplit(app, args, writableHidden, cancel),
             "measureSplit" => SplitState(app, RequireSplit(args), cancel),
             "probeSplit" => ProbeSplit(app, args, hidden, writableHidden, cancel),
+            "measurePublishedSplit" => MeasurePublishedSplit(app, RequireSplit(args), hidden, cancel),
+            "armFirstSplitPublication" => ArmSplitPublication(app, RequireSplit(args), cancel),
             _ => throw new ArgumentException("Unknown closed recipe fixture action."),
+        };
+    }
+
+    private static JsonObject ArmSplitPublication(ISldWorks app, SplitWitness fixture, CancellationToken cancel)
+    {
+        _ = SplitState(app, fixture, cancel);
+        if (_interruptSplit is not null)
+            throw new IOException("A split checkpoint is already armed.");
+        _interruptSplit = fixture;
+        return new JsonObject { ["armed"] = true };
+    }
+
+    internal static void SplitPublished(ISldWorks app, ConfigurationSplitWriteRequest request, OutputDirectory output, int index)
+    {
+        if (index != 0 || _interruptSplit is not { } fixture ||
+            request.Plan.Scope.Master != fixture.Master || request.Plan.Master != fixture.MasterDisk ||
+            request.Plan.Scope.OutputFolder != fixture.Preview || request.Plan.OutputParent != StepOutputInventory.Wire(fixture.PreviewIdentity) ||
+            output.Path != Path.Combine(fixture.Preview, Path.GetFileNameWithoutExtension(fixture.Master)))
+            return;
+        _interruptSplit = null;
+        if (app.GetDocumentCount() != 0 || output.Find(request.Plan.Outputs[0].Leaf) is null ||
+            output.Find(request.Plan.Outputs[1].Leaf) is not null)
+            throw new IOException("The scoped publication checkpoint could not be re-established.");
+        throw new IOException("Injected disposable split interruption after exactly one native publication.");
+    }
+
+    private static JsonObject MeasurePublishedSplit(ISldWorks app, SplitWitness fixture,
+        HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
+    {
+        using var parent = OutputDirectory.Pin(fixture.Preview, fixture.PreviewIdentity);
+        var folder = Path.Combine(parent.Path, Path.GetFileNameWithoutExtension(fixture.Master));
+        var outputs = new JsonObject();
+        var siblings = new JsonArray();
+        if (Directory.Exists(folder))
+        {
+            using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
+            var expected = ConfigurationSplitOutputs.Plan(Path.GetFileNameWithoutExtension(fixture.Master),
+                ConfigurationSplitOutputs.DefaultFormat, fixture.Names);
+            foreach (var row in expected)
+            {
+                if (output.Find(row.Leaf) is null)
+                    continue;
+                var path = Path.Combine(output.Path, row.Leaf);
+                using var pinned = output.OpenForBackup(row.Leaf);
+                var depth = hidden.With(path, model =>
+                {
+                    if (model.Visible || !model.IsOpenedReadOnly() || ComObjects.AsStrings(model.GetConfigurationNames()) is not [var only] ||
+                        only != row.Configuration || KitReader.ActiveConfigurationOf(model, DocType.Part) != row.Configuration)
+                        throw new IOException("The independent public-output reopen did not match its approved configuration.");
+                    return LivePartDimension.Read(model, "D1@Boss-Extrude1");
+                }, cancel, allowedOpenWarnings: 0);
+                outputs[row.Configuration] = new JsonObject
+                {
+                    ["disk"] = JsonSerializer.SerializeToNode(pinned.State, JsonSerializerOptions.Web),
+                    ["depthMetres"] = depth,
+                };
+            }
+            foreach (var entry in Directory.EnumerateFileSystemEntries(output.Path).Select(Path.GetFileName))
+                if (!expected.Any(row => string.Equals(row.Leaf, entry, StringComparison.OrdinalIgnoreCase)))
+                    siblings.Add(entry);
+        }
+        if (app.GetDocumentCount() != 0 || LivePartWritePreflight.ReadFile(fixture.Source) != fixture.SourceDisk ||
+            LivePartWritePreflight.ReadFile(fixture.Master) != fixture.MasterDisk)
+            throw new IOException("The test master, source or session was not preserved.");
+        return new JsonObject
+        {
+            ["outputs"] = outputs,
+            ["siblings"] = siblings,
+            ["masterState"] = JsonSerializer.SerializeToNode(fixture.MasterDisk, JsonSerializerOptions.Web),
+            ["sourceState"] = JsonSerializer.SerializeToNode(fixture.SourceDisk, JsonSerializerOptions.Web),
+            ["documentCount"] = 0,
         };
     }
 

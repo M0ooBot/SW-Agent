@@ -72,3 +72,54 @@ and SHA-256 values matched their pre-dry-run values throughout. The
 exact intended output directory kept its identity and remained empty.
 SOLIDWORKS ended with zero open documents. The trace is
 `C:\SwAgentBuild\e2-public-first-save-candidate\split-package-retry.json`.
+
+### Public split candidate
+
+The candidate binds the installed script digest, the exact closed master and
+the list of vacant native output names to one normal confirmation. It creates
+a new per-master folder and moves only the approved files from the private
+verified stage. A competing name wins. An ordinary withdrawal first backs up
+every current file to its own change directory, then moves the exact files
+into escrow. The folder stays in place so that unrelated entries survive and
+the inverse can restore the archived bytes to the same paths.
+
+The journal records the complete set before the first file move. Recovery
+checks the directory and each file independently, preserving conflicts and
+continuing on exact siblings. A stop after the directory is created can leave
+an empty folder. If it occurs before the group journal is saved, the result
+reports the file states as unobserved. If the act reaches verification and
+the worker cannot complete its final receipt, a fresh confirmed restore can
+re-establish the exact completed set from the journal. It refuses if the
+approved current files and retained bytes can no longer be verified.
+
+On SOLIDWORKS 2026 SP0 the first installed public split published both
+files, but missing explicit null encoding in the Bridge's recovery
+locator prevented receipt verification. Change
+`c_01M7YQZC9Q4WCA14M1EY6W44Z9` ended `verify_incomplete` with the two
+files, backups and a confirmed restore route retained. The null-encoding
+regression covers both initial recovery and both inverse directions.
+
+The corrected installed Debug candidate executed the exact
+`split-configurations` script SHA-256
+`a10d33674901e3a26f40bbc5c0de01fc1d9ddb9d0856cc58af27791c39bb69f1`.
+Publication `c_01M7YR0XE5ETNMTQWYWC50G0W8` produced independently
+reopened one-configuration parts at 20 mm (`Default`) and 32 mm (`Long`).
+Confirmed withdrawal `c_01M7YR15F0B4GBQW79HKYKF49G` removed both files
+and preserved a later unrelated text file in the same folder. Confirmed
+replay `c_01M7YR182E0T93CR6KM433N888` restored both original SHA-256
+values on independent file identities and re-opened at the original depths.
+The master and source retained their exact bytes and identities across
+each round. The scoped Debug command approved the ordinary confirmation
+window with a matching change, action, destination and plan.
+
+The separate fixture `c_01M7YR1SZ65TVNZW9Q9TD1GP7J` injected a worker
+exception immediately after the real first native-file move. Automatic
+recovery moved that exact file into private escrow. The journal recorded
+the second item as unpublished, and independent observation found neither
+final file, the empty folder, unchanged source and master, and zero open
+documents. The successful and interrupted runs are
+`C:\SwAgentBuild\e2-split-checkpoint\public-split-retry.json` and
+`C:\SwAgentBuild\e2-split-checkpoint\public-split-interrupted.json`.
+The interruption was a synchronous test exception. Worker termination
+and the confirmed post-verification fallback have separate code paths and
+await native measurement.
