@@ -969,7 +969,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The paired standalone executor is unavailable."), clock.ElapsedMilliseconds);
                 var scope = PairedStandaloneScope.Parse(run.Payload);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-                return new Outcome(PairedStandalonePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel), null,
+                HiddenDoc<ModelDoc2>? recoveryReads = null;
+                if (scope.InterruptedFirstMember == true)
+                {
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    recoveryReads = new(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                }
+                return new Outcome(PairedStandalonePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, recoveryReads, cancel), null,
                     clock.ElapsedMilliseconds, 0, null);
             }
             if (run.Tool == FirstSaveWriteScope.Tool)

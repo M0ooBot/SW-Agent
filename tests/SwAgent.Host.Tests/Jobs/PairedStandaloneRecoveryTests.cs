@@ -67,6 +67,48 @@ public sealed class PairedStandaloneRecoveryTests
         Assert.Equal(sibling, result.Items[1].After);
     }
 
+    [Fact]
+    public void Fresh_first_member_recovery_and_its_inverse_never_reload_the_unchanged_sibling()
+    {
+        var original = Fixture();
+        var beforeRecovery = original.Parts.Select(Original).ToArray();
+        beforeRecovery[0] = Expected(original.Parts[0]);
+        var recovery = original with
+        {
+            Parts = original.Parts.Select((part, index) => part with
+            {
+                LiveModel = beforeRecovery[index].Model,
+                ExpectedResult = part.LiveModel,
+            }).ToArray(),
+        };
+        var scope = new PairedStandaloneScope(original.Instance, new(
+            new(original.Parts[0].Path, original.Parts[0].Dimension, .022),
+            new(original.Parts[1].Path, original.Parts[1].Dimension, .023)), InterruptedFirstMember: true);
+        var actual = beforeRecovery.ToArray();
+        var changes = new List<int>();
+        var restored = PairedStandaloneRestore.Run(scope, recovery, original, _ => actual.ToArray(), Reload,
+            _ => { }, CancellationToken.None, CancellationToken.None);
+        Assert.True(restored.Restored);
+        Assert.Equal(original.Parts.Select(Original).ToArray(), actual);
+
+        var inverse = original with
+        {
+            Parts = original.Parts.Select((part, index) => part with { ExpectedResult = beforeRecovery[index].Model }).ToArray(),
+        };
+        var replayed = PairedStandaloneRestore.Run(scope with { InterruptedFirstMember = null }, inverse, recovery,
+            _ => actual.ToArray(), Reload, _ => { }, CancellationToken.None, CancellationToken.None);
+        Assert.True(replayed.Restored);
+        Assert.Equal(beforeRecovery, actual);
+        Assert.Equal([0, 0], changes);
+
+        void Reload(int member, PairedStandaloneRestore.Observed before, PairedStandaloneModelState target, CancellationToken _)
+        {
+            Assert.Equal(before, actual[member]);
+            changes.Add(member);
+            actual[member] = before with { Model = target };
+        }
+    }
+
     private static PairedStandaloneBackup Fixture()
     {
         var first = State(.020, false, 'A');

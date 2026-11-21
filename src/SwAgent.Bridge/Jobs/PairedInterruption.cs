@@ -9,6 +9,16 @@ namespace SwAgent.Bridge.Jobs;
 /// <summary>Reads historical paired observations without attesting current open-model state.</summary>
 internal static class PairedInterruption
 {
+    internal static bool HasVerifiedFirstMemberOnly(JsonObject proof) =>
+        Text(proof, "phase") == "running" && proof["members"] is JsonArray
+        {
+            Count: 2,
+        } members && members[0] is JsonObject first && members[1] is JsonObject second &&
+        first["inFlight"] is null && second["inFlight"] is null &&
+        Text(first, "lastVerified") == "expected" && Text(second, "lastVerified") == "original" &&
+        first["attempted"] is JsonValue firstAttempt && firstAttempt.TryGetValue<bool>(out var started) && started &&
+        second["attempted"] is JsonValue secondAttempt && secondAttempt.TryGetValue<bool>(out var next) && !next;
+
     internal static JsonObject? Read(string directory, PairedStandaloneWriteRequest approved)
     {
         try
@@ -37,8 +47,9 @@ internal static class PairedInterruption
                     retained["disk"]?.Deserialize<WriteFileState>(JsonSerializerOptions.Web) != original.Disk ||
                     members[index] is not JsonObject item || Text(item, "path") != target.Target ||
                     Text(item, "lastVerified") is not { } endpoint || endpoint is not ("original" or "expected") ||
-                    item["inFlight"] is not null && Text(item, "inFlight") is not ("applying" or "compensating") ||
-                    phase == "prepared" && (endpoint != "original" || item["inFlight"] is not null) ||
+                    item["attempted"] is not JsonValue attempt || !attempt.TryGetValue<bool>(out var attempted) ||
+                    item["inFlight"] is not null && (!attempted || Text(item, "inFlight") is not ("applying" or "compensating")) ||
+                    phase == "prepared" && (endpoint != "original" || attempted) ||
                     phase == "verified" && (endpoint != "expected" || item["inFlight"] is not null) ||
                     item["model"] is not JsonObject model || Text(model, "contentSha256") is not { Length: 64 } content ||
                     !content.All(char.IsAsciiHexDigit) ||

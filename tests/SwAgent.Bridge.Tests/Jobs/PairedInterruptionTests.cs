@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Core.Ipc;
 using Xunit;
@@ -25,8 +26,8 @@ public sealed class PairedInterruptionTests
         var plan = new PairedStandaloneWritePlan(scope, Guid.NewGuid().ToString("N"), scope.Edit.Second.Target, before);
         var approved = new PairedStandaloneWriteRequest("c_01M7X91056B448GF66X067ZEHN", "owner",
             Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
-        var first = new { path = scope.Edit.First.Target, lastVerified = "expected", model = new { contentSha256 = changed, metres = .022, dirty = true } };
-        var second = new { path = scope.Edit.Second.Target, lastVerified = "original", model = new { contentSha256 = digest, metres = .020, dirty = false } };
+        var first = new { path = scope.Edit.First.Target, lastVerified = "expected", attempted = true, model = new { contentSha256 = changed, metres = .022, dirty = true } };
+        var second = new { path = scope.Edit.Second.Target, lastVerified = "original", attempted = false, model = new { contentSha256 = digest, metres = .020, dirty = false } };
         var manifest = JsonSerializer.SerializeToUtf8Bytes(new
         {
             approved.ChangeId,
@@ -52,7 +53,11 @@ public sealed class PairedInterruptionTests
         }, JsonSerializerOptions.Web)!.AsObject();
         File.WriteAllText(checkpointPath, proof.ToJsonString());
 
-        Assert.Equal("expected", PairedInterruption.Read(folder.Path, approved)!["members"]![0]!["lastVerified"]!.GetValue<string>());
+        var observed = Assert.IsType<JsonObject>(PairedInterruption.Read(folder.Path, approved));
+        Assert.Equal("expected", observed["members"]![0]!["lastVerified"]!.GetValue<string>());
+        Assert.True(PairedInterruption.HasVerifiedFirstMemberOnly(observed));
+        observed["members"]![1]!["attempted"] = true;
+        Assert.False(PairedInterruption.HasVerifiedFirstMemberOnly(observed));
 
         proof["phase"] = "verified";
         File.WriteAllText(checkpointPath, proof.ToJsonString());

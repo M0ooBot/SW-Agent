@@ -11,15 +11,15 @@ internal sealed class PairedStandaloneProgress(OutputDirectory directory, Paired
     private const string ProgressLeaf = "paired-standalone-progress.json";
     private readonly Member[] _members = request.Plan.Current.Select((part, index) =>
         new Member(index == 0 ? request.Plan.Scope.Edit.First.Target : request.Plan.Scope.Edit.Second.Target,
-            "original", new(part.ContentSha256, part.Metres, part.Dirty), null)).ToArray();
+            "original", new(part.ContentSha256, part.Metres, part.Dirty), false, null)).ToArray();
 
-    private sealed record Member(string Path, string LastVerified, PairedStandaloneModelState Model, string? InFlight);
+    private sealed record Member(string Path, string LastVerified, PairedStandaloneModelState Model, bool Attempted, string? InFlight);
 
     internal void Prepare() => Write("prepared");
 
     internal void Attempt(int index, bool compensating)
     {
-        _members[index] = _members[index] with { InFlight = compensating ? "compensating" : "applying" };
+        _members[index] = _members[index] with { Attempted = true, InFlight = compensating ? "compensating" : "applying" };
         Write("running");
     }
 
@@ -36,7 +36,21 @@ internal sealed class PairedStandaloneProgress(OutputDirectory directory, Paired
         Write("running");
     }
 
-    internal void VerifyPair() => Write("verified");
+    internal void VerifyPair(IReadOnlyList<PairedStandaloneRestore.Observed> verified)
+    {
+        for (var index = 0; index < _members.Length; index++)
+        {
+            if (!verified[index].BodyVerified || verified[index].Disk != request.Plan.Current[index].Disk)
+                throw new IOException("The paired progress receipt requires both final verified native endpoints.");
+            _members[index] = _members[index] with
+            {
+                LastVerified = "expected",
+                Model = verified[index].Model,
+                InFlight = null,
+            };
+        }
+        Write("verified");
+    }
 
     private void Write(string phase)
     {

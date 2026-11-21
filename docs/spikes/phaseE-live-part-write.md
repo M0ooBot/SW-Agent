@@ -541,5 +541,26 @@ isolated worker and bridge exited normally.
 See `public-paired-standalone-04.json` and
 `public-paired-standalone-fault-01.json` under
 `C:\SwAgentBuild\e2-open-upgrade-candidate`. The injected live
-compensation was measured in the original worker. Hard process loss
-and recovery after restart require separate native evidence.
+compensation was measured in the original worker.
+
+A separate registered hard-loss trial terminated the exact worker
+after its first durable verified member checkpoint in
+`c_01M7ZAE4KTKM6DA94XC2E2DWGW`. The outcome was `partial`. Its
+historical first member was the attempted, verified 22 mm dirty
+result. The second member had never been attempted and its last
+verified state was the original clean 20 mm. Both current live and
+disk results were reported unobserved. The receipt retained all six
+native copies and their manifest seal. After a separate full Bridge
+restart, the same receipt was available and an undo request against
+the diagnostic build was refused.
+
+A separately attached worker sampled the same two viewports and
+saved paths on the original SOLIDWORKS generation. The actual first
+member remained dirty at 22 mm without a disk write. The second
+member's full measured row matched its earlier snapshot. An
+independent zero-warning native reopen verified the retained dirty
+first copy, and the prospective private rebuild matched its oriented
+body and native content. The disposable pair closed after the
+archive verified. The final registered inventory was empty and the
+isolated clients exited normally. See
+`public-paired-hard-loss-01.json` in the same evidence folder.

@@ -624,7 +624,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     var restore = (RestoreSubmission)request;
                     if (changes.Find(restore.PriorChangeId) is not { } prior)
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
-                    if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null)
+                    if (prior.Stage != ChangeStage.Done || prior.Approval is null)
+                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
+                    var interruptedPairSeal = prior.UndoAvailable ? null : RetainedPairedPrefix(prior, instance);
+                    if (!prior.UndoAvailable && interruptedPairSeal is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
                     if (HasSplitApproval(prior))
                     {
@@ -723,13 +726,17 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed paired standalone restore is unavailable."));
                         var approved = PairedStandaloneWriteRequest.Parse(prior.Approval.Value);
                         if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
-                            approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt ||
-                            ReceiptText(receipt, "manifestSha256") is not { } seal || !IsSha256(seal) ||
+                            approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt)
+                            throw new ArgumentException("The retained paired restore does not match the exact approval and verified two-part state.");
+                        var seal = interruptedPairSeal ?? ReceiptText(receipt, "manifestSha256");
+                        if (!IsSha256(seal) || interruptedPairSeal is null &&
                             !VerifiedPairedReceipt(prior.Id, approved.PlanHash, approved.Plan, receipt))
                             throw new ArgumentException("The retained paired restore does not match the exact approval and verified two-part state.");
-                        paired = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, seal);
+                        paired = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, seal,
+                            InterruptedFirstMember: interruptedPairSeal is null ? null : true);
                         preflight = paired.ToPayload();
-                        (preflightTool, publicTool, summary) = (PairedStandaloneScope.Tool, UndoTool, "Inspect paired open part restore");
+                        (preflightTool, publicTool, summary) = (PairedStandaloneScope.Tool, UndoTool,
+                            interruptedPairSeal is null ? "Inspect paired open part restore" : "Inspect the interrupted first part");
                     }
                     else
                     {
@@ -1317,22 +1324,34 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var payload = request.ToPayload();
         _ = PairedStandaloneWriteRequest.Parse(payload);
         var restoring = scope.PriorChangeId is not null;
-        var action = restoring ? "Restore open parts" : "Edit open parts";
+        var preserveSecond = plan.Desired is [_, var second] && MatchesBefore(second, plan.Current[1]);
+        var action = scope.InterruptedFirstMember == true ? "Recover first open part" :
+            preserveSecond ? "Restore first open part" : restoring ? "Restore open parts" : "Edit open parts";
         LivePartDimensionEdit[] edits = [scope.Edit.First, scope.Edit.Second];
         var paths = edits.Select((edit, index) =>
         {
             var before = plan.Current[index];
             var after = plan.Desired?[index].Metres ?? edit.Metres;
-            return new WriteApprovalPath(FormattableString.Invariant($"{before.Metres * 1000:G12} mm → {after * 1000:G12} mm"),
+            var label = preserveSecond && index == 1
+                ? FormattableString.Invariant($"Retain {before.Metres * 1000:G12} mm {(before.Dirty ? "unsaved" : "clean")}")
+                : FormattableString.Invariant($"{before.Metres * 1000:G12} mm → {after * 1000:G12} mm");
+            return new WriteApprovalPath(label,
                 edit.Target, before.Disk.Sha256);
         }).ToArray();
-        var purpose = restoring
+        var purpose = scope.InterruptedFirstMember == true
+            ? $"Recover only the first part's original live state from interrupted change {scope.PriorChangeId}. Retain its independent saved bytes and both live and saved states of the second part. Keep both windows open."
+            : preserveSecond
+            ? $"Restore the first live part from change {scope.PriorChangeId}. Preserve the second part's live state, both windows and both saved files."
+            : restoring
             ? $"Restore the two approved live models from change {scope.PriorChangeId}. Keep both windows open and both saved files unchanged."
             : "Edit the two approved driving dimensions in memory. Keep both windows open and both saved files unchanged. Retain independent native backups.";
         var review = Approval(running, restoring ? "backup restore" : "edits-open-document", purpose, action,
             scope.Edit.First.Target, restoring ? null : PairedStandaloneEdit.Code, paths,
             Path.Combine(backupsDirectory, running.Id), request.PlanHash, paths.Length);
         return new(PairedStandaloneWriteRequest.Tool, payload, nonce, request.PlanHash, review);
+
+        static bool MatchesBefore(PairedStandaloneDesired saved, PairedStandaloneCurrent before) =>
+            saved.Metres == before.Metres && saved.Dirty == before.Dirty && saved.ContentSha256 == before.ContentSha256;
     }
 
     private PreparedWrite PrepareConfigurationSplit(RunningWrite running, ResolvedConfigurationSplit split, JsonObject observed)
@@ -2008,6 +2027,23 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private static bool HasPairedApproval(ChangeRecord change) => change.Approval is { ValueKind: JsonValueKind.Object } approval &&
         approval.TryGetProperty(PairedStandaloneWriteRequest.ApprovalField, out _);
 
+    private string? RetainedPairedPrefix(ChangeRecord prior, InstanceRef instance)
+    {
+        if (prior.Outcome != "partial" || prior.ReportError is not (ErrorCode.QueryFailed or ErrorCode.BridgeRestarted) ||
+            !HasPairedApproval(prior) ||
+            !prior.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
+            prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
+            PairedStandaloneWriteRequest.Parse(prior.Approval!.Value) is not { Plan.Scope.PriorChangeId: null } approved ||
+            approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
+            approved.Plan.Scope.Instance != instance ||
+            PairedInterruption.Read(Path.Combine(backupsDirectory, prior.Id), approved) is not { } proof ||
+            !PairedInterruption.HasVerifiedFirstMemberOnly(proof) ||
+            prior.Report is not { } report ||
+            ReceiptText(report, "retainedManifestSha256") != ReceiptText(proof, "manifestSha256"))
+            return null;
+        return ReceiptText(proof, "manifestSha256");
+    }
+
     private ToolResult FinishInterruptedPaired(string id, ChangeStage stage, PairedStandaloneScope scope, ToolResult result)
     {
         var processExited = isRunning(scope.Instance.Pid, scope.Instance.Start) == false;
@@ -2040,6 +2076,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ["lastVerifiedModel"] = member?["model"]?.DeepClone(),
                 ["lastVerifiedDisk"] = member is not null && approved is not null
                     ? JsonSerializer.SerializeToNode(approved.Plan.Current[index].Disk, JsonSerializerOptions.Web) : null,
+                ["attemptedBeforeInterruption"] = member?["attempted"]?.DeepClone(),
                 ["inFlightAtLastCheckpoint"] = member?["inFlight"]?.DeepClone(),
                 ["savedBackup"] = RetainedLoadedArchive(id, $"part-{number}-saved.SLDPRT"),
                 ["liveBackup"] = RetainedLoadedArchive(id, $"part-{number}-live.SLDPRT"),

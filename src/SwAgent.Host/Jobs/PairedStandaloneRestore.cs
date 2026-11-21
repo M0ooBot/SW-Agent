@@ -81,7 +81,7 @@ internal static class PairedStandaloneRestore
 
     // Called only after the actor has confirmed both paths, the exact visible models,
     // saved files, the two native backups, and each private reconstruction.
-    internal static Result Run(PairedStandaloneBackup current, PairedStandaloneBackup prior,
+    internal static Result Run(PairedStandaloneScope scope, PairedStandaloneBackup current, PairedStandaloneBackup prior,
         Func<CancellationToken, IReadOnlyList<Observed>> observePair,
         Action<int, Observed, PairedStandaloneModelState, CancellationToken> reloadAndReplay,
         Action<string> startCompensation, CancellationToken cancel, CancellationToken compensation)
@@ -92,7 +92,7 @@ internal static class PairedStandaloneRestore
         var before = current.Parts.Select(part => new Observed(part.Disk, part.LiveModel)).ToArray();
         var desired = prior.Parts.Select(part => new Observed(part.Disk, part.LiveModel)).ToArray();
         if (!current.Parts.Select(part => part.ExpectedResult).SequenceEqual(desired.Select(item => item.Model)) ||
-            !prior.Parts.Select(part => part.ExpectedResult).SequenceEqual(before.Select(item => item.Model)))
+            !prior.Parts.Select((_, index) => prior.PredecessorEndpoint(scope, index)).SequenceEqual(before))
             throw new IOException("The exact current and desired live pair does not match both sealed receipts.");
         var attempted = 0;
         var expected = before.ToArray();
@@ -102,6 +102,8 @@ internal static class PairedStandaloneRestore
             for (var index = 0; index < desired.Length; index++)
             {
                 RequirePair(expected, cancel);
+                if (expected[index] == desired[index])
+                    continue;
                 attempted = index + 1;
                 reloadAndReplay(index, expected[index], desired[index].Model, cancel);
                 expected[index] = desired[index];

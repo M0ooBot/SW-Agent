@@ -167,6 +167,15 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
         _ = ReadManifest(directory, seal);
     }
 
+    internal static bool UsesExpectedEndpoint(PairedStandaloneScope scope, int index) =>
+        scope.InterruptedFirstMember != true || index == 0;
+
+    internal PairedStandaloneRestore.Observed PredecessorEndpoint(PairedStandaloneScope scope, int index)
+    {
+        var part = Parts[index];
+        return new(part.Disk, UsesExpectedEndpoint(scope, index) ? part.ExpectedResult! : part.LiveModel);
+    }
+
     internal static string SavedLeaf(int index) => $"part-{index + 1}-saved.SLDPRT";
     internal static string LiveLeaf(int index) => $"part-{index + 1}-live.SLDPRT";
     internal static string ExpectedLeaf(int index) => $"part-{index + 1}-expected.SLDPRT";

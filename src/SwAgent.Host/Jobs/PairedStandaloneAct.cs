@@ -54,7 +54,7 @@ internal static class PairedStandaloneAct
             var retained = prior.Parts.Select(part => new PairedStandaloneDesired(part.Saved, part.Live,
                 part.LiveModel.Metres, part.LiveModel.Dirty, part.LiveModel.ContentSha256));
             if (plan.Desired is null || !retained.SequenceEqual(plan.Desired) ||
-                !prior.Parts.Select(part => new PairedStandaloneRestore.Observed(part.Disk, part.ExpectedResult!)).SequenceEqual(original))
+                !prior.Parts.Select((_, index) => prior.PredecessorEndpoint(scope, index)).SequenceEqual(original))
                 throw new IOException("The desired archive does not match this approved inverse and current pair.");
         }
         using var firstWitness = PrepareWitness(0);
@@ -76,7 +76,7 @@ internal static class PairedStandaloneAct
         if (prior is not null)
         {
             acknowledge(ChangeBoundary.Acting);
-            var result = PairedStandaloneRestore.Run(current, prior, Observe, ReloadAndReplay,
+            var result = PairedStandaloneRestore.Run(scope, current, prior, Observe, ReloadAndReplay,
                 BeginCompensation, cancel, compensation);
             if (!result.Restored)
                 return Partial(result);
@@ -126,8 +126,11 @@ internal static class PairedStandaloneAct
                 else
                 {
                     var predecessor = prior.Parts[index];
-                    PairedStandaloneBodyWitness.RequireArchive(priorDirectory!, PairedStandaloneBackup.ExpectedLeaf(index),
-                        predecessor.ExpectedNative!, part.Dimension, predecessor.ExpectedResult!, archiveReads,
+                    var usesExpected = PairedStandaloneBackup.UsesExpectedEndpoint(scope, index);
+                    var currentLeaf = usesExpected ? PairedStandaloneBackup.ExpectedLeaf(index) : PairedStandaloneBackup.LiveLeaf(index);
+                    var expectedPriorBody = usesExpected ? predecessor.ExpectedNative! : predecessor.Live;
+                    PairedStandaloneBodyWitness.RequireArchive(priorDirectory!, currentLeaf,
+                        expectedPriorBody, part.Dimension, prior.PredecessorEndpoint(scope, index).Model, archiveReads,
                         MatchesOriginal, cancel);
                     expected[index] = PairedStandaloneRestore.Rehearse(priorDirectory!, predecessor, index,
                         predecessor.LiveModel, directory, privateRehearsal, RequirePrepared, Retain, cancel);
@@ -142,7 +145,8 @@ internal static class PairedStandaloneAct
                             }, cancel);
                 }
                 PairedStandaloneBodyWitness.RequireArchive(directory, PairedStandaloneBackup.ExpectedLeaf(index),
-                    witness!.File, part.Dimension, expected[index], archiveReads, witness.Matches, cancel);
+                    witness!.File, part.Dimension, expected[index], archiveReads,
+                    partDoc => witness.Matches(partDoc) && (expected[index] != part.LiveModel || MatchesOriginal(partDoc)), cancel);
                 return witness;
             }
             catch
@@ -163,7 +167,7 @@ internal static class PairedStandaloneAct
                 throw new IOException("The final standalone pair no longer matches the independently verified result.");
             RequireArchives();
             verifySaved?.Invoke();
-            progress.VerifyPair();
+            progress.VerifyPair(desired);
             return Receipt("verified", after, null, compensated: false);
         }
 

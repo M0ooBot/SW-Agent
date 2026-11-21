@@ -8,7 +8,8 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>Binds a paired edit or inverse to the exact attached process.</summary>
 public sealed record PairedStandaloneScope(InstanceRef Instance, PairedStandaloneEdit Edit, string? PriorChangeId = null,
-    string? PriorPlanHash = null, string? PriorManifestHash = null)
+    string? PriorPlanHash = null, string? PriorManifestHash = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? InterruptedFirstMember = null)
 {
     /// <summary>The guarded paired preflight worker operation.</summary>
     public const string Tool = "paired_standalone_preflight";
@@ -32,6 +33,7 @@ public sealed record PairedStandaloneScope(InstanceRef Instance, PairedStandalon
     {
         if (Instance is not { Pid: > 0, Start: var started } || started == default || Edit is null ||
             (PriorChangeId is null) != (PriorPlanHash is null) || (PriorChangeId is null) != (PriorManifestHash is null) ||
+            InterruptedFirstMember is not null && (InterruptedFirstMember != true || PriorChangeId is null) ||
             PriorChangeId is not null && (!WriteActRequest.IsChangeId(PriorChangeId) ||
                 !LivePartWriteScope.IsHash(PriorPlanHash) || !LivePartWriteScope.IsHash(PriorManifestHash)))
             throw new ArgumentException("The paired standalone scope is invalid.");
