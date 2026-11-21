@@ -214,12 +214,12 @@ internal static class PairedStandaloneAct
             }
             catch (Exception error) when (enteredAct && PairedStandaloneRestore.IsObservedFailure(error))
             {
+                if (error is LiveEditDiskVerification.ChangedException)
+                    throw;
                 var journaledAttempt = attempted;
                 try
                 {
                     using var fence = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                if (error is LiveEditDiskVerification.ChangedException)
-                    throw;
                     VerifyProtectedFiles(fence.Token);
                 }
                 catch (Exception observationError) when (PairedStandaloneRestore.IsObservedFailure(observationError) &&
@@ -235,10 +235,6 @@ internal static class PairedStandaloneAct
                     BeginCompensation, compensation));
             }
             finally { observationOnDisk?.Dispose(); }
-        }
-
-        void ReloadAndReplay(int index, PairedStandaloneRestore.Observed source, PairedStandaloneModelState target, CancellationToken token)
-        {
 
             void VerifyProtectedFiles(CancellationToken token)
             {
@@ -250,6 +246,10 @@ internal static class PairedStandaloneAct
                 });
                 LiveEditDiskVerification.RequireUnchanged(changed, files, report);
             }
+        }
+
+        void ReloadAndReplay(int index, PairedStandaloneRestore.Observed source, PairedStandaloneModelState target, CancellationToken token)
+        {
             if (savedCoverageLost)
                 throw new IOException("The exact saved pair lost file observation. The retained states were preserved.");
             var part = current.Parts[index];
