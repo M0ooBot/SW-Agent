@@ -97,6 +97,7 @@ internal static class Program
     private static bool _nativeClosedPart;
     private static string? _documentRefusal;
     private static bool _livePartEdit;
+    private static bool _createdPartWrite;
     private static bool _fakeLiveDirty;
     private static bool _packagedNativeClosedPart;
     private static bool _packagedNativeFeature;
@@ -160,6 +161,7 @@ internal static class Program
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
+                case "--fake-created-part-write": _createdPartWrite = true; break;
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
@@ -287,6 +289,8 @@ internal static class Program
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
                     capabilities.Add(LivePartWriteScope.Capability);
+                if (_createdPartWrite)
+                    capabilities.Add(CreatedPartWriteScope.Capability);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -628,6 +632,18 @@ internal static class Program
                 _fakeLiveDirty = liveAct.Plan.Scope.PriorChangeId is null || liveAct.Plan.RestoreDirty;
                 return FakeWriteAct(run, liveAct.ChangeId, liveAct.OwnerSessionId, liveAct.Nonce, liveAct.PlanHash,
                     liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target);
+            case CreatedPartWriteScope.Tool when _createdPartWrite:
+                var createdScope = CreatedPartWriteScope.Parse(run.Payload);
+                var createdPlan = createdScope.PriorLease is not null
+                    ? new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", true, new string('c', 64), 57)
+                    : new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", false,
+                        TemplateFile: createdScope.PriorChangeId is null ? @"C:\Templates\Part.prtdot" : null,
+                        TemplateState: createdScope.PriorChangeId is null ? new WriteFileState(new(1, 2, 4), 115, new string('A', 64)) : null);
+                return Value(run, new { summary = "Observed an eligible untitled part.", createdPartPlan = createdPlan.ToJson() });
+            case CreatedPartWriteRequest.Tool when _createdPartWrite:
+                var createdAct = CreatedPartWriteRequest.Parse(run.Payload);
+                return FakeWriteAct(run, createdAct.ChangeId, createdAct.OwnerSessionId, createdAct.Nonce, createdAct.PlanHash,
+                    createdAct.Plan.Scope.Instance, "", null, cancel, createdPart: createdAct);
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -754,7 +770,8 @@ internal static class Program
         }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
-        InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null)
+        InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null,
+        CreatedPartWriteRequest? createdPart = null)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
@@ -774,6 +791,10 @@ internal static class Program
         if (liveTarget is not null)
             return Value(run, new { summary = "Verified the live part.", stage = "verified", planHash, changeId,
                 target = liveTarget, manifestSha256 = new string('D', 64) });
+        if (createdPart is not null)
+            return Value(run, new { summary = "Verified the untitled part.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
+                lease = createdPart.Plan.Scope.PriorLease is null ? Guid.NewGuid() : (Guid?)null,
+                manifestSha256 = createdPart.Plan.Scope.PriorLease is null ? null : new string('E', 64) });
         if (package is null)
             return Value(run, new { stage = "verified", planHash, fileName });
         return Value(run, new

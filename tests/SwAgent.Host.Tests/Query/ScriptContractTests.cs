@@ -14,6 +14,22 @@ namespace SwAgent.Host.Tests.Query;
 public sealed class ScriptContractTests
 {
     [Fact]
+    public async Task The_untitled_creation_body_compiles_and_checks_the_scoped_document()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(CreatedPartWriteScope.Code, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        await InSta(() =>
+        {
+            var context = Context(cancel);
+            approved.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), context);
+            Assert.True(ResultOf(context)(out var result));
+            Assert.False(result!.GetValue<bool>());
+        });
+    }
+
+    [Fact]
     public async Task The_closed_export_snippet_compiles_but_a_read_context_has_no_export_grant()
     {
         using var cache = new QueryCache(Queries.Compiler);

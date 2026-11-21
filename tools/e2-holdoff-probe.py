@@ -10,7 +10,7 @@ from queue import Empty, Queue
 from subprocess import PIPE, CalledProcessError, Popen, TimeoutExpired, run
 from threading import Thread
 from time import monotonic, sleep
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 def capture_fixture_passed(evidence):
@@ -222,7 +222,16 @@ def connect(args, stack):
     test_job = next((entry for entry in tools if entry["name"] == "test_job"), None)
     if test_job is None or "undoProbe" not in test_job["inputSchema"]["properties"]["what"]["enum"]:
         raise RuntimeError("Use the matching Debug bridge built with EnableHoldOffProbe=true.")
-    if tool("sw_query", code="OpenDocuments().Count", deadline=deadline).get("value") != 0:
+    bystander = getattr(args, "known_bystander", None)
+    if bystander:
+        initial = tool("sw_query", code="OpenDocuments()", deadline=deadline).get("value") or []
+        if (len(initial) != 1 or initial[0]["Path"].casefold() != bystander.casefold()
+                or not initial[0]["Visible"] or not initial[0]["Dirty"]):
+            raise RuntimeError("The disposable generation does not contain exactly the expected dirty bystander.")
+        if not tool("test_job", what="createdPartProbe", args={"knownBystander": bystander},
+                    timeoutSeconds=30, deadline=deadline).get("ok"):
+            raise RuntimeError("The expected dirty 22 mm bystander did not pass its read-only check.")
+    elif tool("sw_query", code="OpenDocuments().Count", deadline=deadline).get("value") != 0:
         raise RuntimeError("The disposable SolidWorks process must have an empty document inventory.")
     return tool
 
@@ -234,7 +243,12 @@ if __name__ == "__main__":
     parser.add_argument("utc_start_ticks", type=int, help="Disposable process generation")
     parser.add_argument("fixture_run", help="Existing spike 02 fixture run ID")
     parser.add_argument("--tray", action="store_true", help="Show the real tray and its Release input notification")
+    parser.add_argument("--known-bystander-fixture", type=lambda value: UUID(value).hex,
+                        help="Fixture ID for the single dirty 22 mm bystander in the public creation trial")
     args = parser.parse_args()
+    args.known_bystander = (
+        rf"C:\SwAgentSpikes\fixtures\phaseD-undo-{args.known_bystander_fixture}\dimension.SLDPRT"
+        if args.known_bystander_fixture else None)
     for filename in ("SwAgent.Bridge.exe", "SwAgent.Shim.exe", "worker/SwAgent.Host.exe"):
         if not (args.app / filename).is_file():
             parser.error(f"Missing build output {filename}")
@@ -335,8 +349,25 @@ if __name__ == "__main__":
             fields["cleanupToken"] = cleanup_token
         return tool("test_job", what="createdPartProbe", args=fields, timeoutSeconds=75)
 
+    def create_public_part():
+        """Run the public targetless snippet with the opt-in untitled capability."""
+        return tool("sw_run_snippet", code="ctx.SetResult(ctx.Document is not null);",
+                    purpose="Create a visible untitled test part", effects="edits-open-document",
+                    newDocument="part")
+
+    def created_part_fixture(receipt, action="sample"):
+        """Edit or inspect only the exact live part in a public creation or recovery receipt."""
+        return tool("test_job", what="createdPartProbe", args=dict(
+            fixture=action, changeId=receipt["changeId"], lease=receipt["lease"]), timeoutSeconds=75)
+
+    def known_bystander():
+        """Measure the pre-existing bystander without activating, editing or closing it."""
+        if not args.known_bystander:
+            raise RuntimeError("No pre-existing bystander was specified.")
+        return tool("test_job", what="createdPartProbe", args={"knownBystander": args.known_bystander}, timeoutSeconds=30)
+
     def restore_rebuilt_capture_control():
         """Run the standalone restore control from the last verified private rebuild."""
         return fixture("restoreRebuiltCaptureControl", fixture="dimension")
 
-    print("Disposable process verified empty. Use the fixture and measure functions interactively.")
+    print("Disposable process inventory verified. Use the fixture and measure functions interactively.")

@@ -29,7 +29,8 @@ internal partial class WriteApprovalWindow : Window
         Scope.Text = Describe(approval);
         ConfirmButton.Content = approval.Action + (approval.PartCount > 1
             ? " parts"
-            : string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");
+            : approval.Action is "Close" or "Recover" ||
+                string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");
         _arming = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = ArmDelay };
         _arming.Tick += (_, _) =>
         {

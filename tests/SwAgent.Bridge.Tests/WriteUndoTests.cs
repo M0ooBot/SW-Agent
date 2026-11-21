@@ -20,6 +20,53 @@ public sealed class WriteUndoTests
     private static readonly string[] Targets = [Source];
 
     [Fact]
+    public async Task Untitled_creation_then_close_and_recovery_use_durable_exact_receipts()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-created-part-write"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (reply, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = CreatedPartWriteScope.Code,
+            purpose = "Create the visible part",
+            effects = "edits-open-document",
+            newDocument = "part",
+        });
+        var created = reply["pending"] is null ? reply : await Final(client, reply["id"]!.GetValue<string>());
+        Assert.True(created["outcome"]!.GetValue<string>() == "ok", created.ToJsonString());
+        Assert.Equal("backup", created["undo"]!.GetValue<string>());
+        var originalLease = Guid.Parse(created["lease"]!.GetValue<string>());
+        var closed = await Undo(created["changeId"]!.GetValue<string>(), "Close", originalLease, null);
+        Assert.Equal(new string('E', 64), closed["manifestSha256"]!.GetValue<string>());
+        var recovered = await Undo(closed["changeId"]!.GetValue<string>(), "Recover", null, new string('E', 64));
+        Assert.NotEqual(originalLease, Guid.Parse(recovered["lease"]!.GetValue<string>()));
+
+        async Task<JsonObject> Undo(string prior, string action, Guid? lease, string? seal)
+        {
+            var (pending, error) = await client.CallAsync("sw_undo_change", new { changeId = prior });
+            Assert.False(error, pending.ToJsonString());
+            var (review, accept) = await presenter.Next();
+            var id = pending["id"]!.GetValue<string>();
+            Assert.Equal(action, review.Action);
+            Assert.Equal("Part-renamed", review.Destination);
+            var approval = CreatedPartWriteRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+            Assert.Equal(prior, approval.Plan.Scope.PriorChangeId);
+            Assert.Equal(lease, approval.Plan.Scope.PriorLease);
+            Assert.Equal(seal, approval.Plan.Scope.PriorManifestHash);
+            accept.SetResult(true);
+            var result = await Final(client, id);
+            Assert.Equal("restored", result["outcome"]!.GetValue<string>());
+            Assert.Equal("backup", result["undo"]!.GetValue<string>());
+            return result;
+        }
+    }
+
+    [Fact]
     public async Task Live_edit_and_two_explicit_restores_use_the_same_durable_gate()
     {
         var presenter = new Presenter();

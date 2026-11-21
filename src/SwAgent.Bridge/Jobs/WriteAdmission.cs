@@ -356,6 +356,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     live && HasLiveApproval(live))
                     FinishInterruptedLive(live.Id, live.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The bridge restarted before the live part operation could be verified."));
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } created && HasCreatedPartApproval(created))
+                    FinishInterruptedCreatedPart(created.Id, created.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
+                        "The worker can no longer prove the untitled part's live identity. Open windows were preserved."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } dryRun && IsPackagedDryRun(dryRun))
                     changes.Finish(dryRun.Id, dryRun.Stage, "verify_incomplete", undoAvailable: false,
                         WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
@@ -393,6 +396,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 WritePreflightRequest? export = null;
                 WriteRecoveryRequest? previous = null;
                 LivePartWriteScope? livePart = null;
+                CreatedPartWriteScope? createdPart = null;
                 PackageSubmission? package = null;
                 ResolvedPackagedFileWrite? packagedExport = null;
                 PackagedFileProvenance? provenance = null;
@@ -428,7 +432,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 }
                 else if (request is DocumentSubmission document)
                 {
-                    if (document.Edit is { } edit &&
+                    if (CreatedPartWriteScope.Accepts(document.Original, document.Scope) &&
+                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.Capability))
+                    {
+                        createdPart = new(instance);
+                        preflight = createdPart.ToPayload();
+                        (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled part creation");
+                    }
+                    else if (document.Edit is { } edit &&
                         HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability))
                     {
                         livePart = new(instance, edit);
@@ -460,7 +471,22 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
                     if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    if (HasLiveApproval(prior))
+                    if (HasCreatedPartApproval(prior))
+                    {
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.Capability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled part restore is unavailable."));
+                        var approved = CreatedPartWriteRequest.Parse(prior.Approval.Value);
+                        if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
+                            approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt)
+                            throw new ArgumentException("The retained untitled part approval does not match the attached generation.");
+                        var lease = Guid.TryParse(ReceiptText(receipt, "lease"), out var token) && token != Guid.Empty ? token : (Guid?)null;
+                        var seal = ReceiptText(receipt, "manifestSha256");
+                        createdPart = new(instance, prior.Id, lease, seal);
+                        _ = CreatedPartWriteScope.Parse(createdPart.ToPayload());
+                        preflight = createdPart.ToPayload();
+                        (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, UndoTool, "Inspect untitled part restore");
+                    }
+                    else if (HasLiveApproval(prior))
                     {
                         if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed live part restore is unavailable on the attached worker."));
@@ -522,7 +548,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
-                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration) { LivePart = livePart };
+                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration) { LivePart = livePart, CreatedPart = createdPart };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -555,7 +581,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
-            var capability = running.LivePart is not null ? LivePartWriteScope.Capability :
+            var capability = running.CreatedPart is not null ? CreatedPartWriteScope.Capability :
+                running.LivePart is not null ? LivePartWriteScope.Capability :
                 running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
                 running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true ? WriteCapabilities.NativeClosedPart :
@@ -568,7 +595,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             try
             {
                 var observed = check.ToJson();
-                prepared = running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
+                prepared = running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
+                    running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
                     running.Package is { } package ? PreparePackage(running, package, observed) :
                     running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
             }
@@ -607,8 +635,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.LivePart is { } live
-                        ? live.PriorChangeId is null && running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
+                    var minutes = running.LivePart is not null || running.CreatedPart is not null
+                        ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId) is null &&
+                            running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
                             ? timeoutMinutes.GetInt32()
                             : 10
                         : running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
@@ -796,6 +825,29 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 
+    private PreparedWrite PrepareCreatedPart(RunningWrite running, CreatedPartWriteScope scope, JsonObject observed)
+    {
+        if (observed[CreatedPartWriteRequest.ApprovalField] is not { } evidence)
+            throw new ArgumentException("The attached worker did not return an untitled part plan.");
+        var plan = CreatedPartWritePlan.Read(evidence);
+        if (plan.Scope != scope)
+            throw new ArgumentException("The observed untitled part differs from the requested scope.");
+        var nonce = Guid.NewGuid();
+        var intent = new CreatedPartWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var payload = intent.ToPayload();
+        if (scope.PriorChangeId is null)
+            return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, null);
+        var folder = Path.Combine(backupsDirectory, scope.PriorLease is null ? scope.PriorChangeId : running.Id);
+        var closing = scope.PriorLease is not null;
+        var purpose = closing
+            ? "Close the exact untitled part. Capture and verify its current content first so the close can be undone."
+            : "Recover the captured content into a new visible untitled part. SOLIDWORKS will assign its title.";
+        var review = Approval(running, "restore untitled part from backup", purpose, closing ? "Close" : "Recover",
+            plan.Title, null, [new(closing ? "Part to close" : "Previously closed part", plan.Title, null),
+                new("Private native capture", Path.Combine(folder, "displaced.SLDPRT"), null)], folder, intent.PlanHash, 1);
+        return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
     internal static string DescribeRestoreLength(double metres)
     {
         const decimal millimetresPerMetre = 1000;
@@ -978,7 +1030,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
     {
-        var operation = running.LivePart is null ? "STEP change" : "live part restore";
+        var operation = running.CreatedPart is not null ? "untitled part restore" :
+            running.LivePart is null ? "STEP change" : "live part restore";
         using var expires = new CancellationTokenSource(approvalTimeout ?? TimeSpan.FromMinutes(10), time);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token);
         try
@@ -1002,6 +1055,25 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
+        if (running.CreatedPart is { } created)
+        {
+            if (stage == ChangeStage.Backup)
+                return Finish(running, stage, result.Ok
+                    ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not acknowledge the untitled part act boundary.")
+                    : result);
+            var receipt = result.ToJson();
+            if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
+                ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
+                string.IsNullOrWhiteSpace(ReceiptText(receipt, "title")) ||
+                (created.PriorLease is null
+                    ? !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty
+                    : !IsSha256(ReceiptText(receipt, "manifestSha256"))))
+                return FinishInterruptedCreatedPart(running.Id, stage, result.Ok
+                    ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved untitled part.")
+                    : result);
+            return changes.Finish(running.Id, stage, created.PriorChangeId is null ? "ok" : "restored",
+                undoAvailable: true, WithUndoRoute(result, running.Id)).ToResult();
+        }
         if (running.LivePart is { } part)
         {
             if (stage == ChangeStage.Backup)
@@ -1065,6 +1137,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private static bool HasLiveApproval(ChangeRecord change) => change.Approval is { } approval &&
         approval.ValueKind == JsonValueKind.Object && approval.TryGetProperty(LivePartWriteRequest.ApprovalField, out _);
+
+    private static bool HasCreatedPartApproval(ChangeRecord change) => change.Approval is { } approval &&
+        approval.ValueKind == JsonValueKind.Object && approval.TryGetProperty(CreatedPartWriteRequest.ApprovalField, out _);
+
+    private ToolResult FinishInterruptedCreatedPart(string id, ChangeStage stage, ToolResult result) =>
+        changes.Finish(id, stage, result.Error == ErrorCode.SwLost ? "sw_lost" : "partial",
+            undoAvailable: false, WithBackupDirectory(result, id)).ToResult();
 
     private ToolResult FinishInterruptedLive(string id, ChangeStage stage, ToolResult result)
     {
@@ -1243,6 +1322,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WriteBoundaryIdentity? Boundary { get; set; }
         public WriteNativeClosure? NativeClosure { get; set; }
         public LivePartWriteScope? LivePart { get; init; }
+        public CreatedPartWriteScope? CreatedPart { get; init; }
         public Task<ToolResult> Completion { get; set; } = null!;
     }
 }

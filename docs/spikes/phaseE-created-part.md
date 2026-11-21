@@ -86,6 +86,69 @@ and with approval to discard those disposable fixtures, call
 generation, identities, titles, paths, update stamps and save flags before
 closing. If any fixture differs, it keeps the windows available.
 
-The public creation gate remains closed. This fixture does not exercise a
-confirmed public restore, interruption recovery across worker processes,
-or assembly and drawing creation.
+## Public Debug candidate
+
+An isolated Windows Debug worker built with
+`-p:EnableCreatedPartWriteCandidate=true` admits the following exact
+reviewed body through `sw_run_snippet` with `newDocument: "part"`,
+`effects: "edits-open-document"`, and no targets or parameters.
+
+```csharp
+ctx.SetResult(ctx.Document is not null);
+```
+
+Preflight binds the default part template's path and independent file
+fingerprint. Act creates the visible untitled model and passes that exact
+document to the compiled snippet. The verified receipt holds a lease
+from the same worker and SolidWorks generation. A later confirmed backup
+undo resolves the lease even after a title change. The worker requires a
+unique fresh close title and an active input hold, independently reopens
+the native copy, converts only that private reopen to a template and
+rehearses its recovery. It compares the recorded bystander identities,
+titles, update stamps and save flags across the operation. A second
+confirmed undo consumes the sealed recovery receipt once and verifies the
+recovered content in a new visible untitled part with a new lease.
+
+The candidate covers a standalone sketch-only part with one `Default`
+configuration, the original non-sketch feature structure, and supported
+unconstrained sketch geometry. Bodies, suppressed features, external
+references, sketch relations, dimensions, equations, blocks and text
+refuse before a source close. This scope does not establish preservation
+of arbitrary model metadata or proof against a concurrent external COM
+client. Genuine simultaneous duplicate titles, interruption between
+acting and receipt, and the public physical-confirmation round trip still
+need live acceptance. If the worker generation is lost or an identity
+cannot be resolved, the candidate leaves current windows available. A
+retained archive can be inspected independently.
+
+The Release worker and ordinary Debug worker do not advertise the
+candidate. Assembly or drawing creation and first save of untitled parts
+are outside this slice.
+
+### Public disposable round trip
+
+Build the [pinned Debug runner](06-input-holdoff.md#reproduce-the-probe)
+with both `EnableHoldOffProbe=true` and
+`EnableCreatedPartWriteCandidate=true`. Start it with `--tray` on an
+empty disposable SOLIDWORKS 2026 SP0 generation and run:
+
+```python
+decoy = create_public_part()
+decoy_before = created_part_fixture(decoy, "decoy")
+part = create_public_part()
+before_close = created_part_fixture(part, "edit")
+closed = tool("sw_undo_change", changeId=part["changeId"])
+decoy_after_close = created_part_fixture(decoy)
+recovered = tool("sw_undo_change", changeId=closed["changeId"])
+after_recovery = created_part_fixture(recovered)
+decoy_after_recovery = created_part_fixture(decoy)
+```
+
+Confirm **Close part** and **Recover part** in their respective tray
+windows. The fixture action edits only the exact receipt-owned part. It
+creates one 20 mm sketch, renames the same part, and adds a later 35 mm
+sketch. Compare their lengths, geometric evidence, save flags and open
+inventories. The recovery receipt must have a new lease. Both decoy
+samples must match its initial dirty 11 mm state. On a passing run,
+confirm closure of the recovered part and decoy using their respective
+change IDs, then independently query the final empty inventory.

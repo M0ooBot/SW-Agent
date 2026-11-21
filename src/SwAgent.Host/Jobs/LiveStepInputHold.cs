@@ -13,7 +13,12 @@ internal static class LiveStepInputHold
 {
     internal static T Run<T>(ISldWorks app, int pid, string source, RunMessage run, TimeSpan remaining,
         Action<IpcMessage> send, Action<JobFinding> report, Func<T> execute, CancellationToken releaseInput,
-        CancellationToken cancel)
+        CancellationToken cancel) =>
+        Run(app, pid, source, run, remaining, send, report, _ => execute(), releaseInput, cancel);
+
+    internal static T Run<T>(ISldWorks app, int pid, string source, RunMessage run, TimeSpan remaining,
+        Action<IpcMessage> send, Action<JobFinding> report, Func<FrameInputHold, T> execute,
+        CancellationToken releaseInput, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         var hold = Create(app, pid, run, remaining, send);
@@ -29,7 +34,7 @@ internal static class LiveStepInputHold
                 hold.Release("user-busy");
                 throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
             }
-            return execute();
+            return execute(hold);
         }
         finally
         {

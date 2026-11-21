@@ -285,7 +285,7 @@ internal sealed class CreatedPartProbe(ISldWorks app, FixtureGeneration generati
         return model;
     }
 
-    private static void AddSketch(ModelDoc2 model, string name, double length)
+    internal static void AddSketch(ModelDoc2 model, string name, double length)
     {
         model.ClearSelection2(true);
         var manager = model.SketchManager;
@@ -333,7 +333,7 @@ internal sealed class CreatedPartProbe(ISldWorks app, FixtureGeneration generati
         finally { ComObjects.Release(extension); }
     }
 
-    private static double SketchLength(ModelDoc2 model, string name)
+    internal static double SketchLength(ModelDoc2 model, string name)
     {
         var feature = ((PartDoc)model).FeatureByName(name) as Feature ??
             throw new InvalidOperationException($"Missing fixture feature {name}.");

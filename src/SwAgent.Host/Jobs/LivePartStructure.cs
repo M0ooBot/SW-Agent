@@ -12,7 +12,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
         Sketches.SequenceEqual(other.Sketches, StringComparer.Ordinal);
 
-    internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel)
+    internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false)
     {
         var features = new List<string>();
         var sketches = new List<string>();
@@ -57,6 +57,16 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             {
                 if (details is not Sketch sketch)
                     throw new IOException($"Sketch '{feature.Name}' cannot be verified.");
+                if (requireUnconstrained)
+                {
+                    var relations = sketch.RelationManager;
+                    try
+                    {
+                        if (relations is null || relations.GetRelationsCount((int)swSketchRelationFilterType_e.swAll) != 0)
+                            throw new IOException($"The untitled recovery candidate cannot verify constraints in sketch '{feature.Name}'.");
+                    }
+                    finally { ComObjects.Release(relations); }
+                }
                 sketches.Add($"sketch|{feature.Name}");
                 if (!is3D)
                 {

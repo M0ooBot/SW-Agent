@@ -47,6 +47,7 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal bool LivePartWrites { get; init; }
+    internal bool CreatedPartWrites { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
     public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
@@ -113,6 +114,9 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool == LivePartWriteScope.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == LivePartWriteRequest.Tool => await RunLivePartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == CreatedPartWriteScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == CreatedPartWriteRequest.Tool => await RunCreatedPartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRestoreRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRestore(run, findings, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRecovery(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.RestorePreviewTool => await RunOnStaAsync(run, total,
@@ -402,6 +406,60 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
+    private async Task<ResultMessage> RunCreatedPartWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        CreatedPartWriteRequest request;
+        try { request = CreatedPartWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!services.CreatedPartWrites || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), JobTiming.Zero);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = request.Plan.Scope.PriorChangeId is not null ? null : await Task.Run(
+                () => queries.GetOrCompileScript(CreatedPartWriteScope.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var scope = request.Plan.Scope;
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Title, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        hold => CreatedPartWrite.Run(request, instance, services.DataRoot, boundary, Execute,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+
+                    void Execute(ModelDoc2 model)
+                    {
+                        var context = new ScriptContext(app, new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)),
+                            dryRun: false, document: model,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(new PackageDryRunRuntime(app, caller, cancel), context);
+                        if (!context.TryGetResult(out var result) || result?.GetValue<bool>() != true)
+                            throw new IOException("The checked snippet did not receive the created part.");
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The untitled part operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
     // The Debug acceptance switch can hold an acknowledged act before it executes the script.
     private void WaitForTestDelay(CancellationToken cancel)
     {
@@ -505,6 +563,17 @@ internal sealed class JobRunner(JobRunnerServices services)
         var instance = services.Connection.Instance;
         try
         {
+            if (run.Tool == CreatedPartWriteScope.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                if (!services.CreatedPartWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), clock.ElapsedMilliseconds);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                var scope = CreatedPartWriteScope.Parse(run.Payload);
+                return new Outcome(CreatedPartWrite.Inspect(scope, instance, services.DataRoot, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Tool == LivePartWriteScope.Tool)
             {
                 if (instance is null)
@@ -692,6 +761,18 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var creation) &&
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {
+#if CREATED_PART_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("knownBystander", out var bystander))
+                {
+                    var evidence = CreatedPartWrite.Bystander(instance, bystander.GetString()!, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("fixture", out _))
+                {
+                    var fixture = CreatedPartWrite.Fixture(instance, run.Payload.GetProperty("args"), cancel);
+                    return new Outcome(fixture, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
                 var sample = CreatedPartProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
