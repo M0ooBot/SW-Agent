@@ -7,10 +7,12 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
 using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+#endif
 #if HOLD_OFF_PROBE
 using SwAgent.Host.Documents;
-using SwAgent.Host.Connection;
 #endif
 using SwAgent.Internal;
 using SwAgent.Win32.Files;

@@ -1,5 +1,7 @@
-#if HOLD_OFF_PROBE
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
 using System.Collections.Concurrent;
+#endif
+#if HOLD_OFF_PROBE
 using System.Text.Json;
 using System.Text.Json.Nodes;
 #endif
