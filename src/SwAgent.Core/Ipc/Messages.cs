@@ -46,12 +46,16 @@ public abstract record IpcMessage
 /// <param name="WriteCapabilities">Executable write routes, or null for a read-only worker.</param>
 public sealed record ReadyMessage(string KitVersion, ConnectionState State, IReadOnlyList<string>? WriteCapabilities = null) : IpcMessage
 {
+    // Independent worker routes can be advertised together. Bound this low-volume handshake
+    // to 4,096 capability characters before JSON encoding, well below the frame budget.
+    private const int MaxWriteCapabilities = 64;
+
     /// <inheritdoc/>
     public override void Validate()
     {
         Wire.Require(!string.IsNullOrWhiteSpace(KitVersion), "ready: kitVersion is empty.");
         Wire.Defined(State, "ready.state");
-        Wire.Require(WriteCapabilities is null || WriteCapabilities.Count <= 24 &&
+        Wire.Require(WriteCapabilities is null || WriteCapabilities.Count <= MaxWriteCapabilities &&
             WriteCapabilities.All(capability => capability is { Length: > 0 and <= 64 }), "ready: invalid write capabilities.");
     }
 }

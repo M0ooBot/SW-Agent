@@ -18,10 +18,12 @@ public sealed class IpcMessageTests
     [Fact]
     public void Ready_accepts_combined_write_profiles_and_bounds_the_capability_list()
     {
-        var capabilities = Enumerable.Range(0, 24).Select(index => $"write-capability-{index}").ToArray();
+        var capabilities = Enumerable.Range(0, 64).Select(index => $"write-capability-{index}").ToArray();
+        capabilities[^1] = new string('a', 64);
         new ReadyMessage("0.5.0", ConnectionState.Attached, capabilities).Validate();
         Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [.. capabilities, "extra"]).Validate());
         Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [new string('a', 65)]).Validate());
+        Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [""]).Validate());
     }
 
     public static TheoryData<string, string> Messages => new()
