@@ -9,7 +9,7 @@ using SwAgent.Internal;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Detects later changes even where SolidWorks repeats a clean save flag and update stamp.</summary>
-internal sealed class QualifiedAssemblyObservation : IDisposable
+internal sealed class QualifiedCreatedDocumentObservation : IDisposable
 {
     private readonly UiDocumentScope _scope;
     private readonly UiDocument _identity;
@@ -17,23 +17,23 @@ internal sealed class QualifiedAssemblyObservation : IDisposable
     private readonly ReadSessionNotices _notices;
     private bool _disposed;
 
-    private QualifiedAssemblyObservation(UiDocumentScope scope, UiDocument identity, ModelDoc2 retained, ReadSessionNotices notices)
+    private QualifiedCreatedDocumentObservation(UiDocumentScope scope, UiDocument identity, ModelDoc2 retained, ReadSessionNotices notices)
         => (_scope, _identity, _retained, _notices) = (scope, identity, retained, notices);
 
-    internal static QualifiedAssemblyObservation Start(ISldWorks app, ModelDoc2 model)
+    internal static QualifiedCreatedDocumentObservation Start(ISldWorks app, ModelDoc2 model)
     {
         var active = app.ActiveDoc;
         UiDocumentScope? scope = new();
         ReadSessionNotices? notices = null;
         try
         {
-            if (active is not ModelDoc2 retained || retained is not AssemblyDoc ||
+            if (active is not ModelDoc2 retained || retained is not (AssemblyDoc or PartDoc) ||
                 scope.Identify(retained) != scope.Identify(model))
-                throw new IOException("The exact qualified assembly could not be observed.");
+                throw new IOException("The exact qualified document could not be observed.");
             var identity = scope.Identify(retained);
             notices = new ReadSessionNotices(app);
             notices.Track(app, retained, identity, allModelItems: true);
-            var observation = new QualifiedAssemblyObservation(scope, identity, retained, notices);
+            var observation = new QualifiedCreatedDocumentObservation(scope, identity, retained, notices);
             observation.Require(model);
             active = null;
             scope = null;
@@ -57,7 +57,7 @@ internal sealed class QualifiedAssemblyObservation : IDisposable
             _notices.Notices.Any(notice => notice.Model == _identity.Identity &&
                 (notice.Kind != ReadNoticeKind.Save || verifiedCopy is null ||
                  !PathIdentity.Comparer.Equals(notice.Identity, verifiedCopy))))
-            throw new IOException("The qualified assembly changed after creation or no longer has uninterrupted observation. Keep the window open.");
+            throw new IOException("The qualified document changed after creation or no longer has uninterrupted observation. Keep the window open.");
     }
 
     public void Dispose()

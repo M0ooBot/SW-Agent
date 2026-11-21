@@ -54,6 +54,7 @@ internal sealed record JobRunnerServices(
     internal bool CreatedPartWrites { get; init; }
     internal bool CreatedDocumentTypeWrites { get; init; }
     internal bool QualifiedAssemblyWrites { get; init; }
+    internal bool QualifiedPartWrites { get; init; }
     internal bool ClosedRecipePorts { get; init; }
     internal bool ClosedPartUpgrades { get; init; }
     internal bool FirstSaveWrites { get; init; }
@@ -599,6 +600,7 @@ internal sealed class JobRunner(JobRunnerServices services)
     }
 
     private bool CanCreate(CreatedPartWriteScope scope) => scope.QualifiedAssembly ? services.QualifiedAssemblyWrites :
+        scope.QualifiedPart ? services.QualifiedPartWrites :
         scope.Kind is null ? services.CreatedPartWrites : services.CreatedDocumentTypeWrites;
 
     private async Task<ResultMessage> RunFirstSaveWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
@@ -863,7 +865,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
                 HiddenDoc<ModelDoc2>? reads = null;
-                if (scope.QualifiedAssembly && scope.PriorChangeId is null)
+                if (scope.QualifiedTemplate && scope.PriorChangeId is null)
                 {
                     var state = services.StateFor(instance);
                     var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);

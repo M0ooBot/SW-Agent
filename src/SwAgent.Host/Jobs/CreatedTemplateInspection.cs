@@ -21,6 +21,16 @@ internal static partial class CreatedPartWrite
         (0, "OriginProfileFeature"), (0, "MateGroup"),
     ];
 
+    private static readonly (int Depth, string Kind)[] EmptyPartFeatures =
+    [
+        (0, "CommentsFolder"), (0, "FavoriteFolder"), (0, "HistoryFolder"), (0, "SelectionSetFolder"),
+        (0, "SensorFolder"), (0, "DocsFolder"), (0, "DetailCabinet"),
+        (1, "NotesAreaFtrFolder"), (1, "NotesAreaFtrFolder"), (0, "SurfaceBodyFolder"), (0, "SolidBodyFolder"),
+        (0, "EnvFolder"), (1, "AmbientLight"), (1, "DirectionLight"), (1, "DirectionLight"), (1, "DirectionLight"),
+        (0, "InkMarkupFolder"), (0, "EqnFolder"), (0, "MaterialFolder"),
+        (0, "RefPlane"), (0, "RefPlane"), (0, "RefPlane"), (0, "OriginProfileFeature"),
+    ];
+
     // Read the content without opening or changing the actual configured template.
     private static T InspectDefaultTemplate<T>(ISldWorks app, CreatedDocumentType type, string template, WriteFileState expected,
         OutputDirectory directory, HiddenDoc<ModelDoc2> hidden, Func<ModelDoc2, T> read, CancellationToken cancel)
@@ -106,14 +116,18 @@ internal static partial class CreatedPartWrite
         }
     }
 
-    private static string ReadQualifiedAssemblyContent(ModelDoc2 model, CancellationToken cancel)
+    private static string ReadQualifiedTemplateContent(ModelDoc2 model, CreatedPartWriteScope scope, CancellationToken cancel)
     {
-        if (model is not AssemblyDoc assembly || assembly.GetComponentCount(false) != 0 ||
-            ComObjects.AsStrings(model.GetConfigurationNames()) is not [var configuration])
-            throw new IOException("The configured assembly template must contain one configuration and no components.");
+        var kind = scope.DocumentKind;
+        if (ComObjects.AsStrings(model.GetConfigurationNames()) is not [var configuration])
+            throw new IOException($"The configured {kind} template must contain one configuration.");
+        if (scope.QualifiedPart ? model is not PartDoc part || !string.IsNullOrEmpty(part.GetMaterialPropertyName2(configuration, out _)) :
+            model is not AssemblyDoc assembly || assembly.GetComponentCount(false) != 0)
+            throw new IOException($"The configured {kind} template contains unsupported native content.");
         var template = InspectTemplateContent(model, cancel);
-        if (template.HasAnnotations || !template.Features.Select(feature => (feature.Depth, feature.Kind)).SequenceEqual(EmptyAssemblyFeatures))
-            throw new IOException("The configured assembly template contains annotations or unsupported features.");
+        var expectedFeatures = scope.QualifiedPart ? EmptyPartFeatures : EmptyAssemblyFeatures;
+        if (template.HasAnnotations || !template.Features.Select(feature => (feature.Depth, feature.Kind)).SequenceEqual(expectedFeatures))
+            throw new IOException($"The configured {kind} template contains annotations or unsupported features.");
 
         var extension = model.Extension;
         var equationManager = model.GetEquationMgr();
@@ -124,7 +138,7 @@ internal static partial class CreatedPartWrite
             var equations = equationManager?.GetCount();
             var designTable = extension.HasDesignTable();
             if (attachments != 0 || embedded != 0 || equations != 0 || designTable)
-                throw new IOException($"The configured assembly template needs unsupported metadata verification (attachments {attachments}, embedded objects {embedded}, equations {equations?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}, design table present {designTable}).");
+                throw new IOException($"The configured {kind} template needs unsupported metadata verification (attachments {attachments}, embedded objects {embedded}, equations {equations?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}, design table present {designTable}).");
         }
         finally
         {
@@ -134,10 +148,10 @@ internal static partial class CreatedPartWrite
 
         var referencePlanes = template.Features.Where(feature => feature.Kind == "RefPlane").ToArray();
         if (referencePlanes.Select(feature => feature.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != referencePlanes.Length)
-            throw new IOException("The configured assembly template's reference plane names are ambiguous.");
+            throw new IOException($"The configured {kind} template's reference plane names are ambiguous.");
         var planes = referencePlanes.Select(feature =>
         {
-            var item = assembly.FeatureByName(feature.Name);
+            var item = model is PartDoc partModel ? partModel.FeatureByName(feature.Name) : ((AssemblyDoc)model).FeatureByName(feature.Name);
             object? details = null;
             MathTransform? transform = null;
             try
@@ -145,7 +159,7 @@ internal static partial class CreatedPartWrite
                 if (item is not Feature plane || (details = plane.GetSpecificFeature2()) is not RefPlane reference ||
                     (transform = reference.Transform)?.ArrayData is not double[] { Length: 16 } coordinates ||
                     !coordinates.All(double.IsFinite))
-                    throw new IOException("The configured assembly template's reference planes could not be measured.");
+                    throw new IOException($"The configured {kind} template's reference planes could not be measured.");
                 return coordinates;
             }
             finally
@@ -156,7 +170,12 @@ internal static partial class CreatedPartWrite
             }
         }).ToArray();
         if (model.GetUnits() is not short[] { Length: > 0 } units)
-            throw new IOException("The configured assembly template's units could not be measured.");
+            throw new IOException($"The configured {kind} template's units could not be measured.");
+        if (scope.QualifiedPart)
+        {
+            var metadata = LivePartState.ReadDocumentMetadata((PartDoc)model, model);
+            return Hash(new { template, configuration, planes, metadata });
+        }
         return Hash(new { template, configuration, planes, units });
     }
 

@@ -67,6 +67,27 @@ public sealed class CreatedPartWriteRequestTests
         Assert.Throws<ArgumentException>(() => CreatedPartWriteScope.Parse((scope with { Kind = "drawing" }).ToPayload()));
     }
 
+    [Fact]
+    public void Qualified_part_binds_the_independent_template_and_accepts_only_a_clean_undo()
+    {
+        var scope = new CreatedPartWriteScope(new(42, DateTimeOffset.UnixEpoch), QualifiedPart: true);
+        var digest = new string('A', 64);
+        var template = new CreatedPartWritePlan(scope, Guid.NewGuid(), "default.prtdot", false,
+            TemplateFile: @"C:\Templates\default.prtdot", TemplateState: new(new(1, 2, 4), 24, digest),
+            TemplateQualification: digest);
+        Assert.Equal("part", scope.DocumentKind);
+        Assert.Equal(CreatedPartWriteScope.QualifiedPartCapability, scope.RequiredCapability);
+        Assert.Equal(template, CreatedPartWritePlan.Read(template.ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWritePlan.Read((template with { TemplateQualification = null }).ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWriteScope.Parse((scope with { Kind = "assembly" }).ToPayload()));
+
+        var previous = scope with { PriorChangeId = "c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", PriorLease = Guid.NewGuid() };
+        var close = new CreatedPartWritePlan(previous, Guid.NewGuid(), "Part1", false, digest, 42);
+        Assert.Equal(close, CreatedPartWritePlan.Read(close.ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWritePlan.Read((close with { Dirty = true }).ToJson()));
+        Assert.DoesNotContain("qualifiedPart", (scope with { QualifiedPart = false }).ToPayload().GetRawText());
+    }
+
     private static JsonElement Snippet(string code, string newDocument, string[] targets) =>
         JsonSerializer.SerializeToElement(new { code, purpose = "Create a part", effects = "edits-open-document", newDocument, targets });
 

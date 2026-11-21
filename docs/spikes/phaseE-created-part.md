@@ -370,3 +370,32 @@ withheld until creation and recovery preserve the measured sheet size.
 Each guarded native probe closed its exact clean fixture and a separate
 public inventory read showed zero remaining documents. The log is
 `C:\SwAgentBuild\e2-first-save-resume-final\template-parts-drawing.log`.
+
+## Ordinary Release clean empty part
+
+The qualified part path pins the configured local template and
+independently opens a read-only native copy before visible creation.
+The supported profile has one Default configuration, the measured
+stock feature topology and no model geometry, annotations, physical
+or render material, named geometry, equations, attachments, external
+references, or design table. The content includes plane transforms,
+units, appearance and custom properties. The permission to close
+binds the exact same-worker document, clean content and initial
+update stamp with uninterrupted native event observation. Worker
+restart or later changes invalidate that close authority. Recovery
+independently rehearses an exact native copy and private template
+before the confirmed close.
+
+On SOLIDWORKS 2026 SP0 the Release actor created clean visible
+pathless `Part122` (`c_01M7Z1R612FV2MN1VXAKMS0FSP`). The normal
+**Close part** approval (`c_01M7Z1RCC12VZ8KA8KV48H3P4P`) archived
+and closed that exact window. Normal **Recover part**
+(`c_01M7Z1SBFWK95EGAAXMF96SJ3P`) verified a new clean pathless
+`Part124` with the same content fingerprint
+`E5413D7ACC26C1C40A7A10C9DC6827B1B269A7A216068C0F9F8D481BA6AC9F1E`.
+Normal **Close part** (`c_01M7Z1STKFMP8MNBTD8Z6M7HZ7`) closed
+the recovered fixture and a separate public read found zero documents.
+The test used normal confirmations, with the Release worker pinned to the
+disposable SOLIDWORKS generation through the isolated test transport.
+The trace is
+`C:\SwAgentBuild\e2-qualified-empty-part\ordinary-release-qualified-part.json`.

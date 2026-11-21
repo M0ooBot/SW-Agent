@@ -667,7 +667,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             throw new ArgumentException("The retained untitled part approval does not match the attached generation.");
                         var lease = Guid.TryParse(ReceiptText(receipt, "lease"), out var token) && token != Guid.Empty ? token : (Guid?)null;
                         var seal = ReceiptText(receipt, "manifestSha256");
-                        createdPart = new(instance, prior.Id, lease, seal, approved.Plan.Scope.Kind, approved.Plan.Scope.QualifiedAssembly);
+                        createdPart = new(instance, prior.Id, lease, seal, approved.Plan.Scope.Kind,
+                            approved.Plan.Scope.QualifiedAssembly, approved.Plan.Scope.QualifiedPart);
                         _ = CreatedPartWriteScope.Parse(createdPart.ToPayload());
                         preflight = createdPart.ToPayload();
                         (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, UndoTool, $"Inspect untitled {createdPart.DocumentKind} restore");
@@ -1553,9 +1554,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var receipt = result.ToJson();
             if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
                 ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
-                (created.Kind is not null && ReceiptText(receipt, "documentKind") != created.Kind) ||
+                ((created.Kind is not null || created.QualifiedPart) && ReceiptText(receipt, "documentKind") != created.DocumentKind) ||
                 (created.QualifiedAssembly && (receipt["qualifiedAssembly"] is not JsonValue qualified ||
                     !qualified.TryGetValue<bool>(out var measured) || !measured || !IsSha256(ReceiptText(receipt, "contentSha256")))) ||
+                (created.QualifiedPart && (receipt["qualifiedPart"] is not JsonValue qualifiedPart ||
+                    !qualifiedPart.TryGetValue<bool>(out var measuredPart) || !measuredPart || !IsSha256(ReceiptText(receipt, "contentSha256")))) ||
                 string.IsNullOrWhiteSpace(ReceiptText(receipt, "title")) ||
                 (created.PriorLease is null
                     ? !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty
@@ -2006,9 +2009,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private static CreatedPartWriteScope? CreationScope(SupervisorSnapshot supervisor, InstanceRef instance, string? kind)
     {
-        var qualified = kind == "assembly" &&
+        var qualifiedAssembly = kind == "assembly" &&
             HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.QualifiedAssemblyCapability);
-        var scope = new CreatedPartWriteScope(instance, Kind: kind == "part" ? null : kind, QualifiedAssembly: qualified);
+        var qualifiedPart = kind == "part" &&
+            HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.QualifiedPartCapability);
+        var scope = new CreatedPartWriteScope(instance, Kind: kind == "part" ? null : kind,
+            QualifiedAssembly: qualifiedAssembly, QualifiedPart: qualifiedPart);
         return HasCapability(supervisor, instance, supervisor.WorkerGeneration, scope.RequiredCapability) ? scope : null;
     }
 

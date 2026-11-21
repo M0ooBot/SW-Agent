@@ -83,7 +83,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
         })));
     }
 
-    private static string ReadDocumentMetadata(PartDoc part, ModelDoc2 model)
+    internal static string ReadDocumentMetadata(PartDoc part, ModelDoc2 model)
     {
         var extension = model.Extension;
         try
