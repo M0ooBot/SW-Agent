@@ -336,3 +336,20 @@ output scope. [SolidWorks body comparison API](https://help.solidworks.com/2023/
 Local traces are `C:\SwAgentBuild\e2-component-rebuild-166b139\open-step-exact-gate-01.json`
 and `open-step-exact-gate-02.json` in the same directory. The latter includes
 the changed-live-source refusal.
+
+The user confirmed **Create STEP** for public `sw_run_snippet` change
+`c_01M7Y8RWXCNDF2ENQG4FWRFX7Y` through the tray in an isolated Windows
+profile. The job crossed the real bridge write boundaries, published
+`dirty-22mm.step` to a new destination and offered backup undo. The worker
+reported that input hold-off ended with the operation. A post-job fixture
+sample matched the same visible part, dirty flag, 22 mm depth, update stamp
+158 and `Default` configuration. The original marked selection matched the
+actor's persistent-identity checks. A subsequent independent reopen found
+the 25 mm file clean after the probe verified the original disk SHA-256
+`A83752B4952736F49561404C44EF657029684C86717BB6B5F7EA6D068ABF2E26`.
+The disposable instance finished empty.
+
+Open CASCADE imported the published SHA-256
+`D5B68236167F8D6735E71E9F58503B0DC7D0EF9F070FE75D0292101998E8B1A1`
+as one valid solid of 124,859.42477796077 mm³. The shim transcript and fixture
+samples are in `C:\SwAgentBuild\e2-open-step-proof\attended-02.json`.

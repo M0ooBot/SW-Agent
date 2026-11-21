@@ -52,7 +52,7 @@
     {
       "name": "sw_run_snippet",
       "title": "Run a verified SolidWorks snippet",
-      "description": "Run a verified read on explicit open targets, request a guarded closed-part STEP export, or edit closed parts. Use writes-new-files for export or modifies-models for supported edits. The server instructions give example C# bodies and parameter scope. Poll sw_change(id) if pending.",
+      "description": "Run a verified read on explicit open targets, export a saved part to STEP, or edit closed parts. On a compatible worker, the built-in STEP body can also export the active part's unsaved geometry within the server instructions' scope. Use writes-new-files for export or modifies-models for supported edits. Poll sw_change(id) if pending.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -77,7 +77,7 @@
             ]
           },
           "targets": {
-            "description": "Explicit model paths or doc:Title for an untitled document. Closed export accepts one part, and closed native edits accept explicit part paths.",
+            "description": "Explicit model paths or doc:Title for an untitled document. STEP export accepts one saved part path. Closed native edits accept explicit part paths.",
             "type": "array",
             "items": {
               "type": "string",

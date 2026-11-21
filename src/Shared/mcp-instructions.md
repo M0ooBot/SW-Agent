@@ -2,11 +2,13 @@ SW-Agent connects you to the SolidWorks running on your Windows desktop. Start w
 
 Use scripts_list for installed scripts and parameters. Compatible workers run read-only scripts, convert-step dry runs, and reviewed closed-file writes.
 
-For a writes-new-files STEP snippet, supply one independent closed part in targets, an existing outputFolder and one STEP filename in params.fileName. This body exports it.
+For a writes-new-files STEP snippet, supply one independent saved part in targets, an existing outputFolder and one STEP filename in params.fileName. Use this body for export.
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-To request AP214, set params.stepProtocol to 214 and wrap the export in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... });.
+On SolidWorks 2026 SP0, this exact body also exports the unsaved geometry of an active saved part when SolidWorks has marked it as modified (`GetSaveFlag` is true). It must be the only open document, fully rebuilt, writable, and have one visible solid body, no sheet bodies or external references, and one configuration named Default. The export preserves the live part and its saved file.
+
+For an AP214 export from a closed part, set params.stepProtocol to 214 and wrap the export in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... });.
 
 For modifies-models, omit outputFolder. Supply closed parts on the backup volume, params.dimension and params.metres. For rename or grouping of one feature use params.feature with params.newName or params.folder. This body sets a dimension in each target.
 
