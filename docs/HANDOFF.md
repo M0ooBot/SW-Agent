@@ -99,7 +99,10 @@ diagnostic build records warning bits and both state samples when available. Its
 found the 20 mm source already dirty and declined to save. [Capture evidence](spikes/phaseE-live-part-capture.md#attended-hand-undo-november-20)
 
 The latest opt-in Smoke layout is under
-`C:\SwAgentBuild\e2-next-round-e4a7028\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
+`C:\SwAgentBuild\e2-recorded-7e3d661\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
+The new control attempts to reproduce the clean divergent state using a recorded API edit on
+a private fixture. It passed build and offline checks and awaits execution against
+a disposable SOLIDWORKS 2026 instance. [Recorded Undo control](spikes/phaseE-live-part-capture.md)
 The user confirmed that rotation resumed after both tray actions. **Release input** let the probe
 finish, while **Stop now** cancelled the call and replaced its worker. Public snippet preflight
 reported `user_busy` with the Modify box open and returned to ordinary live-backup refusal after

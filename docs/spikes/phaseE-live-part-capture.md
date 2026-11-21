@@ -125,6 +125,25 @@ stamp 149, with a clear flag. The independent disk volume was
 0.00013989579662823852 m³, and the final inventory was empty. This reproduces
 the live/disk difference. The clean-flag capture remains unverified.
 
+### Unattended recorded Undo control
+
+Spike 02's recorded API dimension edit, save and `EditUndo2(1)` produced the
+same clean 20 mm live and 25 mm disk values. The [opt-in pinned runner](06-input-holdoff.md#reproduce-the-probe)
+can generate that state and capture it in one Host call. In an empty disposable
+instance, call `fixture("prepare")` and then `recorded_undo_capture_control()`.
+Leave the prepared files closed. The Host verifies a separate 20 mm baseline
+backup before setting and saving 25 mm. It checks that Undo returns to a clear
+20 mm document with the post-save stamp and preserved disk fingerprint before
+it captures a copy. The runner measures both solids, independently reopens the
+disk file, and checks that the inventory is empty. Repeat on a fresh fixture
+with `recorded_undo_capture_control(avoid_rebuild=False)` for the stock flags.
+If Save3 returns a different file identity or verification fails, the probe
+reports the stage and baseline backup path. It preserves the open window
+when it cannot verify the same owned document and disk state for cleanup.
+The report marks this run as `recorded-api-undo`. Its
+`generatedControlPassed` result covers the generated fixture. The hand-Undo
+acceptance case remains separate.
+
 ## Standalone restore control
 
 The opt-in Debug worker can exercise the restore mechanics using a prepared

@@ -36,6 +36,27 @@ public sealed class FixtureAuthorityTests
     }
 
     [Fact]
+    public void An_authorized_save_that_replaces_the_file_does_not_transfer_undo_or_close_authority()
+    {
+        const string path = "disposable";
+        var generation = new FixtureGeneration(1, DateTimeOffset.UnixEpoch);
+        var current = new FileObjectIdentity(1, 2, 0);
+        var replacement = new FileObjectIdentity(1, 3, 0);
+        using var authority = new PreparedFixtureAuthority(generation,
+            new Dictionary<string, FileObjectIdentity> { [path] = current });
+        authority.RecordOpen(generation, path, 10, _ => current, _ => {});
+
+        authority.Act(generation, path, 10, _ => current, () => current = replacement);
+
+        var closedOrUndone = false;
+        Assert.Throws<InvalidOperationException>(() =>
+            authority.Act(generation, path, 10, _ => current, () => closedOrUndone = true));
+        Assert.Throws<InvalidOperationException>(() =>
+            authority.Act(generation, path, 20, _ => current, () => closedOrUndone = true));
+        Assert.False(closedOrUndone);
+    }
+
+    [Fact]
     public void Replacing_an_ordinary_file_changes_its_native_identity()
     {
         var folder = Directory.CreateTempSubdirectory("SwAgentFixtureAuthority");

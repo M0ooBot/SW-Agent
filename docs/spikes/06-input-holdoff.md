@@ -259,11 +259,13 @@ It reported `maxDuration` and `removed: true` at 25.09 seconds. Both live sample
 rotation both moved the part after release. A read-only reopen verified 20 mm on disk,
 and the final inventory was empty.
 
-The opt-in probe can deliberately apply the mechanism with an active PropertyManager. E2 still
-needs the hands-on busy and idle cases through the installed client, the comparison with **Stop
-now** during a live edit, maximized-window z-order, the stalled-thread case and the killed
-`CommandInProgress` setter. The probe displays its own input-hold timer. A production document
-act must show its deadline under the rules of DESIGN §8.4.
+The opt-in probe can deliberately apply the mechanism with an active PropertyManager. Remaining
+desktop checks include window stacking with SOLIDWORKS maximized and keyboard focus after a
+dialog closes or the user clicks the taskbar. An idle floating PropertyManager is also
+unverified. Once a production live edit is available through the installed client, exercise
+Release input, Stop now and deadline recovery there and compare the reported changes with the
+actual edit. The five-second stall and normal input expiry have attended evidence above. The
+killed `CommandInProgress` setter has a separate lifecycle check. [E2 acceptance](../../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
 
 ## Decision
 

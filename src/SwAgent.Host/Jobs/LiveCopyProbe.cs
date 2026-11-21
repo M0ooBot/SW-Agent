@@ -10,15 +10,152 @@ namespace SwAgent.Host.Jobs;
 
 internal static class LiveCopyProbe
 {
-    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, bool avoidRebuild,
-        CancellationToken cancel)
+    internal static JsonObject RunRecordedUndo(ISldWorks app, string path, Func<JsonObject> sample, JsonObject evidence,
+        bool avoidRebuild, CancellationToken cancel)
+    {
+        evidence["stage"] = "preflight";
+        RequireSingleDocument(app);
+        var baseline = sample();
+        if (!IsCleanDepth(baseline, 0.020) || baseline["configuration"]?.GetValue<string>() != "Default" ||
+            baseline["featureName"]?.GetValue<string>() != "Boss-Extrude1")
+            throw new InvalidOperationException($"Recorded Undo requires a clean 20 mm Default fixture. Observed {baseline}.");
+
+        var original = FileFingerprint.Read(path);
+        var backup = Path.Combine(NewPrivateDirectory(path, "recorded-undo"), "baseline-20.SLDPRT");
+        evidence["stage"] = "baseline-backup";
+        evidence["baselineBackupPath"] = backup;
+        ClosedPartSnapshot.Copy(path, backup);
+        var archived = FileFingerprint.Read(backup);
+        if (original.Identity == archived.Identity || original.Length != archived.Length ||
+            original.Sha256 != archived.Sha256 || FileFingerprint.Read(path) != original)
+            throw new IOException("The recorded Undo baseline backup could not be verified.");
+        evidence["baselineBackupSha256"] = archived.Sha256;
+
+        var active = app.ActiveDoc;
+        try
+        {
+            if (active is not ModelDoc2 model || model.IsOpenedReadOnly())
+                throw new InvalidOperationException("The prepared dimension fixture must be active and writable.");
+            evidence["stage"] = "record-edit";
+            UndoProbeJob.ActOnPrepared(app, path, model, () =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (FileFingerprint.Read(path) != original)
+                    throw new IOException("The prepared fixture changed after the baseline backup.");
+                RecordDimensionEdit(model);
+                return true;
+            });
+            var edited = sample();
+            evidence["afterRecordedEdit"] = edited;
+            if (!HasDepth(edited, 0.025) || edited["saveFlag"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException($"The recording did not leave a dirty 25 mm fixture. Observed {edited}.");
+            evidence["stage"] = "save-recorded-edit";
+            UndoProbeJob.ActOnPrepared(app, path, model, () =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (FileFingerprint.Read(path) != original)
+                    throw new IOException("The prepared fixture changed before the recorded edit could be saved.");
+                int errors = 0, warnings = 0;
+                var ok = model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                evidence["recordedEditSaved"] = ok;
+                evidence["recordedSaveErrors"] = errors;
+                evidence["recordedSaveWarnings"] = warnings;
+                return true;
+            });
+            evidence["stage"] = "verify-recorded-save-identity";
+            evidence["fileIdentityBeforeSave"] = original.Identity.ToString();
+            var savedFile = FileFingerprint.Read(path);
+            evidence["fileIdentityAfterSave"] = savedFile.Identity.ToString();
+            if (savedFile.Identity != original.Identity)
+                throw new IOException("Save3 returned with a different file identity. The probe cannot attribute the replacement.");
+            evidence["stage"] = "verify-recorded-save";
+            if (evidence["recordedEditSaved"]?.GetValue<bool>() != true ||
+                evidence["recordedSaveErrors"]?.GetValue<int>() != 0 ||
+                evidence["recordedSaveWarnings"]?.GetValue<int>() != 0)
+                throw new IOException("The recorded save failed or emitted warnings.");
+            var saved = sample();
+            evidence["afterRecordedSave"] = saved;
+            if (!IsCleanDepth(saved, 0.025) || savedFile.Sha256 == original.Sha256)
+                throw new InvalidOperationException($"The recorded edit did not save a clean 25 mm fixture. Observed {saved}.");
+
+            evidence["stage"] = "undo-recorded-edit";
+            UndoProbeJob.ActOnPrepared(app, path, model, () =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                model.EditUndo2(1);
+                return true;
+            });
+            var undone = sample();
+            evidence["afterRecordedUndo"] = undone;
+            if (!IsCleanDepth(undone, 0.020) || !JsonNode.DeepEquals(saved["updateStamp"], undone["updateStamp"]) ||
+                FileFingerprint.Read(path) != savedFile)
+                throw new InvalidOperationException($"Recorded Undo did not produce the clean divergent state. Saved {saved}. Undone {undone}.");
+        }
+        finally { ComObjects.Release(active); }
+
+        evidence["stage"] = "capture";
+        return Run(app, path, sample, avoidRebuild, cancel);
+    }
+
+    private static void RecordDimensionEdit(ModelDoc2 model)
+    {
+        var parameter = model.Parameter("D1@Boss-Extrude1");
+        try
+        {
+            if (parameter is not Dimension dimension)
+                throw new InvalidOperationException("The prepared fixture extrusion dimension is unavailable.");
+            var extension = model.Extension;
+            try
+            {
+                extension.StartRecordingUndoObject();
+                bool finished;
+                try
+                {
+                    var status = dimension.SetSystemValue3(0.025, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null);
+                    if (status != 0)
+                        throw new IOException($"Setting the recorded dimension returned status {status}.");
+                    model.EditRebuild3();
+                    // Spike 02 rebuilds again with recording still open.
+                    model.EditRebuild3();
+                }
+                finally { finished = extension.FinishRecordingUndoObject2("SW-Agent: E2 recorded capture control", false); }
+                if (!finished)
+                    throw new IOException("SolidWorks did not finish the dimension undo recording.");
+            }
+            finally { ComObjects.Release(extension); }
+        }
+        finally { ComObjects.Release(parameter); }
+    }
+
+    private static bool IsCleanDepth(JsonObject sample, double expected) =>
+        HasDepth(sample, expected) && sample["saveFlag"]?.GetValue<bool>() == false;
+
+    private static bool HasDepth(JsonObject sample, double expected) =>
+        sample["depthMetres"]?.GetValue<double>() is double depth && Math.Abs(depth - expected) <= 1e-8;
+
+    private static void RequireSingleDocument(ISldWorks app)
     {
         if (app.GetDocumentCount() != 1)
             throw new InvalidOperationException("The prepared dimension fixture must be the only open document.");
+    }
+
+    private static string NewPrivateDirectory(string path, string prefix)
+    {
+        var folder = Path.GetDirectoryName(path)!;
+        var directory = Path.Combine(folder, prefix + "-" + Guid.NewGuid().ToString("N"));
+        if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0 || Path.Exists(directory))
+            throw new IOException("The output directory must be new and under the prepared fixture.");
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, bool avoidRebuild,
+        CancellationToken cancel)
+    {
+        RequireSingleDocument(app);
 
         var before = sample();
-        if (before["depthMetres"]?.GetValue<double>() is not double depth || Math.Abs(depth - 0.020) > 1e-8 ||
-            before["saveFlag"]?.GetValue<bool>() != false)
+        if (!IsCleanDepth(before, 0.020))
         {
             var observed = new JsonObject
             {
@@ -35,11 +172,7 @@ internal static class LiveCopyProbe
         if (avoidRebuild)
             options |= swSaveAsOptions_e.swSaveAsOptions_AvoidRebuildOnSave;
 
-        var folder = Path.GetDirectoryName(path)!;
-        var captureFolder = Path.Combine(folder, "live-copy-" + Guid.NewGuid().ToString("N"));
-        if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0 || Path.Exists(captureFolder))
-            throw new IOException("The live-copy directory must be a new directory under the prepared fixture.");
-        Directory.CreateDirectory(captureFolder);
+        var captureFolder = NewPrivateDirectory(path, "live-copy");
         var destination = Path.Combine(captureFolder, "live-20.SLDPRT");
 
         (bool Saved, int Errors, int Warnings) save;

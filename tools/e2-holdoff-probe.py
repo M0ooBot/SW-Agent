@@ -14,7 +14,7 @@ from uuid import uuid4
 
 
 def capture_fixture_passed(evidence):
-    """Classify only the attended clean hand-Undo fixture."""
+    """Check the strict capture measurements for a clean divergent fixture."""
     capture = evidence.get("capture") or {}
     disk = evidence.get("disk") or {}
 
@@ -36,6 +36,36 @@ def capture_fixture_passed(evidence):
         and matches(evidence.get("diskVolumeM3"), 0.00013989579662823846, rel_tol=1e-6)
         and evidence.get("openDocuments") == 0
     )
+
+
+def generated_capture_passed(evidence):
+    capture = evidence.get("capture") or {}
+    saved = capture.get("afterRecordedSave") or {}
+    undone = capture.get("afterRecordedUndo") or {}
+    before = capture.get("before") or {}
+    stamp = saved.get("updateStamp")
+    return (
+        capture.get("fixtureOrigin") == "recorded-api-undo"
+        and capture.get("openedByInvocation") is True
+        and capture.get("stage") == "capture-collected"
+        and not capture.get("recordedUndoError")
+        and saved.get("saveFlag") is False
+        and undone.get("saveFlag") is False
+        and saved.get("depthMetres") == 0.025
+        and undone.get("depthMetres") == 0.020
+        and saved.get("configuration") == undone.get("configuration") == "Default"
+        and type(stamp) is int and stamp == undone.get("updateStamp")
+        and undone == before
+        and capture_fixture_passed(evidence)
+    )
+
+
+def capture_reopen_request(capture, *, generated):
+    if not generated:
+        return "reopen", {"fixture": "dimension"}
+    if capture and capture.get("openedByInvocation") is True and capture.get("cleanupToken"):
+        return "reopenRecordedCapture", {"fixture": "dimension", "cleanupToken": capture["cleanupToken"]}
+    return None
 
 
 def stop(process, tray_instance=None):
@@ -172,10 +202,9 @@ if __name__ == "__main__":
     def measure(path):
         return tool("sw_query", code=f"MassProperties({json.dumps(path)}).VolumeM3")
 
-    def compare_capture(*, avoid_rebuild=True):
-        """Run on the open disposable 20 mm part immediately after the hand Undo."""
-        action = "captureLiveWithoutRebuild" if avoid_rebuild else "captureLive"
-        evidence = {"failures": {}}
+    def collect_capture(action, *, fixture_origin, result_key):
+        evidence = {"fixtureOrigin": fixture_origin, "failures": {}}
+        generated = fixture_origin == "recorded-api-undo"
 
         def collect(name, call):
             try:
@@ -191,23 +220,37 @@ if __name__ == "__main__":
                 evidence["failures"][name] = f"{type(error).__name__}: {error}"
                 return None
 
+        capture = None
         try:
             capture = collect("capture", lambda: fixture(action, fixture="dimension"))
             if capture is not None:
                 if capture.get("after") is not None:
                     collect("liveVolumeM3", lambda: measure(capture["after"]["path"]))
-                if capture["saved"] and capture["saveErrors"] == 0 and capture["copyExists"]:
+                if capture.get("saved") and capture.get("saveErrors") == 0 and capture.get("copyExists"):
                     collect("copyVolumeM3", lambda: measure(capture["copyPath"]))
         finally:
             # Reopen reads the persisted original independently, then closes it without a save.
-            disk = collect("disk", lambda: fixture("reopen", fixture="dimension"))
-            if disk is not None:
-                collect("diskVolumeM3", lambda: measure(disk["path"]))
+            request = capture_reopen_request(capture, generated=generated)
+            if request:
+                reopen_action, fields = request
+                disk = collect("disk", lambda: fixture(reopen_action, **fields))
+                if disk is not None:
+                    collect("diskVolumeM3", lambda: measure(disk["path"]))
             collect("openDocuments", lambda: tool("sw_query", code="OpenDocuments().Count"))
-            evidence["fixturePassed"] = capture_fixture_passed(evidence)
+            evidence[result_key] = (generated_capture_passed(evidence) if generated else capture_fixture_passed(evidence))
             print("Capture evidence", json.dumps(evidence), flush=True)
-        print("Capture preserved this fixture:", evidence["fixturePassed"], flush=True)
+        print("Capture preserved this fixture:", evidence[result_key], flush=True)
         return evidence
+
+    def compare_capture(*, avoid_rebuild=True):
+        """Run on the open disposable 20 mm part immediately after the hand Undo."""
+        action = "captureLiveWithoutRebuild" if avoid_rebuild else "captureLive"
+        return collect_capture(action, fixture_origin="hand-undo", result_key="fixturePassed")
+
+    def recorded_undo_capture_control(*, avoid_rebuild=True):
+        """Open the prepared fixture and run the recorded edit, save, Undo and capture on the worker."""
+        action = "captureRecordedUndoWithoutRebuild" if avoid_rebuild else "captureRecordedUndo"
+        return collect_capture(action, fixture_origin="recorded-api-undo", result_key="generatedControlPassed")
 
     def restore_round_trip_control():
         """Run the generated standalone control on a fresh, closed prepared fixture."""

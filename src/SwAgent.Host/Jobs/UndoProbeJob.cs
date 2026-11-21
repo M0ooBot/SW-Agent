@@ -6,6 +6,9 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
+#if HOLD_OFF_PROBE
+using SwAgent.Host.Documents;
+#endif
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -19,6 +22,10 @@ internal static class UndoProbeJob
     private const string SpikeRoot = @"C:\SwAgentSpikes";
     private static string? _folder;
     private static PreparedFixtureAuthority? _authority;
+#if HOLD_OFF_PROBE
+    private sealed record RecordedCaptureCleanup(string Token, string Path, JsonNode Sample, FileFingerprint File);
+    private static RecordedCaptureCleanup? _recordedCleanup;
+#endif
 
     internal static JsonObject Run(ISldWorks app, JsonElement payload, RunMessage run, Action<IpcMessage> send,
         CancellationToken releaseInput, CancellationToken cancel)
@@ -37,6 +44,9 @@ internal static class UndoProbeJob
         }
 
         var fixture = args.OptionalChoice("fixture", "", "dimension", "rename");
+#if HOLD_OFF_PROBE
+        var cleanupToken = action == "reopenRecordedCapture" ? args.RequiredString("cleanupToken") : null;
+#endif
         args.RejectUnknown();
         if (_folder is null || fixture.Length == 0)
             throw new InvalidOperationException("Prepare the undo probe on this instance first and name its fixture.");
@@ -55,6 +65,10 @@ internal static class UndoProbeJob
             "captureLive" or "captureLiveWithoutRebuild" when fixture == "dimension" =>
                 LiveCopyProbe.Run(app, path, () => ReadActive(app, path, close: false),
                     avoidRebuild: action == "captureLiveWithoutRebuild", cancel),
+            "captureRecordedUndo" or "captureRecordedUndoWithoutRebuild" when fixture == "dimension" =>
+                CaptureRecordedUndo(app, path,
+                    avoidRebuild: action == "captureRecordedUndoWithoutRebuild", cancel),
+            "reopenRecordedCapture" when fixture == "dimension" => ReopenRecordedCapture(app, path, cleanupToken!),
             "restoreRoundTripControl" when fixture == "dimension" =>
                 LivePartRestoreProbe.Run(app, path, cancel),
 #endif
@@ -68,6 +82,73 @@ internal static class UndoProbeJob
         throw new InvalidOperationException("Prepare the complete fixture set before using it.");
 
 #if HOLD_OFF_PROBE
+    private static JsonObject CaptureRecordedUndo(ISldWorks app, string path, bool avoidRebuild, CancellationToken cancel)
+    {
+        var evidence = new JsonObject
+        {
+            ["fixtureOrigin"] = "recorded-api-undo",
+            ["fixturePath"] = path,
+            ["stage"] = "open-fixture",
+            ["openedByInvocation"] = false,
+        };
+        try
+        {
+            ReadOpened(app, path, readOnly: false, close: false);
+            _recordedCleanup = null;
+            evidence["openedByInvocation"] = true;
+            var capture = LiveCopyProbe.RunRecordedUndo(app, path, () => ReadActive(app, path, close: false),
+                evidence, avoidRebuild, cancel);
+            foreach (var (key, value) in capture)
+                evidence[key] = value?.DeepClone();
+
+            evidence["stage"] = "verify-cleanup-state";
+            if (capture["after"] is JsonNode after && capture["sameSourceDisk"]?.GetValue<bool>() == true)
+            {
+                var file = FileFingerprint.Read(path);
+                if (file.Sha256 != capture["sourceDiskAfterSha256"]?.GetValue<string>() ||
+                    !JsonNode.DeepEquals(ReadActive(app, path, close: false), after))
+                    throw new InvalidOperationException("The fixture changed after capture. The open window was preserved.");
+                var token = Guid.NewGuid().ToString("N");
+                _recordedCleanup = new(token, path, after.DeepClone(), file);
+                evidence["cleanupToken"] = token;
+            }
+            else
+            {
+                evidence["recordedUndoError"] = "Post-capture ownership or disk state could not be verified. The open window was preserved.";
+                return evidence;
+            }
+            evidence["stage"] = "capture-collected";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            COMException or System.ComponentModel.Win32Exception)
+        {
+            evidence["recordedUndoError"] = ex.Message;
+        }
+        return evidence;
+    }
+
+    private static JsonObject ReopenRecordedCapture(ISldWorks app, string path, string cleanupToken)
+    {
+        if (_recordedCleanup is not { } expected || expected.Token != cleanupToken ||
+            !string.Equals(expected.Path, path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("No matching recorded capture owns this cleanup.");
+        var active = app.ActiveDoc;
+        try
+        {
+            if (app.GetDocumentCount() != 1 || active is not ModelDoc2 model)
+                throw new InvalidOperationException("The recorded capture window is no longer the only document.");
+            ActOnPrepared(app, path, model, () =>
+            {
+                if (FileFingerprint.Read(path) != expected.File || !JsonNode.DeepEquals(Read(model), expected.Sample))
+                    throw new InvalidOperationException("The recorded capture fixture changed before cleanup. The open window was preserved.");
+                ClosePrepared(app, path, model);
+                return true;
+            });
+        }
+        finally { ComObjects.Release(active); }
+        return ReadOpened(app, path, readOnly: true, close: true);
+    }
+
     internal static string PreparedPath(ISldWorks app, string fixture)
     {
         var path = Path.Combine(_folder ?? throw new InvalidOperationException("Prepare the disposable fixtures first."), fixture);
@@ -120,6 +201,10 @@ internal static class UndoProbeJob
                 string.Equals(open.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"The prepared fixture '{path}' did not close.");
             Authority.ForgetOpen(path);
+#if HOLD_OFF_PROBE
+        if (string.Equals(_recordedCleanup?.Path, path, StringComparison.OrdinalIgnoreCase))
+            _recordedCleanup = null;
+#endif
         }
         finally { ComObjects.Release(remaining); }
     }
@@ -161,11 +246,14 @@ internal static class UndoProbeJob
 
     private static JsonObject Prepare(ISldWorks app, string fixtureRun, FixtureGeneration generation)
     {
+        if (app.GetDocumentCount() != 0)
+            throw new InvalidOperationException("The pinned SolidWorks instance must have no open documents before preparing fixtures.");
         _folder = null;
         _authority?.Dispose();
         _authority = null;
-        if (app.GetDocumentCount() != 0)
-            throw new InvalidOperationException("The pinned SolidWorks instance must have no open documents before preparing fixtures.");
+#if HOLD_OFF_PROBE
+        _recordedCleanup = null;
+#endif
         var fixtures = Path.Combine(SpikeRoot, "fixtures");
         var source = ResolveSpikePart(fixtures, fixtureRun);
         var folder = Path.Combine(fixtures, "phaseD-undo-" + Guid.NewGuid().ToString("N"));

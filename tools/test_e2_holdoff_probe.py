@@ -1,4 +1,4 @@
-"""Offline checks for the attended E2 capture evidence classifier."""
+"""Offline checks for E2 capture evidence and cleanup selection."""
 
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -51,3 +51,30 @@ class CaptureEvidenceTests(TestCase):
         self.evidence["failures"].clear()
         del self.evidence["diskVolumeM3"]
         self.assertFalse(probe.capture_fixture_passed(self.evidence))
+
+    def test_generated_evidence_requires_host_origin_and_matching_clean_undo(self):
+        capture = self.evidence["capture"]
+        saved = {"depthMetres": 0.025, "saveFlag": False, "updateStamp": 148, "configuration": "Default"}
+        undone = {**saved, "depthMetres": 0.020}
+        capture.update(
+            openedByInvocation=True, stage="capture-collected", afterRecordedSave=saved,
+            afterRecordedUndo=undone, before=undone.copy(),
+        )
+        self.assertFalse(probe.generated_capture_passed(self.evidence))
+        capture["fixtureOrigin"] = "recorded-api-undo"
+        self.assertTrue(probe.generated_capture_passed(self.evidence))
+        saved["updateStamp"] += 1
+        self.assertFalse(probe.generated_capture_passed(self.evidence))
+
+    def test_generated_refusal_does_not_reopen_another_probe_window(self):
+        capture = {"openedByInvocation": False, "cleanupToken": "unowned"}
+        self.assertIsNone(probe.capture_reopen_request(capture, generated=True))
+        self.assertEqual(probe.capture_reopen_request(capture, generated=False),
+                         ("reopen", {"fixture": "dimension"}))
+
+    def test_generated_open_without_verified_cleanup_leaves_window_in_place(self):
+        capture = {"openedByInvocation": True, "stage": "verify-recorded-save-identity"}
+        self.assertIsNone(probe.capture_reopen_request(capture, generated=True))
+        capture["cleanupToken"] = "owned"
+        self.assertEqual(probe.capture_reopen_request(capture, generated=True),
+                         ("reopenRecordedCapture", {"fixture": "dimension", "cleanupToken": "owned"}))
