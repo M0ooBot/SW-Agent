@@ -373,6 +373,18 @@ if __name__ == "__main__":
             raise RuntimeError("No pre-existing bystander was specified.")
         return tool("test_job", what="createdPartProbe", args={"knownBystander": args.known_bystander}, timeoutSeconds=30)
 
+    def visible_document_type_probe(kind):
+        """Check the public refusal and measure a private stock template window."""
+        if kind not in {"assembly", "drawing"}:
+            raise ValueError("Choose assembly or drawing.")
+        public = tool("sw_run_snippet", code="ctx.SetResult(ctx.Document is not null);",
+                      purpose=f"Create a visible disposable {kind}", effects="edits-open-document",
+                      newDocument=kind, targets=[])
+        if public.get("ok"):
+            raise RuntimeError("Public creation unexpectedly ran. Retain the window for inspection.")
+        evidence = tool("test_job", what="createdPartProbe", args={"newDocumentType": kind}, timeoutSeconds=45)
+        return {"public": public, "native": evidence}
+
     def first_save_gate_refusal(receipt, output_folder):
         """Reproduce the current first-save refusal through the installed tool."""
         return tool("sw_run_snippet", code='ctx.SetResult(ctx.Params.GetString("fileName"));',

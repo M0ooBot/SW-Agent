@@ -306,11 +306,11 @@ internal static partial class CreatedPartWrite
         return app;
     }
 
-    private static string DefaultTemplate(ISldWorks app)
+    private static string DefaultTemplate(ISldWorks app, int documentType = Part, string documentName = "part")
     {
-        var template = app.GetDocumentTemplate(Part, "", 0, 0, 0);
+        var template = app.GetDocumentTemplate(documentType, "", 0, 0, 0);
         if (!File.Exists(template))
-            throw new IOException("Configure a default SolidWorks part template first.");
+            throw new IOException($"Configure a default SolidWorks {documentName} template first.");
         return template;
     }
 
@@ -375,12 +375,13 @@ internal static partial class CreatedPartWrite
         }
     }
 
-    private static ModelDoc2 OpenNew(ISldWorks app, UiDocumentScope scope, string template, UiDocument[] initial)
+    private static ModelDoc2 OpenNew(ISldWorks app, UiDocumentScope scope, string template, UiDocument[] initial,
+        int documentType = Part, string documentName = "part")
     {
         var candidate = app.NewDocument(template, 0, 0, 0);
         try
         {
-            if (candidate is ModelDoc2 model && model.GetType() == Part && model.Visible &&
+            if (candidate is ModelDoc2 model && model.GetType() == documentType && model.Visible &&
                 scope.Identify(model) is { Path.Length: 0 } opened && scope.Active(app) == opened &&
                 !initial.Any(doc => doc.Identity == opened.Identity) &&
                 SameInventory(initial.Append(opened), Inventory(app, scope)))
@@ -388,17 +389,19 @@ internal static partial class CreatedPartWrite
                 candidate = null;
                 return model;
             }
-            throw new IOException("SolidWorks did not return one new active visible untitled part.");
+            throw new IOException($"SolidWorks did not return one new active visible untitled {documentName}.");
         }
         finally { ComObjects.Release(candidate); }
     }
 
-    private static void CloseExact(ISldWorks app, UiDocumentScope scope, UiDocument expected, IEnumerable<UiDocument> others)
+    private static void CloseExact(ISldWorks app, UiDocumentScope scope, UiDocument expected, IEnumerable<UiDocument> others,
+        Action? beforeClose = null)
     {
         var inventory = Inventory(app, scope);
         if (!SameInventory(others.Append(expected), inventory))
             throw new IOException("The open inventory changed before close. Keep the windows open.");
         ResolveCloseTitle(inventory, expected);
+        beforeClose?.Invoke();
         app.CloseDoc(expected.Title);
         if (!SameInventory(others, Inventory(app, scope)))
             throw new IOException("SolidWorks did not close exactly the approved part.");

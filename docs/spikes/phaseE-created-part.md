@@ -187,3 +187,31 @@ For the attended run's saved-part bystander variant, pass
 runner requires exactly that dirty visible part at connection. Check
 `known_bystander()` before and after each act and require identical
 results. This variant ends with that one original bystander open.
+
+## Assembly and drawing template controls
+
+`visible_document_type_probe("assembly")` and
+`visible_document_type_probe("drawing")` in the pinned Debug runner
+first call the installed `sw_run_snippet` route, then run a private
+Host control. The control binds the configured `.ASMDOT` or `.DRWDOT`
+fingerprint and checks that SolidWorks returns exactly one new active,
+visible, pathless window of the requested COM document type. It reports
+the assembly component count or drawing sheet names. It closes only
+the exact unchanged clean fixture, with ambiguity and input-hold checks
+immediately before close, then checks the bystander window state.
+
+These controls measure initial template creation. Exact independent
+native recovery is a separate acceptance step, including sheet format
+and model view dependencies for drawings and loaded or embedded
+children for assemblies. Both public types remain withheld while those
+checks are pending.
+
+On SOLIDWORKS 2026 SP0 (PID `101600`, start ticks `639308359103622090`),
+the public requests refused at preflight
+(`c_01M7YJ9N40V0J92HQTX1KSNHWK` and `c_01M7YJ9QCEJZHZCMSYQ9P0X8Q8`).
+The Host then created `Assem2` (type 2, zero components) from
+`MMGS 8 Decimals.asmdot` and `Draw1 - Sheet1` (type 3, one sheet) from
+`Drawing.drwdot`. Both windows were visible, pathless and clean.
+Independent public queries returned an empty inventory after each exact
+close. The measurement is in
+`C:\SwAgentBuild\e2-public-first-save-candidate\visible-document-types.json`.

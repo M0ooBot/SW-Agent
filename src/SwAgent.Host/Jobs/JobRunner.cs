@@ -863,6 +863,15 @@ internal sealed class JobRunner(JobRunnerServices services)
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {
 #if CREATED_PART_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("newDocumentType", out _))
+                {
+                    var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled template fixture", run,
+                        TimeSpan.FromSeconds(30), services.Send, _ => { },
+                        hold => CreatedPartWrite.ProbeDocumentType((ISldWorks)instance.App, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
+                }
 #if FIRST_SAVE_WRITE_CANDIDATE
                 if (run.Payload.GetProperty("args").TryGetProperty("firstSavePublicFixture", out _))
                 {
