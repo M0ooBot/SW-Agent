@@ -18,6 +18,63 @@ public sealed class WriteUndoTests
     private const string Output = @"C:\Work\export";
     private const string Leaf = "sample.step";
     private static readonly string[] Targets = [Source];
+    private static readonly string[] UntitledTargets = ["doc:Part2"];
+
+    [Fact]
+    public async Task First_save_and_both_inverses_require_visible_confirmations_and_durable_receipt_binding()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-first-save-write"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        const string leaf = "new.SLDPRT";
+        var (pending, error) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = UntitledPartFirstSave.Code, purpose = "Save this exact untitled part",
+            effects = "writes-new-files", targets = UntitledTargets, outputFolder = Output,
+            @params = new { fileName = leaf },
+        });
+        Assert.False(error, pending.ToJsonString());
+        var saved = await Approve(pending, "First save", FirstSaveDirection.Save, prior: null);
+        Assert.True(saved["sameWindow"]!.GetValue<bool>());
+        Assert.Equal("backup", saved["undo"]!.GetValue<string>());
+
+        var (firstUndo, firstError) = await client.CallAsync("sw_undo_change", new { changeId = saved["changeId"]!.GetValue<string>() });
+        Assert.False(firstError, firstUndo.ToJsonString());
+        var untitled = await Approve(firstUndo, "Restore untitled", FirstSaveDirection.RestoreUntitled, saved);
+        Assert.Equal("", untitled["path"]!.GetValue<string>());
+        Assert.Equal("backup", untitled["undo"]!.GetValue<string>());
+
+        var (secondUndo, secondError) = await client.CallAsync("sw_undo_change", new { changeId = untitled["changeId"]!.GetValue<string>() });
+        Assert.False(secondError, secondUndo.ToJsonString());
+        var recovered = await Approve(secondUndo, "Restore saved", FirstSaveDirection.RestoreSaved, untitled);
+        Assert.Equal(Path.Combine(Output, leaf), recovered["path"]!.GetValue<string>());
+        Assert.False(recovered["sameWindow"]!.GetValue<bool>());
+        Assert.Null(recovered["undo"]);
+
+        async Task<JsonObject> Approve(JsonObject request, string action, FirstSaveDirection direction, JsonObject? prior)
+        {
+            var (review, accept) = await presenter.Next();
+            var id = request["id"]!.GetValue<string>();
+            Assert.Equal(action, review.Action);
+            Assert.Equal(Path.Combine(Output, leaf), review.Destination);
+            Assert.Equal(direction == FirstSaveDirection.Save ? UntitledPartFirstSave.Code : null, review.Code);
+            var approved = FirstSaveWriteRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+            Assert.Equal(direction, approved.Plan.Scope.Direction);
+            if (prior is not null)
+            {
+                Assert.Equal(prior["changeId"]!.GetValue<string>(), approved.Plan.Scope.PriorChangeId);
+                Assert.Equal(Guid.Parse(prior["lease"]!.GetValue<string>()), approved.Plan.Scope.PriorLease);
+                Assert.Equal(prior["manifestSha256"]!.GetValue<string>(), approved.Plan.Scope.PriorManifestHash);
+            }
+            accept.SetResult(true);
+            return await Final(client, id);
+        }
+    }
 
     [Fact]
     public async Task Untitled_creation_then_close_and_recovery_use_durable_exact_receipts()

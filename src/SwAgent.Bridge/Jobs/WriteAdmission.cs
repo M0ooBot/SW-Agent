@@ -36,8 +36,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         RunSubmissionAsync(session, new ExportSubmission(original, request), inlineWindow, clientCancel);
 
     public Task<ToolResult> InspectDocumentWriteAsync(AgentSession session, DocumentWriteInspection request, JsonElement original,
-        TimeSpan inlineWindow, CancellationToken clientCancel, LivePartDimensionEdit? edit = null) =>
-        RunSubmissionAsync(session, new DocumentSubmission(original, request, edit), inlineWindow, clientCancel);
+        TimeSpan inlineWindow, CancellationToken clientCancel, LivePartDimensionEdit? edit = null, UntitledPartFirstSave? firstSave = null) =>
+        RunSubmissionAsync(session, new DocumentSubmission(original, request, edit, firstSave), inlineWindow, clientCancel);
 
     public Task<ToolResult> UndoAsync(AgentSession session, string id, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
@@ -359,6 +359,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } created && HasCreatedPartApproval(created))
                     FinishInterruptedCreatedPart(created.Id, created.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The worker can no longer prove the untitled part's live identity. Open windows were preserved."));
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } firstSave && HasFirstSaveApproval(firstSave))
+                {
+                    var scope = FirstSaveWriteRequest.Parse(firstSave.Approval!.Value).Plan.Scope;
+                    FinishInterruptedFirstSave(firstSave.Id, firstSave.Stage, scope, ToolResult.Failure(ErrorCode.BridgeRestarted,
+                        "The bridge restarted before first-save verification. Retained artifacts and windows require inspection."));
+                }
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } dryRun && IsPackagedDryRun(dryRun))
                     changes.Finish(dryRun.Id, dryRun.Stage, "verify_incomplete", undoAvailable: false,
                         WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
@@ -397,6 +403,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 WriteRecoveryRequest? previous = null;
                 LivePartWriteScope? livePart = null;
                 CreatedPartWriteScope? createdPart = null;
+                FirstSaveWriteScope? firstSave = null;
                 PackageSubmission? package = null;
                 ResolvedPackagedFileWrite? packagedExport = null;
                 PackagedFileProvenance? provenance = null;
@@ -432,7 +439,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 }
                 else if (request is DocumentSubmission document)
                 {
-                    if (CreatedPartWriteScope.Accepts(document.Original, document.Scope) &&
+                    if (document.FirstSave is { } save &&
+                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, FirstSaveWriteScope.Capability))
+                    {
+                        firstSave = new(instance, save, FirstSaveDirection.Save);
+                        preflight = firstSave.ToPayload();
+                        (preflightTool, publicTool, summary) = (FirstSaveWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled first save");
+                    }
+                    else if (CreatedPartWriteScope.Accepts(document.Original, document.Scope) &&
                         HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.Capability))
                     {
                         createdPart = new(instance);
@@ -473,7 +487,24 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
                     if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    if (HasCreatedPartApproval(prior))
+                    if (HasFirstSaveApproval(prior))
+                    {
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, FirstSaveWriteScope.Capability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled first-save inverse is unavailable."));
+                        var approved = FirstSaveWriteRequest.Parse(prior.Approval.Value);
+                        if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
+                            approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt ||
+                            !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty ||
+                            ReceiptText(receipt, "manifestSha256") is not { } seal || !IsSha256(seal) ||
+                            approved.Plan.Scope.Direction == FirstSaveDirection.RestoreSaved)
+                            throw new ArgumentException("The retained first-save approval does not match the applicable exact receipt.");
+                        var direction = approved.Plan.Scope.Direction == FirstSaveDirection.Save
+                            ? FirstSaveDirection.RestoreUntitled : FirstSaveDirection.RestoreSaved;
+                        firstSave = new(instance, approved.Plan.Scope.Edit, direction, prior.Id, lease, seal);
+                        preflight = firstSave.ToPayload();
+                        (preflightTool, publicTool, summary) = (FirstSaveWriteScope.Tool, UndoTool, "Inspect first-save inverse");
+                    }
+                    else if (HasCreatedPartApproval(prior))
                     {
                         if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.Capability))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled part restore is unavailable."));
@@ -553,7 +584,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
-                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration) { LivePart = livePart, CreatedPart = createdPart };
+                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
+                { LivePart = livePart, CreatedPart = createdPart, FirstSave = firstSave };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -586,7 +618,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
-            var capability = running.CreatedPart is not null ? CreatedPartWriteScope.Capability :
+            var capability = running.FirstSave is not null ? FirstSaveWriteScope.Capability :
+                running.CreatedPart is not null ? CreatedPartWriteScope.Capability :
                 running.LivePart is not null ? LivePartWriteScope.Capability :
                 running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
@@ -600,7 +633,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             try
             {
                 var observed = check.ToJson();
-                prepared = running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
+                prepared = running.FirstSave is { } firstSave ? PrepareFirstSave(running, firstSave, observed) :
+                    running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
                     running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
                     running.Package is { } package ? PreparePackage(running, package, observed) :
                     running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
@@ -640,8 +674,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.LivePart is not null || running.CreatedPart is not null
-                        ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId) is null &&
+                    var minutes = running.LivePart is not null || running.CreatedPart is not null || running.FirstSave is not null
+                        ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId ?? running.FirstSave?.PriorChangeId) is null &&
                             running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
                             ? timeoutMinutes.GetInt32()
                             : 10
@@ -868,6 +902,32 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 
+    private PreparedWrite PrepareFirstSave(RunningWrite running, FirstSaveWriteScope scope, JsonObject observed)
+    {
+        if (observed[FirstSaveWriteRequest.ApprovalField] is not { } evidence)
+            throw new ArgumentException("The worker did not return a first-save plan.");
+        var plan = FirstSaveWritePlan.Read(evidence);
+        if (plan.Scope != scope)
+            throw new ArgumentException("The observed first-save scope differs from the requested scope.");
+        var nonce = Guid.NewGuid();
+        var intent = new FirstSaveWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var (action, purpose) = scope.Direction switch
+        {
+            FirstSaveDirection.Save => ("First save",
+                $"Save {plan.Title} in its existing window at {scope.Edit.Destination}. The approved destination is vacant. Existing files are protected from replacement."),
+            FirstSaveDirection.RestoreUntitled => ("Restore untitled",
+                $"Close {plan.Title}, move the exact saved file into backup, and recover the original content in a new visible untitled window. The current live content will be archived first."),
+            _ => ("Restore saved",
+                $"Close {plan.Title} and reopen a new saved window at {scope.Edit.Destination}. Restore the retained native file at the vacant destination and replay its verified later live edit if present."),
+        };
+        var review = Approval(running, scope.Direction == FirstSaveDirection.Save ? "writes-new-files" : "first-save inverse",
+            purpose, action, scope.Edit.Destination,
+            scope.Direction == FirstSaveDirection.Save ? UntitledPartFirstSave.Code : null,
+            [new("Exact visible source", plan.Title, null), new("Native destination", scope.Edit.Destination, plan.CurrentDisk?.Sha256)],
+            scope.Edit.OutputFolder, intent.PlanHash, 1);
+        return new(FirstSaveWriteRequest.Tool, intent.ToPayload(), nonce, intent.PlanHash, review);
+    }
+
     internal static string DescribeRestoreLength(double metres)
     {
         const decimal millimetresPerMetre = 1000;
@@ -1050,7 +1110,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
     {
-        var operation = running.CreatedPart is not null ? "untitled part restore" :
+        var operation = running.FirstSave is not null ? "first-save operation" :
+            running.CreatedPart is not null ? "untitled part restore" :
             running.LivePart is null ? "STEP change" : "live part restore";
         using var expires = new CancellationTokenSource(approvalTimeout ?? TimeSpan.FromMinutes(10), time);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token);
@@ -1075,6 +1136,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
+        if (running.FirstSave is { } firstSave)
+            return FinishFirstSave(running, firstSave, stage, result);
         if (running.CreatedPart is { } created)
         {
             if (stage == ChangeStage.Backup)
@@ -1160,6 +1223,44 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private static bool HasCreatedPartApproval(ChangeRecord change) => change.Approval is { } approval &&
         approval.ValueKind == JsonValueKind.Object && approval.TryGetProperty(CreatedPartWriteRequest.ApprovalField, out _);
+
+    private static bool HasFirstSaveApproval(ChangeRecord change) => change.Approval is { } approval &&
+        approval.ValueKind == JsonValueKind.Object && approval.TryGetProperty(FirstSaveWriteRequest.ApprovalField, out _);
+
+    private ToolResult FinishFirstSave(RunningWrite running, FirstSaveWriteScope scope, ChangeStage stage, ToolResult result)
+    {
+        if (stage == ChangeStage.Backup)
+            return Finish(running, stage, result.Ok
+                ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not acknowledge first-save act.")
+                : result);
+        var report = result.ToJson();
+        var expectedPath = scope.Direction == FirstSaveDirection.RestoreUntitled ? "" : scope.Edit.Destination;
+        if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(report, "stage") != "verified" ||
+            ReceiptText(report, "changeId") != running.Id || ReceiptText(report, "planHash") != running.Boundary?.PlanSha256 ||
+            !PathIdentity.Comparer.Equals(ReceiptText(report, "path"), expectedPath) ||
+            !PathIdentity.Comparer.Equals(ReceiptText(report, "destination"), scope.Edit.Destination) ||
+            !IsSha256(ReceiptText(report, "manifestSha256")) ||
+            !Guid.TryParse(ReceiptText(report, "lease"), out var lease) || lease == Guid.Empty ||
+            report["sameWindow"] is not JsonValue flag || !flag.TryGetValue<bool>(out var sameWindow) ||
+            sameWindow != (scope.Direction == FirstSaveDirection.Save))
+            return FinishInterruptedFirstSave(running.Id, stage, scope, result.Ok
+                ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not verify the approved first-save identity transition.")
+                : result);
+        var canUndo = scope.Direction != FirstSaveDirection.RestoreSaved;
+        return changes.Finish(running.Id, stage, scope.Direction == FirstSaveDirection.Save ? "ok" : "restored",
+            canUndo, canUndo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id)).ToResult();
+    }
+
+    private ToolResult FinishInterruptedFirstSave(string id, ChangeStage stage, FirstSaveWriteScope scope, ToolResult result)
+    {
+        var report = result.WithField("destination", JsonValue.Create(scope.Edit.Destination)!);
+        if (scope.Direction != FirstSaveDirection.Save)
+        {
+            var group = scope.Direction == FirstSaveDirection.RestoreSaved ? scope.PriorChangeId! : id;
+            report = report.WithField("expectedEscrow", JsonValue.Create(Path.Combine(backupsDirectory, group, "saved-escrow.SLDPRT"))!);
+        }
+        return FinishInterruptedCreatedPart(id, stage, report);
+    }
 
     private ToolResult FinishInterruptedCreatedPart(string id, ChangeStage stage, ToolResult result) =>
         changes.Finish(id, stage, result.Error == ErrorCode.SwLost ? "sw_lost" : "partial",
@@ -1316,7 +1417,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private abstract record Submission(JsonElement Original);
     private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedFileWrite? Package = null) : Submission(Original);
-    private sealed record DocumentSubmission(JsonElement Original, DocumentWriteInspection Scope, LivePartDimensionEdit? Edit) : Submission(Original);
+    private sealed record DocumentSubmission(JsonElement Original, DocumentWriteInspection Scope, LivePartDimensionEdit? Edit,
+        UntitledPartFirstSave? FirstSave) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
     private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
 
@@ -1343,6 +1445,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WriteNativeClosure? NativeClosure { get; set; }
         public LivePartWriteScope? LivePart { get; init; }
         public CreatedPartWriteScope? CreatedPart { get; init; }
+        public FirstSaveWriteScope? FirstSave { get; init; }
         public Task<ToolResult> Completion { get; set; } = null!;
     }
 }

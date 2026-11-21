@@ -385,6 +385,19 @@ if __name__ == "__main__":
         return tool("test_job", what="createdPartProbe", args=dict(
             firstSave=mode, changeId=receipt["changeId"], lease=receipt["lease"]), timeoutSeconds=75)
 
+    def first_save_part(title, output_folder, file_name):
+        """Request the exact public candidate operation and wait for the real confirmation."""
+        return tool("sw_run_snippet",
+                    code='Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));',
+                    purpose="Bind the exact disposable live part to its first saved path",
+                    effects="writes-new-files", targets=["doc:" + title], outputFolder=output_folder,
+                    params={"fileName": file_name})
+
+    def first_save_public_fixture(receipt, action="sample"):
+        """Read the exact receipt-owned model or add its controlled later sketch."""
+        return tool("test_job", what="createdPartProbe", args=dict(
+            firstSavePublicFixture=action, changeId=receipt["changeId"], lease=receipt["lease"]), timeoutSeconds=75)
+
     def close_first_save_fixture(folder, disk_fingerprint, live_fingerprint, *, dirty=False):
         """Close only the specifically approved, privately backed up diagnostic window."""
         return tool("test_job", what="createdPartProbe", args=dict(

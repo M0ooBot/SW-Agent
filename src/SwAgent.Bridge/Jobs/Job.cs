@@ -162,7 +162,8 @@ internal sealed class Job
         (IsHeld && _stageBeforeHold is JobStage.Verifying or JobStage.Compensating);
 
     private bool HasStagedDeadline => Request.Kind == JobKind.Snippet ||
-        Request.Tool is LivePartWriteScope.Tool or LivePartWriteRequest.Tool or CreatedPartWriteScope.Tool or CreatedPartWriteRequest.Tool;
+        Request.Tool is LivePartWriteScope.Tool or LivePartWriteRequest.Tool or CreatedPartWriteScope.Tool or CreatedPartWriteRequest.Tool
+            or FirstSaveWriteScope.Tool or FirstSaveWriteRequest.Tool;
 
     public bool IsDone => Stage == JobStage.Done;
 
@@ -362,6 +363,7 @@ internal sealed class Job
             VerifiedScriptRequest.PackageTool => "packaged script",
             LivePartWriteScope.Tool or LivePartWriteRequest.Tool => "live part operation",
             CreatedPartWriteScope.Tool or CreatedPartWriteRequest.Tool => "untitled part operation",
+            FirstSaveWriteScope.Tool or FirstSaveWriteRequest.Tool => "untitled first save",
             _ => "snippet",
         };
         return _snippetPhaseSince is { } start && now - start > TimeSpan.FromMilliseconds(limit)

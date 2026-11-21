@@ -99,6 +99,7 @@ internal static class Program
     private static bool _livePartEdit;
     private static bool _livePartSave;
     private static bool _createdPartWrite;
+    private static bool _firstSaveWrite;
     private static bool _fakeLiveDirty;
     private static bool _packagedNativeClosedPart;
     private static bool _packagedNativeFeature;
@@ -164,6 +165,7 @@ internal static class Program
                 case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
                 case "--fake-created-part-write": _createdPartWrite = true; break;
+                case "--fake-first-save-write": _firstSaveWrite = true; break;
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
@@ -295,6 +297,8 @@ internal static class Program
                     capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
                     capabilities.Add(CreatedPartWriteScope.Capability);
+                if (_firstSaveWrite)
+                    capabilities.Add(FirstSaveWriteScope.Capability);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -649,6 +653,17 @@ internal static class Program
                 var createdAct = CreatedPartWriteRequest.Parse(run.Payload);
                 return FakeWriteAct(run, createdAct.ChangeId, createdAct.OwnerSessionId, createdAct.Nonce, createdAct.PlanHash,
                     createdAct.Plan.Scope.Instance, "", null, cancel, createdPart: createdAct);
+            case FirstSaveWriteScope.Tool when _firstSaveWrite:
+                var firstScope = FirstSaveWriteScope.Parse(run.Payload);
+                var firstPlan = new FirstSaveWritePlan(firstScope, Guid.NewGuid(),
+                    firstScope.Direction == FirstSaveDirection.Save ? firstScope.Edit.Title : "Part-renamed", 48, true,
+                    new string('A', 64), new(1, 2, 0), firstScope.Direction == FirstSaveDirection.RestoreUntitled
+                        ? new WriteFileState(new(1, 2, 5), 178, new string('C', 64)) : null);
+                return Value(run, new { summary = "Observed exact first-save scope.", firstSavePlan = firstPlan.ToJson() });
+            case FirstSaveWriteRequest.Tool when _firstSaveWrite:
+                var firstAct = FirstSaveWriteRequest.Parse(run.Payload);
+                return FakeWriteAct(run, firstAct.ChangeId, firstAct.OwnerSessionId, firstAct.Nonce, firstAct.PlanHash,
+                    firstAct.Plan.Scope.Instance, "", null, cancel, firstSave: firstAct);
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -776,7 +791,7 @@ internal static class Program
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
         InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null,
-        CreatedPartWriteRequest? createdPart = null)
+        CreatedPartWriteRequest? createdPart = null, FirstSaveWriteRequest? firstSave = null)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
@@ -800,6 +815,11 @@ internal static class Program
             return Value(run, new { summary = "Verified the untitled part.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
                 lease = createdPart.Plan.Scope.PriorLease is null ? Guid.NewGuid() : (Guid?)null,
                 manifestSha256 = createdPart.Plan.Scope.PriorLease is null ? null : new string('E', 64) });
+        if (firstSave is { Plan.Scope: var scope })
+            return Value(run, new { summary = "Verified first-save transition.", stage = "verified", planHash, changeId,
+                title = scope.Edit.Title, destination = scope.Edit.Destination, lease = Guid.NewGuid(),
+                path = scope.Direction == FirstSaveDirection.RestoreUntitled ? "" : scope.Edit.Destination,
+                sameWindow = scope.Direction == FirstSaveDirection.Save, manifestSha256 = new string('F', 64) });
         if (package is null)
             return Value(run, new { stage = "verified", planHash, fileName });
         return Value(run, new

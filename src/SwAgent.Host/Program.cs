@@ -115,6 +115,9 @@ internal static class Program
 #if CREATED_PART_WRITE_CANDIDATE
                     CreatedPartWriteScope.Capability,
 #endif
+#if FIRST_SAVE_WRITE_CANDIDATE
+                    FirstSaveWriteScope.Capability,
+#endif
                 ] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,

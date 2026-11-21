@@ -49,6 +49,7 @@ internal sealed record JobRunnerServices(
     internal bool LivePartWrites { get; init; }
     internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
+    internal bool FirstSaveWrites { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
     public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
@@ -118,6 +119,9 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool == CreatedPartWriteScope.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == CreatedPartWriteRequest.Tool => await RunCreatedPartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == FirstSaveWriteScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == FirstSaveWriteRequest.Tool => await RunFirstSaveWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRestoreRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRestore(run, findings, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRecovery(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.RestorePreviewTool => await RunOnStaAsync(run, total,
@@ -467,6 +471,65 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
+    private async Task<ResultMessage> RunFirstSaveWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        FirstSaveWriteRequest request;
+        try { request = FirstSaveWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!services.FirstSaveWrites || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), JobTiming.Zero);
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = request.Plan.Scope.Direction != FirstSaveDirection.Save ? null : await Task.Run(
+                () => queries.GetOrCompileScript(UntitledPartFirstSave.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var scope = request.Plan.Scope;
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Title, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        hold => CreatedPartWrite.RunFirstSave(request, instance, services.DataRoot, boundary, Execute, findings.Add,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+
+                    void Execute(Action save)
+                    {
+                        var runtime = new FirstSavePartRuntime(app, caller, request.Plan.Title, scope.Edit.Destination, save, cancel);
+                        var values = new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["untitledTitle"] = request.Plan.Title,
+                            ["destination"] = scope.Edit.Destination,
+                        });
+                        var context = new ScriptContext(app, values, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(runtime, context);
+                        if (!runtime.Saved)
+                            throw new IOException("The approved snippet did not invoke first save on the exact open part.");
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The first-save operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
     // The Debug acceptance switch can hold an acknowledged act before it executes the script.
     private void WaitForTestDelay(CancellationToken cancel)
     {
@@ -570,6 +633,17 @@ internal sealed class JobRunner(JobRunnerServices services)
         var instance = services.Connection.Instance;
         try
         {
+            if (run.Tool == FirstSaveWriteScope.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                if (!services.FirstSaveWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), clock.ElapsedMilliseconds);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                var scope = FirstSaveWriteScope.Parse(run.Payload);
+                return new Outcome(CreatedPartWrite.InspectFirstSave(scope, instance, services.DataRoot, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Tool == CreatedPartWriteScope.Tool)
             {
                 if (instance is null)
@@ -789,6 +863,13 @@ internal sealed class JobRunner(JobRunnerServices services)
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {
 #if CREATED_PART_WRITE_CANDIDATE
+#if FIRST_SAVE_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSavePublicFixture", out _))
+                {
+                    var fixture = CreatedPartWrite.FirstSavePublicFixture(instance, services.DataRoot, run.Payload.GetProperty("args"), cancel);
+                    return new Outcome(fixture, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
                 if (run.Payload.GetProperty("args").TryGetProperty("firstSaveCleanup", out _))
                 {
                     var closed = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Clean first-save fixture", run,

@@ -159,12 +159,14 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                     }
                     DocumentWriteInspection? inspection = null;
                     LivePartDimensionEdit? liveEdit = null;
+                    UntitledPartFirstSave? firstSave = null;
                     if (scope is null)
                     {
                         try
                         {
                             inspection = DocumentWriteInspection.Bind(payload, session.Caller, closedProfileError);
                             liveEdit = LivePartDimensionEdit.Bind(payload, inspection);
+                            firstSave = UntitledPartFirstSave.Bind(payload, inspection, session.Caller);
                         }
                         catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
                     }
@@ -172,7 +174,8 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                         return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The write preflight is unavailable."));
                     var original = args.ToPayload();
                     var report = await (inspection is not null
-                        ? writes.InspectDocumentWriteAsync(session, inspection, original, services.Options.InlineWindow, cancellationToken, liveEdit)
+                        ? writes.InspectDocumentWriteAsync(session, inspection, original, services.Options.InlineWindow, cancellationToken,
+                            liveEdit, firstSave)
                         : writes.RunAsync(session, scope!, original, services.Options.InlineWindow, cancellationToken)).ConfigureAwait(false);
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
                 }

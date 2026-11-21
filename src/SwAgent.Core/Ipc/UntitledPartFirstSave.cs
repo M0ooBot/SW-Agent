@@ -6,8 +6,8 @@ namespace SwAgent.Core.Ipc;
 /// <summary>The reviewed first save of one visible untitled part to one declared native filename.</summary>
 public sealed record UntitledPartFirstSave(string Title, string OutputFolder, string FileName)
 {
-    /// <summary>The reviewed snippet body, which reports the approved filename.</summary>
-    public const string Code = """ctx.SetResult(ctx.Params.GetString("fileName"));""";
+    /// <summary>The reviewed snippet body that invokes the exact approved native remap.</summary>
+    public const string Code = """Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));""";
 
     /// <summary>The approved native destination.</summary>
     public string Destination => Path.Combine(OutputFolder, FileName);

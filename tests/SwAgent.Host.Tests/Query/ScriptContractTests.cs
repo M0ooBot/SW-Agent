@@ -14,6 +14,23 @@ namespace SwAgent.Host.Tests.Query;
 public sealed class ScriptContractTests
 {
     [Fact]
+    public async Task The_untitled_first_save_body_requires_the_worker_issued_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(UntitledPartFirstSave.Code, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var direct = cache.GetOrCompileScript("""Kit.Docs.FirstSaveOpenPart("Part2", @"C:\Work\first.SLDPRT");""", cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no untitled first-save grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task The_untitled_creation_body_compiles_and_checks_the_scoped_document()
     {
         using var cache = new QueryCache(Queries.Compiler);

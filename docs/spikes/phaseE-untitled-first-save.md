@@ -95,3 +95,71 @@ confirmed transaction tests, including occupation of the destination
 between approval and act, title reuse, and refusal of later edits beyond
 the verified replay profile. The local consolidated evidence is
 `C:\SwAgentBuild\e2-first-save-proof-v2\forward-and-roundtrip.json`.
+
+## Public Debug candidate
+
+Build with `EnableFirstSaveWriteCandidate=true` in addition to the
+two fixture flags above. Ordinary Debug and Release workers withhold
+the capability. The public admission accepts the exact reviewed operation:
+
+```csharp
+Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));
+```
+
+Use `writes-new-files`, one `doc:<title>` target, an existing output
+directory and `params.fileName` set to a single native part filename.
+The approval displays the exact code, old title and new path. The
+worker stages the reservation away from the user path, publishes it
+with an atomic no-replace rename, then pins that exact file through
+`SaveAs3`. The forward call keeps the existing window and COM identity.
+Each confirmed inverse explicitly describes closing the current window
+and opening a different one. The first inverse moves the exact saved
+file to a sealed backup and recreates the original untitled model. The
+second inverse restores the original file object and a rehearsed later
+live edit. A saved-file takeover or a change to the recovered untitled
+model before the second inverse refuses. Losing the worker lease
+preserves the windows and retained archive for inspection.
+
+The rehearsal currently accepts either a clean saved part or one later
+unconstrained ordinary 3D line sketch. It refuses when the replayed
+model does not match the displaced live sample. Parts with bodies,
+loaded parents, embedded or externally referenced documents and
+existing output files are outside this candidate. A first-save
+interruption retains its private archive and does not authorize an
+automatic destructive recovery. The saved-path reopen is bracketed by
+exact file verification, with continuous observation before any replay.
+
+In the pinned tray runner, create a disposable target with
+`create_public_part()` and `created_part_fixture(receipt, "edit")`.
+Use `first_save_part(title, output_folder, unique_native_file_name)`
+and confirm **First save part**. Independently sample the saved receipt
+with `first_save_public_fixture(saved)`. Add the controlled later 41 mm
+line with `first_save_public_fixture(saved, "edit")`. Confirm the public
+inverse for the save change as **Restore untitled part**, then the public
+inverse of that change as **Restore saved part**. Compare the receipt
+identities, independent samples, output state and bystander inventory.
+The attended trial used SOLIDWORKS 2026 SP0, PID `101600`, start ticks
+`639308359103622090`. The user approved each of the three visible
+confirmations. The public first save of `Part12-renamed`
+(`c_01M7YHQ55MP874HMBJ2T9ZG2MM`) kept the original window and exact
+20 mm and 35 mm sketches, assigned the selected path and cleared the
+dirty flag. Adding the controlled 41 mm line set the dirty flag and
+preserved the saved file identity and SHA-256.
+
+The first inverse (`c_01M7YHRQPSS28PGPVYCSSGWHMP`) verified the vacant
+destination and recovered exact original sketch content in the dirty,
+pathless `Part15` window. The second inverse
+(`c_01M7YHTG1VY5HYHKDN3B4YXW0Q`) restored the original NTFS file
+identity and SHA-256 `7500BA47A699316A84E9F626B7115C23E770D5187FA441CAB366E166EFBBCCB9`
+and recreated the separate dirty live state with its 41 mm sketch. The
+independent Host read matched the entire measured live content hash and
+disk fingerprint from before the first inverse. The pre-existing
+bystander retained its dirty 22 mm live part, update stamp, and exact
+25 mm saved file fingerprint through all three steps. After the archive
+seal and active successor were checked again, the user closed the
+disposable successor without saving. An independent Host read verified
+that the bystander was the sole remaining window. The attended run did
+not introduce a competing file or a competing input event.
+
+The combined receipt and independent samples are in
+`C:\SwAgentBuild\e2-public-first-save-candidate\attended-public.json`.

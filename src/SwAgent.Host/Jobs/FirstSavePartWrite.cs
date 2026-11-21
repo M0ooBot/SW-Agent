@@ -1,0 +1,902 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal static partial class CreatedPartWrite
+{
+    private const string FirstSaveNative = "original-untitled.SLDPRT";
+    private const string FirstSaveTemplate = "original-untitled.PRTDOT";
+    private const string FirstSaveSaved = "saved-escrow.SLDPRT";
+    private const string FirstSaveLater = "later-live.SLDPRT";
+    private const string FirstSaveManifest = "first-save-manifest.json";
+    [ThreadStatic] private static FirstSavePending? _firstSavePending;
+    [ThreadStatic] private static Dictionary<Guid, FirstSaveLease>? _firstSaveLeases;
+
+    internal static JsonObject InspectFirstSave(FirstSaveWriteScope scope, AttachedInstance instance, DataRoot data,
+        CancellationToken cancel)
+    {
+        var app = CheckFirstSaveInstance(scope, instance);
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        if (WritePreflight.Contains(data.Root, scope.Edit.OutputFolder) || WritePreflight.Contains(scope.Edit.OutputFolder, data.Root))
+            throw new IOException("The first-save output must be separate from private SW-Agent data.");
+        using var directory = OutputDirectory.Pin(scope.Edit.OutputFolder, FileObjectIdentity.ReadDirectory(scope.Edit.OutputFolder));
+        WritePreflight.RequireBackupCapability(data, directory.Identity, 0);
+        using var ui = new UiDocumentScope();
+        var before = ObserveFirstSaveWindows(app, ui);
+        RetireClosedFirstSaveLeases(app, scope.Instance);
+        var prior = scope.Direction == FirstSaveDirection.Save ? null : FirstSavePrior(scope, data);
+        var observedDisk = RequireFirstSaveDestination(scope, directory, prior?.SavedDisk);
+        return VisitFirstSaveTarget(app, scope, ui, binding: null, model =>
+        {
+            var window = ui.Identify(model);
+            var sample = Sample(model, cancel);
+            if (scope.Direction == FirstSaveDirection.RestoreSaved && prior is not null &&
+                (sample.Content != prior.OriginalContent || sample.Dirty != prior.OriginalDirty))
+                throw new IOException("The recovered untitled part changed after restore. Keep its current window.");
+            RequireFirstSaveName(scope, before, window);
+            var plan = new FirstSaveWritePlan(scope, Guid.NewGuid(), window.Title, sample.Stamp, sample.Dirty,
+                sample.Content, StepOutputInventory.Wire(directory.Identity), observedDisk);
+            _firstSavePending?.Dispose();
+            _firstSavePending = new(plan, Marshal.GetIUnknownForObject(model), System.Diagnostics.Stopwatch.GetTimestamp());
+            return new JsonObject
+            {
+                ["summary"] = "Observed exact first-save source, destination and session ownership.",
+                [FirstSaveWriteRequest.ApprovalField] = plan.ToJson(),
+            };
+        });
+    }
+
+    internal static JsonObject RunFirstSave(FirstSaveWriteRequest request, AttachedInstance instance, DataRoot data,
+        Action<ChangeBoundary> acknowledge, Action<Action> execute, Action<JobFinding> report,
+        Func<bool> holding, CancellationToken cancel)
+    {
+        var plan = request.Plan;
+        var scope = plan.Scope;
+        var app = CheckFirstSaveInstance(scope, instance);
+        if (_firstSavePending is not { } pending || pending.Plan != plan)
+            throw new IOException("The same-worker first-save approval evidence was lost.");
+        _firstSavePending = null;
+        using var approved = pending;
+        if (System.Diagnostics.Stopwatch.GetElapsedTime(approved.At) >= TimeSpan.FromMinutes(11))
+            throw new IOException("The first-save approval evidence expired. Submit a fresh request.");
+        using var ui = new UiDocumentScope();
+        using var output = OutputDirectory.Pin(scope.Edit.OutputFolder, ClosedStepAct.Identity(plan.OutputDirectory));
+        using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
+        var initial = ObserveFirstSaveWindows(app, ui);
+        var stage = "binding the exact live source";
+        RequireHold();
+        try { return VisitFirstSaveTarget(app, scope, ui, approved.Pointer, Act); }
+        catch (Exception failure) when (FirstSaveInspectionFailure(failure))
+        {
+            report(new("firstSaveInterrupted", scope.Edit.Destination, $"Last attempted stage: {stage}. {failure.Message}"));
+            ReportOptional(() =>
+            {
+                var current = output.Find(scope.Edit.FileName) is null ? "vacant" :
+                    "occupied with SHA-256 " + FingerprintFirstSaveOutput(output, scope.Edit.FileName).Sha256;
+                report(new("firstSaveDestination", scope.Edit.Destination, "Observed destination " + current + "."));
+            });
+            ReportOptional(() =>
+            {
+                var windows = Inventory(app, ui);
+                report(new("firstSaveWindows", plan.Title,
+                    $"Visible windows after interruption: {string.Join(", ", windows.Select(window => $"{window.Title} ({(window.Path.Length == 0 ? "untitled" : window.Path)})"))}."));
+            });
+            throw;
+        }
+
+        JsonObject Act(ModelDoc2 model)
+        {
+            var source = ui.Identify(model);
+            var baseline = Sample(model, cancel);
+            var bystanders = initial.Where(item => item.Document.Identity != source.Identity).ToArray();
+            var others = bystanders.Select(item => item.Document).ToArray();
+            if (source.Title != plan.Title || baseline.Stamp != plan.Stamp || baseline.Dirty != plan.Dirty || baseline.Content != plan.Content)
+                throw new IOException("The exact approved part changed before first save or restore.");
+            RequireFirstSaveName(scope, initial, source);
+            return scope.Direction switch
+            {
+                FirstSaveDirection.Save => Save(),
+                FirstSaveDirection.RestoreUntitled => RestoreUntitled(),
+                FirstSaveDirection.RestoreSaved => RestoreSaved(),
+                _ => throw new IOException("Unrecognized first-save direction."),
+            };
+
+            JsonObject Save()
+            {
+                stage = "capturing and rehearsing the original untitled backup";
+                _ = RequireFirstSaveDestination(scope, output, null);
+                var original = CaptureOriginal(model, baseline, initial);
+                var native = Path.Combine(backup.Path, FirstSaveNative);
+                const string stagedLeaf = "first-save-reservation.SLDPRT";
+                ClosedPartSnapshot.Copy(native, Path.Combine(backup.Path, stagedLeaf));
+                RequireSource();
+                using var staged = backup.Open(stagedLeaf);
+                if (staged.State.Sha256 != original.Native.Sha256 || staged.State.Length != original.Native.Length)
+                    throw new IOException("The private first-save seed differs from the verified native capture.");
+                var expectedFileId = staged.State.Identity;
+                stage = "reserving the approved vacant destination";
+                acknowledge(ChangeBoundary.Acting);
+                RequireSource();
+                _ = RequireFirstSaveDestination(scope, output, null);
+                staged.MoveNoReplace(output, scope.Edit.FileName);
+                staged.Dispose();
+                using var pin = output.PinForInPlaceEdit(scope.Edit.FileName, expectedFileId);
+                var reservation = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
+                if (reservation.Identity != StepOutputInventory.Wire(expectedFileId) ||
+                    reservation.Sha256 != original.Native.Sha256 || reservation.Length != original.Native.Length)
+                    throw new IOException("The exact create-new first-save reservation changed before SaveAs.");
+                stage = "saving the exact existing untitled window";
+                execute(() =>
+                {
+                    RequireSource();
+                    SaveFirstTime(model, scope.Edit.Destination);
+                });
+                acknowledge(ChangeBoundary.Verifying);
+                stage = "independently verifying the live remap and published file";
+                var observed = ui.Identify(model);
+                var disk = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
+                if (observed.Identity != source.Identity || !PathIdentity.Comparer.Equals(observed.Path, scope.Edit.Destination) ||
+                    ui.Active(app) != observed || Sample(model, cancel) is not { Dirty: false } actual ||
+                    actual.Content != baseline.Content || disk.Identity != reservation.Identity)
+                    throw new IOException("The approved first save did not preserve the exact visible model and owned file identity.");
+                using var observer = FirstSaveObserver(scope.Edit.Destination);
+                var verification = StagePrivate(scope.Edit.Destination, disk, "verify-first-save");
+                UsePrivate(verification, ObserveFirstSaveWindows(app, ui), copy =>
+                {
+                    if (Sample(copy, cancel) is not { Dirty: false } persisted || persisted.Content != baseline.Content)
+                        throw new IOException("The independently reopened published native file differs from the original live part.");
+                });
+                VerifyPublication(disk, observer);
+                RequireBystanders(observed);
+                var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination, baseline.Content, baseline.Dirty,
+                    original.Native, original.Template, disk, null, null);
+                return RecordFirstSave(model, observed, manifest, sameWindow: true);
+            }
+
+            JsonObject RestoreUntitled()
+            {
+                stage = "capturing and rehearsing later saved-window edits";
+                var ancestor = FirstSavePrior(scope, data);
+                if (RequireFirstSaveDestination(scope, output, ancestor.SavedDisk) != plan.CurrentDisk)
+                    throw new IOException("The saved file changed after approval.");
+                var original = CopyOriginal(scope, ancestor);
+                var laterArchive = Path.Combine(backup.Path, FirstSaveLater);
+                SaveCopy(model, laterArchive);
+                var later = ReadFile(backup, FirstSaveLater);
+                UsePrivate(laterArchive, initial, copy =>
+                {
+                    if (Sample(copy, cancel).Content != baseline.Content)
+                        throw new IOException("The private capture did not preserve the saved part's later live state.");
+                });
+                var replay = RehearseSavedReplay(model, ancestor.SavedDisk, initial, baseline);
+                using var templatePin = backup.OpenForBackup(FirstSaveTemplate);
+                using var nativePin = backup.OpenForBackup(FirstSaveNative);
+                using var laterPin = backup.OpenForBackup(FirstSaveLater);
+                if (State(templatePin) != original.Template || State(nativePin) != original.Native || State(laterPin) != later ||
+                    FirstSavePrior(scope, data) != ancestor)
+                    throw new IOException("A verified recovery artifact changed before the saved window could close.");
+                // Prove the same pinned template can instantiate before displacing the saved window.
+                RehearseUntitled(Path.Combine(backup.Path, FirstSaveTemplate), initial, ancestor.OriginalContent);
+                RequireSource();
+                stage = "closing the exact archived saved window";
+                acknowledge(ChangeBoundary.Acting);
+                RequireSource();
+                _ = RequireFirstSaveDestination(scope, output, ancestor.SavedDisk);
+                CloseExact(app, ui, source, others);
+                stage = "moving the exact saved disk file into private escrow";
+                using (var saved = output.Open(scope.Edit.FileName))
+                {
+                    if (State(saved) != ancestor.SavedDisk)
+                        throw new IOException("The saved file changed after the released window closed. Keep the retained backups.");
+                    RequireHold();
+                    saved.MoveNoReplace(backup, FirstSaveSaved);
+                }
+                _ = RequireVacant(output, scope.Edit.FileName);
+                RequireHold();
+                stage = "opening the original live content as a new untitled part";
+                var untitled = OpenNew(app, ui, Path.Combine(backup.Path, FirstSaveTemplate), others);
+                try
+                {
+                    if (ancestor.OriginalDirty && !untitled.GetSaveFlag())
+                        untitled.SetSaveFlag();
+                    var recovered = ui.Identify(untitled);
+                    var result = Sample(untitled, cancel);
+                    if (result.Dirty != ancestor.OriginalDirty || result.Content != ancestor.OriginalContent ||
+                        ReadFile(backup, FirstSaveSaved) != ancestor.SavedDisk)
+                        throw new IOException("The original untitled state and displaced disk file could not both be verified.");
+                    RequireBystanders(recovered);
+                    _ = RequireVacant(output, scope.Edit.FileName);
+                    acknowledge(ChangeBoundary.Verifying);
+                    var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination,
+                        ancestor.OriginalContent, ancestor.OriginalDirty, original.Native,
+                        original.Template, ancestor.SavedDisk, later, replay);
+                    return RecordFirstSave(untitled, recovered, manifest, sameWindow: false);
+                }
+                finally { ComObjects.Release(untitled); }
+            }
+
+            JsonObject RestoreSaved()
+            {
+                stage = "binding the archived saved and later live states";
+                var ancestor = FirstSavePrior(scope, data);
+                _ = RequireVacant(output, scope.Edit.FileName);
+                if (baseline.Content != ancestor.OriginalContent || baseline.Dirty != ancestor.OriginalDirty ||
+                    ancestor.DisplacedLive is null)
+                    throw new IOException("The recovered untitled part or its displaced state changed.");
+                var original = CopyOriginal(scope, ancestor);
+                using var history = ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
+                var postLive = Path.Combine(backup.Path, FirstSaveLater);
+                ClosedPartSnapshot.Copy(Path.Combine(history.Path, FirstSaveLater), postLive);
+                var postLiveState = ReadFile(backup, FirstSaveLater);
+                if (!FirstSaveSameBytes(postLiveState, ancestor.DisplacedLive))
+                    throw new IOException("The independent displaced-live archive changed before recovery.");
+                string? expectedLive = null;
+                UsePrivate(postLive, initial, copy => expectedLive = Sample(copy, cancel).Content);
+                using var originalTemplate = backup.OpenForBackup(FirstSaveTemplate);
+                using var originalNative = backup.OpenForBackup(FirstSaveNative);
+                using var displacedLive = backup.OpenForBackup(FirstSaveLater);
+                using var savedArchive = history.Open(FirstSaveSaved);
+                if (State(originalTemplate) != original.Template || State(originalNative) != original.Native ||
+                    State(displacedLive) != postLiveState || State(savedArchive) != ancestor.SavedDisk ||
+                    FirstSavePrior(scope, data, requireEscrowRead: false) != ancestor)
+                    throw new IOException("A verified displaced-state archive changed before the untitled window could close.");
+                // Refuse a user takeover before any close. Atomic no-replace still enforces this at publication.
+                _ = RequireVacant(output, scope.Edit.FileName);
+                RequireSource();
+                stage = "closing the exact recovered untitled window";
+                acknowledge(ChangeBoundary.Acting);
+                RequireSource();
+                _ = RequireVacant(output, scope.Edit.FileName);
+                CloseExact(app, ui, source, others);
+                RequireHold();
+                stage = "republishing the exact escrowed file at the vacant saved path";
+                savedArchive.MoveNoReplace(output, scope.Edit.FileName);
+                savedArchive.Dispose();
+                using var outputPin = output.PinForInPlaceEdit(scope.Edit.FileName, ClosedStepAct.Identity(ancestor.SavedDisk.Identity));
+                RequireHold();
+                var published = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
+                if (published != ancestor.SavedDisk)
+                    throw new IOException("The published saved file differs from the displaced file.");
+                stage = "opening the saved successor and replaying verified later content";
+                var opened = OpenSaved(app, scope.Edit.Destination, out var errors, out var warnings);
+                try
+                {
+                    if (opened is not ModelDoc2 saved || errors != 0 || warnings != 0 ||
+                        !PathIdentity.Comparer.Equals(saved.GetPathName(), scope.Edit.Destination) || ui.Active(app) != ui.Identify(saved))
+                        throw new IOException($"The displaced saved file could not reopen visibly ({errors}/{warnings}).");
+                    var reloaded = ui.Identify(saved);
+                    using var observer = FirstSaveObserver(scope.Edit.Destination);
+                    RequireHold();
+                    if (ancestor.Replay is { } line)
+                        AddFirstSaveLine(saved, line);
+                    var sample = Sample(saved, cancel);
+                    if (sample.Content != expectedLive || sample.Dirty != (ancestor.Replay is not null))
+                        throw new IOException("The retained saved-path live state could not be reproduced.");
+                    VerifyPublication(published, observer);
+                    RequireBystanders(reloaded);
+                    acknowledge(ChangeBoundary.Verifying);
+                    var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination,
+                        ancestor.OriginalContent, ancestor.OriginalDirty, original.Native,
+                        original.Template, published, postLiveState, ancestor.Replay);
+                    return RecordFirstSave(saved, reloaded, manifest, sameWindow: false);
+                }
+                finally { ComObjects.Release(opened); }
+            }
+
+            void RequireSource()
+            {
+                RequireHold();
+                if (ui.Identify(model) != source || ui.Active(app) != source || Sample(model, cancel) != baseline ||
+                    !SameWindowState(initial, ObserveFirstSaveWindows(app, ui)))
+                    throw new IOException("The exact source or a bystander changed before mutation.");
+            }
+
+            void RequireBystanders(UiDocument changed)
+            {
+                var current = ObserveFirstSaveWindows(app, ui);
+                if (ui.Active(app) != changed || !current.Any(item => item.Document == changed) ||
+                    !SameWindowState(bystanders, current.Where(item => item.Document.Identity != changed.Identity)))
+                    throw new IOException("A bystander or the exact first-save window changed during the operation.");
+            }
+
+            void VerifyPublication(WriteFileState expected, FileWriteObservation observer)
+            {
+                if (observer.Verify(cancel).Count != 0 || FingerprintFirstSaveOutput(output, scope.Edit.FileName) != expected)
+                    throw new IOException("The published native file changed during verification.");
+            }
+
+            FirstSaveOriginal CaptureOriginal(ModelDoc2 part, Sampled expected, WindowState[] windows)
+            {
+                var native = Path.Combine(backup.Path, FirstSaveNative);
+                var template = Path.Combine(backup.Path, FirstSaveTemplate);
+                SaveCopy(part, native);
+                var nativeState = ReadFile(backup, FirstSaveNative);
+                UsePrivate(native, windows, copy =>
+                {
+                    if (Sample(copy, cancel).Content != expected.Content)
+                        throw new IOException("The native backup does not preserve the approved untitled content.");
+                    RequireHold();
+                    SaveCopy(copy, template);
+                });
+                var templateState = ReadFile(backup, FirstSaveTemplate);
+                RehearseUntitled(template, windows, expected.Content);
+                if (ReadFile(backup, FirstSaveNative) != nativeState || ReadFile(backup, FirstSaveTemplate) != templateState)
+                    throw new IOException("The original native or template backup changed.");
+                return new(nativeState, templateState);
+            }
+
+            void RehearseUntitled(string template, WindowState[] windows, string expected)
+            {
+                RequireHold();
+                var previous = windows.Select(item => item.Document).ToArray();
+                var active = ui.Active(app);
+                var rehearsal = OpenNew(app, ui, template, previous);
+                try
+                {
+                    InspectPrivate(rehearsal, previous, active, template, model =>
+                    {
+                        if (Sample(model, cancel).Content != expected)
+                            throw new IOException("The original untitled content did not rehearse from its recovery template.");
+                    });
+                }
+                finally { ComObjects.Release(rehearsal); }
+            }
+
+            FirstSaveLine? RehearseSavedReplay(ModelDoc2 part, WriteFileState expectedDisk, WindowState[] windows, Sampled expected)
+            {
+                var sourceSketches = LivePartStructure.Capture(part, cancel, requireUnconstrained: true).Features;
+                var copyPath = StagePrivate(scope.Edit.Destination, expectedDisk, "verify-later-live");
+                FirstSaveLine? replay = null;
+                UsePrivate(copyPath, windows, copy =>
+                {
+                    if (expected.Dirty)
+                    {
+                        var savedSketches = LivePartStructure.Capture(copy, cancel, requireUnconstrained: true).Features;
+                        replay = ReadFirstSaveLine(part, sourceSketches, savedSketches);
+                        int error = 0;
+                        if (copy.IsOpenedReadOnly())
+                            throw new IOException("The private replay rehearsal is read-only.");
+                        ResolveCloseTitle(Inventory(app, ui), ui.Identify(copy));
+                        var activated = app.ActivateDoc3(copy.GetTitle(), false,
+                            (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref error);
+                        try
+                        {
+                            if (activated is not ModelDoc2 active || ui.Identify(active) != ui.Identify(copy) || error != 0)
+                                throw new IOException("The private replay copy could not become the exact active rehearsal part.");
+                            AddFirstSaveLine(copy, replay);
+                        }
+                        finally { ComObjects.Release(activated); }
+                    }
+                    var replayed = Sample(copy, cancel);
+                    if (replayed.Content != expected.Content || replayed.Dirty != expected.Dirty)
+                        throw new IOException("The later edit cannot be exactly reproduced by the permitted single-line sketch replay.");
+                }, writable: expected.Dirty);
+                return replay;
+            }
+
+            void UsePrivate(string path, WindowState[] before, Action<ModelDoc2> evaluate, bool writable = false)
+            {
+                RequireHold();
+                int errors = 0, warnings = 0;
+                var options = swOpenDocOptions_e.swOpenDocOptions_Silent |
+                    (writable ? 0 : swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
+                var active = ui.Active(app);
+                var opened = app.OpenDoc6(path, Part, (int)options,
+                    "Default", ref errors, ref warnings);
+                try
+                {
+                    if (opened is not ModelDoc2 copy || !PathIdentity.Comparer.Equals(copy.GetPathName(), path) ||
+                        errors != 0 || warnings != 0)
+                        throw new IOException($"Independent native reopen failed ({errors}/{warnings}).");
+                    var identity = ui.Identify(copy);
+                    var previous = before.Select(item => item.Document).ToArray();
+                    if (previous.Any(item => item.Identity == identity.Identity) ||
+                        !SameInventory(previous.Append(identity), Inventory(app, ui)))
+                        throw new IOException("The private native open did not return a distinct verified part.");
+                    InspectPrivate(copy, previous, active, path, evaluate);
+                }
+                finally { ComObjects.Release(opened); }
+            }
+
+            void InspectPrivate(ModelDoc2 modelToInspect, UiDocument[] previous, UiDocument? active, string path,
+                Action<ModelDoc2> evaluate)
+            {
+                var identity = ui.Identify(modelToInspect).Identity;
+                try { evaluate(modelToInspect); }
+                catch (Exception error) when (FirstSaveInspectionFailure(error))
+                {
+                    try { ReleasePrivate(); }
+                    catch (Exception cleanup) when (FirstSaveInspectionFailure(cleanup))
+                    {
+                        throw new IOException($"Private first-save window for '{path}' could not be safely cleaned up. " +
+                            $"Keep its current window. {error.Message} {cleanup.Message}", error);
+                    }
+                    throw;
+                }
+                ReleasePrivate();
+
+                void ReleasePrivate()
+                {
+                    RequireHold();
+                    var current = ui.Identify(modelToInspect);
+                    if (current.Identity != identity)
+                        throw new IOException("The private model identity changed.");
+                    CloseExact(app, ui, current, previous);
+                    if (active is null || ui.Active(app) == active)
+                        return;
+                    ResolveCloseTitle(Inventory(app, ui), active);
+                    var errors = 0;
+                    var reactivated = app.ActivateDoc3(active.Title, false,
+                        (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
+                    try
+                    {
+                        if (reactivated is not ModelDoc2 reloaded || ui.Identify(reloaded) != active || errors != 0)
+                            throw new IOException("The previous active part could not be safely restored.");
+                    }
+                    finally { ComObjects.Release(reactivated); }
+                }
+            }
+
+            string StagePrivate(string path, WriteFileState expected, string prefix)
+            {
+                var leaf = $"{prefix}-{Guid.NewGuid():N}.SLDPRT";
+                var copy = Path.Combine(backup.Path, leaf);
+                backup.RequireCurrent();
+                ClosedPartSnapshot.Copy(path, copy);
+                if (!FirstSaveSameBytes(ReadFile(backup, leaf), expected))
+                    throw new IOException("The private native verification copy differs from the approved file.");
+                return copy;
+            }
+
+            FirstSaveOriginal CopyOriginal(FirstSaveWriteScope bound, FirstSaveArchive ancestor)
+            {
+                using var history = ClosedFileSetRecovery.OpenGroup(data, bound.PriorChangeId!);
+                ClosedPartSnapshot.Copy(Path.Combine(history.Path, FirstSaveNative), Path.Combine(backup.Path, FirstSaveNative));
+                ClosedPartSnapshot.Copy(Path.Combine(history.Path, FirstSaveTemplate), Path.Combine(backup.Path, FirstSaveTemplate));
+                var native = ReadFile(backup, FirstSaveNative);
+                var template = ReadFile(backup, FirstSaveTemplate);
+                if (!FirstSaveSameBytes(native, ancestor.OriginalNative) || !FirstSaveSameBytes(template, ancestor.OriginalTemplate))
+                    throw new IOException("The original recovery artifacts changed while staging.");
+                return new(native, template);
+            }
+
+            JsonObject RecordFirstSave(ModelDoc2 result, UiDocument document, FirstSaveArchive manifest, bool sameWindow)
+            {
+                var body = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
+                var digest = Convert.ToHexString(SHA256.HashData(body));
+                AtomicFile.Write(Path.Combine(backup.Path, FirstSaveManifest), body, flushToDisk: true);
+                if (ReadFile(backup, FirstSaveManifest).Sha256 != digest ||
+                    ReadFile(backup, FirstSaveNative) != manifest.OriginalNative || ReadFile(backup, FirstSaveTemplate) != manifest.OriginalTemplate ||
+                    (manifest.DisplacedLive is not null && ReadFile(backup, FirstSaveLater) != manifest.DisplacedLive))
+                    throw new IOException("The sealed first-save backup differs from the retained artifacts.");
+                if (scope.PriorLease is { } old && _firstSaveLeases!.Remove(old, out var retired))
+                    Marshal.Release(retired.Pointer);
+                var token = Guid.NewGuid();
+                (_firstSaveLeases ??= []).Add(token, new(request.ChangeId, scope.Instance, scope.Direction, digest,
+                    Marshal.GetIUnknownForObject(result)));
+                return new JsonObject
+                {
+                    ["summary"] = sameWindow ? "Saved the exact untitled part in its existing window." :
+                        "Verified the destination and the new visible successor window.",
+                    ["stage"] = "verified", ["changeId"] = request.ChangeId, ["planHash"] = request.PlanHash,
+                    ["title"] = document.Title, ["path"] = document.Path, ["destination"] = scope.Edit.Destination,
+                    ["sameWindow"] = sameWindow, ["lease"] = token, ["manifestSha256"] = digest,
+                };
+            }
+        }
+
+        void RequireHold()
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!holding())
+                throw new IOException("First-save window and file transitions require the active SolidWorks input hold.");
+        }
+
+        FileWriteObservation FirstSaveObserver(string path)
+        {
+            var observation = FileWriteObservation.Arm([path], cancel);
+            try { observation.CaptureBaseline(cancel); }
+            catch { observation.Dispose(); throw; }
+            return observation;
+        }
+
+        static void ReportOptional(Action inspect)
+        {
+            try { inspect(); }
+            catch (Exception error) when (FirstSaveInspectionFailure(error)) { }
+        }
+    }
+
+    private static bool FirstSaveSameBytes(WriteFileState state, WriteFileState other) =>
+        state.Length == other.Length && state.Sha256 == other.Sha256;
+
+    private static bool FirstSaveInspectionFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or InvalidOperationException or
+            COMException or System.ComponentModel.Win32Exception or OperationCanceledException;
+
+#if HOLD_OFF_PROBE && CREATED_PART_WRITE_CANDIDATE && FIRST_SAVE_WRITE_CANDIDATE
+    [ThreadStatic] private static (Guid Token, WriteFileState File)? _firstSaveTakeover;
+
+    internal static JsonObject FirstSavePublicFixture(AttachedInstance instance, DataRoot data,
+        JsonElement payload, CancellationToken cancel)
+    {
+        var args = new Payload(payload, "firstSavePublicFixture");
+        var action = args.OptionalChoice("firstSavePublicFixture", "sample", "sample", "edit", "occupy", "release");
+        var token = Guid.ParseExact(args.RequiredString("lease"), "D");
+        var changeId = args.RequiredString("changeId");
+        args.RejectUnknown();
+        if (_firstSaveLeases is null || !_firstSaveLeases.TryGetValue(token, out var lease) ||
+            lease.ChangeId != changeId || lease.Instance != new InstanceRef(instance.Pid, instance.Started))
+            throw new IOException("The exact receipt-owned first-save fixture is unavailable.");
+        var app = (ISldWorks)instance.App;
+        var docs = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            var model = docs.OfType<ModelDoc2>().SingleOrDefault(item => MatchesFirstSavePointer(item, lease.Pointer));
+            if (model is null || model is not PartDoc part || !model.Visible)
+                throw new IOException("The exact receipt-owned first-save fixture is closed.");
+            using var ui = new UiDocumentScope();
+            var identity = ui.Identify(model);
+            if (action is "occupy" or "release")
+                return TakeoverFixture(action, identity, lease, token, data);
+            if (action == "edit")
+            {
+                if (lease.Direction != FirstSaveDirection.Save || identity.Path.Length == 0 || ui.Active(app) != identity ||
+                    model.GetSaveFlag() || InteractivePrecheck.FindBusy(app, instance.Pid) is not null)
+                    throw new IOException("Only the active, clean first-saved fixture may receive the controlled later edit.");
+                CreatedPartProbe.AddSketch(model, "AfterFirstSaveSketch", 0.041);
+            }
+            var state = Sample(model, cancel);
+            var later = part.FeatureByName("AfterFirstSaveSketch");
+            try
+            {
+                return JsonSerializer.SerializeToNode(new
+                {
+                    identity.Path, identity.Title, state,
+                    disk = identity.Path.Length == 0 ? null : LivePartWritePreflight.ReadFile(identity.Path),
+                    firstSketchMetres = CreatedPartProbe.SketchLength(model, "FirstSketch"),
+                    laterSketchMetres = CreatedPartProbe.SketchLength(model, "LaterSketch"),
+                    afterFirstSaveMetres = later is null ? (double?)null : CreatedPartProbe.SketchLength(model, "AfterFirstSaveSketch"),
+                }, JsonSerializerOptions.Web)!.AsObject();
+            }
+            finally { ComObjects.Release(later); }
+        }
+        finally
+        {
+            foreach (var item in docs)
+                ComObjects.Release(item);
+        }
+    }
+
+    private static JsonObject TakeoverFixture(string action, UiDocument model, FirstSaveLease lease, Guid token, DataRoot data)
+    {
+        if (lease.Direction != FirstSaveDirection.RestoreUntitled || model.Path.Length != 0)
+            throw new IOException("The takeover fixture requires the exact recovered untitled model.");
+        using var history = ClosedFileSetRecovery.OpenGroup(data, lease.ChangeId);
+        using var manifestPin = history.OpenForBackup(FirstSaveManifest);
+        if (manifestPin.State.Sha256 != lease.Seal || manifestPin.State.Length > 16_384)
+            throw new IOException("The exact fixture archive could not be verified.");
+        var archive = JsonSerializer.Deserialize<FirstSaveArchive>(
+            File.ReadAllBytes(Path.Combine(history.Path, FirstSaveManifest)), JsonSerializerOptions.Web);
+        var folder = archive is null ? null : Path.GetDirectoryName(archive.Destination);
+        var name = folder is null ? "" : Path.GetFileName(folder);
+        const string prefix = "attended-";
+        if (archive is null || archive.ChangeId != lease.ChangeId || folder is null ||
+            !PathIdentity.Comparer.Equals(Path.GetDirectoryName(folder), @"C:\SwAgentBuild\e2-public-first-save-candidate") ||
+            !name.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(name[prefix.Length..], "N", out _))
+            throw new IOException("The takeover fixture may only use the approved disposable test output folder.");
+        var fileName = Path.GetFileName(archive.Destination);
+        using var output = OutputDirectory.Pin(folder, FileObjectIdentity.ReadDirectory(folder));
+        const string witness = "destination-takeover-test.SLDPRT";
+        if (action == "occupy")
+        {
+            if (_firstSaveTakeover is not null)
+                throw new IOException("A previous takeover test artifact still needs inspection.");
+            _ = RequireVacant(output, fileName);
+            if (ReadFile(history, FirstSaveNative) != archive.OriginalNative)
+                throw new IOException("The test's source archive differs from its seal.");
+            ClosedPartSnapshot.Copy(Path.Combine(history.Path, FirstSaveNative), Path.Combine(history.Path, witness));
+            using var source = history.Open(witness);
+            var expected = State(source);
+            if (!FirstSaveSameBytes(expected, archive.OriginalNative))
+                throw new IOException("The test's takeover artifact could not be verified.");
+            source.MoveNoReplace(output, fileName);
+            _firstSaveTakeover = (token, expected);
+            return new JsonObject { ["occupied"] = true, ["sha256"] = expected.Sha256 };
+        }
+        if (_firstSaveTakeover is not { } known || known.Token != token)
+            throw new IOException("No exact same-worker takeover artifact is available to release.");
+        using (var source = output.Open(fileName))
+        {
+            if (State(source) != known.File)
+                throw new IOException("The occupied destination changed. Keep its current content.");
+            source.MoveNoReplace(history, witness);
+        }
+        _ = RequireVacant(output, fileName);
+        _firstSaveTakeover = null;
+        return new JsonObject { ["released"] = true, ["sha256"] = known.File.Sha256 };
+    }
+#endif
+
+    private static ISldWorks CheckFirstSaveInstance(FirstSaveWriteScope scope, AttachedInstance instance)
+    {
+        var app = (ISldWorks)instance.App;
+        if (scope.Instance != new InstanceRef(instance.Pid, instance.Started) || app.RevisionNumber() != "34.0.0")
+            throw new IOException("First save requires the bound SolidWorks 2026 SP0 generation.");
+        return app;
+    }
+
+    private static WindowState[] ObserveFirstSaveWindows(ISldWorks app, UiDocumentScope ui)
+    {
+        var models = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            foreach (var item in models)
+            {
+                if (item is not ModelDoc2 model || model is not PartDoc || !model.Visible)
+                    throw new IOException("First save requires visible standalone parts and no loaded parent or drawing.");
+                var extension = model.Extension;
+                try
+                {
+                    if (extension.ListExternalFileReferencesCount() != 0 ||
+                        ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length != 0)
+                        throw new IOException("A visible model has dependencies outside the first-save candidate.");
+                }
+                finally { ComObjects.Release(extension); }
+            }
+            return ReadWindowState(app, ui);
+        }
+        finally
+        {
+            foreach (var item in models)
+                ComObjects.Release(item);
+        }
+    }
+
+    private static T VisitFirstSaveTarget<T>(ISldWorks app, FirstSaveWriteScope scope, UiDocumentScope ui, nint? binding,
+        Func<ModelDoc2, T> use)
+    {
+        if (scope.Direction != FirstSaveDirection.Save)
+        {
+            var expectedDirection = scope.Direction == FirstSaveDirection.RestoreUntitled
+                ? FirstSaveDirection.Save : FirstSaveDirection.RestoreUntitled;
+            if (_firstSaveLeases is null || !_firstSaveLeases.TryGetValue(scope.PriorLease!.Value, out var lease) ||
+                lease.ChangeId != scope.PriorChangeId || lease.Instance != scope.Instance ||
+                lease.Direction != expectedDirection || lease.Seal != scope.PriorManifestHash)
+                throw new IOException("The exact first-save lease was lost or consumed. Keep the current windows and retained archives.");
+            if (binding is { } approved && approved != lease.Pointer)
+                throw new IOException("The live first-save identity changed after approval.");
+            binding = lease.Pointer;
+        }
+        var models = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            var matches = models.OfType<ModelDoc2>().Where(model => model is PartDoc && model.Visible &&
+                !model.IsOpenedReadOnly() && (binding is { } token ? MatchesFirstSavePointer(model, token) :
+                    string.Equals(model.GetTitle(), scope.Edit.Title, StringComparison.OrdinalIgnoreCase))).ToArray();
+            if (matches is not [var document] || ui.Active(app) != ui.Identify(document) ||
+                (scope.Direction == FirstSaveDirection.RestoreUntitled
+                    ? !PathIdentity.Comparer.Equals(document.GetPathName(), scope.Edit.Destination)
+                    : document.GetPathName().Length != 0))
+                throw new IOException("The exact first-save part must still be visible, writable, active and correctly identified.");
+            return use(document);
+        }
+        finally
+        {
+            foreach (var item in models)
+                ComObjects.Release(item);
+        }
+    }
+
+    private static bool MatchesFirstSavePointer(ModelDoc2 model, nint expected)
+    {
+        var pointer = Marshal.GetIUnknownForObject(model);
+        try { return pointer == expected; }
+        finally { Marshal.Release(pointer); }
+    }
+
+    private static void RetireClosedFirstSaveLeases(ISldWorks app, InstanceRef instance)
+    {
+        if (_firstSaveLeases is not { Count: > 0 } leases)
+            return;
+        var documents = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            var open = documents.OfType<ModelDoc2>().ToArray();
+            foreach (var (id, lease) in leases.ToArray())
+            {
+                if (lease.Instance == instance && open.Any(model => MatchesFirstSavePointer(model, lease.Pointer)))
+                    continue;
+                leases.Remove(id);
+                Marshal.Release(lease.Pointer);
+            }
+        }
+        finally
+        {
+            foreach (var document in documents)
+                ComObjects.Release(document);
+        }
+    }
+
+    private static void RequireFirstSaveName(FirstSaveWriteScope scope, WindowState[] windows, UiDocument source)
+    {
+        ResolveCloseTitle(windows.Select(item => item.Document).ToArray(), source);
+        var alias = Path.GetFileNameWithoutExtension(scope.Edit.FileName);
+        if (windows.Any(item => item.Document.Identity != source.Identity &&
+            (PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(item.Document.Title), alias) ||
+             PathIdentity.Comparer.Equals(Path.GetFileNameWithoutExtension(item.Document.Path), alias))))
+            throw new IOException("An open bystander already uses the approved saved title.");
+    }
+
+    private static WriteFileState? RequireFirstSaveDestination(FirstSaveWriteScope scope, OutputDirectory folder, WriteFileState? saved)
+    {
+        if (scope.Direction != FirstSaveDirection.RestoreUntitled)
+            return RequireVacant(folder, scope.Edit.FileName);
+        var observed = FingerprintFirstSaveOutput(folder, scope.Edit.FileName);
+        if (observed != saved)
+            throw new IOException("The saved destination changed since first save. User changes are preserved.");
+        return observed;
+    }
+
+    private static WriteFileState? RequireVacant(OutputDirectory folder, string leaf)
+    {
+        if (folder.Find(leaf) is not null || Path.Exists(Path.Combine(folder.Path, leaf)))
+            throw new IOException("The approved first-save destination has been occupied. Its current content is preserved.");
+        return null;
+    }
+
+    private static WriteFileState FingerprintFirstSaveOutput(OutputDirectory folder, string leaf)
+    {
+        folder.RequireCurrent();
+        var actual = LivePartWritePreflight.ReadFile(Path.Combine(folder.Path, leaf));
+        if (folder.Find(leaf) != ClosedStepAct.Identity(actual.Identity))
+            throw new IOException("The saved file no longer occupies its approved name.");
+        return actual;
+    }
+
+    private static FirstSaveArchive FirstSavePrior(FirstSaveWriteScope scope, DataRoot data, bool requireEscrowRead = true)
+    {
+        using var directory = ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
+        using var pin = directory.OpenForBackup(FirstSaveManifest);
+        if (pin.State.Length > 16_384 || pin.State.Sha256 != scope.PriorManifestHash)
+            throw new IOException("The first-save archive differs from its durable receipt.");
+        var manifest = JsonSerializer.Deserialize<FirstSaveArchive>(File.ReadAllBytes(Path.Combine(directory.Path, FirstSaveManifest)),
+            JsonSerializerOptions.Web);
+        if (manifest is null || manifest.ChangeId != scope.PriorChangeId ||
+            !PathIdentity.Comparer.Equals(manifest.Destination, scope.Edit.Destination) ||
+            ReadFile(directory, FirstSaveNative) != manifest.OriginalNative ||
+            ReadFile(directory, FirstSaveTemplate) != manifest.OriginalTemplate ||
+            (scope.Direction == FirstSaveDirection.RestoreSaved &&
+                (manifest.DisplacedLive is null || ReadFile(directory, FirstSaveLater) != manifest.DisplacedLive ||
+                 requireEscrowRead && ReadFile(directory, FirstSaveSaved) != manifest.SavedDisk)))
+            throw new IOException("The sealed first-save archive no longer matches its original files.");
+        return manifest;
+    }
+
+    private static void SaveFirstTime(ModelDoc2 model, string path)
+    {
+        var extension = model.Extension;
+        try
+        {
+            int errors = 0, warnings = 0;
+            bool saved = extension.SaveAs3(path, 0, (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                null, null, ref errors, ref warnings);
+            if (!saved || errors != 0 || warnings != 0)
+                throw new IOException($"SOLIDWORKS reported first-save failure (errors {errors}, warnings {warnings}).");
+        }
+        finally { ComObjects.Release(extension); }
+    }
+
+    private static ModelDoc2? OpenSaved(ISldWorks app, string path, out int errors, out int warnings)
+    {
+        errors = 0;
+        warnings = 0;
+        return app.OpenDoc6(path, Part, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "Default", ref errors, ref warnings);
+    }
+
+    private static FirstSaveLine ReadFirstSaveLine(ModelDoc2 model, string[] liveFeatures, string[] savedFeatures)
+    {
+        const string prefix = "0|";
+        const string suffix = "|3DProfileFeature";
+        var added = liveFeatures.Except(savedFeatures, StringComparer.Ordinal).ToArray();
+        if (added is not [var row] || !row.StartsWith(prefix, StringComparison.Ordinal) ||
+            !row.EndsWith(suffix, StringComparison.Ordinal) || row.Length <= prefix.Length + suffix.Length)
+            throw new IOException("Only one later unconstrained 3D line sketch can be replayed by first-save restore.");
+        var name = row[prefix.Length..^suffix.Length];
+        var obj = ((PartDoc)model).FeatureByName(name);
+        try
+        {
+            if (obj is not Feature feature)
+                throw new IOException("The later 3D sketch could not be resolved.");
+            var detail = feature.GetSpecificFeature2();
+            try
+            {
+                var segments = detail is Sketch sketch ? ComObjects.AsArray(sketch.GetSketchSegments()) : [];
+                try
+                {
+                    if (segments is not [SketchLine line] || line is not SketchSegment { ConstructionGeometry: false })
+                        throw new IOException("Only one ordinary 3D sketch segment can be replayed.");
+                    return new(name, ReadFirstSaveCoordinate(line.GetStartPoint2()), ReadFirstSaveCoordinate(line.GetEndPoint2()));
+                }
+                finally
+                {
+                    foreach (var segment in segments)
+                        ComObjects.Release(segment);
+                }
+            }
+            finally { ComObjects.Release(detail); }
+        }
+        finally { ComObjects.Release(obj); }
+    }
+
+    private static FirstSaveCoordinate ReadFirstSaveCoordinate(object? point)
+    {
+        try
+        {
+            if (point is not SketchPoint coordinate)
+                throw new IOException("The later 3D sketch endpoint could not be read.");
+            return new(coordinate.X, coordinate.Y, coordinate.Z);
+        }
+        finally { ComObjects.Release(point); }
+    }
+
+    private static void AddFirstSaveLine(ModelDoc2 model, FirstSaveLine replay)
+    {
+        model.ClearSelection2(true);
+        var manager = model.SketchManager;
+        try
+        {
+            manager.Insert3DSketch(true);
+            try
+            {
+                manager.AddToDB = true;
+                try
+                {
+                    var line = manager.CreateLine(replay.Start.X, replay.Start.Y, replay.Start.Z, replay.End.X, replay.End.Y, replay.End.Z);
+                    if (line is null)
+                        throw new IOException("Could not replay the exact 3D sketch line.");
+                    ComObjects.Release(line);
+                }
+                finally { manager.AddToDB = false; }
+            }
+            finally { manager.Insert3DSketch(true); }
+        }
+        finally { ComObjects.Release(manager); }
+        var feature = model.FeatureByPositionReverse(0);
+        try
+        {
+            if (feature is not Feature sketch || sketch.GetTypeName2() != "3DProfileFeature")
+                throw new IOException("The replayed 3D sketch was not observed.");
+            sketch.Name = replay.Name;
+        }
+        finally { ComObjects.Release(feature); }
+    }
+
+    private static WriteFileState State(OutputDirectory.OutputFile file) =>
+        new(StepOutputInventory.Wire(file.State.Identity), file.State.Length, file.State.Sha256);
+
+    private sealed record FirstSaveOriginal(WriteFileState Native, WriteFileState Template);
+    private sealed record FirstSaveCoordinate(double X, double Y, double Z);
+    private sealed record FirstSaveLine(string Name, FirstSaveCoordinate Start, FirstSaveCoordinate End);
+    private sealed record FirstSaveArchive(string ChangeId, string Destination, string OriginalContent, bool OriginalDirty,
+        WriteFileState OriginalNative, WriteFileState OriginalTemplate, WriteFileState SavedDisk, WriteFileState? DisplacedLive,
+        FirstSaveLine? Replay);
+    private sealed record FirstSaveLease(string ChangeId, InstanceRef Instance, FirstSaveDirection Direction, string Seal, nint Pointer);
+    private sealed record FirstSavePending(FirstSaveWritePlan Plan, nint Pointer, long At) : IDisposable
+    {
+        public void Dispose() => Marshal.Release(Pointer);
+    }
+}

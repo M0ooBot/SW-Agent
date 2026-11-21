@@ -121,6 +121,18 @@ public static partial class Kit
             save.SaveOpenPart(source);
         }
 
+        /// <summary>Gives the exact approved untitled part its first native file path.</summary>
+        public static void FirstSaveOpenPart(string untitledTitle, SwPath destination)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(untitledTitle);
+            ArgumentNullException.ThrowIfNull(destination);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IFirstSavePartRuntime firstSave)
+                throw new InvalidOperationException("This job has no untitled first-save grant.");
+            firstSave.FirstSaveOpenPart(untitledTitle, destination);
+        }
+
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>

@@ -33,6 +33,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableCreatedPartWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);CREATED_PART_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableFirstSaveWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);FIRST_SAVE_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.swcommands">
