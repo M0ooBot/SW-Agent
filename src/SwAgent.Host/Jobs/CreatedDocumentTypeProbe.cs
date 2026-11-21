@@ -117,6 +117,7 @@ internal static partial class CreatedPartWrite
         if (!isHolding())
             throw new IOException("The input hold ended before creating the disposable document.");
         var cleanup = args.TryGetProperty("retainedCleanCreation", out var supplied) ? supplied : default;
+        var exactDrawingPaper = args.TryGetProperty("exactDrawingPaper", out var exactPaper) && exactPaper.ValueKind == JsonValueKind.True;
         TemplateInspection? inspectedTemplate = null;
         if (cleanup.ValueKind != JsonValueKind.Object &&
             args.TryGetProperty("qualifyTemplate", out var qualify) && qualify.ValueKind == JsonValueKind.True)
@@ -131,9 +132,17 @@ internal static partial class CreatedPartWrite
                 LivePartWritePreflight.ReadFile(template) != templateState)
                 throw new IOException("The exact inventory, template or input state changed during its independent read.");
         }
+        if (exactDrawingPaper && (fixture.Kind != "drawing" || inspectedTemplate is null))
+            throw new IOException("Exact drawing paper requires an independently measured drawing template.");
+        var paper = exactDrawingPaper ? ReadDrawingPaper(inspectedTemplate!.DrawingFields) : null;
+        var templateFolder = Path.GetDirectoryName(template)!;
+        using var templateDirectory = paper is null ? null : OutputDirectory.Pin(templateFolder, FileObjectIdentity.ReadDirectory(templateFolder));
+        using var templateFile = templateDirectory?.OpenForBackup(Path.GetFileName(template));
+        if (templateFile is not null && State(templateFile) != templateState)
+            throw new IOException("The exact sized drawing template changed before creation.");
         var model = cleanup.ValueKind == JsonValueKind.Object
             ? FindCleanGeneratedType(app, scope, fixture, cleanup, before, cancel)
-            : OpenNew(app, scope, template, before.Select(window => window.Document).ToArray(), fixture.Type, fixture.Kind);
+            : OpenNew(app, scope, template, before.Select(window => window.Document).ToArray(), fixture.Type, fixture.Kind, paper);
         try
         {
             var created = scope.Identify(model);
@@ -176,6 +185,7 @@ internal static partial class CreatedPartWrite
             }
 
             if (cleanup.ValueKind == JsonValueKind.Object ||
+                exactDrawingPaper && evidence["matchesIndependentRead"]?.GetValue<bool>() == true ||
                 args.TryGetProperty("nativeRecovery", out var nativeRecovery) && nativeRecovery.ValueKind == JsonValueKind.True)
             {
                 try { VerifyRecovery(); }
@@ -247,8 +257,10 @@ internal static partial class CreatedPartWrite
                 evidence["archive"] = capture.Path;
                 evidence["stage"] = "native-capture";
                 var baseline = SampleCreatedType(model, cancel);
+                ReportMassLength("beforeCopy", model);
                 RequireProbeHold();
                 SaveCopy(model, native);
+                ReportMassLength("afterCopy", model);
                 if (SampleCreatedType(model, cancel) != baseline || !SameWindowState(expected, ReadWindowState(app, scope)))
                     throw new IOException("The native capture changed the exact source or another window.");
                 var nativeState = ReadFile(capture, nativeLeaf);
@@ -273,6 +285,7 @@ internal static partial class CreatedPartWrite
                     if (inventory.Any(doc => doc.Identity == copyIdentity.Identity) ||
                         !SameInventory(inventory.Append(copyIdentity), Inventory(app, scope)) || SampleCreatedType(copy, cancel) != baseline)
                         throw new IOException("The private native copy has different identity or measured content.");
+                    ReportMassLength("nativeCopy", copy);
                     evidence["stage"] = "recovery-template";
                     RequireProbeHold();
                     SaveCopy(copy, recovery);
@@ -292,13 +305,14 @@ internal static partial class CreatedPartWrite
                 evidence["recoverySha256"] = recoveryState.Sha256;
                 evidence["stage"] = "untitled-rehearsal";
                 RequireProbeHold();
-                var rehearsal = OpenNew(app, scope, recovery, inventory, fixture.Type, fixture.Kind);
+                var rehearsal = OpenNew(app, scope, recovery, inventory, fixture.Type, fixture.Kind, paper);
                 try
                 {
                     var rehearsalIdentity = scope.Identify(rehearsal);
                     var rehearsalStamp = rehearsal.GetUpdateStamp();
                     if (SampleCreatedType(rehearsal, cancel) != baseline)
                         throw new IOException("The new template window has different measured content.");
+                    ReportMassLength("rehearsal", rehearsal);
                     CloseExact(app, scope, rehearsalIdentity, inventory,
                         () => RequireCleanFixture(rehearsal, rehearsalIdentity, rehearsalStamp));
                 }
@@ -306,6 +320,23 @@ internal static partial class CreatedPartWrite
                 evidence["contentSha256"] = baseline;
                 evidence["nativeRecoveryVerified"] = true;
                 evidence["stage"] = "verified-rehearsal";
+            }
+
+            void ReportMassLength(string stage, ModelDoc2 drawing)
+            {
+                if (!exactDrawingPaper)
+                    return;
+                var extension = drawing.Extension;
+                try
+                {
+                    evidence[stage + "MassLength"] = JsonSerializer.SerializeToNode(new
+                    {
+                        Unit = extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitsMassPropLength,
+                            (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified),
+                        Property = ReadDrawingMassLengthProperty(extension),
+                    }, JsonSerializerOptions.Web);
+                }
+                finally { ComObjects.Release(extension); }
             }
 
             void RequireProbeHold()

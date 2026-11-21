@@ -63,4 +63,14 @@ internal static partial class CreatedPartWrite
 
     private sealed record DrawingTemplateFields(string ModelContentSha256, string Sheet, string? Format,
         WriteFileState? FormatState, object? SheetProperties);
+
+    private static CreatedDrawingPaper ReadDrawingPaper(DrawingTemplateFields? fields)
+    {
+        if (fields?.SheetProperties is not double[] { Length: 8 } values ||
+            !values.All(double.IsFinite) || values[0] != Math.Truncate(values[0]) ||
+            values[0] < 0 || values[0] > int.MaxValue || !Enum.IsDefined((swDwgPaperSizes_e)(int)values[0]) ||
+            values[5] <= 0 || values[6] <= 0)
+            throw new IOException("The exact drawing paper size or dimensions could not be measured.");
+        return new(fields.Sheet, (int)values[0], values[5], values[6]);
+    }
 }

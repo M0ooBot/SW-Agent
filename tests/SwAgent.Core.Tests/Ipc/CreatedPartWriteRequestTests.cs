@@ -88,6 +88,23 @@ public sealed class CreatedPartWriteRequestTests
         Assert.DoesNotContain("qualifiedPart", (scope with { QualifiedPart = false }).ToPayload().GetRawText());
     }
 
+    [Fact]
+    public void Qualified_drawing_binds_the_exact_measured_paper_and_sheet()
+    {
+        var scope = new CreatedPartWriteScope(new(42, DateTimeOffset.UnixEpoch), Kind: "drawing", QualifiedDrawing: true);
+        var digest = new string('A', 64);
+        var paper = new CreatedDrawingPaper("Sheet1", 2, .4318, .2794);
+        var template = new CreatedPartWritePlan(scope, Guid.NewGuid(), "default.drwdot", false,
+            TemplateFile: @"C:\Templates\default.drwdot", TemplateState: new(new(1, 2, 4), 24, digest),
+            TemplateQualification: digest, DrawingPaper: paper);
+        Assert.Equal(CreatedPartWriteScope.QualifiedDrawingCapability, scope.RequiredCapability);
+        Assert.Equal(template, CreatedPartWritePlan.Read(template.ToJson()));
+        Assert.NotEqual(template.ComputeHash(), (template with { DrawingPaper = paper with { Size = 0 } }).ComputeHash());
+        Assert.Throws<ArgumentException>(() => CreatedPartWritePlan.Read((template with { DrawingPaper = null }).ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWritePlan.Read((template with { DrawingPaper = paper with { Width = 0 } }).ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWriteScope.Parse((scope with { Kind = "assembly" }).ToPayload()));
+    }
+
     private static JsonElement Snippet(string code, string newDocument, string[] targets) =>
         JsonSerializer.SerializeToElement(new { code, purpose = "Create a part", effects = "edits-open-document", newDocument, targets });
 

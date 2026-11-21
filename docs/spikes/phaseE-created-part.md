@@ -399,3 +399,52 @@ The test used normal confirmations, with the Release worker pinned to the
 disposable SOLIDWORKS generation through the isolated test transport.
 The trace is
 `C:\SwAgentBuild\e2-qualified-empty-part\ordinary-release-qualified-part.json`.
+
+## Drawing paper continuity and native copy observation
+
+Passing the independently read paper enum and dimensions to
+`NewDocument` preserved the stock drawing's 431.8 × 279.4 mm
+`Sheet1`, format and other measured properties. A separate native
+copy reopened with the same content, and the private template
+rehearsal reproduced the same drawing digest. These measurements
+used the exact default drawing template and zero drawings open at
+entry and exit.
+
+The first public qualified drawing created a correctly sized clean,
+untitled window, but the close deliberately stopped after archiving and
+rehearsal when its native observation reported a new content event.
+`AvoidRebuildOnSave` did not eliminate it. An interop diagnostic
+identified an attributed `ChangeCustomPropertyNotify` for
+`SW_UnitsMassPropLength`, empty configuration, type 3, during the
+synchronous Copy of the actual drawing. The reports are in
+`C:\SwAgentBuild\e2-qualified-empty-drawing`. The source windows and
+archives were preserved until the exact clean fixtures were separately
+closed, and the pinned session returned to an empty inventory.
+
+The callback reported inches (3) to millimetres (0). Direct native
+reads before and after the source Copy, on independent native reopen,
+and on a new template rehearsal all returned millimetres. The custom
+property was unlisted and absent from `Get6`, with empty raw and
+evaluated text and no link at all four endpoints. The qualified actor
+accepts only one matching native callback for the exact tracked drawing
+while its synchronous private Copy is active, with input held throughout.
+Every other callback remains evidence of change. The actor still
+requires the native property and drawing content to match at each
+endpoint before closing the original.
+
+The measured Release round trip created `Draw20 - Sheet1`
+(`c_01M7Z3ZBPHH4JW54B4XGAFA3VE`). The approved **Close drawing**
+(`c_01M7Z3ZEFN1FDKX2PV8FVRQ9XS`) preserved a verified native copy and
+template of that actual window. The approved **Recover drawing**
+(`c_01M7Z3ZWHMZBG5YHW8YY9PA5J7`) recreated the same clean sheet in a new
+visible window. The template and both approval directions preserve
+the exact tree, paper enum, 431.8 × 279.4 mm dimensions, format,
+scale and measured native length property. The tool continued to
+require one blank sheet, no model view, no annotations, no external
+sheet format or references, and the same-worker clean document.
+The approved final close (`c_01M7Z40EW7T98MP6VWFDWP374P`) left zero
+documents in an independent public inventory read. The successful
+affordances used normal approval, with no Release test override.
+The raw-value witness and public round-trip transcripts are
+`template-sized-drawing-property.log` and
+`ordinary-release-qualified-drawing.json` in that same scratch folder.

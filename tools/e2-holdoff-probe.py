@@ -257,6 +257,8 @@ if __name__ == "__main__":
                         help="Expect only the two retained clean native type witness windows")
     parser.add_argument("--qualify-default-templates", choices=("part", "assembly", "drawing"), nargs="+",
                         help="Measure exact configured templates in the empty disposable session")
+    parser.add_argument("--rehearse-template-sized-drawing", action="store_true",
+                        help="Use the independently measured drawing paper size for creation and native recovery")
     args = parser.parse_args()
     args.known_bystander = (
         rf"C:\SwAgentSpikes\fixtures\phaseD-undo-{args.known_bystander_fixture}\dimension.SLDPRT"
@@ -272,15 +274,24 @@ if __name__ == "__main__":
         stack.close()
         raise
 
-    if args.qualify_default_templates:
+    if args.qualify_default_templates or args.rehearse_template_sized_drawing:
         try:
-            for kind in args.qualify_default_templates:
+            kinds = args.qualify_default_templates or ["drawing"]
+            for kind in kinds:
+                exact_paper = kind == "drawing" and args.rehearse_template_sized_drawing
                 result = tool("test_job", what="createdPartProbe",
-                              args={"newDocumentType": kind, "qualifyTemplate": True}, timeoutSeconds=65)
+                              args={"newDocumentType": kind, "qualifyTemplate": True, "exactDrawingPaper": exact_paper},
+                              timeoutSeconds=65)
                 print(json.dumps({"kind": kind, "qualification": result}, ensure_ascii=False), flush=True)
                 inventory = tool("sw_query", code="OpenDocuments()")
                 if not result.get("ok") or inventory.get("value") != []:
                     raise RuntimeError(f"The {kind} qualification did not complete with an empty session: {inventory}")
+                if exact_paper:
+                    sample = result["value"]
+                    states = [sample.get(stage + "MassLength") for stage in ("beforeCopy", "afterCopy", "nativeCopy", "rehearsal")]
+                    if not sample.get("matchesIndependentRead") or not sample.get("nativeRecoveryVerified") or (
+                            states[0] is None or any(state != states[0] for state in states)):
+                        raise RuntimeError("The exact drawing paper size, mass and section length property, or recovery did not verify.")
         finally:
             stack.close()
         raise SystemExit(0)

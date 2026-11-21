@@ -602,6 +602,7 @@ internal sealed class WorkerHost
             CreatedDocumentTypeWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.OtherTypesCapability) == true,
             QualifiedAssemblyWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedAssemblyCapability) == true,
             QualifiedPartWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedPartCapability) == true,
+            QualifiedDrawingWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedDrawingCapability) == true,
             ClosedRecipePorts = _services.WriteCapabilities?.Contains(ConfigurationSplitInspection.WriteCapability) == true,
             OpenConfigurationSplits = _services.WriteCapabilities?.Contains(ConfigurationSplitInspection.OpenWriteCapability) == true,
             ClosedPartUpgrades = _services.WriteCapabilities?.Contains(WriteCapabilities.PackagedNativeUpgrade) == true,

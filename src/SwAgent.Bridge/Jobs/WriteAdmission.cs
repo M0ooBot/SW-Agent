@@ -668,7 +668,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         var lease = Guid.TryParse(ReceiptText(receipt, "lease"), out var token) && token != Guid.Empty ? token : (Guid?)null;
                         var seal = ReceiptText(receipt, "manifestSha256");
                         createdPart = new(instance, prior.Id, lease, seal, approved.Plan.Scope.Kind,
-                            approved.Plan.Scope.QualifiedAssembly, approved.Plan.Scope.QualifiedPart);
+                            approved.Plan.Scope.QualifiedAssembly, approved.Plan.Scope.QualifiedPart, approved.Plan.Scope.QualifiedDrawing);
                         _ = CreatedPartWriteScope.Parse(createdPart.ToPayload());
                         preflight = createdPart.ToPayload();
                         (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, UndoTool, $"Inspect untitled {createdPart.DocumentKind} restore");
@@ -1156,9 +1156,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var purpose = closing
             ? $"Close the exact untitled {kind}. Capture and verify its current content first so the close can be undone."
             : $"Recover the captured content into a new visible untitled {kind}. SOLIDWORKS will assign its title.";
+        List<WriteApprovalPath> paths =
+        [
+            new(closing ? $"{char.ToUpperInvariant(kind[0])}{kind[1..]} to close" : $"Previously closed {kind}", plan.Title, null),
+            new("Private native capture", Path.Combine(folder, scope.NativeLeaf), null),
+        ];
+        if (plan.DrawingPaper is { } paper)
+            paths.Add(new("Drawing sheet", FormattableString.Invariant($"{paper.Sheet} · {paper.Width * 1000:G12} × {paper.Height * 1000:G12} mm"), null));
         var review = Approval(running, $"restore untitled {kind} from backup", purpose, closing ? "Close" : "Recover",
-            plan.Title, null, [new(closing ? $"{char.ToUpperInvariant(kind[0])}{kind[1..]} to close" : $"Previously closed {kind}", plan.Title, null),
-                new("Private native capture", Path.Combine(folder, scope.NativeLeaf), null)], folder, intent.PlanHash, 1);
+            plan.Title, null, paths, folder, intent.PlanHash, 1);
         return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, review with { UntitledDocumentKind = kind });
     }
 
@@ -1503,7 +1509,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
-        var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
+        var durableChange = changes.Find(running.Id) ?? throw new IOException("The approved change record disappeared.");
+        var stage = durableChange.Stage;
         if (running.Split is not null || running.SplitRestore is not null)
             return FinishSplit(running, stage, result);
         if (running.FirstSave is { } firstSave)
@@ -1561,10 +1568,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
                 ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
                 ((created.Kind is not null || created.QualifiedPart) && ReceiptText(receipt, "documentKind") != created.DocumentKind) ||
-                (created.QualifiedAssembly && (receipt["qualifiedAssembly"] is not JsonValue qualified ||
+                (created.QualificationField is { } qualifier && (receipt[qualifier] is not JsonValue qualified ||
                     !qualified.TryGetValue<bool>(out var measured) || !measured || !IsSha256(ReceiptText(receipt, "contentSha256")))) ||
-                (created.QualifiedPart && (receipt["qualifiedPart"] is not JsonValue qualifiedPart ||
-                    !qualifiedPart.TryGetValue<bool>(out var measuredPart) || !measuredPart || !IsSha256(ReceiptText(receipt, "contentSha256")))) ||
+                (created.QualifiedDrawing && (receipt["drawingPaper"] is not JsonObject actualPaper ||
+                    durableChange.Approval is not { } drawingApproval ||
+                    !drawingApproval.TryGetProperty(CreatedPartWriteRequest.ApprovalField, out var drawingPlan) ||
+                    !drawingPlan.TryGetProperty("drawingPaper", out var expectedPaper) ||
+                    !JsonNode.DeepEquals(actualPaper, JsonNode.Parse(expectedPaper.GetRawText())))) ||
                 string.IsNullOrWhiteSpace(ReceiptText(receipt, "title")) ||
                 (created.PriorLease is null
                     ? !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty
@@ -2028,8 +2038,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.QualifiedAssemblyCapability);
         var qualifiedPart = kind == "part" &&
             HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.QualifiedPartCapability);
+        var qualifiedDrawing = kind == "drawing" &&
+            HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.QualifiedDrawingCapability);
         var scope = new CreatedPartWriteScope(instance, Kind: kind == "part" ? null : kind,
-            QualifiedAssembly: qualifiedAssembly, QualifiedPart: qualifiedPart);
+            QualifiedAssembly: qualifiedAssembly, QualifiedPart: qualifiedPart, QualifiedDrawing: qualifiedDrawing);
         return HasCapability(supervisor, instance, supervisor.WorkerGeneration, scope.RequiredCapability) ? scope : null;
     }
 

@@ -44,13 +44,14 @@ internal static partial class CreatedPartWrite
                     (scope.RequiresClean && snapshot.Stamp != ownership.InitialStamp))
                     throw new IOException("The part has changes outside the verified sketch recovery scope.");
                 return new CreatedPartWritePlan(scope, Guid.NewGuid(), doc.GetTitle(), snapshot.Dirty,
-                    snapshot.Content, snapshot.Stamp);
+                    snapshot.Content, snapshot.Stamp, DrawingPaper: snapshot.DrawingPaper);
             });
         else if (scope.PriorChangeId is not null)
         {
             if (scope.RequiresClean)
                 RequireStandaloneTypeBystanders(app, null);
-            plan = new(scope, Guid.NewGuid(), ReadBackup(data, scope).Title, false);
+            var backup = ReadBackup(data, scope);
+            plan = new(scope, Guid.NewGuid(), backup.Title, false, DrawingPaper: backup.DrawingPaper);
         }
         else
         {
@@ -59,7 +60,7 @@ internal static partial class CreatedPartWrite
             var configured = DefaultTemplate(app, type, kind);
             RequireTemplateKind(scope, configured);
             var templateState = LivePartWritePreflight.ReadFile(configured);
-            string? qualification = null;
+            QualifiedTemplateSnapshot? qualification = null;
             if (scope.QualifiedTemplate)
             {
                 using var ui = new UiDocumentScope();
@@ -68,12 +69,12 @@ internal static partial class CreatedPartWrite
                 using var directory = ClosedStepAct.NewBackupDirectory(data, "template-read-" + Guid.NewGuid().ToString("N"));
                 qualification = InspectDefaultTemplate(app, CreatedDocumentType.Read(kind), configured, templateState, directory,
                     hidden ?? throw new IOException($"The configured {kind} template cannot be inspected in this worker."),
-                    model => ReadQualifiedTemplateContent(model, scope, cancel), cancel);
+                    model => ReadQualifiedTemplate(model, scope, cancel), cancel);
                 if (ui.Active(app) != active || !SameWindowState(before, ReadWindowState(app, ui)))
                     throw new IOException($"A live window changed while the configured {kind} template was inspected.");
             }
             plan = new(scope, Guid.NewGuid(), Path.GetFileName(configured), false, TemplateFile: configured,
-                TemplateState: templateState, TemplateQualification: qualification);
+                TemplateState: templateState, TemplateQualification: qualification?.Content, DrawingPaper: qualification?.Paper);
         }
         _pending = plan;
         return new JsonObject
@@ -106,6 +107,8 @@ internal static partial class CreatedPartWrite
             RequireStandaloneTypeBystanders(app, null);
 
         var backup = scope.PriorChangeId is not null ? ReadBackup(data, scope) : null;
+        if (backup is not null && backup.DrawingPaper != plan.DrawingPaper)
+            throw new IOException("The approved drawing paper does not match the archived native template.");
         var template = backup is null ? DefaultTemplate(app, type, kind) :
             Path.Combine(data.BackupsDir, scope.PriorChangeId!, recoveryLeaf);
         RequireTemplateKind(scope, template);
@@ -125,7 +128,7 @@ internal static partial class CreatedPartWrite
         // Once this act can open a model, a retry cannot create a second recovery copy.
         if (backup is not null)
             _recoverable!.Remove(scope.PriorChangeId!);
-        var opened = OpenNew(app, context, template, initial, type, kind);
+        var opened = OpenNew(app, context, template, initial, type, kind, plan.DrawingPaper);
         try
         {
             if (backup is null)
@@ -144,6 +147,8 @@ internal static partial class CreatedPartWrite
                 throw new IOException("The created part or another open window changed before verification.");
             acknowledge(ChangeBoundary.Verifying);
             var sample = SampleDocument(opened, scope, cancel);
+            if (sample.DrawingPaper != plan.DrawingPaper)
+                throw new IOException("The visible drawing does not preserve the approved paper size.");
             if (backup is not null)
             {
                 if (sample.Content != backup.Content || sample.BaseFeatures != backup.BaseFeatures || sample.Dirty != backup.Dirty ||
@@ -164,7 +169,7 @@ internal static partial class CreatedPartWrite
                     observation.Require(opened);
                 }
                 (_leases ??= []).Add(key, new(request.ChangeId, scope.Instance, Marshal.GetIUnknownForObject(opened), sample.BaseFeatures,
-                    scope.Kind, sample.Stamp, scope.QualifiedAssembly, observation, scope.QualifiedPart));
+                    scope.Kind, sample.Stamp, scope.QualificationField, observation));
                 observation = null;
             }
             finally { observation?.DisposeAfterNativeClose(); }
@@ -180,7 +185,7 @@ internal static partial class CreatedPartWrite
             var baseline = SampleDocument(model, scope, cancel);
             var unchanged = bystanders.Where(doc => doc.Document.Identity != expected.Identity).ToArray();
             if (plan.Title != expected.Title || plan.Dirty != baseline.Dirty ||
-                plan.Content != baseline.Content || plan.Stamp != baseline.Stamp ||
+                plan.Content != baseline.Content || plan.Stamp != baseline.Stamp || plan.DrawingPaper != baseline.DrawingPaper ||
                 baseline.BaseFeatures != ownership.BaseFeatures ||
                 (scope.RequiresClean && baseline.Stamp != ownership.InitialStamp))
                 throw new IOException("The approved untitled part changed after preflight.");
@@ -190,9 +195,14 @@ internal static partial class CreatedPartWrite
             var native = Path.Combine(directory.Path, scope.NativeLeaf);
             var recovery = Path.Combine(directory.Path, recoveryLeaf);
             RequireHolding();
-            SaveCopy(model, native);
+            if (scope.QualifiedDrawing)
+                (ownership.Observation ?? throw new IOException("The original drawing's native observer is unavailable."))
+                    .CopyDrawing(model, native, AllowsMeasuredDrawingCopyNotice(model), RequireHolding);
+            else
+                SaveCopy(model, native);
             if (context.Identify(model) != expected || SampleDocument(model, scope, cancel) != baseline)
                 throw new IOException("Capturing the native backup changed the untitled source.");
+            ownership.Observation?.Require(model, native, "after native archive capture");
             var nativeState = ReadFile(directory, scope.NativeLeaf);
             using var nativePin = directory.OpenForBackup(scope.NativeLeaf);
             if (State(nativePin) != nativeState)
@@ -228,7 +238,7 @@ internal static partial class CreatedPartWrite
             if (State(recoveryPin) != recoveryState)
                 throw new IOException("The recovery template changed before rehearsal.");
             RequireHolding();
-            var rehearsal = OpenNew(app, context, recovery, initial, type, kind);
+            var rehearsal = OpenNew(app, context, recovery, initial, type, kind, baseline.DrawingPaper);
             try
             {
                 if (SampleDocument(rehearsal, scope, cancel).Content != baseline.Content)
@@ -237,12 +247,13 @@ internal static partial class CreatedPartWrite
             }
             finally { ComObjects.Release(rehearsal); }
             var manifest = new Backup(request.ChangeId, request.PlanHash, expected.Title, baseline.Dirty,
-                baseline.Content, baseline.BaseFeatures, nativeState, recoveryState, scope.Kind, scope.QualifiedAssembly, scope.QualifiedPart);
+                baseline.Content, baseline.BaseFeatures, nativeState, recoveryState, scope.Kind, scope.QualifiedAssembly,
+                scope.QualifiedPart, scope.QualifiedDrawing, baseline.DrawingPaper);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
             AtomicFile.Write(Path.Combine(directory.Path, ManifestLeaf), bytes, flushToDisk: true);
             var digest = Convert.ToHexString(SHA256.HashData(bytes));
             RequireBackup(directory, manifest, digest, scope);
-            ownership.Observation?.Require(model, native);
+            ownership.Observation?.Require(model, native, "after the private recovery rehearsal");
             cancel.ThrowIfCancellationRequested();
             acknowledge(ChangeBoundary.Acting);
             if (!ownership.Matches(model) || context.Identify(model) != expected || SampleDocument(model, scope, cancel) != baseline ||
@@ -257,7 +268,7 @@ internal static partial class CreatedPartWrite
                 if (!ownership.Matches(model) || context.Identify(model) != expected || model.GetSaveFlag() != baseline.Dirty ||
                     model.GetUpdateStamp() != baseline.Stamp)
                     throw new IOException("The exact untitled window changed immediately before close.");
-                ownership.Observation?.Require(model, native);
+                ownership.Observation?.Require(model, native, "immediately before close");
                 RequireHolding();
                 if (ownership.Observation is { } observation)
                 {
@@ -302,7 +313,7 @@ internal static partial class CreatedPartWrite
     {
         if (_leases is null || !_leases.TryGetValue(lease, out var ownership) ||
             ownership.ChangeId != scope.PriorChangeId || ownership.Instance != scope.Instance || ownership.Kind != scope.Kind ||
-            ownership.QualifiedAssembly != scope.QualifiedAssembly || ownership.QualifiedPart != scope.QualifiedPart)
+            ownership.QualificationField != scope.QualificationField)
             throw new IOException("The exact untitled part lease is unavailable in this worker. Keep the current windows open.");
         var models = ComObjects.AsArray(app.GetDocuments());
         try
@@ -428,10 +439,11 @@ internal static partial class CreatedPartWrite
         var stamp = model.GetUpdateStamp();
         if (model.GetSaveFlag())
             throw new IOException($"This candidate cannot recover later edits to an untitled {scope.DocumentKind}. Keep the window open.");
-        var content = scope.QualifiedTemplate ? ReadQualifiedTemplateContent(model, scope, cancel) : SampleCreatedType(model, cancel);
+        var qualified = scope.QualifiedTemplate ? ReadQualifiedTemplate(model, scope, cancel) : null;
+        var content = qualified?.Content ?? SampleCreatedType(model, cancel);
         if (model.GetSaveFlag() || model.GetUpdateStamp() != stamp)
             throw new IOException("The exact window changed while its content was measured.");
-        return new(stamp, false, content, content);
+        return new(stamp, false, content, content, qualified?.Paper);
     }
 
     private static void RequireStandaloneTypeBystanders(ISldWorks app, ModelDoc2? target)
@@ -529,9 +541,9 @@ internal static partial class CreatedPartWrite
     }
 
     private static ModelDoc2 OpenNew(ISldWorks app, UiDocumentScope scope, string template, UiDocument[] initial,
-        int documentType = Part, string documentName = "part")
+        int documentType = Part, string documentName = "part", CreatedDrawingPaper? paper = null)
     {
-        var candidate = app.NewDocument(template, 0, 0, 0);
+        var candidate = app.NewDocument(template, paper?.Size ?? 0, paper?.Width ?? 0, paper?.Height ?? 0);
         try
         {
             if (candidate is ModelDoc2 model && model.GetType() == documentType && model.Visible &&
@@ -640,7 +652,8 @@ internal static partial class CreatedPartWrite
         var bytes = ReadManifest(directory, scope.PriorManifestHash!);
         var backup = JsonSerializer.Deserialize<Backup>(bytes, JsonSerializerOptions.Web);
         if (backup is null || backup.ChangeId != scope.PriorChangeId || backup.Kind != scope.Kind ||
-            backup.QualifiedAssembly != scope.QualifiedAssembly || backup.QualifiedPart != scope.QualifiedPart)
+            backup.QualifiedAssembly != scope.QualifiedAssembly || backup.QualifiedPart != scope.QualifiedPart ||
+            backup.QualifiedDrawing != scope.QualifiedDrawing || (backup.DrawingPaper is not null) != scope.QualifiedDrawing)
             throw new IOException("The recovery archive belongs to another change.");
         RequireBackup(directory, backup, scope.PriorManifestHash!, scope);
         return backup;
@@ -682,12 +695,14 @@ internal static partial class CreatedPartWrite
             ["lease"] = lease,
             ["manifestSha256"] = digest,
         };
-        if (request.Plan.Scope.QualifiedTemplate)
+        if (request.Plan.Scope.QualificationField is { } qualifier)
         {
-            receipt[request.Plan.Scope.QualifiedAssembly ? "qualifiedAssembly" : "qualifiedPart"] = true;
+            receipt[qualifier] = true;
             receipt["contentSha256"] = content;
             receipt["templateSha256"] = request.Plan.TemplateState?.Sha256;
         }
+        if (request.Plan.DrawingPaper is { } paper)
+            receipt["drawingPaper"] = JsonSerializer.SerializeToNode(paper, JsonSerializerOptions.Web);
         return receipt;
     }
 
@@ -696,11 +711,15 @@ internal static partial class CreatedPartWrite
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         bool QualifiedAssembly = false,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-        bool QualifiedPart = false);
-    private sealed record Sampled(int Stamp, bool Dirty, string Content, string BaseFeatures);
+        bool QualifiedPart = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        bool QualifiedDrawing = false,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        CreatedDrawingPaper? DrawingPaper = null);
+    private sealed record Sampled(int Stamp, bool Dirty, string Content, string BaseFeatures, CreatedDrawingPaper? DrawingPaper = null);
     private sealed record WindowState(UiDocument Document, bool Dirty, int Stamp);
     private sealed record Ownership(string ChangeId, InstanceRef Instance, nint Pointer, string BaseFeatures, string? Kind, int InitialStamp,
-        bool QualifiedAssembly = false, QualifiedCreatedDocumentObservation? Observation = null, bool QualifiedPart = false)
+        string? QualificationField = null, QualifiedCreatedDocumentObservation? Observation = null)
     {
         internal bool Matches(ModelDoc2 model)
         {

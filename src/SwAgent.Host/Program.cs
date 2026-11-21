@@ -135,6 +135,7 @@ internal static class Program
 #if !DEBUG
                     CreatedPartWriteScope.QualifiedAssemblyCapability,
                     CreatedPartWriteScope.QualifiedPartCapability,
+                    CreatedPartWriteScope.QualifiedDrawingCapability,
 #endif
 #if !DEBUG || FIRST_SAVE_WRITE_CANDIDATE
                     FirstSaveWriteScope.Capability,

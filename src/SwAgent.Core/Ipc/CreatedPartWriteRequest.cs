@@ -9,7 +9,8 @@ namespace SwAgent.Core.Ipc;
 public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorChangeId = null,
     Guid? PriorLease = null, string? PriorManifestHash = null, string? Kind = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool QualifiedAssembly = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool QualifiedPart = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool QualifiedPart = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool QualifiedDrawing = false)
 {
     /// <summary>The only approved body for the initial creation candidate.</summary>
     public const string Code = "ctx.SetResult(ctx.Document is not null);";
@@ -26,9 +27,17 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
     /// <summary>Admission for a configured empty part qualified before visibility.</summary>
     public const string QualifiedPartCapability = "create-visible-qualified-empty-part-v1";
 
+    /// <summary>Admission for a clean drawing preserving the configured default paper and sheet.</summary>
+    public const string QualifiedDrawingCapability = "create-visible-qualified-empty-drawing-v1";
+
     /// <summary>The default template must independently match the visible model before it can be used.</summary>
     [JsonIgnore]
-    public bool QualifiedTemplate => QualifiedAssembly || QualifiedPart;
+    public bool QualifiedTemplate => QualificationField is not null;
+
+    /// <summary>The receipt field bound to the exact qualified template profile.</summary>
+    [JsonIgnore]
+    public string? QualificationField => QualifiedAssembly ? "qualifiedAssembly" :
+        QualifiedPart ? "qualifiedPart" : QualifiedDrawing ? "qualifiedDrawing" : null;
 
     /// <summary>The supported recovery must preserve the initial clean content and update stamp.</summary>
     [JsonIgnore]
@@ -42,6 +51,7 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
     [JsonIgnore]
     public string RequiredCapability => QualifiedAssembly ? QualifiedAssemblyCapability :
         QualifiedPart ? QualifiedPartCapability :
+        QualifiedDrawing ? QualifiedDrawingCapability :
         Kind is null ? Capability : OtherTypesCapability;
 
     /// <summary>The private native filename for this kind.</summary>
@@ -86,6 +96,7 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
         if (Instance is not { Pid: > 0, Start: var started } || started == default ||
             Kind is not (null or "assembly" or "drawing") ||
             (QualifiedAssembly && Kind != "assembly") || (QualifiedPart && Kind is not null) ||
+            (QualifiedDrawing && Kind != "drawing") ||
             (PriorChangeId is null ? PriorLease is not null || PriorManifestHash is not null :
                 !WriteActRequest.IsChangeId(PriorChangeId) ||
                 (PriorLease is { } lease ? lease == Guid.Empty || PriorManifestHash is not null :
@@ -97,7 +108,8 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
 /// <summary>Preflight evidence bound to the same live worker across approval.</summary>
 public sealed record CreatedPartWritePlan(CreatedPartWriteScope Scope, Guid Token, string Title, bool Dirty,
     string? Content = null, int? Stamp = null, string? TemplateFile = null, WriteFileState? TemplateState = null,
-    string? TemplateQualification = null)
+    string? TemplateQualification = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CreatedDrawingPaper? DrawingPaper = null)
 {
     /// <summary>Hashes the exact plan at the durable write boundary.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(
@@ -119,6 +131,7 @@ public sealed record CreatedPartWritePlan(CreatedPartWriteScope Scope, Guid Toke
     {
         if (Scope is null || Token == Guid.Empty || string.IsNullOrWhiteSpace(Title) || Title.Length > 512 ||
             Title.Any(char.IsControl) || (Scope.RequiresClean && Dirty) ||
+            (Scope.QualifiedDrawing ? DrawingPaper?.Valid != true : DrawingPaper is not null) ||
             (Scope.QualifiedTemplate && Scope.PriorChangeId is null
                 ? !LivePartWriteScope.IsHash(TemplateQualification) : TemplateQualification is not null) ||
             (Scope.PriorLease is not null ? !LivePartWriteScope.IsHash(Content) || Stamp is null ||
@@ -129,6 +142,14 @@ public sealed record CreatedPartWritePlan(CreatedPartWriteScope Scope, Guid Toke
             throw new ArgumentException("The untitled part preflight evidence is invalid.");
         Scope.Validate();
     }
+}
+
+/// <summary>Independently measured native drawing sheet and paper, in metres.</summary>
+public sealed record CreatedDrawingPaper(string Sheet, int Size, double Width, double Height)
+{
+    [JsonIgnore]
+    internal bool Valid => !string.IsNullOrWhiteSpace(Sheet) && Sheet.Length <= 128 && !Sheet.Any(char.IsControl) &&
+        Size >= 0 && double.IsFinite(Width) && Width > 0 && double.IsFinite(Height) && Height > 0;
 }
 
 /// <summary>The approved, durable act for untitled creation, close, or recovery.</summary>

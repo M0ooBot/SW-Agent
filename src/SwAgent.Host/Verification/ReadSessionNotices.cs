@@ -7,7 +7,7 @@ namespace SwAgent.Host.Verification;
 
 internal enum ReadNoticeKind { Modified, Content, Configuration, Save, Closed, Opened }
 
-internal sealed record ReadNotice(Guid? Model, string Identity, ReadNoticeKind Kind, int? SaveKind = null);
+internal sealed record ReadNotice(Guid? Model, string Identity, ReadNoticeKind Kind, int? SaveKind = null, string? Origin = null);
 
 /// <summary>Document content and inventory notices are sticky. Selection notices only
 /// invalidate an in-flight comparison. Snapshots remain required.</summary>
@@ -62,7 +62,8 @@ internal sealed class ReadSessionNotices : IDisposable
     internal PartUiObservation? PartObserver(Guid identity) => _parts.GetValueOrDefault(identity);
 
     internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
-        Func<int, string, bool>? preparedSave = null)
+        Func<int, string, bool>? preparedSave = null,
+        Func<string, string, string, string, int, bool>? preparedDrawingProperty = null)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         switch (model)
@@ -106,7 +107,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 Add(() => events.ActiveConfigChangePostNotify += ConfigurationChanged, () => events.ActiveConfigChangePostNotify -= ConfigurationChanged);
                 Add(() => events.UndoPostNotify += ContentChanged, () => events.UndoPostNotify -= ContentChanged);
                 Add(() => events.RedoPostNotify += ContentChanged, () => events.RedoPostNotify -= ContentChanged);
-                Add(() => events.ChangeCustomPropertyNotify += PropertyChanged, () => events.ChangeCustomPropertyNotify -= PropertyChanged);
+                Add(() => events.ChangeCustomPropertyNotify += DrawingPropertyChanged, () => events.ChangeCustomPropertyNotify -= DrawingPropertyChanged);
                 Add(() => events.AddCustomPropertyNotify += PropertyAddedOrDeleted, () => events.AddCustomPropertyNotify -= PropertyAddedOrDeleted);
                 Add(() => events.DeleteCustomPropertyNotify += PropertyAddedOrDeleted, () => events.DeleteCustomPropertyNotify -= PropertyAddedOrDeleted);
                 Add(() => events.RenameItemNotify += ItemRenamed, () => events.RenameItemNotify -= ItemRenamed);
@@ -145,6 +146,17 @@ internal sealed class ReadSessionNotices : IDisposable
             _ when allModelItems => ContentChanged(),
             _ => Changed(),
         };
+        int DrawingPropertyChanged(string name, string configuration, string oldValue, string newValue, int type)
+        {
+            if (preparedDrawingProperty is null)
+                return PropertyChanged(name, configuration, oldValue, newValue, type);
+            if (preparedDrawingProperty(name, configuration, oldValue, newValue, type))
+                return 0;
+            string detail = name == "SW_UnitsMassPropLength" && int.TryParse(oldValue, out var oldUnit) && int.TryParse(newValue, out var newUnit)
+                ? $", integer values {oldUnit} to {newUnit}" : string.Empty;
+            return Record(new(identity.Identity, key, ReadNoticeKind.Content,
+                Origin: $"ChangeCustomPropertyNotify ({name}, configuration {configuration ?? "(null)"}, type {type}{detail})"));
+        }
         int Destroyed(int _) => Attributed(ReadNoticeKind.Closed);
         int Saved(int kind, string fileName) => preparedSave?.Invoke(kind, fileName) == true ? 0 :
             Record(new(identity.Identity, string.IsNullOrEmpty(fileName) ? key : fileName, ReadNoticeKind.Save, kind));

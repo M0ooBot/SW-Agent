@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
@@ -15,6 +16,9 @@ internal sealed class QualifiedCreatedDocumentObservation : IDisposable
     private readonly UiDocument _identity;
     private readonly ModelDoc2 _retained;
     private readonly ReadSessionNotices _notices;
+    private readonly object _drawingCopyGate = new();
+    private bool _drawingCopyAcceptsNotice;
+    private int _drawingCopyPropertySeen;
     private bool _disposed;
 
     private QualifiedCreatedDocumentObservation(UiDocumentScope scope, UiDocument identity, ModelDoc2 retained, ReadSessionNotices notices)
@@ -27,13 +31,14 @@ internal sealed class QualifiedCreatedDocumentObservation : IDisposable
         ReadSessionNotices? notices = null;
         try
         {
-            if (active is not ModelDoc2 retained || retained is not (AssemblyDoc or PartDoc) ||
+            if (active is not ModelDoc2 retained || retained is not (AssemblyDoc or PartDoc or DrawingDoc) ||
                 scope.Identify(retained) != scope.Identify(model))
                 throw new IOException("The exact qualified document could not be observed.");
             var identity = scope.Identify(retained);
             notices = new ReadSessionNotices(app);
-            notices.Track(app, retained, identity, allModelItems: true);
             var observation = new QualifiedCreatedDocumentObservation(scope, identity, retained, notices);
+            notices.Track(app, retained, identity, allModelItems: true,
+                preparedDrawingProperty: retained is DrawingDoc ? observation.IsNativeCopyProperty : null);
             observation.Require(model);
             active = null;
             scope = null;
@@ -51,13 +56,57 @@ internal sealed class QualifiedCreatedDocumentObservation : IDisposable
         }
     }
 
-    internal void Require(ModelDoc2 model, string? verifiedCopy = null)
+    internal void CopyDrawing(ModelDoc2 model, string vacantArchive, bool measuredUnitTransition, Action requireHolding)
     {
-        if (_disposed || _notices.Observation.Overflowed || _scope.Identify(model) != _identity ||
-            _notices.Notices.Any(notice => notice.Model == _identity.Identity &&
+        Require(model);
+        if (model is not DrawingDoc)
+            throw new IOException("The exact drawing is unavailable for an observed native copy.");
+        requireHolding();
+        lock (_drawingCopyGate)
+        {
+            _drawingCopyPropertySeen = 0;
+            _drawingCopyAcceptsNotice = measuredUnitTransition;
+        }
+        try { LiveStepSource.SaveNativeCopy(model, vacantArchive); }
+        finally
+        {
+            lock (_drawingCopyGate)
+                _drawingCopyAcceptsNotice = false;
+        }
+        requireHolding();
+        Require(model, vacantArchive, "as the synchronous drawing copy returned");
+    }
+
+    private bool IsNativeCopyProperty(string property, string configuration, string oldValue, string newValue, int type)
+    {
+        // SaveAs Copy emits this built-in notice synchronously. The actor still
+        // compares the raw and evaluated property and native preference at all endpoints.
+        // COM can dispatch the notification on a different managed thread.
+        lock (_drawingCopyGate)
+        {
+            return _drawingCopyAcceptsNotice && property == "SW_UnitsMassPropLength" && configuration == string.Empty &&
+                type == (int)swCustomInfoType_e.swCustomInfoNumber &&
+                int.TryParse(oldValue, out var oldUnit) && oldUnit == (int)swLengthUnit_e.swINCHES &&
+                int.TryParse(newValue, out var newUnit) && newUnit == (int)swLengthUnit_e.swMM &&
+                ++_drawingCopyPropertySeen == 1;
+        }
+    }
+
+    internal void Require(ModelDoc2 model, string? verifiedCopy = null, string stage = "before native archive capture")
+    {
+        if (_disposed || _notices.Observation.Overflowed || _scope.Identify(model) != _identity)
+            throw new IOException($"The qualified document no longer has uninterrupted observation {stage}. Keep the window open.");
+        var unexpected = _notices.Notices.Where(notice => notice.Model == _identity.Identity &&
                 (notice.Kind != ReadNoticeKind.Save || verifiedCopy is null ||
-                 !PathIdentity.Comparer.Equals(notice.Identity, verifiedCopy))))
-            throw new IOException("The qualified document changed after creation or no longer has uninterrupted observation. Keep the window open.");
+                 !PathIdentity.Comparer.Equals(notice.Identity, verifiedCopy))).ToArray();
+        if (unexpected.Length == 0)
+            return;
+        var kinds = string.Join(", ", unexpected.Select(notice => notice.SaveKind is { } saveKind
+            ? $"{notice.Kind} {saveKind} at {notice.Identity}" : notice.Origin ?? notice.Kind.ToString()).Distinct().Take(8));
+        string observedCopy;
+        lock (_drawingCopyGate)
+            observedCopy = _retained is DrawingDoc ? $" Observed exact property callbacks while copying: {_drawingCopyPropertySeen}." : string.Empty;
+        throw new IOException($"The qualified document changed {stage} ({kinds}).{observedCopy} Keep the window open.");
     }
 
     public void Dispose()

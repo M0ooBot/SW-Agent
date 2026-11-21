@@ -31,6 +31,13 @@ internal static partial class CreatedPartWrite
         (0, "RefPlane"), (0, "RefPlane"), (0, "RefPlane"), (0, "OriginProfileFeature"),
     ];
 
+    private static readonly (int Depth, string Kind)[] EmptyDrawingFeatures =
+    [
+        (0, "CommentsFolder"), (0, "BlockFolder"), (0, "DocsFolder"), (0, "DetailCabinet"),
+        (0, "InkMarkupFolder"), (0, "MarkupCommentFolder"), (0, "DrSheet"),
+        (1, "RefPlane"), (1, "ProfileFeature"), (1, "DetailFolder"),
+    ];
+
     // Read the content without opening or changing the actual configured template.
     private static T InspectDefaultTemplate<T>(ISldWorks app, CreatedDocumentType type, string template, WriteFileState expected,
         OutputDirectory directory, HiddenDoc<ModelDoc2> hidden, Func<ModelDoc2, T> read, CancellationToken cancel)
@@ -178,6 +185,103 @@ internal static partial class CreatedPartWrite
         }
         return Hash(new { template, configuration, planes, units });
     }
+
+    private static QualifiedTemplateSnapshot ReadQualifiedTemplate(ModelDoc2 model, CreatedPartWriteScope scope, CancellationToken cancel)
+    {
+        if (!scope.QualifiedDrawing)
+            return new(ReadQualifiedTemplateContent(model, scope, cancel), null);
+        var template = InspectTemplateContent(model, cancel);
+        if (template.HasAnnotations || template.FormatPath != "*.drt" || template.FormatState is not null ||
+            !template.Features.Select(feature => (feature.Depth, feature.Kind)).SequenceEqual(EmptyDrawingFeatures))
+            throw new IOException("The configured drawing needs a blank sheet without annotations or external sheet formats.");
+        var paper = ReadDrawingPaper(template.DrawingFields);
+        var drawing = (DrawingDoc)model;
+        object? activeSheet = null, firstView = null;
+        ModelDocExtension? extension = null;
+        try
+        {
+            activeSheet = drawing.GetCurrentSheet();
+            firstView = drawing.GetFirstView();
+            if (activeSheet is not Sheet sheet || firstView is not View sheetView)
+                throw new IOException("The configured drawing sheet or its view is unavailable.");
+            extension = model.Extension;
+            if (extension.GetAttachmentCount() != 0 ||
+                extension.GetOLEObjectCount((int)swOleObjectOptions_e.swOleObjectOptions_GetAll) != 0)
+                throw new IOException("The drawing template contains attachments or embedded objects.");
+            RequireBlankSketch(sheet.GetTemplateSketch());
+            RequireBlankSketch(sheetView.GetSketch());
+            var massLengthUnit = extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitsMassPropLength,
+                (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified);
+            if (!Enum.IsDefined((swLengthUnit_e)massLengthUnit))
+                throw new IOException("The drawing's mass and section length unit could not be measured.");
+            var massLengthProperty = ReadDrawingMassLengthProperty(extension);
+            if (massLengthProperty.Listed)
+                throw new IOException("The drawing declares the reserved native mass length property as a custom property.");
+            return new(Hash(new { template, FormatName = sheet.GetSheetFormatName(), sheet.SheetFormatVisible, massLengthUnit, massLengthProperty }), paper);
+        }
+        finally
+        {
+            ComObjects.Release(extension);
+            ComObjects.Release(firstView);
+            ComObjects.Release(activeSheet);
+        }
+
+        static void RequireBlankSketch(object? modelSketch)
+        {
+            try
+            {
+                if (modelSketch is null)
+                    return;
+                if (modelSketch is not Sketch sketch || HasItems(sketch.GetSketchSegments()) ||
+                    HasItems(sketch.GetSketchPoints2()) || HasItems(sketch.GetSketchBlockInstances()) ||
+                    HasItems(sketch.GetSketchTextSegments()))
+                    throw new IOException("The drawing template contains unsupported sheet sketch geometry or text.");
+            }
+            finally { ComObjects.Release(modelSketch); }
+        }
+
+        static bool HasItems(object? value)
+        {
+            var items = ComObjects.AsArray(value);
+            foreach (var item in items)
+                ComObjects.Release(item);
+            return items.Length != 0;
+        }
+    }
+
+    private static DrawingUnitProperty ReadDrawingMassLengthProperty(ModelDocExtension extension)
+    {
+        const string name = "SW_UnitsMassPropLength";
+        var manager = extension.get_CustomPropertyManager("");
+        try
+        {
+            if (manager is null)
+                throw new IOException("The exact drawing property manager is unavailable.");
+            var names = ComObjects.AsStrings(manager.GetNames());
+            var status = (swCustomInfoGetResult_e)manager.Get6(name, true, out var raw, out var evaluated, out _, out var linked);
+            if (names.Length != manager.Count || !Enum.IsDefined(status))
+                throw new IOException("The exact drawing units property could not be read.");
+            return new(names.Contains(name, StringComparer.Ordinal), status != swCustomInfoGetResult_e.swCustomInfoGetResult_NotPresent,
+                raw, evaluated, linked);
+        }
+        finally { ComObjects.Release(manager); }
+    }
+
+    private static bool AllowsMeasuredDrawingCopyNotice(ModelDoc2 model)
+    {
+        var extension = model.Extension;
+        try
+        {
+            return extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitsMassPropLength,
+                       (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified) == (int)swLengthUnit_e.swMM &&
+                ReadDrawingMassLengthProperty(extension) is
+                    { Listed: false, Found: false, Raw: null or "", Evaluated: null or "", Linked: false };
+        }
+        finally { ComObjects.Release(extension); }
+    }
+
+    private sealed record DrawingUnitProperty(bool Listed, bool Found, string? Raw, string? Evaluated, bool Linked);
+    private sealed record QualifiedTemplateSnapshot(string Content, CreatedDrawingPaper? Paper);
 
     private sealed record TemplateFeature(int Depth, string Name, string Kind);
 

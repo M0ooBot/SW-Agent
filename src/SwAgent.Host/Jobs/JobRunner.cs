@@ -55,6 +55,7 @@ internal sealed record JobRunnerServices(
     internal bool CreatedDocumentTypeWrites { get; init; }
     internal bool QualifiedAssemblyWrites { get; init; }
     internal bool QualifiedPartWrites { get; init; }
+    internal bool QualifiedDrawingWrites { get; init; }
     internal bool ClosedRecipePorts { get; init; }
     internal bool OpenConfigurationSplits { get; init; }
     internal bool ClosedPartUpgrades { get; init; }
@@ -608,6 +609,7 @@ internal sealed class JobRunner(JobRunnerServices services)
 
     private bool CanCreate(CreatedPartWriteScope scope) => scope.QualifiedAssembly ? services.QualifiedAssemblyWrites :
         scope.QualifiedPart ? services.QualifiedPartWrites :
+        scope.QualifiedDrawing ? services.QualifiedDrawingWrites :
         scope.Kind is null ? services.CreatedPartWrites : services.CreatedDocumentTypeWrites;
 
     private async Task<ResultMessage> RunFirstSaveWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
