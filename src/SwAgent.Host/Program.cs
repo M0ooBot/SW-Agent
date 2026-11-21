@@ -111,6 +111,8 @@ internal static class Program
                     WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource,
 #if LIVE_PART_WRITE_CANDIDATE
                     LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
+#elif LIVE_PART_WRITE_RELEASE
+                    LivePartWriteScope.Capability,
 #endif
 #if !DEBUG || LIVE_PART_WRITE_CANDIDATE
                     WriteCapabilities.LoadedAssemblyRestore,

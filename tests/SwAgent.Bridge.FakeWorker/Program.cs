@@ -97,6 +97,7 @@ internal static class Program
     private static bool _nativeClosedPart;
     private static string? _documentRefusal;
     private static bool _livePartEdit;
+    private static bool _livePartUndoUnavailable;
     private static bool _livePartSave;
     private static bool _createdPartWrite;
     private static bool _createdDocumentTypesWrite;
@@ -164,6 +165,7 @@ internal static class Program
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
+                case "--fake-live-part-undo-unavailable": _livePartUndoUnavailable = true; break;
                 case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
                 case "--fake-created-part-write": _createdPartWrite = true; break;
                 case "--fake-created-document-types-write": _createdDocumentTypesWrite = true; break;
@@ -814,7 +816,8 @@ internal static class Program
             Environment.Exit(3);
         if (liveTarget is not null)
             return Value(run, new { summary = "Verified the live part.", stage = "verified", planHash, changeId,
-                target = liveTarget, manifestSha256 = new string('D', 64) });
+                target = liveTarget, manifestSha256 = new string('D', 64),
+                automaticUndo = _livePartUndoUnavailable ? (bool?)false : null });
         if (createdPart is not null)
             return Value(run, new { summary = "Verified the untitled document.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
                 documentKind = createdPart.Plan.Scope.DocumentKind,

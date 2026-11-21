@@ -12,7 +12,8 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         Features.SequenceEqual(other.Features, StringComparer.Ordinal) &&
         Sketches.SequenceEqual(other.Sketches, StringComparer.Ordinal);
 
-    internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false)
+    internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
+        bool compareRelations = false)
     {
         var features = new List<string>();
         var sketches = new List<string>();
@@ -89,6 +90,8 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                         throw new IOException($"Sketch '{feature.Name}' contains blocks or text whose live geometry cannot be verified.");
                     sketches.AddRange(ComObjects.AsArray(points).Select(Point).Order(StringComparer.Ordinal));
                     sketches.AddRange(ComObjects.AsArray(segments).Select(segment => Segment(segment, is3D)).Order(StringComparer.Ordinal));
+                    if (compareRelations)
+                        sketches.AddRange(ReadRelations(sketch, is3D, cancel));
                 }
                 finally
                 {
@@ -101,6 +104,52 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
             finally { ComObjects.Release(details); }
         }
     }
+
+    private static string[] ReadRelations(Sketch sketch, bool is3D, CancellationToken cancel)
+    {
+        var manager = sketch.RelationManager;
+        object? values = null;
+        try
+        {
+            const int all = (int)swSketchRelationFilterType_e.swAll;
+            values = manager?.GetRelations(all);
+            var relations = ComObjects.AsArray(values);
+            if (manager is null || relations.Length != manager.GetRelationsCount(all))
+                throw new IOException("The complete sketch relation inventory could not be read.");
+            return relations.Select(Relation).Order(StringComparer.Ordinal).ToArray();
+        }
+        finally
+        {
+            ReleaseItems(values);
+            ComObjects.Release(manager);
+        }
+
+        string Relation(object? value)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (value is not SketchRelation relation)
+                throw new IOException("The sketch contains an unrecognized relation.");
+            var entities = relation.GetEntities();
+            try
+            {
+                var items = ComObjects.AsArray(entities);
+                if (items.Length == 0 || items.Length != relation.GetEntitiesCount())
+                    throw new IOException("A sketch relation's entities could not be verified.");
+                return $"relation|{relation.GetRelationType()}|{relation.Suppressed}|" +
+                    string.Join(";", items.Select(entity => entity switch
+                    {
+                        SketchPoint point => "point|" + Id(point.GetID()) + "|" + Point(point),
+                        SketchSegment segment => "segment|" + Id(segment.GetID()) + "|" + Segment(segment, is3D),
+                        _ => throw new IOException("A sketch relation refers to geometry outside the supported sketch."),
+                    }));
+            }
+            finally { ReleaseItems(entities); }
+        }
+    }
+
+    private static string Id(object? value) => value is int[] { Length: 2 } pair
+        ? FormattableString.Invariant($"{pair[0]}|{pair[1]}")
+        : throw new IOException("A sketch relation's entity has no stable local identifier.");
 
     private static string Segment(object? value, bool is3D)
     {

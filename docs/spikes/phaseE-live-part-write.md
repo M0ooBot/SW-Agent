@@ -251,3 +251,34 @@ extrusion and update stamp unchanged across both restores.
 The two positive traces are under `C:\SwAgentBuild\e2-live-bystander`
 in `standalone-bystander-live.json` and
 `standalone-bystander-operated-again.json`.
+
+## Opt-in Release subset
+
+The Release candidate accepts a clean, fully rebuilt standalone part when
+its independently reopened saved model matches the visible baseline. It
+rehearses the requested driving-length change on a private native copy
+before act, and requires its model and solid to match the edited live
+part. The original disk bytes remain unchanged during the edit. The
+verified manifest identifies the separate saved and live archives,
+expected result and expected saved bytes for the inverse.
+
+An automatic restore of a dirty result requires continuous observation
+of the exact model in the worker that produced that result. The worker
+checks the document identity, update stamp, saved fingerprint, notices
+and observed content again before closing the model. A changed or
+unobserved dirty result retains the recovery archives. Explicit in-place
+save, general dirty replay and automatic dirty restore after a worker
+restart remain outside this candidate.
+
+In the first registered Release-worker trial, the ordinary edit
+`c_01M7YQMXT82M4EG03CV9XVXF4J` verified at 22 mm and preserved the
+original saved bytes. Confirmed restore `c_01M7YQP8JGR6GWTPQ4RY3XEW02`
+verified at 20 mm clean with the same saved bytes. The confirmed inverse
+`c_01M7YQRYYK2B02GXWJQNZ6JG6Z` published and reopened the expected
+22 mm dirty state, but the worker reported a partial result after COM
+event teardown failed on the previously closed window. Its archives
+were retained. Independent queries verified the visible 22 mm state,
+the original saved volume of 114,835.18 mm³ and the empty inventory
+after cleanup. See `C:\SwAgentBuild\e2-live-bystander` and
+`standalone-release-second.json`, `standalone-release-red-cleanup.json`
+and `standalone-release-red-final-inventory.json`.

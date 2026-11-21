@@ -10,7 +10,8 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Separately retains the saved file and the captured in-memory part at an edit boundary.</summary>
 internal sealed record LivePartBackup(string ChangeId, string PlanHash, string Target, string Dimension,
-    WriteFileIdentity Directory, WriteFileState Disk, WriteFileState Live, double Metres, bool Dirty, bool Pair, DateTime DiskModifiedUtc)
+    WriteFileIdentity Directory, WriteFileState Disk, WriteFileState Live, double Metres, bool Dirty, bool Pair, DateTime DiskModifiedUtc,
+    string? ExpectedResultSha256 = null, bool? ExpectedResultDirty = null, string? ExpectedResultDiskSha256 = null)
 {
     internal const string DiskLeaf = "backup.SLDPRT";
     internal const string LiveLeaf = "live-baseline.SLDPRT";

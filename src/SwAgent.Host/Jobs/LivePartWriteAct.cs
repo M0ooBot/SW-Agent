@@ -44,8 +44,15 @@ internal static class LivePartWriteAct
             : rebuilt.Archive;
         var diskState = new WriteFileState(StepOutputInventory.Wire(snapshot.BackupState.Identity),
             snapshot.BackupState.Length, snapshot.BackupState.Sha256);
+        using var stableResult = LivePartWritePreflight.StableRelease
+            ? RehearseStableResult()
+            : null;
+        var expectedResult = stableResult?.NativeContentSha256();
         var current = new LivePartBackup(request.ChangeId, request.PlanHash, path, edit.Dimension,
-            StepOutputInventory.Wire(directory.Identity), diskState, liveState, plan.LiveMetres, plan.Dirty, restoring || saving, snapshot.ModifiedUtc);
+            StepOutputInventory.Wire(directory.Identity), diskState, liveState, plan.LiveMetres, plan.Dirty,
+            restoring || saving || LivePartWritePreflight.StableRelease, snapshot.ModifiedUtc,
+            expectedResult, expectedResult is null ? null : !restoring || plan.RestoreDirty,
+            expectedResult is null ? null : resultingDisk.Sha256);
         if (rebuilt is not null)
             ProveReplay(snapshot.Backup, current.Disk, rebuilt.State, dirty: true);
         var manifestDigest = current.Commit(directory);
@@ -56,6 +63,18 @@ internal static class LivePartWriteAct
         else
             Edit();
         current.RequireReceipt(directory, manifestDigest);
+        var undoAvailable = true;
+        if (expectedResult is not null && current.ExpectedResultDirty == true)
+        {
+            try { LivePartReleaseWitness.Observe(app, path, edit.Dimension, request.ChangeId, expectedResult, cancel); }
+            catch (Exception error) when (IsOperationFailure(error) && error is not OperationCanceledException ||
+                error is System.Reflection.TargetInvocationException or InvalidComObjectException)
+            {
+                undoAvailable = false;
+                report(new("restoreObservationUnavailable", path,
+                    $"Automatic restore of the dirty window is unavailable. The verified disk and live archives remain available. {error.Message}"));
+            }
+        }
         baseline.ReportBystanderChanges(report, cancel);
         return new JsonObject
         {
@@ -81,6 +100,7 @@ internal static class LivePartWriteAct
             ["manifest"] = Path.Combine(directory.Path, LivePartBackup.ManifestLeaf),
             ["manifestSha256"] = manifestDigest,
             ["liveBackupRebuiltPrivately"] = rebuilt is not null,
+            ["automaticUndo"] = undoAvailable,
         };
 
         void Save()
@@ -139,13 +159,13 @@ internal static class LivePartWriteAct
                     throw new IOException("The saved verification copy differs from the file at the approved path.");
                 hidden.With(copy, persisted =>
                 {
-                    using var onDisk = LivePartState.Capture(persisted, edit.Dimension, cancel);
+                    using var onDisk = Capture(persisted, cancel);
                     if (onDisk.Dirty || !baseline.Baseline.SameModel(onDisk, (PartDoc)persisted))
                         throw new IOException("Independently reopening the saved file did not reproduce the approved live part.");
                     return 0;
                 }, cancel);
                 baseline.RequireCurrent(app, model);
-                using var after = LivePartState.Capture(model, edit.Dimension, cancel);
+                using var after = Capture(model, cancel);
                 if (after.Dirty || !baseline.Baseline.SameModel(after, (PartDoc)model) ||
                     observation.Verify(cancel).Count != 0 || LivePartWritePreflight.ReadFile(path) != resultingDisk)
                     throw new IOException("The saved bytes or visible part changed during independent save verification.");
@@ -175,9 +195,10 @@ internal static class LivePartWriteAct
                     runtime.RequireComplete();
                     acknowledge(ChangeBoundary.Verifying);
                     baseline.RequireCurrent(app, model);
-                    using var after = LivePartState.Capture(model, edit.Dimension, cancel);
+                    using var after = Capture(model, cancel);
                     if (!after.Dirty || !LivePartDimension.SameValue(after.Metres, edit.Metres) ||
                         !baseline.Baseline.SameContent(after, disregardDrivingDimension: true) ||
+                        (stableResult is not null && !stableResult.SameModel(after, (PartDoc)model)) ||
                         !(rebuilt?.State ?? baseline.Baseline).GeometryChanged((PartDoc)model))
                         throw new IOException("The live part did not retain the expected dimension-only change and a changed solid.");
                     RequireOriginal(cancel);
@@ -202,7 +223,7 @@ internal static class LivePartWriteAct
             prior.RequireFiles(history);
             var archiveDisk = Path.Combine(history.Path, prior.Pair ? LivePartBackup.DiskLeaf : LivePartBackup.LiveLeaf);
             var archiveLive = Path.Combine(history.Path, LivePartBackup.LiveLeaf);
-            using var desired = WithArchive(archiveLive, prior.Live, model => LivePartState.Capture(model, edit.Dimension, cancel));
+            using var desired = WithArchive(archiveLive, prior.Live, model => Capture(model, cancel));
             if (!LivePartDimension.SameValue(desired.Metres, prior.Metres))
                 throw new IOException("The archived live length does not match the original backup record.");
             ProveReplay(snapshot.Backup, current.Disk, baseline.Baseline, current.Dirty);
@@ -233,6 +254,8 @@ internal static class LivePartWriteAct
                 acknowledge(ChangeBoundary.Acting);
                 RequireOriginal(cancel);
                 LivePartState.WithLive(app, path, model => { baseline.RequireUnchanged(app, model, cancel); return 0; });
+                if (LivePartWritePreflight.StableRelease)
+                    LivePartReleaseWitness.Release(scope.PriorChangeId);
                 beganClose = true;
                 app.QuitDoc(path);
                 RequireReleasedInventory();
@@ -357,7 +380,7 @@ internal static class LivePartWriteAct
                     baseline.RequireReopenedInventory(app, model);
                     if (reopenedScope.Active(app) != identity)
                         throw new IOException("The restored document is no longer active.");
-                    using var restored = LivePartState.Capture(model, edit.Dimension, token);
+                    using var restored = Capture(model, token);
                     if (restored.Dirty != dirty || !expectedLive.SameModel(restored, (PartDoc)model))
                         throw new IOException("The reopened live part differs from the required live model.");
                     return 0;
@@ -369,18 +392,58 @@ internal static class LivePartWriteAct
             void RequireReleasedInventory() => baseline.RequireReleasedInventory(app);
         }
 
+        LivePartState RehearseStableResult()
+        {
+            if (restoring)
+            {
+                var archive = LivePartBackup.Read(data, scope);
+                using var storage = ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
+                return WithArchive(Path.Combine(storage.Path, LivePartBackup.LiveLeaf), archive.Live, model =>
+                {
+                    var archived = Capture(model, cancel);
+                    if (!archived.Dirty && LivePartDimension.SameValue(archived.Metres, archive.Metres))
+                        return archived;
+                    archived.Dispose();
+                    throw new IOException("The archived live copy could not establish the expected restore result.");
+                });
+            }
+            return WithArchive(snapshot.Backup, diskState, model =>
+            {
+                using var saved = Capture(model, cancel);
+                var part = (PartDoc)model;
+                if (saved.Dirty || !baseline.Baseline.SameModel(saved, part))
+                    throw new IOException("The clean live part does not match an independently reopened copy of its saved file.");
+                LivePartDimension.Set(model, edit.Dimension, edit.Metres);
+                LivePartDimension.Rebuild(model);
+                var preview = Capture(model, cancel);
+                try
+                {
+                    if (preview.Dirty && LivePartDimension.SameValue(preview.Metres, edit.Metres) &&
+                        saved.SameContent(preview, disregardDrivingDimension: true) && saved.SameStructure(preview) &&
+                        saved.GeometryChanged(part))
+                        return preview;
+                    throw new IOException("The private rehearsal changed more than the approved driving dimension or did not change the solid.");
+                }
+                catch
+                {
+                    preview.Dispose();
+                    throw;
+                }
+            });
+        }
+
         void ProveReplay(string disk, WriteFileState diskFile, LivePartState expected, bool dirty)
         {
             WithArchive(disk, diskFile, model =>
             {
-                using var diskState = LivePartState.Capture(model, edit.Dimension, cancel);
+                using var diskState = Capture(model, cancel);
                 if (dirty)
                 {
                     RequireReplayableDirtyDimension(diskState.Metres, expected.Metres);
                     LivePartDimension.Set(model, edit.Dimension, expected.Metres);
                     LivePartDimension.Rebuild(model);
                 }
-                using var replay = LivePartState.Capture(model, edit.Dimension, cancel);
+                using var replay = Capture(model, cancel);
                 if (replay.Dirty != dirty || !expected.SameModel(replay, (PartDoc)model))
                     throw new IOException("The route cannot recreate the required live/disk pair, including its save flag, by replaying the known dimension.");
                 return 0;
@@ -389,6 +452,9 @@ internal static class LivePartWriteAct
 
         T WithArchive<T>(string archive, WriteFileState expected, Func<ModelDoc2, T> inspect) =>
             hidden.With(Stage(archive, expected, $"verify-{Guid.NewGuid():N}.SLDPRT"), inspect, cancel);
+
+        LivePartState Capture(ModelDoc2 model, CancellationToken token) =>
+            LivePartState.Capture(model, edit.Dimension, token, compareStrict: LivePartWritePreflight.StableRelease);
 
         string Stage(string source, WriteFileState expected, string leaf)
         {
@@ -424,7 +490,7 @@ internal static class LivePartWriteAct
         var capturedFile = LivePartWritePreflight.ReadFile(privateCapture);
         hidden.With(privateCapture, model =>
         {
-            using var captured = LivePartState.Capture(model, dimension, cancel);
+            using var captured = LivePartState.Capture(model, dimension, cancel, compareStrict: LivePartWritePreflight.StableRelease);
             if (captured.Dirty || !before.Baseline.SameModel(captured, (PartDoc)model))
                 throw new IOException("The reopened native live backup differs from the approved part.");
             return 0;

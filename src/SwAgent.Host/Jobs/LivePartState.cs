@@ -11,7 +11,7 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Detached observations of the native part, including the evidence shared by edit and restore.</summary>
 internal sealed class LivePartState(ReadModelState state, string qualifiedDimension, double metres, LiveStepGeometry? solid,
-    LivePartStructure structure)
+    LivePartStructure structure, string documentMetadata)
     : IDisposable
 {
     internal bool Dirty => state.Dirty;
@@ -20,9 +20,10 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     private ReadModelState State => state;
     private string QualifiedDimension => qualifiedDimension;
     private LivePartStructure Structure => structure;
+    private string DocumentMetadata => documentMetadata;
 
     internal static LivePartState Capture(ModelDoc2 model, string dimension, CancellationToken cancel,
-        bool allowCleanPendingRebuild = false)
+        bool allowCleanPendingRebuild = false, bool compareStrict = false)
     {
         var initial = ReadModelState.Capture(model, full: true, cancel);
         var pendingRebuild = RequireStandalone(model, initial.Configuration, allowCleanPendingRebuild && !initial.Dirty);
@@ -38,18 +39,19 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
         finally { ComObjects.Release(qualified); }
         if (!initial.Content!.Dimensions.Any(row => row.Name == name && LivePartDimension.SameValue(row.Value, value)))
             throw new IOException($"Dimension '{dimension}' is missing from the complete live dimension inventory.");
-        var structure = LivePartStructure.Capture(model, cancel);
+        var structure = LivePartStructure.Capture(model, cancel, compareRelations: compareStrict);
+        var metadata = compareStrict ? ReadDocumentMetadata((PartDoc)model, model) : string.Empty;
         var solid = pendingRebuild ? null : LiveStepGeometry.Capture((PartDoc)model);
         if (model.GetUpdateStamp() != initial.Stamp || model.GetSaveFlag() != initial.Dirty)
         {
             solid?.Dispose();
             throw new IOException("The part changed while SolidWorks captured its solid.");
         }
-        return new(initial, name, value, solid, structure);
+        return new(initial, name, value, solid, structure, metadata);
     }
 
     internal bool SameLiveState(LivePartState other, PartDoc current) =>
-        state.SameAs(other.State) && structure.SameAs(other.Structure) &&
+        state.SameAs(other.State) && SameStructure(other) &&
         RequiresPrivateRebuild == other.RequiresPrivateRebuild && (solid?.Matches(current) ?? true);
 
     internal bool SameModel(LivePartState other, PartDoc current) =>
@@ -57,7 +59,10 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
         SameNativeContent(other) && solid is not null && solid.Matches(current);
 
     internal bool SameNativeContent(LivePartState other) =>
-        SameContent(other, disregardDrivingDimension: false) && structure.SameAs(other.Structure);
+        SameContent(other, disregardDrivingDimension: false) && SameStructure(other);
+
+    internal bool SameStructure(LivePartState other) =>
+        structure.SameAs(other.Structure) && documentMetadata == other.DocumentMetadata;
 
     internal string NativeContentSha256()
     {
@@ -70,7 +75,28 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
             Dimensions = Dimensions(content, qualifiedDimension, ignoreTarget: false).ToArray(),
             NativeFeatures = structure.Features,
             structure.Sketches,
+            documentMetadata,
         })));
+    }
+
+    private static string ReadDocumentMetadata(PartDoc part, ModelDoc2 model)
+    {
+        var extension = model.Extension;
+        try
+        {
+            if (extension.GetRenderMaterialsCount() != 0 || part.GetNamedEntitiesCount() != 0)
+                throw new IOException("The standalone edit cannot compare render materials or named geometry.");
+            var material = part.GetMaterialPropertyName2("Default", out var database);
+            return JsonSerializer.Serialize(new
+            {
+                material,
+                database,
+                Units = ComObjects.AsArray(model.GetUnits()),
+                AngularUnits = ComObjects.AsArray(model.GetAngularUnits()),
+                Appearance = ComObjects.AsArray(model.MaterialPropertyValues),
+            });
+        }
+        finally { ComObjects.Release(extension); }
     }
 
     internal bool SameContent(LivePartState other, bool disregardDrivingDimension)

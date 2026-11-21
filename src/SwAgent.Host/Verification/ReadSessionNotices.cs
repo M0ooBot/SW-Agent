@@ -61,7 +61,7 @@ internal sealed class ReadSessionNotices : IDisposable
 
     internal PartUiObservation? PartObserver(Guid identity) => _parts.GetValueOrDefault(identity);
 
-    internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity)
+    internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         switch (model)
@@ -141,6 +141,7 @@ internal sealed class ReadSessionNotices : IDisposable
                 swNotifyEntityType_e.swNotifyComponentInternal => ContentChanged(),
             swNotifyEntityType_e.swNotifyConfiguration or swNotifyEntityType_e.swNotifyDerivedConfiguration =>
                 ConfigurationChanged(),
+            _ when allModelItems => ContentChanged(),
             _ => Changed(),
         };
         int Destroyed(int _) => Attributed(ReadNoticeKind.Closed);
@@ -185,7 +186,7 @@ internal sealed class ReadSessionNotices : IDisposable
         for (var index = _detach.Count - 1; index >= 0; index--)
         {
             try { _detach[index](); }
-            catch (Exception error) when (error is COMException or InvalidComObjectException)
+            catch (Exception error) when (error is COMException or InvalidComObjectException or System.Reflection.TargetInvocationException)
             {
                 failure ??= error;
             }

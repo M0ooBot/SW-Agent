@@ -231,6 +231,31 @@ public sealed class WriteUndoTests
         Assert.Equal(expected, WriteAdmission.DescribeRestoreLength(metres));
 
     [Fact]
+    public async Task Verified_live_edit_preserves_the_receipt_when_automatic_undo_is_unavailable()
+    {
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-live-part-edit", "--fake-live-part-undo-unavailable"],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (reply, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = LivePartDimensionEdit.Code,
+            purpose = "Change the live extrusion length",
+            effects = "edits-open-document",
+            targets = Targets,
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+        });
+        var edited = reply["pending"] is null ? reply : await Final(client, reply["id"]!.GetValue<string>());
+        var id = edited["changeId"]!.GetValue<string>();
+        Assert.Equal("ok", edited["outcome"]!.GetValue<string>());
+        Assert.Equal(new string('D', 64), edited["manifestSha256"]!.GetValue<string>());
+        Assert.NotNull(edited["backupDir"]);
+        Assert.Null(edited["undo"]);
+        Assert.False(bridge.Host.Changes.Find(id)!.UndoAvailable);
+    }
+
+    [Fact]
     public async Task Interrupted_live_edit_keeps_both_archives_and_releases_the_write_slot()
     {
         await using var bridge = await Ready(new BridgeSetup

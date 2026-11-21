@@ -23,6 +23,12 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
     internal LivePartState Baseline => baseline;
     private LivePartWritePlan Plan => plan;
 
+#if LIVE_PART_WRITE_RELEASE
+    internal static bool StableRelease => true;
+#else
+    internal static bool StableRelease => false;
+#endif
+
     internal static JsonObject Inspect(LivePartWriteScope scope, AttachedInstance instance, DataRoot data,
         StaRunner sta, CancellationToken cancel)
     {
@@ -52,11 +58,22 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
                 }
                 RequireInventory(app, scopeUi, selected.Document, other);
                 before = LivePartState.Capture(model, scope.Edit.Dimension, cancel,
-                    allowCleanPendingRebuild: scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath);
+                    allowCleanPendingRebuild: !StableRelease && scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath,
+                    compareStrict: StableRelease);
+                if (StableRelease && before.Dirty && scope.PriorChangeId is { } prior)
+                    LivePartReleaseWitness.Require(model, prior);
                 RequireInventory(app, scopeUi, selected.Document, other);
                 return selected;
             });
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
+            if (StableRelease)
+            {
+                if (scope.Edit.SaveToCurrentPath || (archive is null && before!.Dirty))
+                    throw new IOException("The standalone edit requires a clean fully rebuilt baseline and leaves the saved part unchanged.");
+                if (archive is not null && (archive.ExpectedResultSha256 != before!.NativeContentSha256() ||
+                    archive.ExpectedResultDirty != before.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256))
+                    throw new IOException("The live part no longer matches the result of the selected change. Its recovery archives remain available.");
+            }
             var bytes = archive is null ? checked(disk.Length * (scope.Edit.SaveToCurrentPath ? 5 : 3)) :
                 checked(disk.Length * 5 + archive.Live.Length + archive.RestoreDisk.Length * 2);
             WritePreflight.RequireBackupCapability(data, ClosedStepAct.Identity(disk.Identity), bytes);
@@ -108,9 +125,11 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
     {
         RequireCurrent(app, model);
         using var current = LivePartState.Capture(model, plan.Scope.Edit.Dimension, cancel,
-            allowCleanPendingRebuild: baseline.RequiresPrivateRebuild);
+            allowCleanPendingRebuild: baseline.RequiresPrivateRebuild, compareStrict: StableRelease);
         if (!baseline.SameLiveState(current, (PartDoc)model) || ReadFile(plan.Scope.Edit.Target) != plan.Disk)
             throw new IOException("The live or saved baseline changed since preflight.");
+        if (StableRelease && current.Dirty && plan.Scope.PriorChangeId is { } prior)
+            LivePartReleaseWitness.Require(model, prior);
     }
 
     internal void RequireCurrent(ISldWorks app, ModelDoc2 model)
