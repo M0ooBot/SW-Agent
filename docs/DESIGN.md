@@ -2183,9 +2183,10 @@ file name from the user's machine in it.
      0.72 s pair of Esc did not. Esc on SolidWorks' own box answered it and left the hold-off on.
      The wheel is swallowed, and a floating CommandManager stays live (a sketch started from it).
      Subsequent Host trials verified both tray actions, input during a five-second hold-off thread
-     stall, a committed edit through a floating PropertyManager, taskbar focus and modal stacking.
-     Remaining measurements include keys immediately after closing a modal, an idle floating
-     PropertyManager, release at a production deadline and the idle reset time after killing the
+     stall, a committed edit through a floating PropertyManager, taskbar focus, modal stacking
+     and keyboard focus immediately after manual modal dismissal. The Dimension PropertyManager
+     reported busy during selection and disappeared when cleared. Remaining measurements include
+     a visible idle floating PropertyManager, release at a production deadline and the idle reset time after killing the
      `CommandInProgress` setter. [Input hold-off trials](spikes/06-input-holdoff.md#2026-11-20-host-owned-hold-off)
    - **spike 4, finished** (`04-user-busy.md`, run 2026-11-19; re-run P4-7 the same night, the
      user watching SolidWorks, and its part (d) in a second run): the precheck can see everything §8.4 named, plus modal

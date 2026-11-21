@@ -1,10 +1,10 @@
 # Spike 6 — Input hold-off
 
 The opt-in Host trials on SOLIDWORKS 2026 SP0 verified a floating PropertyManager edit,
-both tray actions, the five-second input-thread stall and keyboard focus after a taskbar click.
-A separate maximized-window trial measured the SOLIDWORKS dialog's position while the operator
-typed in another app. Keyboard focus immediately after dismissing that dialog, an idle floating
-PropertyManager and input release at a production job deadline still need measurements.
+both tray actions, the five-second input-thread stall, and keyboard focus after a taskbar click
+or modal dismissal. A maximized-window trial also measured the SOLIDWORKS dialog's position
+while the operator typed in another app. A visible idle floating PropertyManager and input
+release at a production job deadline still need measurements.
 [Host trials](#2026-11-20-host-owned-hold-off) · [Modal focus trial](#maximized-frame-and-overlapping-foreground-witness)
 
 **Original findings from 2026-11-19. The coordinator decided P6-1 to P6-6 the same day. The re-run
@@ -348,6 +348,23 @@ window from the taskbar and click OK on the **SW-Agent keyboard test** message. 
 second, tap Left Arrow, wait about a second, then press Esc twice quickly. Tap Left Arrow once
 more after release. Leave the graphics area alone throughout so its orientation isolates the
 keyboard input.
+
+### Floating Dimension PropertyManager and cleared selection
+
+On the same disposable part, the user single-clicked an existing dimension without changing
+its value. The worker observed a visible top-level `swDockingPaneMiniWnd` titled `PropertyManager`,
+the active page `uiDVEMultiDimPropPageValue_c`, and command 1469 titled `Dimension`.
+The ordinary interactive precheck reported busy. The user saw no **Keep Visible** pushpin on
+this page. A click on blank graphics cleared the selection and the pane disappeared. A second
+read found command -3, an empty active page, no visible owned window, and no busy verdict.
+Both reads found the same active 22 mm dirty part, update stamp 178, and identical saved file
+identity and SHA-256.
+
+Canceling the earlier floating Insert Line PropertyManager also removed its pane. These
+trials establish that the precheck clears once the pane closes. The case of a PropertyManager
+that remains visible and floating while idle is still open. Raw snapshots are
+`idle-panel-20261121-080236.json` and `idle-panel-20261121-080315.json` under
+`C:\SwAgentBuild\e2-keyboard-after-modal`.
 
 ## Decision
 
