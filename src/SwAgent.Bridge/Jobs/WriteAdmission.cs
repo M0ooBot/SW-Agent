@@ -34,6 +34,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new ExportSubmission(original, request), inlineWindow, clientCancel);
 
+    public Task<ToolResult> InspectDocumentWriteAsync(AgentSession session, DocumentWriteInspection request, JsonElement original,
+        TimeSpan inlineWindow, CancellationToken clientCancel) =>
+        RunSubmissionAsync(session, new DocumentSubmission(original, request), inlineWindow, clientCancel);
+
     public Task<ToolResult> UndoAsync(AgentSession session, string id, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
         RunSubmissionAsync(session, new RestoreSubmission(original, id), inlineWindow, clientCancel);
@@ -402,11 +406,24 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         !HasCapability(supervisor, instance, supervisor.WorkerGeneration,
                             PackagedCapability(packagedExport.Provenance)))
                         return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot run this reviewed packaged file write."));
-                    export = snippet.Scope with { Instance = instance };
+                    export = snippet.Scope with
+                    {
+                        Instance = instance,
+                        ClosedTargetsOnly = packagedExport is not null &&
+                            HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection),
+                    };
                     preflight = export.ToPayload();
                     (preflightTool, publicTool, summary) = packagedExport is null
                         ? (WritePreflightRequest.Tool, SnippetRequest.Tool, "Inspect file export scope")
                         : (WritePreflightRequest.Tool, VerifiedScriptRequest.PackageTool, "Inspect packaged file write scope");
+                }
+                else if (request is DocumentSubmission document)
+                {
+                    if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "Update the attached worker to inspect live document writes."));
+                    preflight = (document.Scope with { Instance = instance }).ToPayload();
+                    (preflightTool, publicTool, summary) = (DocumentWriteInspection.Tool, SnippetRequest.Tool,
+                        "Inspect live document write scope");
                 }
                 else if (request is PackageSubmission script)
                 {
@@ -499,6 +516,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return Finish(running, ChangeStage.Preflight, Cancelled());
             if (!check.Ok)
                 return Finish(running, ChangeStage.Preflight, check);
+            if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
+                return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
+                    "The document inspection returned without a supported write route."));
             var capability = running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
                 running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true ? WriteCapabilities.NativeClosedPart :
@@ -1057,6 +1077,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private abstract record Submission(JsonElement Original);
     private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedFileWrite? Package = null) : Submission(Original);
+    private sealed record DocumentSubmission(JsonElement Original, DocumentWriteInspection Scope) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
     private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
 

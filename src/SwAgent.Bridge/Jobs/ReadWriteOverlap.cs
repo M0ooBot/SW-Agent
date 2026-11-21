@@ -57,6 +57,8 @@ internal sealed record ReadWriteOverlap(string ChangeId, string Stage, string Sc
                     files.Add(file);
             if (Text(Property(scope, "neutralSource")) is { } neutralSource)
                 files.Add(neutralSource);
+            if (Text(Property(scope, "effect")) is "edits-open-document" or "modifies-models")
+                return true;
             if (Property(scope, "nativeEdit").ValueKind == JsonValueKind.Object)
                 return files.Count > 0;
             if (Text(Property(scope, "outputFolder")) is not { } output)

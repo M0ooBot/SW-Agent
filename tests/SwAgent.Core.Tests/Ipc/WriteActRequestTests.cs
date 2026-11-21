@@ -8,6 +8,16 @@ namespace SwAgent.Core.Tests.Ipc;
 public sealed class WriteActRequestTests
 {
     [Fact]
+    public void Closed_only_package_admission_is_opt_in_on_the_wire()
+    {
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var request = new WritePreflightRequest(instance, [], Path.GetFullPath("output"));
+
+        Assert.False(request.ToPayload().TryGetProperty("closedTargetsOnly", out _));
+        Assert.True(WritePreflightRequest.Parse((request with { ClosedTargetsOnly = true }).ToPayload()).ClosedTargetsOnly);
+    }
+
+    [Fact]
     public void Scoped_native_roles_round_trip_without_an_output_role_and_bind_exact_source()
     {
         var source = Path.GetFullPath("scoped.SLDPRT");

@@ -4,16 +4,25 @@ from contextlib import ExitStack
 import argparse
 import atexit
 import json
+from math import isclose
 from pathlib import Path
 from queue import Empty, Queue
-from subprocess import PIPE, Popen, TimeoutExpired
+from subprocess import PIPE, CalledProcessError, Popen, TimeoutExpired, run
 from threading import Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
 
-def stop(process):
+def stop(process, tray_instance=None):
     process.stdin.close()
+    if tray_instance and process.poll() is None:
+        try:
+            run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+                 f"$quit = [Threading.EventWaitHandle]::OpenExisting('Local\\SwAgent.Bridge.Quit.' + $sid + '-{tray_instance}'); "
+                 "try { [void]$quit.Set() } finally { $quit.Dispose() }"], timeout=5, check=True)
+        except (TimeoutExpired, OSError, CalledProcessError) as error:
+            print(f"Could not signal the disposable bridge's quit event ({error}).", flush=True)
     try:
         process.wait(timeout=15)
     except TimeoutExpired:
@@ -25,11 +34,12 @@ def connect(args, stack):
     instance = "e2holdoff" + uuid4().hex[:12]
     allow = f"{args.pid}@{args.utc_start_ticks}"
     bridge = Popen(
-        [args.app / "SwAgent.Bridge.exe", "--instance", instance, "--test-headless",
-         "--test-jobs", "--sw-pid", str(args.pid), "--test-allow", allow],
+        [args.app / "SwAgent.Bridge.exe", "--instance", instance,
+         "--test-jobs", "--sw-pid", str(args.pid), "--test-allow", allow,
+         *([] if args.tray else ["--test-headless"])],
         stdin=PIPE,
     )
-    stack.callback(stop, bridge)
+    stack.callback(stop, bridge, instance if args.tray else None)
     sleep(1)
     shim = Popen(
         [args.app / "SwAgent.Shim.exe", "--instance", instance, "--caller", "windows"],
@@ -114,6 +124,7 @@ if __name__ == "__main__":
     parser.add_argument("pid", type=int, help="Disposable SolidWorks PID")
     parser.add_argument("utc_start_ticks", type=int, help="Disposable process generation")
     parser.add_argument("fixture_run", help="Existing spike 02 fixture run ID")
+    parser.add_argument("--tray", action="store_true", help="Show the real tray and its Release input notification")
     args = parser.parse_args()
     for filename in ("SwAgent.Bridge.exe", "SwAgent.Shim.exe", "worker/SwAgent.Host.exe"):
         if not (args.app / filename).is_file():
@@ -133,5 +144,32 @@ if __name__ == "__main__":
 
     def measure(path):
         return tool("sw_query", code=f"MassProperties({json.dumps(path)}).VolumeM3")
+
+    def compare_capture(*, avoid_rebuild=True):
+        """Run on the open disposable 20 mm part immediately after the hand Undo."""
+        action = "captureLiveWithoutRebuild" if avoid_rebuild else "captureLive"
+        evidence = {}
+        try:
+            evidence["capture"] = fixture(action, fixture="dimension")["value"]
+            capture = evidence["capture"]
+            evidence["copyVolumeM3"] = measure(capture["copyPath"])["value"]
+            evidence["liveVolumeM3"] = measure(capture["before"]["path"])["value"]
+        finally:
+            # Reopen reads the persisted original independently, then closes it without a save.
+            evidence["disk"] = fixture("reopen", fixture="dimension").get("value")
+            evidence["openDocuments"] = tool("sw_query", code="OpenDocuments().Count").get("value")
+            print("Capture evidence", json.dumps(evidence), flush=True)
+        expected_volume = 0.00011483517687777564
+        evidence["fixturePassed"] = (
+            capture["sameSourceState"]
+            and capture["sameSourceDisk"]
+            and isclose(evidence["copyVolumeM3"], expected_volume, rel_tol=1e-6)
+            and isclose(evidence["liveVolumeM3"], expected_volume, rel_tol=1e-6)
+            and evidence["disk"] is not None
+            and isclose(evidence["disk"]["depthMetres"], 0.025, abs_tol=1e-8)
+            and evidence["openDocuments"] == 0
+        )
+        print("Capture preserved this fixture:", evidence["fixturePassed"], flush=True)
+        return evidence
 
     print("Disposable process verified empty. Use the fixture and measure functions interactively.")

@@ -146,14 +146,27 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 return await RunJobAsync(slot, session, request.Name, JobKind.Query, args.ToPayload(ToolCatalog.SlotArgument), new JobDeadlines(timeout * 1000, ReadToolDeadlines.OpenMs), progress, cancellationToken).ConfigureAwait(false);
             case SnippetRequest.Tool:
                 var payload = args.ToPayload("timeoutMinutes");
-                if (args.String("effects") is "writes-new-files" or "modifies-models")
+                if (args.String("effects") is "edits-open-document" or "writes-new-files" or "modifies-models")
                 {
-                    WritePreflightRequest scope;
-                    try { scope = WritePreflightRequest.FromSnippet(payload, session.Caller); }
-                    catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
+                    WritePreflightRequest? scope = null;
+                    string? closedProfileError = null;
+                    if (args.String("effects") != "edits-open-document")
+                    {
+                        try { scope = WritePreflightRequest.FromSnippet(payload, session.Caller); }
+                        catch (ArgumentException ex) { closedProfileError = ex.Message; }
+                    }
+                    DocumentWriteInspection? inspection = null;
+                    if (scope is null)
+                    {
+                        try { inspection = DocumentWriteInspection.Bind(payload, session.Caller, closedProfileError); }
+                        catch (ArgumentException ex) { return new(ToolResult.Failure(ErrorCode.InvalidArgument, ex.Message)); }
+                    }
                     if (services.Writes is not { } writes)
                         return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The write preflight is unavailable."));
-                    var report = await writes.RunAsync(session, scope, args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                    var original = args.ToPayload();
+                    var report = await (inspection is not null
+                        ? writes.InspectDocumentWriteAsync(session, inspection, original, services.Options.InlineWindow, cancellationToken)
+                        : writes.RunAsync(session, scope!, original, services.Options.InlineWindow, cancellationToken)).ConfigureAwait(false);
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
                 }
                 SnippetRequest snippet;

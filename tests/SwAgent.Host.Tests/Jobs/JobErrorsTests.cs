@@ -77,6 +77,16 @@ public sealed class JobErrorsTests
         Assert.Equal(ErrorCode.SwNotRunning, Code(new SolidWorksNotAttachedException("none")));
 
     [Fact]
+    public void Write_preflight_busy_preserves_the_user_activity_as_a_user_busy_error()
+    {
+        var error = JobErrors.Classify(new WritePreflight.BusyException("SolidWorks cannot be inspected right now: active sketch"),
+            cancelRequested: false, connectionLost: false);
+
+        Assert.Equal(ErrorCode.UserBusy, error.Code);
+        Assert.Contains("active sketch", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Anything_else_is_query_failed_with_the_type_and_message()
     {
         var error = JobErrors.Classify(new FormatException("bad number"), false, false);

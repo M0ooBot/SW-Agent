@@ -137,6 +137,27 @@ Run from WSL with the matching Smoke output directory, which contains the bridge
 python3 -i tools/e2-holdoff-probe.py /mnt/c/path/to/SwAgent.Smoke/bin/Debug/net10.0-windows/win-x64 PID UTC_START_TICKS 20261119-031926-spike02
 ```
 
+For the tray release trial, add `--tray` and use a new fixture for each run.
+Prepare and open the dimension fixture, then run
+`fixture("holdOff", fixture="dimension")` from the Python prompt. Check that
+the notification appears without bringing itself to the foreground and that
+the graphics area resists input. The countdown shows the probe's remaining
+input hold. Click the notification's **Release input** button, or close its
+window to ask for the same release. Verify the notification disappears when
+the worker confirms removal and the original worker's job
+continues for eight seconds. During that window try an immediate graphics
+click or orbit. For a measurable edit, drag a fixture dimension or commit a
+Modify change. The job should finish successfully with `release-input`,
+`removed: true`, and before/after samples. Reopen the saved fixture read-only
+with `fixture("reopen", fixture="dimension")` to verify it still holds 20 mm.
+
+On a fresh fixture, repeat but choose **Stop now** from the SW-Agent tray
+icon menu while the notification is visible. Check that it dismisses, input
+returns and the job is interrupted. The worker's generation changes on
+restart, which invalidates the previous worker's fixture authority. Close
+only the disposable SolidWorks document without saving if it is still open.
+Exiting the Python prompt signals the isolated bridge's quit event.
+
 1. Call `fixture("prepare")` and then `baseline = fixture("open", fixture="dimension")`. Save
    `path = baseline["value"]["path"]` and run `measure(path)` for the 20 mm volume.
 2. In the disposable part, use **Edit Feature** on **Boss-Extrude1** and drag the PropertyManager
@@ -157,10 +178,19 @@ python3 -i tools/e2-holdoff-probe.py /mnt/c/path/to/SwAgent.Smoke/bin/Debug/net1
    `tool("sw_query", code="OpenDocuments().Count")` returns zero. Exiting the Python client
    disconnects the bridge but does not close a fixture left open.
 
-The opt-in probe deliberately applies the mechanism with an active PropertyManager to test its
-coverage. E2's real user-busy gate and its proposed **Release input** tray action are separate
-acceptance items. The current tray's **Stop now** is the Phase B worker stop. This probe also leaves
-the maximized-window z-order, stalled-thread, and killed `CommandInProgress` setter cases open.
+On November 20, Windows UI Automation activated the actual **Release input** button in the
+isolated Debug tray connected to a disposable SolidWorks 2026 SP0 process. The worker confirmed
+overlay and hook removal at 3.28 s and successfully returned its final sample at 11.40 s from
+the tool call. On a fresh fixture, closing the notification also released input (1.29 s, with
+the result at 9.41 s). Both runs retained the 20 mm depth, stamp 138 and clear save flag.
+Each run closed its fixture and verified an empty inventory. Neither involved a person typing
+or orbiting after release.
+
+The opt-in probe can deliberately apply the mechanism with an active PropertyManager. E2 still
+needs the hands-on busy and idle cases through the installed client, the comparison with **Stop
+now** during a live edit, maximized-window z-order, the stalled-thread case and the killed
+`CommandInProgress` setter. The probe displays its own input-hold timer. A production document
+act must show its deadline under the rules of DESIGN §8.4.
 
 ## Decision
 

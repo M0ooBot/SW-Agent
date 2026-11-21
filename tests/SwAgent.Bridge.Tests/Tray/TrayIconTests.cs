@@ -26,6 +26,34 @@ public sealed class TrayIconTests
     private static bool Live => Environment.GetEnvironmentVariable("SWAGENT_TRAY_LIVE") == "1";
 
     [Fact]
+    public void Closing_the_input_notice_requests_release_and_waits_for_the_worker_to_remove_it()
+    {
+        OnSta(() =>
+        {
+            var requests = 0;
+            var closed = false;
+            var notice = new ReleaseInputNotification("Test", DateTimeOffset.UtcNow.AddSeconds(45), () =>
+            {
+                requests++;
+                return Task.FromResult(true);
+            });
+            notice.Closed += (_, _) => closed = true;
+            try
+            {
+                notice.Close();
+                notice.Close();
+                Assert.Equal(1, requests);
+                Assert.False(closed);
+            }
+            finally
+            {
+                notice.Dismiss();
+            }
+            Assert.True(closed);
+        });
+    }
+
+    [Fact]
     public async Task The_icon_is_shown_with_its_name_and_icon_and_the_log_says_where_Windows_shows_it()
     {
         Assert.SkipUnless(Live, "Puts a real icon in the notification area: set SWAGENT_TRAY_LIVE=1 to run it (CI does).");

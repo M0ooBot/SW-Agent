@@ -79,6 +79,14 @@ Compare against the live baseline, including D's dimension and content compariso
 
 ## 7. E2 restore and acceptance
 
+On November 20 the public `sw_run_snippet` entry point in a local Windows Debug build
+returned a durable `preflight_failed` change for a visible part, a mixed open/closed pair,
+a missing untitled document, and a request to create a visible part. The worker ran on
+a disposable SolidWorks 2026 SP0 instance. The open fixture retained its 20 mm depth,
+configuration, update stamp and clear save flag, and the final fixture inventory was empty.
+The [capture control and attended trial](../docs/spikes/phaseE-live-part-capture.md#next-trial-copy-with-avoidrebuildonsave)
+and [tray release trial](../docs/spikes/06-input-holdoff.md#reproduce-the-probe) track the remaining live evidence.
+
 On SolidWorks 2026 SP0, both the interactive copy and the worker's silent `SaveAs3(Copy | Silent)` captured the 20 mm live geometry while the original disk file retained 25 mm. In the capture-first worker trial the source's update stamp advanced from 148 to 158 and its save flag changed from clear to set. This route fails §6's source-preservation requirement for a clean document whose live state differs from disk. Refuse the affected operation until a preserving route passes the same fixture. [Live and disk measurements](../docs/spikes/phaseE-live-part-capture.md)
 
 An explicit restore names each file, each live copy it will materialize on disk, any newer user edits it will displace and each document it will reload, close or reopen. Back up both present states first. For a live-baseline restore, select the change's captured live state even when the save flag was clear or the target's disk bytes never changed during the edit. Identify the separately recoverable original disk state and the resulting disk/live state in the report. Preserve pre-restore copies of displaced unsaved state and give their paths in the tray and report. Use the proven component release/reload sequence from DESIGN §12.8, or close → replace → reopen a top-level document. A dirty or untitled non-target parent that would need closing refuses the restore.

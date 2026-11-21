@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -19,7 +20,8 @@ internal static class UndoProbeJob
     private static string? _folder;
     private static PreparedFixtureAuthority? _authority;
 
-    internal static JsonObject Run(ISldWorks app, JsonElement payload, CancellationToken cancel)
+    internal static JsonObject Run(ISldWorks app, JsonElement payload, RunMessage run, Action<IpcMessage> send,
+        CancellationToken releaseInput, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         var args = new Payload(payload, "undoProbe");
@@ -47,8 +49,11 @@ internal static class UndoProbeJob
             "closeFixture" => InspectPrepared(app, path, open: false),
             "sample" => ReadActive(app, path, close: false),
 #if HOLD_OFF_PROBE
-            "holdOff" when fixture == "dimension" => HoldOffProbe.Run(app, path, () => ReadActive(app, path, close: false), cancel),
-            "captureLive" when fixture == "dimension" => LiveCopyProbe.Run(app, path, () => ReadActive(app, path, close: false), cancel),
+            "holdOff" when fixture == "dimension" => HoldOffProbe.Run(app, path, () => ReadActive(app, path, close: false),
+                run, send, releaseInput, cancel),
+            "captureLive" or "captureLiveWithoutRebuild" when fixture == "dimension" =>
+                LiveCopyProbe.Run(app, path, () => ReadActive(app, path, close: false),
+                    avoidRebuild: action == "captureLiveWithoutRebuild", cancel),
 #endif
             "reopen" => Reopen(app, path),
             "close" => ReadActive(app, path, close: true),

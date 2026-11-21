@@ -34,6 +34,10 @@ public sealed class WriteAdmissionTests
         Assert.NotNull(busy["busy"]!["session"]);
         Assert.NotNull(busy["busy"]!["agent"]);
         Assert.NotNull(busy["busy"]!["since"]);
+        var (liveBusy, liveBusyError) = await other.CallAsync("sw_run_snippet", LiveEdit());
+        Assert.True(liveBusyError);
+        Assert.Equal("write_busy", Code(liveBusy));
+        Assert.Equal(id, liveBusy["busy"]!["changeId"]!.GetValue<string>());
         var (status, _) = await other.CallAsync("sw_status");
         Assert.Equal(id, status["writeChange"]!["changeId"]!.GetValue<string>());
         var reason = await bridge.Host.PinAsync(null);
@@ -71,6 +75,23 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public async Task Declared_live_edit_reaches_only_the_worker_ownership_inspection()
+    {
+        await using var bridge = await Ready(Setup());
+        await using var client = await bridge.ConnectAsync();
+        var (answer, _) = await client.CallAsync("sw_run_snippet", LiveEdit());
+        if (answer["pending"] is not null)
+            answer = await PollFinal(client, answer["id"]!.GetValue<string>());
+
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.Contains("Inspected edits-open-document targets: doc:Part1.", answer.ToJsonString(), StringComparison.Ordinal);
+        var change = bridge.Host.Changes.Find(answer["changeId"]!.GetValue<string>())!;
+        Assert.DoesNotContain(change.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.False(change.UndoAvailable);
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Fact]
     public async Task Completed_checks_produce_durable_capability_refusal_without_running_snippet()
     {
         await using var bridge = await Ready(Setup());
@@ -102,6 +123,16 @@ public sealed class WriteAdmissionTests
         effects = "writes-new-files",
         targets = Array.Empty<string>(),
         outputFolder = slow ? @"C:\Work\output-slow" : @"C:\Work\output",
+    };
+
+    private static readonly string[] LiveTargets = ["doc:Part1"];
+
+    private static object LiveEdit() => new
+    {
+        code = "throw new InvalidOperationException();",
+        purpose = "Inspect a live write target",
+        effects = "edits-open-document",
+        targets = LiveTargets,
     };
 
     private static async Task<JsonObject> PollFinal(BridgeUnderTest.Client client, string id)

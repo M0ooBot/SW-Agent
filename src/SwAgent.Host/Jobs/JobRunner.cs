@@ -40,6 +40,9 @@ internal sealed record JobRunnerServices(
     /// <summary>The Debug acceptance hold before model work, outside the visibility mutex.</summary>
     public TimeSpan TestDelayWork { get; init; }
 
+    /// <summary>Signals input release for the current job without requesting cancellation.</summary>
+    public CancellationToken ReleaseInput { get; init; }
+
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 
@@ -99,7 +102,7 @@ internal sealed class JobRunner(JobRunnerServices services)
 #endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
-            JobKind.Tool when run.Tool == UpgradeTargetInspection.Tool => await RunOnStaAsync(run, total,
+            JobKind.Tool when run.Tool is UpgradeTargetInspection.Tool or DocumentWriteInspection.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
                 () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
@@ -429,6 +432,18 @@ internal sealed class JobRunner(JobRunnerServices services)
         var instance = services.Connection.Instance;
         try
         {
+            if (run.Tool == DocumentWriteInspection.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                var inspection = DocumentWriteInspection.Parse(run.Payload);
+                if (inspection.Instance != new InstanceRef(instance.Pid, instance.Started))
+                    return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+                var refusal = DocumentWritePreflight.Inspect(inspection, instance, cancel);
+                return Outcome.Failed(new JobError(refusal is null ? ErrorCode.InvalidArgument : ErrorCode.PreflightFailed,
+                    refusal ?? inspection.ClosedProfileError ?? "The request is outside the supported document write profile."),
+                    clock.ElapsedMilliseconds);
+            }
             if (run.Tool == UpgradeTargetInspection.Tool)
             {
                 if (instance is null)
@@ -442,9 +457,9 @@ internal sealed class JobRunner(JobRunnerServices services)
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
             return new Outcome(WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel), null, clock.ElapsedMilliseconds, 0, null);
         }
-        catch (WritePreflight.BusyException error) when (run.Tool == UpgradeTargetInspection.Tool)
+        catch (WritePreflight.BusyException error)
         {
-            return Outcome.Failed(new JobError(ErrorCode.UserBusy, error.Message), clock.ElapsedMilliseconds);
+            return Outcome.Failed(JobErrors.Classify(error, cancel.IsCancellationRequested, connectionLost: false), clock.ElapsedMilliseconds);
         }
         catch (Exception error) when (error is ArgumentException or JsonException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
@@ -582,7 +597,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
-                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"),
+                    run, services.Send, services.ReleaseInput, cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
 #if HOLD_OFF_PROBE

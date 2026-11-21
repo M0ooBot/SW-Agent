@@ -50,6 +50,16 @@ internal abstract class HoldOff : IDisposable
 
     public TimeSpan Duration => _duration;
 
+    /// <summary>Time left on the hold-off thread's own monotonic timer.</summary>
+    public TimeSpan Remaining
+    {
+        get
+        {
+            var remaining = _duration - _clock.Elapsed;
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+    }
+
     public Task<HoldOffEnd> Ended => _ended.Task;
 
     /// <summary>The release-key registrations Windows refused (another program holds the combination), read after

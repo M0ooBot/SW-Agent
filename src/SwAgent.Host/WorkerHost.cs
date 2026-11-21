@@ -453,6 +453,13 @@ internal sealed class WorkerHost
                 case CancelMessage cancel:
                     CancelJob(cancel.JobId);
                     break;
+                case HoldOffEndMessage release:
+                    lock (_gate)
+                    {
+                        if (_active is { } current && current.Id == release.JobId)
+                            current.ReleaseInput.Cancel();
+                    }
+                    break;
                 case WriteBoundaryAck ack:
                     if (!_writeBoundaries.Receive(ack))
                         _services.Log.Event("write.boundaryIgnored", $"{ack.ChangeId} {ack.Next}");
@@ -551,6 +558,7 @@ internal sealed class WorkerHost
         lock (_gate)
             StartSelectionApplyLocked();
         job.Cancel.Dispose();
+        job.ReleaseInput.Dispose();
         await SendStatusAsync().ConfigureAwait(false);
     }
 
@@ -588,6 +596,7 @@ internal sealed class WorkerHost
             TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
+            ReleaseInput = job.ReleaseInput.Token,
             AcknowledgeWriteBoundary = (identity, expected, next, cancel) =>
                 identity.JobId != run.JobId || _services.WorkerGeneration is not { } worker
                     ? Task.FromException(new InvalidOperationException("The active worker generation cannot acknowledge this change."))
@@ -978,6 +987,8 @@ internal sealed class WorkerHost
         public Core.Jobs.JobId Id { get; } = id;
 
         public CancellationTokenSource Cancel { get; } = cancel;
+
+        public CancellationTokenSource ReleaseInput { get; } = new();
 
         public Task? Task { get; set; }
     }

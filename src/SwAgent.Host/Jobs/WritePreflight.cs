@@ -41,13 +41,30 @@ internal static class WritePreflight
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true)
     {
-        if (request.NativeBatch)
-            return InspectNativeBatch(request, instance, dataRoot, cancel);
         var app = (ISldWorks)instance.App;
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var ownership = WriteOwnership.Capture(instance, cancel);
+        if (request.Targets.Count != 0)
+            RequireFileOrSupportedLiveProfile(request, instance.Pid, ownership);
+        if (request.NativeBatch)
+            return InspectNativeBatch(request, instance, dataRoot, ownership, cancel);
+        return InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies, recursive, allowNativeClosure, cancel);
+    }
 
+    private static void RequireFileOrSupportedLiveProfile(WritePreflightRequest request, int pid, WriteOwnership ownership)
+    {
+        var targets = DocumentWritePreflight.Classify(request.Targets, pid, ownership.Instances, ownership.Problems);
+        var effect = request.NativeEdit is null ? "writes-new-files" : "modifies-models";
+        if (DocumentWritePreflight.Refusal(effect, targets, closedTargetsOnly: request.ClosedTargetsOnly) is { } refusal)
+            throw new IOException(refusal);
+    }
+
+    private static JsonObject InspectFile(WritePreflightRequest request, AttachedInstance instance,
+        string dataRoot, WriteOwnership ownership, bool verifyClosedDependencies, bool recursive,
+        bool allowNativeClosure, CancellationToken cancel)
+    {
+        var app = (ISldWorks)instance.App;
         cancel.ThrowIfCancellationRequested();
         var output = ResolveDeclaredPath(request.OutputFolder, "Output folder");
         var protectedRoot = Resolve(dataRoot);
@@ -209,7 +226,7 @@ internal static class WritePreflight
     }
 
     private static JsonObject InspectNativeBatch(WritePreflightRequest request, AttachedInstance instance,
-        string dataRoot, CancellationToken cancel)
+        string dataRoot, WriteOwnership ownership, CancellationToken cancel)
     {
         var items = new JsonArray();
         var identities = new HashSet<WriteFileIdentity>();
@@ -217,9 +234,13 @@ internal static class WritePreflight
         long bytes = 0;
         foreach (var path in request.Targets)
         {
+            cancel.ThrowIfCancellationRequested();
+            if (InteractivePrecheck.FindBusy((ISldWorks)instance.App, instance.Pid) is { } busy)
+                throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
             var single = new WritePreflightRequest(request.Instance, [path], Path.GetDirectoryName(path)!,
                 Path.GetFileName(path), request.NativeEdit);
-            var report = Inspect(single, instance, dataRoot, verifyClosedDependencies: true, cancel, allowNativeClosure: false);
+            var report = InspectFile(single, instance, dataRoot, ownership, verifyClosedDependencies: true,
+                recursive: true, allowNativeClosure: false, cancel);
             var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!)!;
             volume ??= inputs.OutputIdentity.Volume;
             if (volume != inputs.OutputIdentity.Volume || !identities.Add(inputs.SourceState.Identity))

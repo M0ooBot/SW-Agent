@@ -1,6 +1,8 @@
 #if HOLD_OFF_PROBE
+using System.ComponentModel;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SwAgent.Core.Ipc;
 using SwAgent.Internal;
 using SwAgent.Spikes;
 using SwAgent.Spikes.Spike06.Worker;
@@ -14,7 +16,8 @@ internal static class HoldOffProbe
     // Set the process default before the worker STA creates its message-only heartbeat window.
     internal static void ConfigureDpi() => _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, CancellationToken cancel)
+    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, RunMessage run,
+        Action<IpcMessage> send, CancellationToken releaseInput, CancellationToken cancel)
     {
         if (app.GetDocumentCount() != 1)
             throw new InvalidOperationException("The prepared dimension fixture must be the only open document.");
@@ -36,13 +39,26 @@ internal static class HoldOffProbe
         using var log = new JsonLog("host-hold-off-probe");
         using var holdOff = new ProductHoldOff(log, pid, frame, seconds);
         cancel.ThrowIfCancellationRequested();
-        holdOff.Start();
+        try { holdOff.Start(); }
+        catch (Exception error) when (error is TimeoutException or Win32Exception or InvalidOperationException)
+        {
+            send(new HoldOffStateMessage(run.JobId, "off", 0, "refused"));
+            throw;
+        }
         using var registration = cancel.Register(() => holdOff.Release("cancelled"));
+        using var release = releaseInput.Register(() => holdOff.Release("release-input"));
+        var timeLeft = (int)Math.Ceiling(holdOff.Remaining.TotalSeconds);
+        if (timeLeft > 0 && !holdOff.Ended.IsCompleted)
+            send(new HoldOffStateMessage(run.JobId, "on", timeLeft));
         // On cancellation, wait for the hook to be removed before returning to the caller.
         var ended = holdOff.Ended.WaitAsync(TimeSpan.FromSeconds(seconds + 3), CancellationToken.None).GetAwaiter().GetResult();
         if (!ended.Removed)
             throw new InvalidOperationException($"The hold-off probe failed to remove its input controls. {ended.RemoveError}");
+        send(new HoldOffStateMessage(run.JobId, "off", 0, ended.Reason));
         cancel.ThrowIfCancellationRequested();
+        // Keep the probe active after a tray release so an edit with input restored can be observed.
+        if (ended.Reason == "release-input" && cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(8)))
+            cancel.ThrowIfCancellationRequested();
         var after = sample();
         return new JsonObject
         {

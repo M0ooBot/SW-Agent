@@ -9,7 +9,8 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeBatch = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NeutralSource = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClosedTargetsOnly = false)
 {
     /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
     public const string Tool = "write_preflight";
@@ -109,7 +110,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     {
         var fields = SnippetRequest.Fields(payload, Tool);
         if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit" or
-            "nativeBatch" or "neutralSource" or "scriptRoles")) ||
+            "nativeBatch" or "neutralSource" or "scriptRoles" or "closedTargetsOnly")) ||
             !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);

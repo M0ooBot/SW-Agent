@@ -76,6 +76,7 @@ internal static class Program
     private static FramedChannel? _channel;
     private static (JobId Id, CancellationTokenSource Cancel)? _job;
     private static Task? _jobTask;
+    private static TaskCompletionSource? _releaseInput;
     private static int _heartbeats = int.MaxValue;
     private static bool _ignoreCancel;
     private static int? _attached;
@@ -273,6 +274,7 @@ internal static class Program
                     capabilities.Add(WriteCapabilities.PackagedNativeFeature);
                 if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
                     capabilities.Add(WriteCapabilities.ScopedFileScripts);
+                capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -387,6 +389,13 @@ internal static class Program
                     {
                         if (_job is { } job && job.Id == c.JobId && !_ignoreCancel)
                             job.Cancel.Cancel();
+                    }
+                    break;
+                case HoldOffEndMessage release:
+                    lock (Gate)
+                    {
+                        if (_job is { } job && job.Id == release.JobId)
+                            _releaseInput?.TrySetResult();
                     }
                     break;
                 case WriteBoundaryAck ack:
@@ -588,6 +597,10 @@ internal static class Program
     {
         switch (run.Tool)
         {
+            case DocumentWriteInspection.Tool:
+                var document = DocumentWriteInspection.Parse(run.Payload);
+                return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                    $"Inspected {document.Effect} targets: {string.Join(", ", document.Targets)}."), JobTiming.Zero);
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -745,6 +758,8 @@ internal static class Program
         var code = run.Payload.GetProperty("code").GetString()!;
         switch (code)
         {
+            case "holdoff":
+                return HoldOff(run, cancel);
             case "hang":
                 while (true)
                     Thread.Sleep(50);
@@ -758,6 +773,25 @@ internal static class Program
                 if (code.StartsWith("sleep:", StringComparison.Ordinal))
                     Sleep(int.Parse(code[6..], CultureInfo.InvariantCulture), cancel);
                 return Value(run, QueryValue);
+        }
+    }
+
+    private static ResultMessage HoldOff(RunMessage run, CancellationToken cancel)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (Gate)
+            _releaseInput = release;
+        try
+        {
+            Send(new HoldOffStateMessage(run.JobId, "on", 20));
+            release.Task.WaitAsync(TimeSpan.FromSeconds(20), cancel).GetAwaiter().GetResult();
+            Send(new HoldOffStateMessage(run.JobId, "off", 10, "release-input"));
+            return Value(run, "job continued after release");
+        }
+        finally
+        {
+            lock (Gate)
+                _releaseInput = null;
         }
     }
 

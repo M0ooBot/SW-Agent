@@ -18,6 +18,8 @@ namespace SwAgent.Core.Ipc;
 [JsonDerivedType(typeof(RecoveryMessage), "recovery")]
 [JsonDerivedType(typeof(RunMessage), "run")]
 [JsonDerivedType(typeof(CancelMessage), "cancel")]
+[JsonDerivedType(typeof(HoldOffEndMessage), "holdoff.end")]
+[JsonDerivedType(typeof(HoldOffStateMessage), "holdoff.state")]
 [JsonDerivedType(typeof(PhaseMessage), "phase")]
 [JsonDerivedType(typeof(ResultMessage), "result")]
 [JsonDerivedType(typeof(ShutdownMessage), "shutdown")]
@@ -186,6 +188,27 @@ public sealed record CancelMessage(JobId JobId) : IpcMessage
 {
     /// <inheritdoc/>
     public override void Validate() => Wire.Assigned(JobId, "cancel");
+}
+
+/// <summary>Bridge → worker: release this job's input hold-off without cancelling the job.</summary>
+public sealed record HoldOffEndMessage(JobId JobId) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate() => Wire.Assigned(JobId, "holdoff.end");
+}
+
+/// <summary>Worker → bridge: this job put on or removed its input hold-off.</summary>
+public sealed record HoldOffStateMessage(JobId JobId, string State, int SecondsLeft, string? Reason = null) : IpcMessage
+{
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        Wire.Assigned(JobId, "holdoff.state");
+        Wire.Require(State is "on" or "off", "holdoff.state: state must be on or off.");
+        Wire.Require(State == "on" ? Reason is null && SecondsLeft > 0 :
+            !string.IsNullOrWhiteSpace(Reason) && Reason.Length <= 64 && SecondsLeft >= 0,
+            "holdoff.state: invalid reason or secondsLeft.");
+    }
 }
 
 /// <summary>Worker → bridge: the job entered a phase (deadline accounting).</summary>

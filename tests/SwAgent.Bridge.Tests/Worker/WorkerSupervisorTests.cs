@@ -98,6 +98,54 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     private Task Ready() => FakeWorkers.Until(() => _supervisor!.Snapshot().State == BridgeState.Ready, Wait, "the worker to be ready");
 
     [Fact]
+    public async Task Input_release_is_scoped_to_the_displayed_job_and_leaves_it_running()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var previous = await Done(Submit("sw_query", JobKind.Query, """{"code":"1"}"""));
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the input hold-off");
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+        Assert.False(await supervisor.ReleaseInputAsync(previous.Id, generation));
+        Assert.False(await supervisor.ReleaseInputAsync(job.Id, "another generation"));
+        Assert.False(job.IsDone);
+
+        Assert.True(await supervisor.ReleaseInputAsync(job.Id, generation));
+        var result = (await Done(job)).Result!;
+        Assert.True(result.Ok, result.ToJsonString());
+        Assert.Equal("job continued after release", result.ToJson()["value"]!.GetValue<string>());
+        Assert.Null(supervisor.Snapshot().HoldOffDeadline);
+        Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
+    }
+
+    [Fact]
+    public async Task Worker_death_clears_the_input_hold_and_the_old_notification_cannot_release_the_successor()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the input hold-off");
+        var original = supervisor.Snapshot();
+        var generation = original.WorkerGeneration!;
+        using (var worker = Process.GetProcessById(original.WorkerPid!.Value))
+            worker.Kill();
+
+        Assert.False((await Done(job)).Result!.Ok);
+        await FakeWorkers.Until(() => supervisor.Snapshot() is { State: BridgeState.Ready, WorkerGeneration: { } id } &&
+            id != generation, Wait, "the replacement worker");
+        Assert.Null(supervisor.Snapshot().HoldOffDeadline);
+        Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
+
+        var successor = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the replacement hold-off");
+        var replacementGeneration = supervisor.Snapshot().WorkerGeneration!;
+        Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
+        Assert.False(await supervisor.ReleaseInputAsync(successor.Id, generation));
+        Assert.True(await supervisor.ReleaseInputAsync(successor.Id, replacementGeneration));
+        Assert.True((await Done(successor)).Result!.Ok);
+    }
+
+    [Fact]
     public async Task A_ready_worker_runs_jobs_and_reports_its_kit_version()
     {
         var supervisor = Start("--fake-attached", "4242");

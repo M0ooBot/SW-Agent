@@ -5,6 +5,9 @@ namespace SwAgent.Core.Ipc;
 /// <summary>Versioned write features announced by the worker at ready.</summary>
 public static class WriteCapabilities
 {
+    /// <summary>The worker can classify live targets and respect closed-only package admission.</summary>
+    public const string DocumentWriteInspection = "document-write-inspection-v1";
+
     /// <summary>The worker can stage, verify and restore a closed native part edit.</summary>
     public const string NativeClosedPart = "native-closed-part-edit-v1";
 

@@ -19,6 +19,7 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(AgentHello))]
 [JsonSerializable(typeof(HelloReply))]
 [JsonSerializable(typeof(WritePreflightRequest))]
+[JsonSerializable(typeof(DocumentWriteInspection))]
 [JsonSerializable(typeof(UpgradeTargetInspection.Scope), TypeInfoPropertyName = "UpgradeTargetScope")]
 [JsonSerializable(typeof(WriteActRequest))]
 [JsonSerializable(typeof(PackageDryRunPreflightRequest))]

@@ -93,6 +93,18 @@ The E2 hands-on session verified a committed edit through a floating PropertyMan
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
 backup limitation: silent SaveAs copied the live geometry correctly and dirtied the original.
 E2 still needs a preserving backup route, the restore round trip and its remaining input checks.
+The next attended backup trial is ready. In a disposable part, set the dimension to 25 mm,
+save, and press Undo once. The [capture runner](spikes/phaseE-live-part-capture.md#next-trial-copy-with-avoidrebuildonsave)
+then tries `AvoidRebuildOnSave` and checks the live source, saved copy and original disk file.
+The opt-in Smoke layout for this session is under
+`C:\SwAgentBuild\e2-attended-20261120\src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64`.
+For input testing, the [tray probe](spikes/06-input-holdoff.md#reproduce-the-probe) exposes
+**Release input** during a running job. Check typing after release and compare it with **Stop now**.
+The E2 preflight and probe checkpoint built in Windows Debug and Release with zero warnings.
+The six default Debug test suites recorded 2,757 passes, 26 skips and zero failures. Eighteen
+cases skip while SolidWorks is running. Two independent reviewers checked the changes and
+verified their fixes. The [E2 evidence](../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
+records the scope of the live runs.
 E3's visible edit during an actual Sim study follows the working client integration.
 [Hold-off observations](spikes/06-input-holdoff.md#2026-11-20-host-owned-hold-off) ·
 [Live backup observations](spikes/phaseE-live-part-capture.md)

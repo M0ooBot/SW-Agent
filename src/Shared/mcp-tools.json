@@ -67,16 +67,17 @@
             "maxLength": 4096
           },
           "effects": {
-            "description": "Declare read-only execution, a guarded writes-new-files request, or an approved closed native part edit.",
+            "description": "Declare the operation's effect. Live writes are inspected for admission and may be refused when a preserving route is unavailable.",
             "type": "string",
             "enum": [
               "read-only",
+              "edits-open-document",
               "writes-new-files",
               "modifies-models"
             ]
           },
           "targets": {
-            "description": "Open model paths or doc:Title for a read-only snippet. Supply one closed part for the supported export or explicit closed part paths for a reviewed native edit body.",
+            "description": "Explicit model paths or doc:Title for an untitled document. Closed export accepts one part, and closed native edits accept explicit part paths.",
             "type": "array",
             "items": {
               "type": "string",
@@ -92,8 +93,9 @@
             "type": "object"
           },
           "newDocument": {
-            "description": "Unavailable for read-only snippets. Omit it.",
-            "type": "object"
+            "description": "Visible document type for edits-open-document. Creation currently receives inspection only.",
+            "type": "string",
+            "enum": ["part", "assembly", "drawing"]
           },
           "activeConfiguration": {
             "description": "Keep the baseline configuration. The only supported value is restore.",
@@ -114,8 +116,7 @@
         "required": [
           "code",
           "purpose",
-          "effects",
-          "targets"
+          "effects"
         ]
       },
       "annotations": {

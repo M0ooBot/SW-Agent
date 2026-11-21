@@ -43,3 +43,42 @@ at 25 mm. Both also dirtied the live original in the measured clean Undo state. 
 [floating PropertyManager trial](06-input-holdoff.md#2026-11-20-host-owned-hold-off)
 confirmed 20 mm geometry after hand Undo before any explicit rebuild or copy. The
 22 mm restore round trip and loaded-dependency cases remain to be measured.
+
+## Next trial: copy with AvoidRebuildOnSave
+
+The SolidWorks API lists `swSaveAsOptions_AvoidRebuildOnSave` as a native-format
+Save As flag. The trial adds only that flag to `SaveAs3(Copy | Silent)` to test
+whether the measured save-flag and stamp change can be avoided while still
+serializing the rebuilt solid geometry. The SolidWorks API does not establish
+that combination's behavior for this part. [SaveAs3 API](https://help.solidworks.com/2026/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDocExtension~SaveAs3.html?format=P&value=) · [Save As options](https://help.solidworks.com/2025/english/api/swconst/SolidWorks.Interop.swconst~SolidWorks.Interop.swconst.swSaveAsOptions_e.html?id=2.10.1.702)
+
+1. Use the [opt-in Debug build and pinned runner](06-input-holdoff.md#reproduce-the-probe)
+   with a separate, empty disposable SolidWorks 2026 process. Call `fixture("prepare")`
+   and `fixture("open", fixture="dimension")`. Check the reported 20 mm Default baseline.
+2. In the disposable window, double-click the extrude depth dimension, change
+   it to 25 mm in the Modify box, save with Ctrl+S, then press Ctrl+Z once.
+3. Immediately run `compare_capture()` in the Python prompt. The capture must
+   be the first worker action after Undo. The run records the source depth,
+   stamp, save flag, configuration, path and disk fingerprint on both sides of
+   the copy call. It measures the copy and live source by volume and reopens the
+   original read-only to confirm 25 mm persisted. It closes the original
+   without saving and checks the final document inventory is empty. The files
+   remain in the disposable directory for inspection. If the final inventory is
+   nonempty after an error, close only those disposable windows without saving.
+4. For the control, prepare a fresh fixture, repeat the same hand steps and run
+   `compare_capture(avoid_rebuild=False)` with the stock options.
+
+The standalone fixture passes only if both the live sample and disk fingerprint
+are preserved, the two volume measurements match the 20 mm solid, the reopened
+original reads 25 mm, and the session is empty at the end. The hand-Undo trial has yet to
+run on SolidWorks. A pass still requires the separate dependency and restore
+proofs in the E2 specification.
+
+An unattended control on SolidWorks 2026 SP0 used a clean 20 mm part with 20 mm
+also on disk. The Host applied `Copy | Silent | AvoidRebuildOnSave` (11). The
+source stayed at stamp 138 with a clear save flag and the same disk identity and
+SHA-256. The copy and source each measured 0.00011483517687777564 m³. The
+original reopened at 20 mm and the final inventory was empty. Repeating the
+control through `compare_capture()` returned `fixturePassed: false`, as expected
+when the original disk file contains 20 mm. This exercised the measurements,
+pass condition and cleanup before the attended divergent-state trial.
