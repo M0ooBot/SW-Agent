@@ -65,7 +65,7 @@ internal static class LivePartWriteAct
             ["saveFlag"] = restoring ? plan.RestoreDirty : !saving,
             ["resultingDiskSha256"] = resultingDisk.Sha256,
             ["diskObservation"] = restoring ? "Exact identity, SHA-256 and modification time across writable open. Continuous observation after open." :
-                saving ? "Continuous observation before save and through independent verification after save." :
+                saving ? "Selected file pinned against replacement across Save3. Continuous observation before Save3 and again through independent verification after Save3." :
                     "Continuous observation through edit and final comparison.",
             ["backupDir"] = directory.Path,
             ["diskBackup"] = snapshot.Backup,
@@ -84,6 +84,9 @@ internal static class LivePartWriteAct
                 report(new("liveBackup", currentLivePath, "Approved live state retained before the refused save."));
                 throw;
             }
+            var targetDirectory = Path.GetDirectoryName(path)!;
+            using var destination = OutputDirectory.Pin(targetDirectory, FileObjectIdentity.ReadDirectory(targetDirectory));
+            using var target = destination.PinForInPlaceEdit(Path.GetFileName(path), ClosedStepAct.Identity(plan.Disk.Identity));
             LivePartState.WithLive(app, path, model =>
             {
                 LivePartWritePreflight.RequireOwnership(scope, instance, cancel);
@@ -115,6 +118,9 @@ internal static class LivePartWriteAct
                 using var observation = FileWriteObservation.Arm([path], cancel);
                 observation.CaptureBaseline(cancel);
                 resultingDisk = LivePartWritePreflight.ReadFile(path);
+                destination.RequireCurrent();
+                if (resultingDisk.Identity != plan.Disk.Identity)
+                    throw new IOException("The in-place save changed the approved file identity.");
                 if (SameBytes(resultingDisk, plan.Disk))
                     throw new IOException("The in-place save did not produce independently changed bytes.");
                 var copy = Path.Combine(directory.Path, $"verify-save-{Guid.NewGuid():N}.SLDPRT");

@@ -89,9 +89,14 @@ Default and 20 mm on disk. The operator confirmed both writes in the bridge.
 | Restore `c_01M7YFVAY473M85XJ622WPHTV7` | 22 mm, dirty, stamp 148 | 20 mm and 114,835.18 mm³. The SHA-256 exactly matched the pre-save bytes. |
 
 The fixture remained the sole visible document at the approved path.
-The observation covers the selected file before Save3 and after Save3 through
-native readback. This trial does not establish continuous coverage across
-Save3, an enforced in-place identity during Save3, or coverage of other files.
+The pinned repeat saved as `c_01M7YGFVGDBQTH3J14K6KZNMQ2` and restored as
+`c_01M7YGHWW6F1DGPFAS1SSNYY0B`. The Windows actor pinned the directory and
+original file against rename or replacement through Save3 and readback. The
+independent samples reproduced the two rows above and confirmed the saved
+file identity remained the same through Save3. Continuous observation covers
+the selected file before Save3 and resumes after Save3 through native
+readback. The evidence for that repeat is in
+`C:\SwAgentBuild\e2-open-save-pinned\explicit-save-pinned.json`.
 Replay coverage remains limited to the standalone geometry and state described
 above. The previous worker refused the same save request during preflight.
 The evidence is in `C:\SwAgentBuild\e2-open-save\explicit-save-trial.json`.
