@@ -20,11 +20,14 @@ public sealed record PairedStandaloneEdit(LivePartDimensionEdit First, LivePartD
         });
         """;
 
+    private static readonly string NormalizedCode = Code.Replace("\r\n", "\n", StringComparison.Ordinal);
+
     /// <summary>Recognizes the exact body and binds its two declared paths and values.</summary>
     public static PairedStandaloneEdit? Bind(JsonElement payload, DocumentWriteInspection inspection)
     {
         var fields = SnippetRequest.Fields(payload);
-        if (inspection.Effect != "edits-open-document" || fields.GetValueOrDefault("code").GetString()?.Trim() != Code)
+        if (inspection.Effect != "edits-open-document" ||
+            fields.GetValueOrDefault("code").GetString()?.Trim().Replace("\r\n", "\n", StringComparison.Ordinal) != NormalizedCode)
             return null;
         if (inspection.NewDocument is not null || inspection.Targets is not [var first, var second])
             throw new ArgumentException("The reviewed paired edit requires two independently saved open parts.");

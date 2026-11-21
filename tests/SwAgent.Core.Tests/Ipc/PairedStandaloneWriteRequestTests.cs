@@ -21,6 +21,10 @@ public sealed class PairedStandaloneWriteRequestTests
         var original = Payload(PairedStandaloneEdit.Code);
         var scope = DocumentWriteInspection.Bind(original, CallerInfo.Windows, null);
         Assert.Equal(Intent, PairedStandaloneEdit.Bind(original, scope));
+        var lf = PairedStandaloneEdit.Code.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var crlf = lf.Replace("\n", "\r\n", StringComparison.Ordinal);
+        Assert.Equal(Intent, PairedStandaloneEdit.Bind(Payload(lf), scope));
+        Assert.Equal(Intent, PairedStandaloneEdit.Bind(Payload(crlf), scope));
         Assert.Null(PairedStandaloneEdit.Bind(Payload(PairedStandaloneEdit.Code + "\nKit.Docs.SaveOpenPart(ctx.Params.GetFiles(\"targets\")[0]);"),
             scope));
         Assert.Throws<ArgumentException>(() => PairedStandaloneEdit.Bind(original, scope with
