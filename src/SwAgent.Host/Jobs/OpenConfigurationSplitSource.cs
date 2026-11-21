@@ -128,30 +128,38 @@ internal sealed class OpenConfigurationSplitSource(ISldWorks app, ModelDoc2 mode
         }
     }
 
-    internal WriteFileState Capture(string target, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
+    internal OutputDirectory.OutputFile Capture(OutputDirectory group, string leaf, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
     {
+        var target = Path.Combine(group.Path, leaf);
         RequireCurrent(cancel);
+        group.RequireCurrent();
         Volatile.Write(ref _privateSave, target);
         try { LiveStepSource.SaveNativeCopy(model, target); }
         finally { Volatile.Write(ref _privateSave, null); }
         RequireCurrent(cancel);
-        var captured = LivePartWritePreflight.ReadFile(target);
-        if (captured.Identity == disk.Identity)
-            throw new IOException("The live split capture aliases the saved master.");
-        using var observed = FileWriteObservation.Arm([target], cancel);
-        observed.CaptureBaseline(cancel);
-        hidden.With(target, copy =>
+        var archive = group.OpenForBackup(leaf);
+        try
         {
-            RequireCurrent(cancel, new HashSet<string>([target], PathIdentity.Comparer));
-            var restored = Measure(copy, cancel);
-            if (copy.Visible || !copy.IsOpenedReadOnly() || restored.Dirty || restored.Hash != evidence.ContentSha256)
-                throw new IOException("The independently reopened master capture differs from the original active or inactive live configuration.");
-            return 0;
-        }, cancel, allowedOpenWarnings: 0);
-        RequireCurrent(cancel);
-        if (observed.Verify(cancel).Count != 0 || LivePartWritePreflight.ReadFile(target) != captured)
-            throw new IOException("The independently verified live master capture changed.");
-        return captured;
+            if (StepOutputInventory.Wire(archive.State.Identity) == disk.Identity)
+                throw new IOException("The live split capture aliases the saved master.");
+            hidden.With(target, copy =>
+            {
+                RequireCurrent(cancel, new HashSet<string>([target], PathIdentity.Comparer));
+                var restored = Measure(copy, cancel);
+                if (copy.Visible || !copy.IsOpenedReadOnly() || restored.Dirty || restored.Hash != evidence.ContentSha256)
+                    throw new IOException("The independently reopened master capture differs from the original active or inactive live configuration.");
+                return 0;
+            }, cancel, allowedOpenWarnings: 0);
+            RequireCurrent(cancel);
+            if (archive.ReadCurrentState() != archive.State)
+                throw new IOException("The independently verified live master capture changed.");
+            return archive;
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
     }
 
     private bool IsOwnCopy(int kind, string path) =>

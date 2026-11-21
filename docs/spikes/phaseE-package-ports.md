@@ -283,6 +283,33 @@ The package requires Kit 0.6. The reviewed `split-configurations`
 digest is `9404e5a21f845fe33226c19bc3da94c943c512e1ab521921b8164d285aefcc78`.
 The ordinary product knowledge pin remains at its existing release.
 
+The first confirmed simple-master trial `c_01M7Z3EMWHCN4PRDKDX0FGGR6H`
+stopped during backup. SOLIDWORKS independently reopened the private
+archive with zero errors or warnings and matching live content, but the
+native read broke its write-observation lock. Both master archives were
+retained and no output was published. The successful rerun pinned the
+same private archive against write and deletion through native reopen,
+staging and publication. The original visible master stayed under its
+own exact native and saved-file checks.
+
+The registered Windows Codex client used the normal visible
+confirmations. Publication `c_01M7Z3P6SVWC0204FSPBQE91GX` independently
+reopened the Default and Long outputs at 24 mm and 37 mm. A repeat
+`c_01M7Z3RKYZABBN58AC06HNERA4` refused the occupied directory without
+changing the outputs. Confirmed withdrawal
+`c_01M7Z3RR6STC1WB9ATQMNGE0H1` removed both files. Its confirmed inverse
+`c_01M7Z3SAHRYBQHHCBTYB2Y41QQ` restored both exact output hashes and depths.
+The dirty master preserved its active Default configuration, 24/37 mm
+live pair, viewport 31794668 and update stamp 110 throughout. The saved
+master kept its exact physical identity and SHA-256
+`FFF8645CE38840D434A0346B56141D677CCB2AE4F3CDAE6029749B855C983773`.
+The final native measurements confirmed both outputs and an empty
+session after closing the archived disposable master without saving.
+Evidence is in `public-open-split-native-03.json` and
+`public-open-split-native-04.json` under
+`C:\SwAgentBuild\e2-open-upgrade-candidate`. The open route remains
+explicitly opt-in for the measured simple master profile.
+
 ## Kit 0.6 closed upgrade regression
 
 The installed `2.2.0-e2.floor1` candidate retained the public closed

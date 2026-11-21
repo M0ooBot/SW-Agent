@@ -17,7 +17,10 @@ internal partial class WriteApprovalWindow : Window
     public WriteApprovalWindow(WriteApproval approval)
     {
         InitializeComponent();
-        Heading.Text = approval.PartCount > 1
+        var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
+        Heading.Text = configurations
+            ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
+            : approval.PartCount > 1
             ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts?")
             : approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
         Heading.ToolTip = approval.Destination;
@@ -27,7 +30,7 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = approval.Action + (approval.UntitledDocumentKind is { } kind
+        ConfirmButton.Content = configurations ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
             ? $" {kind}"
             : approval.PartCount > 1
             ? " parts"

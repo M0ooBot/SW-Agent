@@ -38,10 +38,9 @@ internal static class ClosedSplitAct
         if (snapshot.Baseline.Length != plan.Master.Length || snapshot.Baseline.Sha256 != plan.Master.Sha256)
             throw new IOException("The private baseline differs from the approved master.");
         using var stage = group.CreateChild("stage");
-        var liveCapture = live is null ? null : Path.Combine(group.Path, "open-master-capture.SLDPRT");
-        var captured = liveCapture is null ? null : live!.Capture(liveCapture, hidden, cancel);
-        using var liveArchive = liveCapture is null ? null : FileWriteObservation.Arm([liveCapture], cancel);
-        liveArchive?.CaptureBaseline(cancel);
+        const string liveLeaf = "open-master-capture.SLDPRT";
+        using var liveArchive = live?.Capture(group, liveLeaf, hidden, cancel);
+        var liveCapture = liveArchive is null ? null : Path.Combine(group.Path, liveLeaf);
         var stagePaths = plan.Outputs.Select(row => Path.Combine(stage.Path, row.Leaf)).ToHashSet(PathIdentity.Comparer);
         var runtime = new Runtime((ISldWorks)instance.App, caller, plan, liveCapture ?? snapshot.Snapshot, stage, hidden, writableHidden,
             CheckMaster, cancel);
@@ -108,7 +107,7 @@ internal static class ClosedSplitAct
             else
             {
                 live.RequireCurrent(cancel, stagePaths);
-                if (liveArchive!.Verify(cancel).Count != 0 || LivePartWritePreflight.ReadFile(liveCapture!) != captured)
+                if (liveArchive!.ReadCurrentState() != liveArchive.State)
                     throw new IOException("The independently verified live split archive changed.");
             }
             if (!snapshot.VerifySource(cancel).IsUnchanged(snapshot.Baseline))
