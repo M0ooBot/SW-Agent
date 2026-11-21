@@ -46,17 +46,17 @@ internal static class WritePreflight
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var ownership = WriteOwnership.Capture(instance, cancel);
         if (request.Targets.Count != 0)
-            RequireFileOrSupportedLiveProfile(request, instance.Pid, ownership);
+            RequireFileOrSupportedLiveProfile(request, instance, ownership);
         if (request.NativeBatch)
             return InspectNativeBatch(request, instance, dataRoot, ownership, cancel);
         return InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies, recursive, allowNativeClosure, cancel);
     }
 
-    private static void RequireFileOrSupportedLiveProfile(WritePreflightRequest request, int pid, WriteOwnership ownership)
+    private static void RequireFileOrSupportedLiveProfile(WritePreflightRequest request, AttachedInstance instance, WriteOwnership ownership)
     {
-        var targets = DocumentWritePreflight.Classify(request.Targets, pid, ownership.Instances, ownership.Problems);
         var effect = request.NativeEdit is null ? "writes-new-files" : "modifies-models";
-        if (DocumentWritePreflight.Refusal(effect, targets, closedTargetsOnly: request.ClosedTargetsOnly) is { } refusal)
+        if (DocumentWritePreflight.ClassifyAndRefuse(effect, request.Targets, instance, ownership,
+            closedTargetsOnly: request.ClosedTargetsOnly) is { } refusal)
             throw new IOException(refusal);
     }
 

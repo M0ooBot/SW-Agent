@@ -203,6 +203,48 @@ subsequent document query found the original fixture active, visible and
 clean in Default. This exercises interruption of the hold-off probe. A
 production change interrupted mid-edit has separate recovery requirements.
 
+#### Bounded stall and expiry trials
+
+Use the same isolated opt-in build and `--tray`. Before each trial, call
+`fixture("prepare")` and `fixture("open", fixture="dimension")` in the Python prompt.
+This gives each run its own clean 20 mm fixture. Keep a second app open for comparison.
+
+- Run `fixture("holdOffStall", fixture="dimension")`. The overlay and keyboard hook start
+  together. At about 8 seconds the hold-off thread pauses message processing for 5 seconds
+  and then resumes on its own. The IPC reader can still receive release and cancel requests
+  while the worker STA waits for teardown. Try a key with the SolidWorks frame in front before,
+  during and after the pause. Also try the model and the other app during the pause. Use a
+  letter and leave Esc and the tray actions alone until after the pause. Record whether either
+  app stopped responding, any input delivered later, and whether SolidWorks frame keys were
+  still blocked afterward.
+- On success, `holdOff.stats.stall` gives the actual start and end times, the count of keyboard
+  callbacks after the pause, and how many ordinary frame key presses the hook blocked after
+  resuming. Compare those counts with `holdOff.stats.keysBlocked` for the full run. Zero
+  post-pause callbacks are inconclusive unless the tester tried keys in that interval. If
+  teardown cannot confirm removal, the failure includes the same statistics and `removeError`.
+  Check whether input returned before attempting the disk control.
+- Run `fixture("holdOffExpiry", fixture="dimension")` and let the 8-second hold finish without
+  either tray action or Esc. Check the countdown, then verify immediate access to the frame.
+  The result should report `reason: "maxDuration"`, `removed: true` and before/after samples.
+  This tests the input thread's own timer. A fake-worker test invokes the Bridge supervisor's
+  deadline handler and verifies replacement and notification state. Scheduler timing and
+  physical input release at a job deadline still need their own evidence.
+- For both trials, reopen the original read-only with `fixture("reopen", fixture="dimension")`
+  and verify its depth and the final empty inventory. The stall trial has a 25-second nominal
+  hold and leaves enough time after the pause to check the hook before teardown.
+
+The probe waits for the hold-off owner thread to exit before it samples SolidWorks again.
+Windows frees a terminated thread's windows and hooks. A failed unhook call stays a probe
+failure because Windows can remove a timed-out low-level hook silently. If the thread cannot
+exit after the bounded wait, the disposable worker terminates. [Thread termination](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-thread) · [Unhook result](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-unhookwindowshookex) · [Low-level keyboard hook timeout](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc)
+
+On SOLIDWORKS 2026 SP0, unattended runs against disposable PID 69444 released the overlay
+and hook after 8.09 seconds and 8.11 seconds with `reason: "maxDuration"` and `removed: true`.
+The second run used the reviewed worker and waited for the input thread to exit. The fixture
+stayed at 20 mm with update stamp 138 and a clear save flag. Reopening confirmed 20 mm on disk
+and cleanup left zero open documents. The user-visible countdown, immediate keyboard and mouse
+response after expiry, and the five-second stall still need an attended check.
+
 The opt-in probe can deliberately apply the mechanism with an active PropertyManager. E2 still
 needs the hands-on busy and idle cases through the installed client, the comparison with **Stop
 now** during a live edit, maximized-window z-order, the stalled-thread case and the killed

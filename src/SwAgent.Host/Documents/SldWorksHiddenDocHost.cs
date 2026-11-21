@@ -153,6 +153,21 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
         return held;
     }
 
+    internal IReadOnlyList<string> LoadedAssemblyComponents(string path)
+    {
+        var candidate = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (candidate is not AssemblyDoc assembly || candidate is not ModelDoc2 model ||
+                !string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"The loaded assembly '{path}' could not be identified for preflight.");
+            var held = new List<(string Held, string Holder)>();
+            AddComponents(assembly, path, held, inspectUnloadedComponent: null);
+            return held.Select(reference => reference.Held).ToArray();
+        }
+        finally { ComObjects.Release(candidate); }
+    }
+
     private static void AddComponents(AssemblyDoc assembly, string holder, List<(string, string)> held,
         Action<Component2, string>? inspectUnloadedComponent)
     {

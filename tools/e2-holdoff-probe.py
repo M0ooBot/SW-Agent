@@ -13,6 +13,31 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 
+def capture_fixture_passed(evidence):
+    """Classify only the attended clean hand-Undo fixture."""
+    capture = evidence.get("capture") or {}
+    disk = evidence.get("disk") or {}
+
+    def matches(value, expected, *, rel_tol=0, abs_tol=0):
+        return (isinstance(value, (int, float))
+                and isclose(value, expected, rel_tol=rel_tol, abs_tol=abs_tol))
+
+    return (
+        not evidence.get("failures")
+        and capture.get("saved") is True
+        and capture.get("saveErrors") == 0
+        and capture.get("saveWarnings") == 0
+        and capture.get("copyExists") is True
+        and capture.get("sameSourceState") is True
+        and capture.get("sameSourceDisk") is True
+        and matches(evidence.get("copyVolumeM3"), 0.00011483517687777564, rel_tol=1e-6)
+        and matches(evidence.get("liveVolumeM3"), 0.00011483517687777564, rel_tol=1e-6)
+        and matches(disk.get("depthMetres"), 0.025, abs_tol=1e-8)
+        and matches(evidence.get("diskVolumeM3"), 0.00013989579662823846, rel_tol=1e-6)
+        and evidence.get("openDocuments") == 0
+    )
+
+
 def stop(process, tray_instance=None):
     process.stdin.close()
     if tray_instance and process.poll() is None:
@@ -175,28 +200,17 @@ if __name__ == "__main__":
                     collect("copyVolumeM3", lambda: measure(capture["copyPath"]))
         finally:
             # Reopen reads the persisted original independently, then closes it without a save.
-            collect("disk", lambda: fixture("reopen", fixture="dimension"))
+            disk = collect("disk", lambda: fixture("reopen", fixture="dimension"))
+            if disk is not None:
+                collect("diskVolumeM3", lambda: measure(disk["path"]))
             collect("openDocuments", lambda: tool("sw_query", code="OpenDocuments().Count"))
+            evidence["fixturePassed"] = capture_fixture_passed(evidence)
             print("Capture evidence", json.dumps(evidence), flush=True)
-        expected_volume = 0.00011483517687777564
-        disk = evidence.get("disk")
-        reopened_depth = disk.get("depthMetres") if isinstance(disk, dict) else None
-        evidence["fixturePassed"] = (
-            not evidence["failures"]
-            and capture is not None
-            and capture["saved"]
-            and capture["saveErrors"] == 0
-            and capture["saveWarnings"] == 0
-            and capture["copyExists"]
-            and capture["sameSourceState"]
-            and capture["sameSourceDisk"]
-            and isclose(evidence.get("copyVolumeM3", float("nan")), expected_volume, rel_tol=1e-6)
-            and isclose(evidence.get("liveVolumeM3", float("nan")), expected_volume, rel_tol=1e-6)
-            and isinstance(reopened_depth, (int, float))
-            and isclose(reopened_depth, 0.025, abs_tol=1e-8)
-            and evidence.get("openDocuments") == 0
-        )
         print("Capture preserved this fixture:", evidence["fixturePassed"], flush=True)
         return evidence
+
+    def restore_round_trip_control():
+        """Run the generated standalone control on a fresh, closed prepared fixture."""
+        return fixture("restoreRoundTripControl", fixture="dimension")
 
     print("Disposable process verified empty. Use the fixture and measure functions interactively.")

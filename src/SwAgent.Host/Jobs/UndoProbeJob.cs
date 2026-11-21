@@ -49,11 +49,14 @@ internal static class UndoProbeJob
             "closeFixture" => InspectPrepared(app, path, open: false),
             "sample" => ReadActive(app, path, close: false),
 #if HOLD_OFF_PROBE
-            "holdOff" when fixture == "dimension" => HoldOffProbe.Run(app, path, () => ReadActive(app, path, close: false),
-                run, send, releaseInput, cancel),
+            "holdOff" or "holdOffStall" or "holdOffExpiry" when fixture == "dimension" =>
+                HoldOffProbe.Run(app, path, () => ReadActive(app, path, close: false), action,
+                    run, send, releaseInput, cancel),
             "captureLive" or "captureLiveWithoutRebuild" when fixture == "dimension" =>
                 LiveCopyProbe.Run(app, path, () => ReadActive(app, path, close: false),
                     avoidRebuild: action == "captureLiveWithoutRebuild", cancel),
+            "restoreRoundTripControl" when fixture == "dimension" =>
+                LivePartRestoreProbe.Run(app, path, cancel),
 #endif
             "reopen" => Reopen(app, path),
             "close" => ReadActive(app, path, close: true),
@@ -283,16 +286,22 @@ internal static class UndoProbeJob
 
     private static ModelDoc2 Open(ISldWorks app, string path, bool readOnly)
     {
-        var options = swOpenDocOptions_e.swOpenDocOptions_Silent;
-        if (readOnly)
-            options |= swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
-        int errors = 0, warnings = 0;
-        var model = app.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)options, "", ref errors, ref warnings);
+        var model = OpenNative(app, path, readOnly, out var errors, out var warnings);
         if (model is not null && errors == 0 && warnings == 0 &&
             string.Equals(model.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
             return model;
         ComObjects.Release(model);
         throw new IOException($"OpenDoc6 failed for {path} (errors {errors}, warnings {warnings}).");
+    }
+
+    internal static ModelDoc2? OpenNative(ISldWorks app, string path, bool readOnly, out int errors, out int warnings)
+    {
+        var options = swOpenDocOptions_e.swOpenDocOptions_Silent;
+        if (readOnly)
+            options |= swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
+        errors = 0;
+        warnings = 0;
+        return app.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)options, "", ref errors, ref warnings);
     }
 
     private static JsonObject ReadActive(ISldWorks app, string path, bool close)
@@ -329,7 +338,7 @@ internal static class UndoProbeJob
             throw new InvalidOperationException($"The SolidWorks document did not close cleanly: {path}.");
     }
 
-    private static bool SameDocument(ModelDoc2 expected, ModelDoc2 actual)
+    internal static bool SameDocument(ModelDoc2 expected, ModelDoc2 actual)
     {
         var left = Marshal.GetIUnknownForObject(expected);
         try

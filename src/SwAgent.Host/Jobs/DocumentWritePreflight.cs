@@ -13,7 +13,7 @@ internal static class DocumentWritePreflight
 {
     internal enum State { Visible, Loaded, Hidden, Untitled, AmbiguousUntitled, Unloaded, Closed, Missing, Foreign, ForeignUnloaded, Unknown }
 
-    internal sealed record Target(string Name, State State, string? Detail = null)
+    internal sealed record Target(string Name, State State, string? Detail = null, string? SavedPath = null)
     {
         internal bool Live => State is State.Visible or State.Loaded or State.Hidden or State.Untitled;
         internal string Display => $"'{Name}' ({State switch
@@ -37,8 +37,18 @@ internal static class DocumentWritePreflight
         if (InteractivePrecheck.FindBusy((ISldWorks)instance.App, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var ownership = WriteOwnership.Capture(instance, cancel);
-        return Refusal(request.Effect, Classify(request.Targets, instance.Pid, ownership.Instances, ownership.Problems),
+        return ClassifyAndRefuse(request.Effect, request.Targets, instance, ownership,
             request.NewDocument, documentInspection: true);
+    }
+
+    internal static string? ClassifyAndRefuse(string effect, IReadOnlyList<string> names, AttachedInstance instance,
+        WriteOwnership ownership, string? newDocument = null, bool documentInspection = false, bool closedTargetsOnly = false)
+    {
+        var inventory = ownership.Instances.Single(value => value.Pid == instance.Pid);
+        var targets = Classify(names, instance.Pid, ownership.Instances, ownership.Problems);
+        var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+        return Refusal(effect, targets, newDocument, documentInspection, closedTargetsOnly,
+            () => DirtyAssemblyComponents(targets, inventory, host.LoadedAssemblyComponents));
     }
 
     internal static Target[] Classify(IReadOnlyList<string> targets, int attachedPid,
@@ -90,12 +100,14 @@ internal static class DocumentWritePreflight
     private static Target? Match(string name, WriteOwnership.Inventory inventory,
         Dictionary<string, FileObjectIdentity?> identities)
     {
-        if (inventory.Documents.Any(doc => doc.Visible && SamePath(doc.Path, name, identities)))
-            return new(name, State.Visible);
-        var holders = inventory.References.Where(reference => SamePath(reference.Held, name, identities))
-            .Select(reference => reference.Holder).Distinct(PathIdentity.Comparer).ToArray();
-        if (holders.Length != 0)
-            return new(name, State.Loaded, string.Join(", ", holders.Select(holder => $"'{holder}'")));
+        var visiblePath = inventory.Documents.Where(doc => doc.Visible).Select(doc => doc.Path)
+            .FirstOrDefault(path => SamePath(path, name, identities));
+        if (visiblePath is not null)
+            return new(name, State.Visible, SavedPath: visiblePath);
+        var references = inventory.References.Where(reference => SamePath(reference.Held, name, identities)).ToArray();
+        if (references.Length != 0)
+            return new(name, State.Loaded, string.Join(", ", references.Select(reference => reference.Holder)
+                .Distinct(PathIdentity.Comparer).Select(holder => $"'{holder}'")), references[0].Held);
         if (inventory.Documents.Any(doc => SamePath(doc.Path, name, identities)))
             return new(name, State.Hidden);
         if (inventory.UnloadedReferences.FirstOrDefault(reference => SamePath(reference.Path, name, identities)) is { } unloaded)
@@ -104,7 +116,7 @@ internal static class DocumentWritePreflight
     }
 
     internal static string? Refusal(string effect, IReadOnlyList<Target> targets, string? newDocument = null,
-        bool documentInspection = false, bool closedTargetsOnly = false)
+        bool documentInspection = false, bool closedTargetsOnly = false, Func<string?>? dirtyAssemblyComponents = null)
     {
         var live = targets.Any(target => target.Live);
         var list = string.Join(", ", targets.Select(target => target.Display));
@@ -132,8 +144,35 @@ internal static class DocumentWritePreflight
             return targets.Any(target => target.State == State.Untitled)
                 ? $"First save for {list} needs a verified identity remap and an undo round trip that restores the original untitled live state and destination disk state."
                 : $"Live export from {list} needs a verified route that exports the current geometry while preserving the source path, disk contents, and save flag.";
+        if (effect == "modifies-models" && dirtyAssemblyComponents?.Invoke() is { } dirty)
+            return dirty;
 
         return $"Live write to {list} needs a verified backup route that preserves the document's identity, references, save flag, and live edits, plus a restore round trip for distinct live and disk states.";
+    }
+
+    internal static string? DirtyAssemblyComponents(IReadOnlyList<Target> targets, WriteOwnership.Inventory inventory,
+        Func<string, IReadOnlyList<string>> loadedAssemblyComponents)
+    {
+        if (inventory.DirtyDocuments.Length == 0)
+            return null;
+        var identities = new Dictionary<string, FileObjectIdentity?>(PathIdentity.Comparer);
+        var declared = targets.Select(target => target.SavedPath).OfType<string>().ToArray();
+        var findings = new List<string>();
+        foreach (var target in targets)
+        {
+            if (target.SavedPath is not { } assembly ||
+                !string.Equals(Path.GetExtension(assembly), ".sldasm", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var components = target.State == State.Visible
+                ? inventory.References.Where(reference => SamePath(reference.Holder, assembly, identities))
+                    .Select(reference => reference.Held).ToArray()
+                : loadedAssemblyComponents(assembly);
+            var dirty = inventory.DirtyDocuments.Where(path => components.Any(component => SamePath(component, path, identities)) &&
+                !declared.Any(source => SamePath(source, path, identities))).Distinct(PathIdentity.Comparer).ToArray();
+            if (dirty.Length != 0)
+                findings.Add($"'{target.Name}' has dirty loaded components outside the declared targets: {string.Join(", ", dirty.Select(path => $"'{path}'"))}.");
+        }
+        return findings.Count == 0 ? null : $"Assembly save refused. {string.Join(" ", findings)}";
     }
 
     private static bool SamePath(string path, string target, Dictionary<string, FileObjectIdentity?> identities) =>

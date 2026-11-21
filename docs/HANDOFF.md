@@ -99,16 +99,22 @@ diagnostic build records warning bits and both state samples when available. Its
 found the 20 mm source already dirty and declined to save. [Capture evidence](spikes/phaseE-live-part-capture.md#attended-hand-undo-november-20)
 
 The latest opt-in Smoke layout is under
-`C:\SwAgentBuild\e2-save-precheck-diagnostics\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
+`C:\SwAgentBuild\e2-next-round-e4a7028\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
 The user confirmed that rotation resumed after both tray actions. **Release input** let the probe
 finish, while **Stop now** cancelled the call and replaced its worker. Public snippet preflight
 reported `user_busy` with the Modify box open and returned to ordinary live-backup refusal after
 Esc. [Input evidence](spikes/06-input-holdoff.md#reproduce-the-probe)
-The E2 preflight and probe checkpoint built in Windows Debug and Release with zero warnings.
-The six default Debug test suites recorded 2,757 passes, 26 skips and zero failures. Eighteen
-cases skip while SolidWorks is running. Two independent reviewers checked the changes and
-verified their fixes. The [E2 evidence](../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
-records the scope of the live runs.
+The standalone restore control passed twice on SOLIDWORKS 2026 SP0, including a rerun after
+ownership review. Undo restored byte-identical 25 mm disk contents while the open part showed
+the known dirty 22 mm edit. The public assembly-save preflight now names dirty loaded components
+outside the request. A visible assembly passed the live refusal and both negative controls.
+The loaded-subassembly branch has unit coverage. [E2 evidence](../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
+
+The checkpoint built in Windows Debug and Release with zero warnings. The six default Debug
+suites recorded 2,765 passes, 26 skips and zero failures. Eighteen cases skip while SolidWorks
+is running. All five capture classifier tests passed. The next input trials cover physical
+response during a five-second pause on the hook thread and after normal expiry. Follow the
+[fixture and timing instructions](spikes/06-input-holdoff.md#bounded-stall-and-expiry-trials).
 E3's visible edit during an actual Sim study follows the working client integration.
 [Hold-off observations](spikes/06-input-holdoff.md#2026-11-20-host-owned-hold-off) ·
 [Live backup observations](spikes/phaseE-live-part-capture.md)

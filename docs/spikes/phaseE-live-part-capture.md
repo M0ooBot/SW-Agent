@@ -70,7 +70,7 @@ that combination's behavior for this part. [SaveAs3 API](https://help.solidworks
 
 The standalone fixture passes only if SaveAs succeeds without errors or warnings, both the live sample and disk fingerprint
 are preserved, the two volume measurements match the 20 mm solid, the reopened
-original reads 25 mm, and the session is empty at the end. A pass still requires
+original reads 25 mm with the corresponding solid volume, and the session is empty at the end. A pass still requires
 the separate dependency and restore proofs in the E2 specification.
 
 An unattended control on SolidWorks 2026 SP0 used a clean 20 mm part with 20 mm
@@ -116,3 +116,46 @@ reopened at 25 mm, stamp 148 and a clear flag, and the final inventory was
 empty. Undo restored the tested depth. The live part was already dirty when
 the worker checked it. The warning-producing run above remains the observation
 for the clean divergent baseline.
+
+## Standalone restore control
+
+The opt-in Debug worker can exercise the restore mechanics using a prepared
+20 mm fixture with an empty document inventory. In the same pinned runner,
+call `fixture("prepare")` and then `restore_round_trip_control()`. Leave the
+prepared files closed. The Host creates a separate `live-restore-*\target.SLDPRT`
+under the prepared directory and uses that path throughout the trial.
+
+1. The worker independently reopens the 20 mm baseline and a saved 25 mm
+   copy. It puts the 25 mm bytes at the target path, reopens it and edits the
+   extrusion to 22 mm in memory. Before closing, it takes a 22 mm SaveAs copy
+   and compares the live part and disk fingerprint across capture. It then
+   independently reopens the backup and checks its geometry.
+2. With the target closed, the worker materializes the 20 mm baseline at that
+   same path. It compares the published file hash to the baseline and opens
+   the target to check its depth, volume, configuration, references and save
+   flag.
+3. With the target closed again, the worker puts the exact 25 mm bytes back,
+   opens the target visibly and reapplies the known 22 mm dimension. It reads
+   the open document and fingerprints the target independently before closing
+   the disposable window without saving. The evidence includes the final
+   inventory and the retained backups and displaced file paths.
+
+Two runs passed on SOLIDWORKS 2026 SP0, revision 34.0.0, in disposable PID 69444.
+The second run used the reviewed worker. The independently reopened 20, 22
+and 25 mm copies measured 114,835.18, 124,859.42 and 139,895.80 mm³ respectively.
+During capture, the dirty 22 mm source kept its geometry, configuration, save
+flag and update stamp (158). Restore reopened 20 mm clean. Undo reproduced
+the exact pre-restore 25 mm disk SHA-256
+(`4C01CC30CFAC4CBF20EE278A45473C2BA7DA7E58D4BA583D9233C35AC41331CB`)
+and the visible dirty 22 mm model at stamp 158. Both runs finished with an
+independent empty-inventory check.
+
+The stricter attended capture check also ran on an equal-state control. The
+live source, reopened disk file and copy all measured 20 mm geometry, and
+the worker preserved the source. The classifier correctly returned
+`fixturePassed: false` with all observations present.
+
+`roundTripPassed` covers the generated standalone part and replay of its one
+known dimension. The clean hand-Undo capture, arbitrary unsaved edits and
+loaded dependencies still need independent evidence. A failure names its stage
+and retains the files in the trial directory. The public live restore gate stays closed.

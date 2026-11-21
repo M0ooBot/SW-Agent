@@ -1,5 +1,4 @@
 #if HOLD_OFF_PROBE
-using System.ComponentModel;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
@@ -16,7 +15,7 @@ internal static class HoldOffProbe
     // Set the process default before the worker STA creates its message-only heartbeat window.
     internal static void ConfigureDpi() => _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, RunMessage run,
+    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, string action, RunMessage run,
         Action<IpcMessage> send, CancellationToken releaseInput, CancellationToken cancel)
     {
         if (app.GetDocumentCount() != 1)
@@ -35,25 +34,38 @@ internal static class HoldOffProbe
         if (GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) != DPI_AWARENESS_PER_MONITOR_AWARE)
             throw new InvalidOperationException("The hold-off probe requires per-monitor DPI awareness.");
 
-        const int seconds = 45;
-        using var log = new JsonLog("host-hold-off-probe");
-        using var holdOff = new ProductHoldOff(log, pid, frame, seconds);
-        cancel.ThrowIfCancellationRequested();
-        try { holdOff.Start(); }
-        catch (Exception error) when (error is TimeoutException or Win32Exception or InvalidOperationException)
+        int seconds = action switch
         {
-            send(new HoldOffStateMessage(run.JobId, "off", 0, "refused"));
-            throw;
+            "holdOffExpiry" => 8,
+            "holdOffStall" => 25,
+            _ => 45,
+        };
+        bool stallTrial = action == "holdOffStall";
+        using var log = new JsonLog("host-hold-off-probe");
+        using var holdOff = new ProductHoldOff(log, pid, frame, seconds, stallOnce: stallTrial);
+        cancel.ThrowIfCancellationRequested();
+        HoldOffEnd? ended = null;
+        try
+        {
+            holdOff.Start();
+            using var registration = cancel.Register(() => holdOff.Release("cancelled"));
+            using var release = releaseInput.Register(() => holdOff.Release("release-input"));
+            var timeLeft = (int)Math.Ceiling(holdOff.Remaining.TotalSeconds);
+            if (timeLeft > 0 && !holdOff.Ended.IsCompleted)
+                send(new HoldOffStateMessage(run.JobId, "on", timeLeft));
+            // Wait for teardown even when the job's token is cancelled.
+            ended = holdOff.Ended.WaitAsync(TimeSpan.FromSeconds(seconds + 3), CancellationToken.None).GetAwaiter().GetResult();
         }
-        using var registration = cancel.Register(() => holdOff.Release("cancelled"));
-        using var release = releaseInput.Register(() => holdOff.Release("release-input"));
-        var timeLeft = (int)Math.Ceiling(holdOff.Remaining.TotalSeconds);
-        if (timeLeft > 0 && !holdOff.Ended.IsCompleted)
-            send(new HoldOffStateMessage(run.JobId, "on", timeLeft));
-        // On cancellation, wait for the hook to be removed before returning to the caller.
-        var ended = holdOff.Ended.WaitAsync(TimeSpan.FromSeconds(seconds + 3), CancellationToken.None).GetAwaiter().GetResult();
+        finally
+        {
+            holdOff.Release("probe-exit");
+            // Windows frees windows and hooks when their owner thread terminates. If the thread
+            // cannot exit in time, terminate this disposable worker to release its controls.
+            if (!holdOff.WaitForThreadExit(TimeSpan.FromSeconds(2)))
+                System.Environment.FailFast($"The hold-off owner thread did not exit for {run.JobId}. Teardown: {JsonLog.ToNode(ended)?.ToJsonString() ?? "not reported"}");
+        }
         if (!ended.Removed)
-            throw new InvalidOperationException($"The hold-off probe failed to remove its input controls. {ended.RemoveError}");
+            throw new InvalidOperationException($"The hold-off probe could not confirm removal of its input controls. {JsonLog.Serialize(ended)}");
         send(new HoldOffStateMessage(run.JobId, "off", 0, ended.Reason));
         cancel.ThrowIfCancellationRequested();
         // Keep the probe active after a tray release so an edit with input restored can be observed.
@@ -64,6 +76,7 @@ internal static class HoldOffProbe
         {
             ["path"] = path,
             ["pid"] = pid,
+            ["holdSeconds"] = seconds,
             ["before"] = before,
             ["after"] = after,
             ["holdOff"] = JsonLog.ToNode(ended),

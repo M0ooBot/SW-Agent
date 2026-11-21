@@ -89,12 +89,16 @@ internal abstract class HoldOff : IDisposable
     /// <summary>Starts the thread and waits until the hold-off is in place (or throws why it could not be).</summary>
     public void Start()
     {
-        _thread = new Thread(ThreadMain) { IsBackground = true, Name = $"holdoff-{Mechanism}" };
-        _thread.Start();
+        var thread = new Thread(ThreadMain) { IsBackground = true, Name = $"holdoff-{Mechanism}" };
+        thread.Start();
+        _thread = thread;
         _ready.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
         _ticker = new Timer(_ => LogTick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         if (_finishing) Interlocked.Exchange(ref _ticker, null)?.Dispose(); // it ended already (released at once)
     }
+
+    /// <summary>Waits for the owning thread to leave Windows, which frees its windows and hooks.</summary>
+    public bool WaitForThreadExit(TimeSpan timeout) => _thread?.Join(timeout) ?? true;
 
     /// <summary>Ends the hold-off from any thread; the first reason given is the one recorded. Idempotent.</summary>
     public void Release(string reason)

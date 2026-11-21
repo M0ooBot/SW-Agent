@@ -146,6 +146,25 @@ public sealed class WorkerSupervisorTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_job_deadline_replaces_the_worker_and_clears_its_input_hold()
+    {
+        var supervisor = Start("--fake-attached", "4242");
+        await Ready();
+        var job = Submit("sw_query", JobKind.Query, """{"code":"holdoff"}""");
+        await FakeWorkers.Until(() => supervisor.Snapshot().HoldOffDeadline is not null, Wait, "the input hold-off");
+        var generation = supervisor.Snapshot().WorkerGeneration!;
+
+        supervisor.DeadlinePassed(job.Id, "the call ran past its deadline");
+
+        Assert.Equal(ErrorCode.Timeout, (await Done(job)).Result!.Error);
+        await FakeWorkers.Until(() => supervisor.Snapshot() is { State: BridgeState.Ready, WorkerGeneration: { } id } &&
+            id != generation, Wait, "the replacement worker");
+        Assert.Null(supervisor.Snapshot().HoldOffDeadline);
+        Assert.False(await supervisor.ReleaseInputAsync(job.Id, generation));
+        Assert.True(_log.Has("worker.deadlineKill"));
+    }
+
+    [Fact]
     public async Task A_ready_worker_runs_jobs_and_reports_its_kit_version()
     {
         var supervisor = Start("--fake-attached", "4242");

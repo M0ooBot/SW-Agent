@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using SwAgent.Host.Jobs;
 using Xunit;
 
@@ -95,4 +97,79 @@ public sealed class DocumentWritePreflightTests
     public void Refusal_names_the_missing_evidence(string effect, string state, string expected) =>
         Assert.Contains(expected, DocumentWritePreflight.Refusal(effect,
             [new("source", Enum.Parse<DocumentWritePreflight.State>(state))]));
+
+    [Fact]
+    public void Assembly_save_names_dirty_loaded_descendants_outside_the_declared_targets()
+    {
+        const string assembly = @"C:\models\assembly.sldasm";
+        const string subassembly = @"C:\models\subassembly.sldasm";
+        const string component = @"C:\models\component.sldprt";
+        const string nestedComponent = @"C:\models\nested.sldprt";
+        const string unrelated = @"C:\models\unrelated.sldprt";
+        const string unloaded = @"C:\models\unloaded.sldprt";
+        var inventory = new WriteOwnership.Inventory(10, DateTimeOffset.UnixEpoch,
+            [new(assembly, "assembly", true)], [assembly, component, nestedComponent, unrelated, unloaded],
+            [(component, assembly), (subassembly, assembly), (nestedComponent, assembly)],
+            [new(unloaded, assembly, "suppressed")]);
+
+        var targets = DocumentWritePreflight.Classify([assembly, component.ToUpperInvariant()], inventory.Pid, [inventory], []);
+        var refusal = DocumentWritePreflight.DirtyAssemblyComponents(targets, inventory,
+            _ => throw new InvalidOperationException("The visible assembly already has an inventory."));
+
+        Assert.Equal($"Assembly save refused. '{assembly}' has dirty loaded components outside the declared targets: '{nestedComponent}'.", refusal);
+        var loadedTarget = DocumentWritePreflight.Classify([subassembly], inventory.Pid, [inventory], []);
+        Assert.Equal($"Assembly save refused. '{subassembly}' has dirty loaded components outside the declared targets: '{nestedComponent}'.",
+            DocumentWritePreflight.DirtyAssemblyComponents(loadedTarget, inventory, selected =>
+            {
+                Assert.Equal(subassembly, selected);
+                return [nestedComponent];
+            }));
+    }
+
+    [Fact]
+    public void A_declared_physical_alias_covers_the_dirty_loaded_component()
+    {
+        const string assembly = @"C:\models\assembly.sldasm";
+        var folder = Directory.CreateTempSubdirectory("SwAgentDeclaredAlias");
+        try
+        {
+            var component = Path.Combine(folder.FullName, "physical.bin");
+            var alias = Path.Combine(folder.FullName, "alias.bin");
+            File.WriteAllText(component, "Synthetic file identity for the inventory.");
+            if (!CreateHardLink(alias, component, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+
+            var inventory = new WriteOwnership.Inventory(10, DateTimeOffset.UnixEpoch,
+                [new(assembly, "assembly", true)], [component], [(component, assembly)], []);
+            var targets = DocumentWritePreflight.Classify([assembly, alias], inventory.Pid, [inventory], []);
+            Assert.Equal(DocumentWritePreflight.State.Loaded, targets[1].State);
+            Assert.Null(DocumentWritePreflight.DirtyAssemblyComponents(targets, inventory,
+                _ => throw new InvalidOperationException("The visible assembly already has an inventory.")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+#pragma warning disable SYSLIB1054 // Built-in marshalling keeps this test helper safe-code only.
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string alias, string source, IntPtr reserved);
+#pragma warning restore SYSLIB1054
+
+    [Theory]
+    [InlineData("modifies-models", true, "Visible", "requires closed file targets")]
+    [InlineData("modifies-models", false, "Closed", "mixes live documents and file targets")]
+    [InlineData("modifies-models", false, "Foreign", "held by another SolidWorks instance")]
+    [InlineData("edits-open-document", false, "Visible", "backup route")]
+    [InlineData("writes-new-files", false, "Visible", "Live export")]
+    public void Dirty_assembly_component_inspection_follows_ownership_and_only_applies_to_assembly_saves(
+        string effect, bool closedTargetsOnly, string secondState, string expected)
+    {
+        DocumentWritePreflight.Target[] targets = [new("assembly", DocumentWritePreflight.State.Visible),
+            new("other", Enum.Parse<DocumentWritePreflight.State>(secondState))];
+        var refusal = DocumentWritePreflight.Refusal(effect, targets, closedTargetsOnly: closedTargetsOnly,
+            dirtyAssemblyComponents: () => throw new InvalidOperationException("Should defer to the higher priority refusal."));
+
+        Assert.Contains(expected, refusal);
+    }
 }
