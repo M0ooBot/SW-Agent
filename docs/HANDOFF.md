@@ -112,8 +112,11 @@ rebuilt baseline from the hand Undo. [Attended evidence](spikes/phaseE-live-part
 
 The new open-assembly trial verified actual movement of the mated component and preserved
 an unsaved mate and plane rename. The in-place rebuild dirtied a previously clean parent.
-The earlier stale-mate case and loaded dependencies with divergent live and disk content
-remain open. [Assembly restore trials](spikes/03-saveas-copy-replace.md#phase-e2-assembly-restore-probe)
+A loaded-component Undo subsequently left a 20 mm dimension, a 25 mm body in the assembly
+and a follower at the 20 mm position. The capture preserved the discrepancy and reported
+`assemblyCaptureInconclusive`. Rebuilding the disposable parent first resolved the face
+but set the child's save flag and advanced its stamp. The known-edit restore control independently recovered
+both the 25 mm disk file and the dirty 22 mm component. [Assembly restore trials](spikes/03-saveas-copy-replace.md#phase-e2-assembly-restore-probe)
 The user confirmed that rotation resumed after both tray actions. **Release input** let the probe
 finish, while **Stop now** cancelled the call and replaced its worker. Public snippet preflight
 reported `user_busy` with the Modify box open and returned to ordinary live-backup refusal after

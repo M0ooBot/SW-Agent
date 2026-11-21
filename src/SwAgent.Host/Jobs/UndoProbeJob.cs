@@ -49,7 +49,7 @@ internal static class UndoProbeJob
         if (action == "restoreAssemblyComponent")
         {
             var pid = args.RequiredInt("pid", 1, int.MaxValue);
-            var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen");
+            var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen", "divergent", "divergent-rebuilt");
             args.RejectUnknown();
             var generation = FixtureGeneration.Read(app);
             if (generation.Pid != pid)

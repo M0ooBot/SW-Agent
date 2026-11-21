@@ -13,7 +13,7 @@ using SwAgent.Win32.Files;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Exercises component reload with a geometric mate oracle in an empty pinned test instance.</summary>
-internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration generation, CancellationToken cancel)
+internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration generation, CancellationToken cancel)
 {
     private const double Baseline = .020;
     private const double Edited = .030;
@@ -40,6 +40,12 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
         string parent = PathFor("parent", "SLDASM");
         string baseline = PathFor("baseline-backup");
         string edited = PathFor("edited-backup");
+        string saved25 = PathFor("disk-25");
+        string capture20 = PathFor("live-20");
+        string verified20 = PathFor("verified-live-20");
+        string capture22 = PathFor("live-22");
+        bool rebuildBeforeCapture = mode == "divergent-rebuilt";
+        bool divergent = mode == "divergent" || rebuildBeforeCapture;
         var evidence = new JsonObject
         {
             ["mode"] = mode,
@@ -101,7 +107,7 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
             Place(parentModel, a, TargetPose, fix: true, setup);
             Place(parentModel, b, [1, 0, 0, 0, 1, 0, 0, 0, 1, .18, .02, 0, 1, 0, 0, 0], fix: false, setup);
             Require(parentModel.EditRebuild3(), "Initial assembly rebuild failed.");
-            bool dirtyMode = mode == "dirty";
+            bool dirtyMode = mode == "dirty" || divergent;
             if (!dirtyMode)
                 AddMate(parentModel, a, b, setup);
             Save(parentModel, parent, copy: false, setup);
@@ -132,6 +138,193 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
             Require(before.GeometryMatches && before.ParentEditsMatch && before.SaveFlagMatches,
                 "The baseline failed its fixture oracle. See beforeEdit.");
             var currentTarget = targetBefore;
+
+            if (divergent)
+            {
+                stage = "capture-divergent-component";
+                using var reads = new ComReads();
+                ModelDoc2 LiveChild()
+                {
+                    var component = Component((AssemblyDoc)Parent(), targetName, target, reads);
+                    var live = reads.Add(component.GetModelDoc2() as ModelDoc2)
+                        ?? throw new IOException("The target is no longer loaded.");
+                    RequireCurrent(target, live);
+                    Require(!live.Visible && !live.IsOpenedReadOnly(), "The target is not a writable component-only document.");
+                    return live;
+                }
+
+                JsonObject ReadPair() => JsonSerializer.SerializeToNode(new
+                {
+                    Part = ReadPart(LiveChild()),
+                    Assembly = Read(Parent(), targetName, target, followerName, follower),
+                })!.AsObject();
+
+                void RequireUnchanged(FileFingerprint file, JsonObject expected)
+                {
+                    Require(FileFingerprint.Read(target) == file && FileFingerprint.Read(parent) == parentFile &&
+                        FileFingerprint.Read(follower) == followerFile && JsonNode.DeepEquals(ReadPair(), expected),
+                        "The original component or assembly changed during independent artifact verification.");
+                }
+
+                try
+                {
+                    var live = LiveChild();
+                    Require(Healthy(ReadPart(live), Baseline, dirty: false) && FileFingerprint.Read(target) == targetBefore &&
+                        FileFingerprint.Read(baseline) == baselineFile, "The recorded edit requires a clean backed-up target.");
+                    LiveCopyProbe.RecordDimensionEdit(live);
+                    Require(Near(ReadPart(live).Depth, SavedDepth) && live.GetSaveFlag() &&
+                        FileFingerprint.Read(target) == targetBefore, "The recording did not produce the unsaved 25 mm edit.");
+                    int errors = 0, warnings = 0;
+                    bool saved = live.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                    evidence["save25"] = JsonSerializer.SerializeToNode(new { saved, errors, warnings });
+                    currentTarget = FileFingerprint.Read(target);
+                    var savedState = ReadPart(live);
+                    evidence["afterRecordedSave"] = JsonSerializer.SerializeToNode(savedState);
+                    Require(saved && errors == 0 && warnings == 0 && Healthy(savedState, SavedDepth, dirty: false) &&
+                        currentTarget.Identity == targetBefore.Identity && !SameBytes(currentTarget, targetBefore),
+                        "Save3 did not produce a clean 25 mm target at the owned path.");
+                    ClosedPartSnapshot.Copy(target, saved25);
+                    var saved25File = FileFingerprint.Read(saved25);
+                    Require(saved25File.Identity != currentTarget.Identity && SameBytes(currentTarget, saved25File) &&
+                        FileFingerprint.Read(target) == currentTarget, "The independent saved-state backup differs from the 25 mm target.");
+                    live.EditUndo2(1);
+                    var undone = ReadPart(LiveChild());
+                    evidence["afterRecordedUndo"] = JsonSerializer.SerializeToNode(undone);
+                    Require(!undone.Dirty && undone.Stamp == savedState.Stamp && Near(undone.Depth, Baseline) &&
+                        undone.Configuration == savedState.Configuration && undone.Diagnostics == 0 &&
+                        FileFingerprint.Read(target) == currentTarget, "Recorded Undo did not produce a clean divergent component.");
+
+                    if (rebuildBeforeCapture)
+                    {
+                        stage = "rebuild-disposable-parent-before-capture";
+                        evidence["beforeParentRebuild"] = ReadPair();
+                        bool rebuilt = Parent().EditRebuild3();
+                        bool forced = Parent().ForceRebuild3(true);
+                        var rebuiltPart = ReadPart(LiveChild());
+                        evidence["afterParentRebuild"] = ReadPair();
+                        evidence["preCaptureParentRebuild"] = JsonSerializer.SerializeToNode(new
+                        {
+                            rebuilt,
+                            forced,
+                            childStampStayed = rebuiltPart.Stamp == undone.Stamp,
+                            childStayedClean = !rebuiltPart.Dirty,
+                        });
+                        Require(rebuilt && forced && Healthy(rebuiltPart, Baseline, dirty: false) &&
+                            rebuiltPart.Stamp == undone.Stamp && FileFingerprint.Read(target) == currentTarget &&
+                            FileFingerprint.Read(parent) == parentFile && FileFingerprint.Read(follower) == followerFile,
+                            "The explicit parent rebuild did not preserve the clean 20 mm child and its update stamp.");
+                        stage = "capture-divergent-component";
+                    }
+
+                    var beforeCapture = ReadPair();
+                    evidence["beforeCapture"] = beforeCapture;
+                    var captureGeometry = Record("captureAssemblyGeometry", Baseline, before.Sample.FollowerPose, true);
+                    Capture(live, capture20, "live20Copy");
+                    RequireUnchanged(currentTarget, beforeCapture);
+                    CheckArtifact(saved25, saved25File, SavedDepth, rebuild: false, "disk25");
+                    var raw20File = FileFingerprint.Read(capture20);
+                    ClosedPartSnapshot.Copy(capture20, verified20);
+                    var working20File = FileFingerprint.Read(verified20);
+                    Require(raw20File.Identity != working20File.Identity && SameBytes(raw20File, working20File),
+                        "The private 20 mm working copy does not match the captured file.");
+                    CheckArtifact(verified20, working20File, Baseline, rebuild: true, "live20");
+                    var baseline20File = FileFingerprint.Read(verified20);
+                    CheckArtifact(verified20, baseline20File, Baseline, rebuild: false, "verifiedLive20");
+                    Require(FileFingerprint.Read(capture20) == raw20File && FileFingerprint.Read(saved25) == saved25File,
+                        "The independent files changed during live capture verification.");
+                    evidence["captureDimensionVerified"] = true;
+                    evidence["captureSourcePreserved"] = true;
+                    evidence["captureAssemblyCoherent"] = Verified(captureGeometry);
+
+                    stage = "prepare-restore-of-divergent-component";
+                    ApplyDepth(LiveChild(), UnsavedDepth);
+                    Require(Parent().EditRebuild3() && Parent().ForceRebuild3(true), "Assembly failed to rebuild at 22 mm.");
+                    var beforeRestore = Record("beforeRestore", UnsavedDepth, before.Sample.FollowerPose, true);
+                    Require(Verified(beforeRestore) && CheckChild("beforeRestorePart", UnsavedDepth, dirty: true),
+                        "The pre-restore unsaved 22 mm component or its parent failed verification.");
+                    var unsaved = ReadPair();
+                    Capture(LiveChild(), capture22, "live22Copy");
+                    RequireUnchanged(currentTarget, unsaved);
+                    var live22File = FileFingerprint.Read(capture22);
+                    CheckArtifact(capture22, live22File, UnsavedDepth, rebuild: false, "verifiedLive22");
+                    Require(FileFingerprint.Read(saved25) == saved25File &&
+                        FileFingerprint.Read(capture22) == live22File && SameBytes(currentTarget, saved25File),
+                        "Restore requires both independent recovery backups immediately before releasing the component.");
+                    RequireUnchanged(currentTarget, unsaved);
+
+                    stage = "restore-and-undo-divergent-component";
+                    Require(Swap(verified20, baseline20File, "restoreSwap", allowBackedUpDirty: true) &&
+                        Verified(Record("afterRestore", Baseline, before.Sample.FollowerPose, true)) &&
+                        CheckChild("afterRestorePart", Baseline, dirty: false) &&
+                        SameBytes(baseline20File, FileFingerprint.Read(target)), "The rebuilt live baseline failed restoration.");
+                    baselineReloaded = true;
+                    Require(Swap(saved25, saved25File, "undoSwap") &&
+                        Verified(Record("afterUndoDisk", SavedDepth, before.Sample.FollowerPose, true)) &&
+                        CheckChild("afterUndoDiskPart", SavedDepth, dirty: false),
+                        "Undo did not restore the 25 mm component disk state.");
+                    int undoDiskStamp = ReadPart(LiveChild()).Stamp;
+                    ApplyDepth(LiveChild(), UnsavedDepth);
+                    Require(Parent().EditRebuild3() && Parent().ForceRebuild3(true) &&
+                        Verified(Record("afterUndo", UnsavedDepth, before.Sample.FollowerPose, true)) &&
+                        CheckChild("afterUndoPart", UnsavedDepth, dirty: true) &&
+                        ReadPart(LiveChild()).Stamp != undoDiskStamp && SameBytes(saved25File, FileFingerprint.Read(target)) &&
+                        FileFingerprint.Read(parent) == parentFile && FileFingerprint.Read(follower) == followerFile,
+                        "Undo failed to restore the separate known live and disk state with the parent preserved.");
+                    evidence["roundTripVerified"] = true;
+                    evidence["verified"] = Verified(captureGeometry);
+                    evidence["outcome"] = Verified(captureGeometry) ? "verified" : "assemblyCaptureInconclusive";
+                }
+                finally
+                {
+                    bool roundTripVerified = evidence["roundTripVerified"]?.GetValue<bool>() == true;
+                    if ((!publicationStarted && !cancel.IsCancellationRequested) || roundTripVerified)
+                    {
+                        try
+                        {
+                            Close(parent, Parent());
+                            CloseIfOpen(target);
+                            CloseIfOpen(follower);
+                            Require(app.GetDocumentCount() == 0, "The disposable inventory did not close.");
+                            evidence["closedOwnedFixtures"] = true;
+                        }
+                        catch (Exception ex) when (!roundTripVerified && IsProbeFailure(ex))
+                        {
+                            evidence["cleanupError"] = ex.Message;
+                        }
+                    }
+                }
+                return evidence;
+
+                bool CheckChild(string label, double depth, bool dirty)
+                {
+                    var state = ReadPart(LiveChild());
+                    evidence[label] = JsonSerializer.SerializeToNode(state);
+                    return Healthy(state, depth, dirty);
+                }
+
+                void Capture(ModelDoc2 model, string destination, string label)
+                {
+                    RequireCurrent(target, model);
+                    Require(!Path.Exists(destination), "The private capture destination already exists.");
+                    using var captureReads = new ComReads();
+                    int errors = 0, warnings = 0;
+                    var options = swSaveAsOptions_e.swSaveAsOptions_Copy | swSaveAsOptions_e.swSaveAsOptions_Silent |
+                        swSaveAsOptions_e.swSaveAsOptions_AvoidRebuildOnSave;
+                    bool saved = captureReads.Add(model.Extension)!.SaveAs3(destination, 0, (int)options, null, null, ref errors, ref warnings);
+                    evidence[label] = JsonSerializer.SerializeToNode(new { destination, saved, errors, warnings });
+                    Require(saved && errors == 0 && (warnings == 0 || warnings == (int)swFileSaveWarning_e.swFileSaveWarning_NeedsRebuild) &&
+                        File.Exists(destination), "The private SaveAs copy failed.");
+                }
+
+                void CheckArtifact(string path, FileFingerprint file, double depth, bool rebuild, string label)
+                {
+                    var sourceBefore = ReadPair();
+                    var targetFile = currentTarget;
+                    owned[path] = file.Identity;
+                    InspectArtifact(path, file, depth, rebuild, evidence, label, CheckInventory, Close,
+                        () => RequireUnchanged(targetFile, sourceBefore));
+                }
+            }
 
             stage = "apply-edited-file";
             bool editRebuilt = Swap(edited, editedFile, "editSwap");
@@ -245,7 +438,7 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
                 return new(sample, geometryMatches, parentEditsMatch, saveFlagMatches);
             }
 
-            bool Swap(string archive, FileFingerprint archiveFile, string label)
+            bool Swap(string archive, FileFingerprint archiveFile, string label, bool allowBackedUpDirty = false)
             {
                 var trace = new JsonObject();
                 evidence[label] = trace;
@@ -271,12 +464,20 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
                 using (var reads = new ComReads())
                 {
                     var live = Child(current, reads);
-                    Require(!live.Visible && !live.GetSaveFlag(), "Release requires a clean, component-only target.");
+                    Require(FileFingerprint.Read(archive) == archiveFile && FileFingerprint.Read(target) == currentTarget,
+                        "The target or replacement archive changed before release.");
+                    Require(!live.Visible && (!live.GetSaveFlag() || allowBackedUpDirty),
+                        "Release requires a component-only target with any unsaved edit independently backed up.");
                     var extension = reads.Add(live.Extension)!;
+                    if (allowBackedUpDirty)
+                        publicationStarted = true; // The first release can itself discard the captured unsaved state.
                     int released = extension.ReloadOrReplace(true, target, true, true);
                     trace["releaseCode"] = released;
-                    Require(released == 0 && Child(Parent(), reads).IsOpenedReadOnly(),
+                    var releasedChild = Child(Parent(), reads);
+                    Require(released == 0 && releasedChild.IsOpenedReadOnly(),
                         "The component did not release its file as read-only.");
+                    if (allowBackedUpDirty)
+                        trace["afterRelease"] = JsonSerializer.SerializeToNode(ReadPart(releasedChild));
                 }
 
                 Replace();
@@ -288,10 +489,12 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
                     Require(reloaded == 0 && !Child(Parent(), reads).IsOpenedReadOnly(),
                         "Reload did not restore a writable target component.");
                 }
-                trace["beforeRebuild"] = JsonSerializer.SerializeToNode(Read(Parent(), targetName, target, followerName, follower));
+                if (!divergent)
+                    trace["beforeRebuild"] = JsonSerializer.SerializeToNode(Read(Parent(), targetName, target, followerName, follower));
                 bool rebuilt = Parent().EditRebuild3();
                 trace["rebuild"] = rebuilt;
-                trace["afterEditRebuild"] = JsonSerializer.SerializeToNode(Read(Parent(), targetName, target, followerName, follower));
+                if (!divergent)
+                    trace["afterEditRebuild"] = JsonSerializer.SerializeToNode(Read(Parent(), targetName, target, followerName, follower));
                 bool forced = Parent().ForceRebuild3(true);
                 trace["forceTopRebuild"] = forced;
                 return rebuilt && forced;
@@ -355,6 +558,10 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
             ["target"] = ObserveFile(target),
             ["baselineArchive"] = ObserveFile(baseline),
             ["editedArchive"] = ObserveFile(edited),
+            ["saved25Archive"] = divergent ? ObserveFile(saved25) : null,
+            ["live20Archive"] = divergent ? ObserveFile(capture20) : null,
+            ["rebuiltLive20Archive"] = divergent ? ObserveFile(verified20) : null,
+            ["live22Archive"] = divergent ? ObserveFile(capture22) : null,
             ["parent"] = ObserveFile(parent),
             ["follower"] = ObserveFile(follower),
         };
@@ -500,7 +707,7 @@ internal sealed class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGeneration 
         // GetBody is the component's own body (including assembly-level changes).
         // Its coordinates are local to the part, even when retrieved from the assembly.
         var points = new List<double[]>();
-        foreach (double z in new[] { Baseline, Edited })
+        foreach (double z in new[] { Baseline, Edited, SavedDepth, UnsavedDepth })
         {
             if (FaceAt(body, z, reads) is null)
                 continue;

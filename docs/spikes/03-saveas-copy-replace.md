@@ -255,3 +255,80 @@ This probe establishes the route for one fully resolved two-block assembly.
 It leaves open the effects on other assemblies, preserving a clean parent's save
 flag during an in-place round trip, and coherence of backups for a loaded
 dependency whose live content differs from disk.
+
+### Loaded component with distinct live and disk states
+
+The opt-in `restoreAssemblyComponent` test job also accepts `mode="divergent"`.
+Use the same pinned test runner and an empty disposable SOLIDWORKS instance.
+The test keeps the fully resolved parent open and makes its mate and an
+independent reference-plane rename unsaved.
+
+On SOLIDWORKS 2026 SP0.0, the worker recorded a change from 20 to 25 mm on the
+component-only part, saved the part, then called `EditUndo2(1)` on the part.
+The depth returned to 20 mm with a clear save flag and the same update stamp
+(108). The component body still put the end face at assembly Z = 65 mm,
+and the follower plane remained at Z = 60 mm. The native part requested a
+rebuild. The unchanged disk file and its independent read-only archive held
+25 mm, including the 25 mm solid.
+
+The live SaveAs copy returned warning 2 (`NeedsRebuild`). A hidden clone
+of that copy opened with warning 32 (`NeedsRegen`) and the captured 20 mm
+dimension. The worker rebuilt the clone, saved it without warnings, and
+independently reopened a healthy 20 mm solid with no diagnostics. The
+component's depth, save flag, stamp and stale assembly geometry remained
+unchanged through both private artifact checks. The dirty assembly and its
+unsaved edits stayed in the same open document, and neither its disk file
+nor the follower's changed.
+
+The copy independently verifies the 20 mm dimension and the rebuilt solid.
+The open assembly still showed the component's end face at Z = 65 mm, while
+the rebuilt 20 mm solid has its end face at Z = 60 mm in that transform.
+The probe reports `assemblyCaptureInconclusive` for fidelity to the original
+loaded assembly state, with separate positive results for the dimension
+capture and preservation of the source during inspection.
+
+For the restore control, the worker made a known unsaved 22 mm edit and
+rebuilt the assembly. It independently reopened and measured a 22 mm
+SaveAs copy before releasing the component. It retained this artifact and
+the exact 25 mm disk archive. The read-only release itself discarded the
+22 mm edit and returned a clean 25 mm component before publication began.
+The worker then published the independently rebuilt
+20 mm capture, reloaded the component and rebuilt the same parent. Undo
+republished the exact 25 mm bytes and replayed the known 22 mm edit without
+saving. Component and follower geometry agreed at assembly Z = 62, 60,
+65 and 62 mm at the pre-restore, restore, undo disk and undo live checkpoints.
+The assembly remained dirty with the unsaved mate and rename intact, so
+the probe reports a successful round trip for this known edit.
+The separate final inventory query found zero documents. All four round-trip
+checkpoints used the Default configuration with a current rebuild and no
+diagnostics. The child save flag and update stamp were set/110, clear/122,
+clear/108 and set/110 respectively.
+
+This opt-in control exercised one known dimension edit on a simple
+component. Its Undo replay used the known dimension and supports this
+fixture; arbitrary unsaved component edits and more complex dependency
+graphs still need separate verification. The public live-write gate remains
+closed. The final trace is
+`C:\SwAgentBuild\e2-loaded-divergence\divergent-03.json`.
+
+#### Explicit parent rebuild before capture
+
+The separately selected `mode="divergent-rebuilt"` samples the same
+disposable component and parent immediately after recorded Undo. It calls
+`EditRebuild3()` and `ForceRebuild3(true)` on the parent before any live
+SaveAs capture. The original `divergent` mode skips these calls.
+
+On SOLIDWORKS 2026 SP0.0, both rebuild calls succeeded. The loaded
+component's end face and the target mate plane moved from assembly Z = 65 mm
+to Z = 60 mm. The follower plane stayed at Z = 60 mm. The parent stayed dirty
+with its unsaved mate and plane rename. The child still read 20 mm in Default
+with zero diagnostics, and its rebuild-needed status cleared. The child
+save flag changed from clear to set and its update stamp moved from 108 to 110.
+
+The trial stopped before capture at `rebuild-disposable-parent-before-capture`.
+This rebuild made the assembly geometry agree with the live dimension and
+changed the clean pre-capture state. The 25 mm file had been saved and
+archived before Undo, and the failed guard stopped before the post-rebuild
+disk-fingerprint comparison. The independent final inventory was empty.
+The trace is
+`C:\SwAgentBuild\e2-loaded-divergence\divergent-rebuilt-01.json`.

@@ -97,7 +97,7 @@ internal static class LiveCopyProbe
         return Run(app, path, sample, avoidRebuild, cancel);
     }
 
-    private static void RecordDimensionEdit(ModelDoc2 model)
+    internal static void RecordDimensionEdit(ModelDoc2 model)
     {
         var parameter = model.Parameter("D1@Boss-Extrude1");
         try
