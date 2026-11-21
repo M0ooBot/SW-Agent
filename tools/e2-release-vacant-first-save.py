@@ -11,6 +11,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 import json
+import re
 
 
 CODE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));'
@@ -45,8 +46,11 @@ def main():
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("instance", help="Exact isolated name accepted by the Release Host transport")
     parser.add_argument("--overwrite", action="store_true", help="Measure both inverses for an explicitly occupied Debug destination")
-    parser.add_argument("--interrupt", choices=("reserved", "takeover"), help="Measure guarded interruption before native SaveAs")
+    parser.add_argument("--interrupt", choices=("reserved", "takeover", "after-save", "after-release"),
+                        help="Measure a guarded interruption before or after a native transition")
     args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.instance):
+        parser.error("instance must contain 1–32 lowercase letters, digits or hyphens and begin with a letter or digit")
     if args.interrupt and not args.overwrite:
         parser.error("--interrupt requires the occupied Debug fixture")
     history = local_history(args.instance)
@@ -120,8 +124,8 @@ def main():
         return measure(tool, label, "sw_run_snippet", save_request(fixture, overwrite=overwrite),
                        "First save", 0, fixture["title"], same_window=True, partial=partial)
 
-    def saved_tree(tool, label):
-        tree = report[label] = tool("sw_feature_tree", file=destination)
+    def saved_tree(tool, label, file=None):
+        tree = report[label] = tool("sw_feature_tree", file=file or destination)
         require(tree.get("ok") and "rows" in tree, tree)
         return tree["rows"]
 
@@ -157,12 +161,22 @@ def main():
         findings = {item["kind"]: item for item in failure["findings"]}
         intent = json.loads((history / "backups" / failure["changeId"] / "first-save-intent.json").read_text(encoding="utf-8"))
         require(intent["priorDestination"]["original"] == seed["savedDisk"], intent)
-        identity = seed["savedDisk"]["identity"]
-        original_id = f"native ID {identity['volume']}:{identity['low']}:{identity['high']}"
+        original_id = identity_text(seed["savedDisk"])
         require("Injected overwrite fixture interruption" in findings["firstSaveInterrupted"]["detail"], failure)
+        observation = findings["firstSaveDestination"]["detail"]
+        if args.interrupt == "after-save":
+            visible(tool, "afterInterruptedSave", leaf, path=destination, dirty=False)
+            require(identity_text(intent["reservation"]) in observation and original_id not in observation and
+                    intent["reservation"]["sha256"] not in observation and "firstSaveCompensated" not in findings, failure)
+            old = findings["firstSavePriorEscrow"]
+            require(original_id in old["detail"] and saved_tree(tool, "savedOldEscrow", old["path"]) == original_tree, failure)
+            close_clean_fixture(tool, "closedAfterInterruptedSave", {"title": leaf})
+            result = saved_tree(tool, "afterInterruptedSaveNativeTree")
+            require(any(row[0] == "FirstSketch" for row in result) and not any(row[0] == "LaterSketch" for row in result), result)
+            require(tool("sw_query", code="OpenDocuments()").get("value") == [], "The final native read retained a window.")
+            return
         require(saved_tree(tool, "afterInterruptNativeTree") == original_tree, failure)
         visible(tool, "afterInterruptUntitled", fixture["title"])
-        observation = findings["firstSaveDestination"]["detail"]
         require(seed["savedDisk"]["sha256"] in observation, failure)
         if args.interrupt == "reserved":
             require("firstSaveCompensated" in findings and original_id in observation, failure)
@@ -170,6 +184,31 @@ def main():
             require("firstSaveCompensationBlocked" in findings and original_id not in observation and
                     original_id in findings["firstSavePriorEscrow"]["detail"], failure)
         close_owned_untitled(tool, fixture)
+
+    def identity_text(file):
+        identity = file["identity"]
+        return f"native ID {identity['volume']}:{identity['low']}:{identity['high']}"
+
+    def verify_interrupted_release(tool, fixture, saved, initial, seed, original_tree):
+        armed = report["armed"] = tool("test_job", what="createdPartProbe", args=dict(
+            armFirstSaveFault="after-release", sourceTitle=fixture["title"], targetTitle=saved["title"],
+            outputFolder=windows(folder), priorSha256=initial["savedDisk"]["sha256"],
+            priorChangeId=saved["changeId"], priorLease=saved["lease"], priorManifestHash=saved["manifestSha256"]),
+            timeoutSeconds=40)
+        require(armed.get("ok") and armed.get("value", {}).get("armed") == "after-release", armed)
+        failure, _ = measure(tool, "interruptedRelease", "sw_undo_change", {"changeId": saved["changeId"]},
+                             "Restore untitled", 1, saved["title"], previous=saved, same_window=False, partial=True)
+        findings = {item["kind"]: item for item in failure["findings"]}
+        require("after released" in findings["firstSaveInterrupted"]["detail"] and
+                findings["firstSaveDestination"]["detail"] == "Observed destination vacant.", failure)
+        old = findings["firstSavePriorEscrow"]
+        displaced = findings["firstSaveSavedEscrow"]
+        require(identity_text(seed["savedDisk"]) in old["detail"] and
+                identity_text(initial["savedDisk"]) in displaced["detail"] and
+                saved_tree(tool, "releasedOldEscrow", old["path"]) == original_tree, failure)
+        result = saved_tree(tool, "releasedSavedEscrow", displaced["path"])
+        require(any(row[0] == "FirstSketch" for row in result) and not any(row[0] == "LaterSketch" for row in result), result)
+        require(tool("sw_query", code="OpenDocuments()").get("value") == [], failure)
 
     try:
         folder.mkdir()
@@ -194,13 +233,17 @@ def main():
                 refusal = report["occupiedWithoutApproval"] = tool("sw_run_snippet", **save_request(fixture))
                 require(not refusal.get("ok") and "occupied" in json.dumps(refusal).lower(), refusal)
             visible(tool, "initialRelease", fixture["title"])
-            if args.interrupt:
+            if args.interrupt and args.interrupt != "after-release":
                 verify_interruption(tool, fixture, seed, original_tree)
                 report["passed"] = True
                 return
             saved, initial = first_save(tool, "saved", fixture, overwrite=args.overwrite)
             require(initial["originalContent"] == fixture["sketchStateSha256"] and initial["originalDirty"], initial)
             visible(tool, "afterSave", saved["title"], path=destination, dirty=False)
+            if args.interrupt == "after-release":
+                verify_interrupted_release(tool, fixture, saved, initial, seed, original_tree)
+                report["passed"] = True
+                return
             recovered, restored = measure(tool, "restored", "sw_undo_change", {"changeId": saved["changeId"]},
                 "Restore untitled", 1, saved["title"], previous=saved, same_window=False)
             require(initial["savedDisk"] == restored["savedDisk"] and

@@ -21,6 +21,27 @@ public sealed class WriteUndoTests
     private static readonly string[] UntitledTargets = ["doc:Part2"];
 
     [Fact]
+    public async Task Vacant_first_save_capability_cannot_admit_an_occupied_destination_request()
+    {
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-first-save-write"],
+            WriteApprovalPresenter = new Presenter(),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (report, error) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = UntitledPartFirstSave.Code, purpose = "Save this exact untitled part over an existing destination",
+            effects = "writes-new-files", targets = UntitledTargets, outputFolder = Output,
+            @params = new { fileName = "new.SLDPRT", overwrite = true },
+        });
+        Assert.True(error);
+        Assert.Equal("bridge_unavailable", (string?)report["error"]?["code"]);
+        Assert.Null(report["pending"]);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
     public async Task First_save_and_both_inverses_require_visible_confirmations_and_durable_receipt_binding()
     {
         var presenter = new Presenter();

@@ -287,8 +287,31 @@ The local traces are
 `C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-b8ffe859737a415994d43a454fc9e15d.json`
 and
 `C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-959a7c3d4ed5485b9612dc4cafce4350.json`.
-Both controls measured zero final open documents. After the native
-save or a document close begins, the worker retains its independent
-archives and reports the observed state. Recovery after such a late
-interruption and cross-worker restart remain outside these measurements.
-Ordinary Release continues to advertise the vacant profile only.
+Both controls measured zero final open documents.
+
+### Occupied destination interruption after native action
+
+The same opt-in driver supports `--interrupt after-save` and
+`--interrupt after-release`. Each used normal visible approval.
+
+- Change `c_01M7YYHYQB14CDFRFYNMRCHAMX` interrupted just after
+  `SaveAs3` completed. The selected path held the same reserved NTFS
+  object with new saved bytes, and the clean 11 mm part remained
+  visible. The prior occupied object retained its original fingerprint
+  in escrow. The old 19-feature tree and new 18-feature tree
+  independently reopened. Closing the exact clean fixture left the
+  pinned instance empty.
+- Change `c_01M7YYQ2MB520Q8NA4Q7TAEG6G` interrupted the inverse after
+  closing the exact saved window and moving its file into escrow.
+  The selected path was vacant. The worker reported both distinct
+  native object identities and exact bytes in their separate escrow
+  directories. Both native trees independently reopened and final
+  inventory was empty. No untitled successor had been created.
+
+The local traces are
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-2cccc84ee5274f3b82ebbb8c57ac58ca.json`
+and
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-14ad975802f74398a37ef5df5be729c5.json`.
+These tests verify retained outputs and truthful partial reports.
+Confirmed late recovery and killed-worker replay require separate
+proof. Ordinary Release continues to advertise the vacant profile.

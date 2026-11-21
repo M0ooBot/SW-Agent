@@ -103,15 +103,29 @@ internal static partial class CreatedPartWrite
             if (scope.Edit.Overwrite)
                 ReportOptional(() =>
                 {
-                    var path = Path.Combine(backup.Path, FirstSavePriorEscrow);
-                    if (backup.Find(FirstSavePriorEscrow) is not null)
-                        report(new("firstSavePriorEscrow", path, DescribeFirstSaveFile(ReadFile(backup, FirstSavePriorEscrow))));
+                    using var history = scope.Direction == FirstSaveDirection.RestoreUntitled
+                        ? ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!) : null;
+                    var priorStorage = history ?? backup;
+                    if (priorStorage.Find(FirstSavePriorEscrow) is not null)
+                        report(new("firstSavePriorEscrow", Path.Combine(priorStorage.Path, FirstSavePriorEscrow),
+                            DescribeFirstSaveFile(ReadFile(priorStorage, FirstSavePriorEscrow))));
+                });
+            if (scope.Direction != FirstSaveDirection.Save)
+                ReportOptional(() =>
+                {
+                    using var history = scope.Direction == FirstSaveDirection.RestoreSaved
+                        ? ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!) : null;
+                    var savedStorage = history ?? backup;
+                    if (savedStorage.Find(FirstSaveSaved) is not null)
+                        report(new("firstSaveSavedEscrow", Path.Combine(savedStorage.Path, FirstSaveSaved),
+                            DescribeFirstSaveFile(ReadFile(savedStorage, FirstSaveSaved))));
                 });
             ReportOptional(() =>
             {
                 var windows = Inventory(app, ui);
                 report(new("firstSaveWindows", plan.Title,
-                    $"Visible windows after interruption: {string.Join(", ", windows.Select(window => $"{window.Title} ({(window.Path.Length == 0 ? "untitled" : window.Path)})"))}."));
+                    windows.Length == 0 ? "No open documents were observed after the interruption." :
+                    $"Open documents after interruption: {string.Join(", ", windows.Select(window => $"{window.Title} ({(window.Path.Length == 0 ? "untitled" : window.Path)})"))}."));
             });
             throw;
         }
@@ -193,6 +207,9 @@ internal static partial class CreatedPartWrite
                         nativeSaveEntered = true;
                         SaveFirstTime(model, scope.Edit.Destination);
                     });
+#if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
+                    HitFirstSaveFault("saved", scope, plan, backup, output);
+#endif
                 }
                 catch (Exception failure)
                 {
@@ -281,6 +298,9 @@ internal static partial class CreatedPartWrite
                     RequireUnchangedBystanders();
                     saved.MoveNoReplace(backup, FirstSaveSaved);
                 }
+#if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
+                HitFirstSaveFault("released", scope, plan, backup, output);
+#endif
                 if (priorObject is not null)
                 {
                     stage = "returning the original closed destination from escrow";
@@ -823,10 +843,14 @@ internal static partial class CreatedPartWrite
     internal static JsonObject ArmFirstSaveFault(AttachedInstance instance, JsonElement payload, CancellationToken cancel)
     {
         var args = new Payload(payload, "armFirstSaveFault");
-        var mode = args.OptionalChoice("armFirstSaveFault", "reserved", "reserved", "takeover");
+        var mode = args.OptionalChoice("armFirstSaveFault", "reserved", "reserved", "takeover", "after-save", "after-release");
         var title = args.RequiredString("targetTitle");
         var directory = args.RequiredString("outputFolder");
         var digest = args.RequiredString("priorSha256");
+        var sourceTitle = args.OptionalString("sourceTitle");
+        var prior = args.OptionalString("priorChangeId");
+        var priorLease = args.OptionalString("priorLease");
+        var priorSeal = args.OptionalString("priorManifestHash");
         args.RejectUnknown();
         var name = Path.GetFileName(directory);
         const string prefix = "disposable-output-";
@@ -835,19 +859,27 @@ internal static partial class CreatedPartWrite
             digest.Length != 64 || !digest.All(char.IsAsciiHexDigit))
             throw new IOException("The exact disposable overwrite output folder and prior fingerprint are required.");
         const string leaf = "first-saved.SLDPRT";
-        var edit = new UntitledPartFirstSave(title, directory, leaf, Overwrite: true);
-        var scope = new FirstSaveWriteScope(new(instance.Pid, instance.Started), edit, FirstSaveDirection.Save);
+        var release = mode == "after-release";
+        var lease = Guid.Empty;
+        if (release ? sourceTitle is null || prior is null || priorSeal is null ||
+            !Guid.TryParseExact(priorLease, "D", out lease) || lease == Guid.Empty :
+            sourceTitle is not null || prior is not null || priorSeal is not null || priorLease is not null)
+            throw new IOException("The selected interruption does not match its exact first-save predecessor.");
+        var edit = new UntitledPartFirstSave(sourceTitle ?? title, directory, leaf, Overwrite: true);
+        var scope = new FirstSaveWriteScope(new(instance.Pid, instance.Started), edit,
+            release ? FirstSaveDirection.RestoreUntitled : FirstSaveDirection.Save, prior, release ? lease : null, priorSeal);
         var app = CheckFirstSaveInstance(scope, instance);
         using var output = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
-        using var original = output.OpenForBackup(leaf);
+        using var original = release ? null : output.OpenForBackup(leaf);
+        var captured = original is null ? FingerprintFirstSaveOutput(output, leaf) : State(original);
         using var ui = new UiDocumentScope();
-        if (original.State.Sha256 != digest || ObserveFirstSaveWindows(app, ui) is not [{ Document.Path.Length: 0 } sole] ||
-            sole.Document.Title != title || !sole.Dirty)
-            throw new IOException("The exact original output or sole disposable untitled fixture changed.");
+        if (captured.Sha256 != digest || ObserveFirstSaveWindows(app, ui) is not [var sole] ||
+            sole.Document.Title != title || sole.Dirty == release)
+            throw new IOException("The exact output or sole disposable fixture changed.");
         return VisitFirstSaveTarget(app, scope, ui, binding: null, model =>
         {
             _ = ReadFirstSaveSample(model, cancel);
-            _firstSaveFault = new(scope, State(original), mode, System.Diagnostics.Stopwatch.GetTimestamp());
+            _firstSaveFault = new(scope, captured, mode, System.Diagnostics.Stopwatch.GetTimestamp());
             return new JsonObject { ["armed"] = mode, ["originalSha256"] = digest };
         });
     }
@@ -857,7 +889,13 @@ internal static partial class CreatedPartWrite
     {
         if (_firstSaveFault is not { } fault || fault.Scope != scope || fault.Original != plan.CurrentDisk ||
             System.Diagnostics.Stopwatch.GetElapsedTime(fault.Armed) > TimeSpan.FromMinutes(3) ||
-            checkpoint != (fault.Mode == "takeover" ? "displaced" : "reserved"))
+            checkpoint != (fault.Mode switch
+            {
+                "takeover" => "displaced",
+                "after-save" => "saved",
+                "after-release" => "released",
+                _ => "reserved",
+            }))
             return;
         _firstSaveFault = null;
         if (fault.Mode == "takeover")
