@@ -37,6 +37,7 @@ internal sealed partial class LoadedChildWrite
             var siblingCopy = Path.Combine(root.Path, "sibling-saved" + Path.GetExtension(guard.SiblingPath));
             var siblingLiveCopy = Path.Combine(root.Path, "sibling-live" + Path.GetExtension(guard.SiblingPath));
             LoadedAssemblyNativeBackup? liveParent = null;
+            LoadedAssemblyPrivateRestoreProof.ProofReceipt? currentClosure = null, prospectiveClosure = null;
             using var parentFolder = PinParent(guard.Path);
             using var targetFolder = PinParent(path);
             using var siblingFolder = PinParent(guard.SiblingPath);
@@ -51,12 +52,9 @@ internal sealed partial class LoadedChildWrite
             var saved = CopySaved(path, savedCopy, plan.Disk);
             var savedParent = CopySaved(guard.Path, parentCopy, guard.Disk);
             var savedSibling = CopySaved(guard.SiblingPath, siblingCopy, guard.SiblingDisk);
-            liveParent = LoadedAssemblyNativeBackup.Capture(app, parent, parentLiveCopy, assembly, guard.ContentSha256,
-                path, guard.SiblingPath, plan.LiveMetres, guard.SiblingMetres, hidden, root, cancel);
             LiveStepSource.SaveNativeCopy(sibling, siblingLiveCopy);
             var siblingLive = LivePartWritePreflight.ReadFile(siblingLiveCopy);
             using var parentArchive = root.OpenForBackup(Path.GetFileName(parentCopy));
-            using var parentLiveArchive = root.OpenForBackup(Path.GetFileName(parentLiveCopy));
             using var siblingArchive = root.OpenForBackup(Path.GetFileName(siblingCopy));
             using var siblingLiveArchive = root.OpenForBackup(Path.GetFileName(siblingLiveCopy));
             using (var independentSibling = Inspect(siblingCopy, savedSibling))
@@ -85,6 +83,18 @@ internal sealed partial class LoadedChildWrite
                 if (!replay.SameNativeContent(liveState) || !replay.SameModel(liveState, (PartDoc)child))
                     throw new IOException("The currently dirty child cannot be reconstructed from its independent saved and live pair.");
             }
+            if (plan.Dirty)
+            {
+                LiveStepSource.SaveNativeCopy(parent, parentLiveCopy);
+                liveParent = new(parentLiveCopy, LivePartWritePreflight.ReadFile(parentLiveCopy));
+                currentClosure = LoadedAssemblyPrivateRestoreProof.VerifyPrivateRestore(instance, parent, root, guard, path,
+                    parentLiveCopy, liveCopy, siblingLiveCopy, plan.LiveMetres, pending.ChildBaseline,
+                    rehearseSolve: false, journal, report, checkpoint, cancel);
+            }
+            else
+                liveParent = LoadedAssemblyNativeBackup.Capture(app, parent, parentLiveCopy, assembly, guard.ContentSha256,
+                    path, guard.SiblingPath, plan.LiveMetres, guard.SiblingMetres, hidden, root, cancel);
+            using var parentLiveArchive = root.OpenForBackup(Path.GetFileName(parentLiveCopy));
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
             using var priorDir = archive is null ? null : ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
             using var retainedPin = priorDir?.OpenForBackup(LivePartBackup.LiveLeaf);
@@ -93,7 +103,8 @@ internal sealed partial class LoadedChildWrite
             if (archive is not null && (archive.Live != plan.RestoreLive || archive.RestoreDisk != plan.RestoreDisk ||
                 !SameBytes(archive.RestoreDisk, saved) || archive.Metres != plan.RestoreMetres || desiredDirty != plan.RestoreDirty))
                 throw new IOException("The retained loaded child archive differs from its approved live and saved pair.");
-            using var expected = Inspect(savedCopy, saved, desiredDirty ? desiredMetres : null);
+            var futureChild = desiredDirty ? Path.Combine(root.Path, "prospective-child" + Path.GetExtension(path)) : null;
+            using var expected = Inspect(savedCopy, saved, desiredDirty ? desiredMetres : null, retainAs: futureChild);
             if (!LivePartDimension.SameValue(expected.Metres, desiredMetres) ||
                 !clean.SameContent(expected, disregardDrivingDimension: true) || !clean.SameStructure(expected))
                 throw new IOException("The independent rehearsal did not limit the change to the approved driving dimension.");
@@ -103,6 +114,10 @@ internal sealed partial class LoadedChildWrite
                 if (!LivePartDimension.SameValue(expected.Metres, desiredMetres) || priorLive.Dirty)
                     throw new IOException("The prior live state cannot be reconstructed from the unchanged saved file.");
             }
+            if (futureChild is not null)
+                prospectiveClosure = LoadedAssemblyPrivateRestoreProof.VerifyPrivateRestore(instance, parent, root, guard, path,
+                    parentLiveCopy, futureChild, siblingLiveCopy, desiredMetres, expected,
+                    rehearseSolve: true, journal, report, checkpoint, cancel);
             var manifest = new LivePartBackup(request.ChangeId, request.PlanHash, path, edit.Dimension,
                 StepOutputInventory.Wire(root.Identity), saved, live, plan.LiveMetres, plan.Dirty, Pair: true,
                 File.GetLastWriteTimeUtc(path), expected.NativeContentSha256(), desiredDirty, plan.Disk.Sha256);
@@ -116,6 +131,8 @@ internal sealed partial class LoadedChildWrite
             {
                 request.ChangeId,
                 request.PlanHash,
+                CurrentPrivateClosure = currentClosure,
+                ProspectivePrivateClosure = prospectiveClosure,
                 Target = new { Path = path, SavedCopy = savedCopy, SavedFile = saved, LiveCopy = liveCopy, LiveFile = live },
                 Parent = new { Path = guard.Path, SavedCopy = parentCopy, SavedFile = savedParent, LiveCopy = parentLiveCopy, LiveFile = liveParent.File },
                 Sibling = new { Path = guard.SiblingPath, SavedCopy = siblingCopy, SavedFile = savedSibling, LiveCopy = siblingLiveCopy, LiveFile = siblingLive },
@@ -250,7 +267,7 @@ internal sealed partial class LoadedChildWrite
             };
 
             LivePartState Inspect(string source, WriteFileState state, double? replayMetres = null,
-                LivePartState? verifyAgainst = null)
+                LivePartState? verifyAgainst = null, string? retainAs = null)
             {
                 if (LivePartWritePreflight.ReadFile(source) != state)
                     throw new IOException("A native archive changed before independent inspection.");
@@ -264,6 +281,8 @@ internal sealed partial class LoadedChildWrite
                     {
                         LivePartDimension.Set(model, edit.Dimension, value);
                         LivePartDimension.Rebuild(model);
+                        if (retainAs is not null)
+                            LiveStepSource.SaveNativeCopy(model, retainAs);
                     }
                     var measured = Capture(model, cancel);
                     if (verifyAgainst is null || verifyAgainst.SameModel(measured, (PartDoc)model))
@@ -275,6 +294,9 @@ internal sealed partial class LoadedChildWrite
 
             void RequireArchivePins()
             {
+                if (currentClosure is not null && LivePartWritePreflight.ReadFile(currentClosure.Path) != currentClosure.File ||
+                    prospectiveClosure is not null && LivePartWritePreflight.ReadFile(prospectiveClosure.Path) != prospectiveClosure.File)
+                    throw new IOException("An independently verified private assembly proof record changed.");
                 if (!Matches(savedPin.State, saved) || !Matches(livePin.State, live) ||
                     !Matches(parentArchive.State, savedParent) || !Matches(siblingArchive.State, savedSibling) ||
                     liveParent is null || !Matches(parentLiveArchive.State, liveParent.File) ||

@@ -140,7 +140,8 @@ internal static class LoadedAssemblyRestoreEvidence
         return new(LivePartWritePreflight.ReadFile(path), read.Stamp, read.Dirty, content);
     }
 
-    private static string ReadParentContent(ModelDoc2 parent, ReadModelState read, CancellationToken cancel)
+    internal static string ReadParentContent(ModelDoc2 parent, ReadModelState read, CancellationToken cancel,
+        IReadOnlyDictionary<string, string>? componentNames = null)
     {
         var structure = LivePartStructure.Capture(parent, cancel, compareRelations: true);
         if (structure.Sketches.Length != 0)
@@ -153,17 +154,34 @@ internal static class LoadedAssemblyRestoreEvidence
         }
         finally { ComObjects.Release(extension); }
         var native = read.Content!;
+        var features = native.Features;
+        var nativeFeatures = structure.Features;
+        if (componentNames is not null)
+        {
+            if (componentNames.Keys.Any(name => features.Count(feature => feature == name) != 1 ||
+                nativeFeatures.Count(row => row == $"0|{name}|Reference") != 1))
+                throw new IOException("The exact private component name mapping is incomplete.");
+            features = features.Select(name => componentNames.GetValueOrDefault(name, name)).Order(StringComparer.Ordinal).ToArray();
+            nativeFeatures = nativeFeatures.Select(MapReference).ToArray();
+        }
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             read.Configuration,
-            native.Features,
+            Features = features,
             Dimensions = native.Dimensions.Select(LocalDimension),
             native.Properties,
-            NativeFeatures = structure.Features,
+            NativeFeatures = nativeFeatures,
             Units = ComObjects.AsArray(parent.GetUnits()),
             AngularUnits = ComObjects.AsArray(parent.GetAngularUnits()),
             Appearance = ComObjects.AsArray(parent.MaterialPropertyValues),
         })));
+
+        string MapReference(string row)
+        {
+            var fields = row.Split('|');
+            return fields is ["0", var name, "Reference"] && componentNames!.TryGetValue(name, out var original)
+                ? $"0|{original}|Reference" : row;
+        }
 
         static ReadModelContent.ReadDimension LocalDimension(ReadModelContent.ReadDimension dimension)
         {
