@@ -18,7 +18,8 @@ internal partial class WriteApprovalWindow : Window
     {
         InitializeComponent();
         var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
-        var pairedParts = approval.Action is "Edit open parts" or "Restore open parts";
+        var pairedParts = approval.Action is "Edit open parts" or "Restore open parts" or
+            "Recover first open part" or "Restore first open part";
         Heading.Text = pairedParts ? $"{approval.Action}?" : configurations
             ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
             : approval.PartCount > 1

@@ -51,6 +51,26 @@ public sealed class WriteApprovalRenderTests
     }
 
     [Theory]
+    [InlineData("Recover first open part")]
+    [InlineData("Restore first open part")]
+    public void First_member_confirmation_keeps_its_open_part_heading_and_button(string action)
+    {
+        RunSta(() =>
+        {
+            var approval = new WriteApproval("c_01JD0000000000000000000000", "Codex", "Windows",
+                "backup restore", "Restore the first open part and retain the second.", action, @"C:\Work\first.sldprt", null,
+                [], @"C:\Work", @"C:\Backups", new string('a', 64), PartCount: 2);
+            var window = new WriteApprovalWindow(approval);
+            try
+            {
+                Assert.Equal($"{action}?", Assert.IsType<TextBlock>(window.FindName("Heading")).Text);
+                Assert.Equal(action, Assert.IsType<Button>(window.FindName("ConfirmButton")).Content);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
     [InlineData("Close", "assembly")]
     [InlineData("Recover", "assembly")]
     [InlineData("Close", "drawing")]
