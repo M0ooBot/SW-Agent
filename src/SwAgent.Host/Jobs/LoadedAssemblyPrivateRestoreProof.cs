@@ -24,8 +24,10 @@ internal static class LoadedAssemblyPrivateRestoreProof
     internal static ProofReceipt VerifyPrivateRestore(AttachedInstance instance, ModelDoc2 source, OutputDirectory storage,
         LivePartLoadedParent guard, string targetPath, string parentArchive, string childArchive, string siblingArchive,
         double childMetres, LivePartState expectedChild, bool rehearseSolve, WorkerJournal journal, Action<JobFinding> report,
-        Action<string> checkpoint, CancellationToken cancel)
+        Action<string> checkpoint, CancellationToken cancel, double? splitFollowerDepth = null)
     {
+        if (splitFollowerDepth is not null && rehearseSolve)
+            throw new IOException("The exact interrupted split archive is measured without solving it.");
         var app = (ISldWorks)instance.App;
         var paths = PathIdentity.Comparer;
         using var ui = new UiDocumentScope();
@@ -60,6 +62,7 @@ internal static class LoadedAssemblyPrivateRestoreProof
         var trace = new JsonArray();
         var measured = new JsonObject { ["privateReads"] = trace, ["expectedParentContent"] = guard.ContentSha256,
             ["expectedMate"] = guard.MateSha256, ["expectedChild"] = childMetres, ["expectedSibling"] = guard.SiblingMetres,
+            ["expectedSplitFollowerDepth"] = splitFollowerDepth,
             ["retained"] = JsonSerializer.SerializeToNode(sources.Zip(retained, (path, file) => new { path, file })),
             ["privateParent"] = parentPath, ["privateChild"] = childPath, ["privateSibling"] = siblingPath,
             ["prospectiveFinalParent"] = rehearseSolve ? rehearsed : null };
@@ -158,7 +161,8 @@ internal static class LoadedAssemblyPrivateRestoreProof
                 phase["siblingMetres"] = privateSibling.Metres;
                 if (child.GetSaveFlag() || sibling.GetSaveFlag() || mappedContent != guard.ContentSha256)
                     throw new IOException("The independent parent did not preserve the strict content beyond the two exact mapped instances.");
-                var mate = LoadedAssemblyMateEvidence.Read(parent, childPath, childMetres, siblingPath, guard.SiblingMetres);
+                var mate = LoadedAssemblyMateEvidence.Read(parent, childPath, childMetres, siblingPath, guard.SiblingMetres,
+                    splitFollowerDepth, endpoint => phase["mateEndpoint"] = JsonSerializer.SerializeToNode(endpoint));
                 var mateHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(mate with { FixedPath = targetPath })));
                 phase["mappedMate"] = mateHash;
                 phase["mappedMateState"] = JsonSerializer.SerializeToNode(mate with { FixedPath = targetPath });
@@ -227,7 +231,7 @@ internal static class LoadedAssemblyPrivateRestoreProof
                 if (originals.Contains(identity) || owned.Contains(identity))
                     throw new IOException("The independent native copy aliased an existing model.");
                 owned.Add(identity);
-                var allowedWarnings = solve && type == swDocumentTypes_e.swDocASSEMBLY
+                var allowedWarnings = (solve || splitFollowerDepth is not null) && type == swDocumentTypes_e.swDocASSEMBLY
                     ? (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen
                     : 0;
                 openTrace.Add(new JsonObject { ["path"] = path, ["journal"] = pending.Id, ["errors"] = errors,
@@ -240,7 +244,7 @@ internal static class LoadedAssemblyPrivateRestoreProof
                     throw new IOException("The independently reopened parent did not resolve both exact private references.");
                 // Prospective rebuild may change in-memory state anywhere in the private closure.
                 // In this phase replay reports survivors without claiming authority to close them.
-                if (!solve)
+                if (!solve && splitFollowerDepth is null)
                 {
                     if (model.GetSaveFlag())
                         throw new IOException("An exact private native copy opened dirty.");

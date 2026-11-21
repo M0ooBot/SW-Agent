@@ -535,6 +535,9 @@ internal sealed class JobRunner(JobRunnerServices services)
                     {
                         services.Log.Event("loadedChild.checkpoint", $"{request.ChangeId}: {point}");
                         if (services.TestDelayWork > TimeSpan.Zero &&
+#if LOADED_CHILD_FORWARD_CANDIDATE
+                            point == "child-release" &&
+#endif
                             cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)))
                             cancel.ThrowIfCancellationRequested();
                     }
@@ -1288,6 +1291,22 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var observed = LiveAssemblyRestoreProbe.RehearseCleanParent(instance, services.DataRoot, rehearsalArgs, hidden, cancel);
                     return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
                 }
+#if LOADED_CHILD_WRITE_CANDIDATE
+                if (rehearsalAction == "measureInterruptedForward")
+                {
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var app = (ISldWorks)instance.App;
+                    var observed = LiveStepInputHold.Run(app, instance.Pid, "Stopped loaded-child fixture", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.MeasureInterruptedForward(instance, services.DataRoot, rehearsalArgs, hidden, state.Journal,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
                 if (rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse" or
                     "markPublicLoadedChildParentDirty" or "observePublicLoadedChild" or "sealPublicLoadedChildCleanup")
                 {

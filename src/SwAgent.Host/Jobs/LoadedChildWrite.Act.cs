@@ -26,6 +26,7 @@ internal sealed partial class LoadedChildWrite
         var guard = plan.LoadedParent!;
         var app = (ISldWorks)instance.App;
         using var pending = Take(plan);
+        using var recovery = scope.LoadedReleaseHash is null ? null : LoadedChildReleaseRecovery.Open(data, scope);
         var assembly = new LiveAssemblyWriteScope(guard.Path, path, guard.SiblingPath, instance);
         return assembly.WithOwnedAssembly((parent, child, sibling) =>
         {
@@ -37,6 +38,7 @@ internal sealed partial class LoadedChildWrite
             var siblingCopy = Path.Combine(root.Path, "sibling-saved" + Path.GetExtension(guard.SiblingPath));
             var siblingLiveCopy = Path.Combine(root.Path, "sibling-live" + Path.GetExtension(guard.SiblingPath));
             LoadedAssemblyNativeBackup? liveParent = null;
+            var recoveringReleasedChild = recovery is not null;
             LoadedAssemblyPrivateRestoreProof.ProofReceipt? currentClosure = null, prospectiveClosure = null;
             using var parentFolder = PinParent(guard.Path);
             using var targetFolder = PinParent(path);
@@ -49,6 +51,7 @@ internal sealed partial class LoadedChildWrite
             beforeAct.CaptureBaseline(cancel);
             RequireCurrent(true);
             pending.RequireChild(child, cancel);
+            RequireRecoverySource();
             var saved = CopySaved(path, savedCopy, plan.Disk);
             var savedParent = CopySaved(guard.Path, parentCopy, guard.Disk);
             var savedSibling = CopySaved(guard.SiblingPath, siblingCopy, guard.SiblingDisk);
@@ -83,13 +86,16 @@ internal sealed partial class LoadedChildWrite
                 if (!replay.SameNativeContent(liveState) || !replay.SameModel(liveState, (PartDoc)child))
                     throw new IOException("The currently dirty child cannot be reconstructed from its independent saved and live pair.");
             }
-            if (plan.Dirty)
+            if (plan.Dirty || recovery is not null)
             {
-                LiveStepSource.SaveNativeCopy(parent, parentLiveCopy);
+                var rawWarnings = recovery is null ? 0 :
+                    (int)SolidWorks.Interop.swconst.swFileSaveWarning_e.swFileSaveWarning_NeedsRebuild;
+                LiveStepSource.SaveNativeCopy(parent, parentLiveCopy, rawWarnings);
                 liveParent = new(parentLiveCopy, LivePartWritePreflight.ReadFile(parentLiveCopy));
                 currentClosure = LoadedAssemblyPrivateRestoreProof.VerifyPrivateRestore(instance, parent, root, guard, path,
                     parentLiveCopy, liveCopy, siblingLiveCopy, plan.LiveMetres, pending.ChildBaseline,
-                    rehearseSolve: false, journal, report, checkpoint, cancel);
+                    rehearseSolve: false, journal, report, checkpoint, cancel,
+                    splitFollowerDepth: recovery?.Proof.PreviousMetres);
             }
             else
                 liveParent = LoadedAssemblyNativeBackup.Capture(app, parent, parentLiveCopy, assembly, guard.ContentSha256,
@@ -127,7 +133,8 @@ internal sealed partial class LoadedChildWrite
             RequireArchivePins();
             RequireCurrent(true);
             pending.RequireChild(child, cancel);
-            AtomicFile.Write(Path.Combine(root.Path, "loaded-child-intent.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            RequireRecoverySource();
+            AtomicFile.Write(Path.Combine(root.Path, LoadedChildReleaseRecovery.IntentLeaf), JsonSerializer.SerializeToUtf8Bytes(new
             {
                 request.ChangeId,
                 request.PlanHash,
@@ -147,8 +154,22 @@ internal sealed partial class LoadedChildWrite
                 RequireArchivePins();
                 RequireCurrent(true);
                 pending.RequireChild(child, cancel);
+                RequireRecoverySource();
                 if (desiredDirty)
                 {
+                    if (recovery is not null)
+                    {
+                        stage = "reacquiring the exact released child for fresh recovery";
+                        using var retainedFiles = FileWriteObservation.Arm([guard.Path, guard.SiblingPath], cancel);
+                        retainedFiles.CaptureBaseline(cancel);
+                        LoadedAssemblyFileExchange.Reload(child, path);
+                        recoveringReleasedChild = false;
+                        RequireCurrent(false);
+                        using var reopened = Capture(child, cancel);
+                        if (reopened.Dirty || !clean.SameModel(reopened, (PartDoc)child) ||
+                            retainedFiles.Verify(cancel).Count != 0)
+                            throw new IOException("The released model did not reacquire the exact saved state before fresh replay.");
+                    }
                     stage = "replaying the approved loaded dimension";
                     using var noSave = FileWriteObservation.Arm(paths, cancel);
                     noSave.CaptureBaseline(cancel);
@@ -175,6 +196,11 @@ internal sealed partial class LoadedChildWrite
                     }
                     finally { ComObjects.Release(extension); }
                     RequireCurrent(false, released: true);
+                    try { LoadedChildReleaseRecovery.Seal(request, root, digest, parent, child, clean, cancel); }
+                    catch (IOException unrecognized)
+                    {
+                        report(new("loadedChildReleaseCheckpointUnavailable", path, unrecognized.Message));
+                    }
                     checkpoint("child-release");
                     LoadedAssemblyFileExchange.Reload(child, path);
                     RequireCurrent(false);
@@ -198,12 +224,13 @@ internal sealed partial class LoadedChildWrite
                     throw new IOException("The protected parent has a different mate binding after solve.");
                 manifest.RequireReceipt(root, digest);
                 RequireArchivePins();
+                recovery?.RequireSealedArchives();
                 manifest = manifest with { ExpectedLoadedParent = guard with { Stamp = parent.GetUpdateStamp() } };
                 digest = manifest.Commit(root);
-                if (desiredDirty)
+                if (desiredDirty && recovery is null)
                     LivePartReleaseWitness.ObserveLoaded(app, path, edit.Dimension, request.ChangeId,
                         actual.NativeContentSha256(), plan.Disk, cancel);
-                return Receipt("verified", automaticUndo: true, null);
+                return Receipt("verified", automaticUndo: recovery is null, null);
             }
             catch (Exception error) when (error is IOException or COMException or InvalidComObjectException or
                 InvalidOperationException or System.Reflection.TargetInvocationException or OperationCanceledException)
@@ -262,6 +289,11 @@ internal sealed partial class LoadedChildWrite
                 ["siblingSavedBackup"] = siblingCopy,
                 ["siblingLiveBackup"] = siblingLiveCopy,
                 ["manifestSha256"] = digest,
+                ["recoveredReleasedChild"] = recovery is not null && reason is null,
+                ["stoppedClosureProof"] = recovery is null ? null : currentClosure?.Path,
+                ["stoppedParentCopyWarning"] = recovery is null ? null :
+                    (int)SolidWorks.Interop.swconst.swFileSaveWarning_e.swFileSaveWarning_NeedsRebuild,
+                ["solvedClosureProof"] = recovery is null ? null : prospectiveClosure?.Path,
                 ["automaticUndo"] = automaticUndo,
                 ["problem"] = reason,
             };
@@ -305,7 +337,7 @@ internal sealed partial class LoadedChildWrite
                     throw new IOException("An exact recovery archive changed after its independent verification.");
             }
 
-            void RequireCurrent(bool originalStamp, bool released = false)
+            void RequireCurrent(bool originalStamp, bool? released = null)
             {
                 cancel.ThrowIfCancellationRequested();
                 parentFolder.RequireCurrent();
@@ -313,7 +345,16 @@ internal sealed partial class LoadedChildWrite
                 siblingFolder.RequireCurrent();
                 if (!holding())
                     throw new IOException("The input hold ended before the complete loaded-child boundary.");
-                pending.RequireCurrent(app, parent, child, sibling, originalStamp, released, cancel);
+                pending.RequireCurrent(app, parent, child, sibling, originalStamp, released ?? recoveringReleasedChild, cancel);
+            }
+
+            void RequireRecoverySource()
+            {
+                if (recovery is not null && recoveringReleasedChild)
+                {
+                    using var state = Capture(child, cancel);
+                    recovery.RequireOriginal(parent, child, state, cancel);
+                }
             }
 
             void Solve()
@@ -343,7 +384,7 @@ internal sealed partial class LoadedChildWrite
                     });
                 runtime.RequireComplete();
             }
-        }, cancel);
+        }, cancel, allowReleased: recovery is not null);
     }
 
     private static OutputDirectory PinParent(string path)

@@ -36,6 +36,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true' And '$(EnableLoadedChildWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);LOADED_CHILD_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true' And '$(EnableLoadedChildWriteCandidate)' == 'true' And '$(EnableLoadedChildForwardCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOADED_CHILD_FORWARD_CANDIDATE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(EnableLoadedAssemblyRestoreCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);LOADED_ASSEMBLY_RESTORE_CANDIDATE</DefineConstants>
   </PropertyGroup>

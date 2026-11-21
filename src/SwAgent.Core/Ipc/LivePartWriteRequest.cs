@@ -11,7 +11,8 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
     string? PriorPlanHash = null, string? PriorManifestHash = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorLoadedParent = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OpenPartVersionUpgrade? OpenUpgrade = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteFileState? InterruptedOriginalDisk = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteFileState? InterruptedOriginalDisk = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LoadedReleaseHash = null)
 {
     /// <summary>The internal STA preflight job.</summary>
     public const string Tool = "live_part_write_preflight";
@@ -54,6 +55,8 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
         if (InterruptedOriginalDisk is not null && (PriorChangeId is null || Edit.SaveToCurrentPath ||
             PriorLoadedParent is not null || OpenUpgrade is not null || !ClosedStepPlan.IsFingerprint(InterruptedOriginalDisk)))
             throw new ArgumentException("Interrupted recovery requires one original standalone edit and its exact saved file.");
+        if (LoadedReleaseHash is not null && (PriorLoadedParent is null || OpenUpgrade is not null || !IsHash(LoadedReleaseHash)))
+            throw new ArgumentException("Loaded recovery requires the exact previously approved release and protected parent.");
     }
 
     internal static bool IsHash(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);

@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--resume", type=Path, help="Resume a completed closed edit from the previous harness evidence")
     parser.add_argument("--native-parent-rehearsal", choices=("success", "compensate"),
                         help="Test the in-place native sequence on a separate mated clean divergent fixture")
+    parser.add_argument("--confirm-stopped-recovery", action="store_true",
+                        help="Confirm compensation of the exact stopped read-only child and split mate")
     parser.add_argument("--rehearse-forward-inverse", action="store_true",
                         help="Also verify dirty-child replay beneath the already-dirty parent")
     parser.add_argument("--require-native-backups", action="store_true",
@@ -68,6 +70,8 @@ def main():
     exercises.add_argument("--exercise-clean-metadata", action="store_true",
                            help="Refuse actual native clear-flag metadata divergence in a loaded child")
     args = parser.parse_args()
+    if args.confirm_stopped_recovery and not args.exercise_public_loaded_child:
+        parser.error("The stopped recovery exercise requires the loaded child control.")
     registered = any((args.instance, args.codex_exe, args.codex_home))
     if registered and (not args.instance or not args.codex_exe or not args.codex_exe.is_file() or
                        not args.codex_home or not args.codex_home.is_dir()):
@@ -122,7 +126,7 @@ def main():
             helper = run(["wslpath", "-w", str(helper_copy)], check=True,
                          capture_output=True, text=True).stdout.strip()
             bridge_options = ("--test-commands", "--test-approve-writes")
-            if args.exercise_stop:
+            if args.exercise_stop or args.confirm_stopped_recovery:
                 stop_copy = local_tools / "invoke-dev-input-control.ps1"
                 copyfile(scripts / stop_copy.name, stop_copy)
                 stop_helper = run(["wslpath", "-w", str(stop_copy)], check=True,
@@ -132,7 +136,7 @@ def main():
                 copyfile(scripts / fault_copy.name, fault_copy)
                 fault_helper = run(["wslpath", "-w", str(fault_copy)], check=True,
                                    capture_output=True, text=True).stdout.strip()
-            if args.exercise_release or args.exercise_stop or args.exercise_bridge_restart:
+            if args.exercise_release or args.exercise_stop or args.exercise_bridge_restart or args.confirm_stopped_recovery:
                 bridge_options += ("--test-delay-work", "1")
             expected_documents = (4 if args.exercise_native_parent else 3) if earlier else 0
             bridge_stack = stack.enter_context(ExitStack())
@@ -145,6 +149,52 @@ def main():
                               deadline=monotonic() + 100)
                 require(result.get("ok"), f"The test fixture action {action} failed.")
                 return result["value"]
+
+            def stop_loaded(future, expected_change):
+                point = "child-release"
+                limit = monotonic() + 90
+                while monotonic() < limit and not future.done():
+                    try:
+                        status = json.loads((root / "status.json").read_text(encoding="utf-8-sig"))
+                    except (OSError, ValueError):
+                        sleep(.15)
+                        continue
+                    active = status.get("writeChange") or {}
+                    change = active.get("changeId")
+                    if (active.get("stage") == "acting" and change and
+                            expected_change == change and
+                            any(f"{change}: {point}" in log.read_text(encoding="utf-8", errors="replace")
+                                for log in (root / "logs").glob("worker-*.log"))):
+                        break
+                    sleep(.15)
+                else:
+                    raise RuntimeError(f"Stopped waiting for the exact loaded {point} acting checkpoint.")
+                evidence["beforeLoadedStopStatus"] = status
+                stopped = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", stop_helper,
+                               "-Action", "Stop", "-Instance", instance, "-BridgePid",
+                               str(status["bridge"]["pid"]), "-JobId", status["running"]["id"], "-ChangeId", change,
+                               "-SolidWorksProcessId", str(args.pid), "-SolidWorksStartTicks",
+                               str(args.utc_start_ticks)], capture_output=True, text=True, timeout=38)
+                require(stopped.returncode == 0, f"The exact loaded Stop now control failed: {stopped.stderr}")
+                evidence["loadedStop"] = json.loads(stopped.stdout)
+                result = future.result(timeout=150)
+                evidence["loadedInterrupted"] = result
+                record = json.loads((root / "changes" / f"{change}.json").read_text(encoding="utf-8-sig"))
+                evidence["loadedInterruptedRecord"] = record
+                intent_path = root / "backups" / change / "loaded-child-intent.json"
+                require(intent_path.is_file(), "The interrupted operation did not retain the durable loaded-child intent.")
+                intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+                evidence["loadedInterruptedIntent"] = intent
+                require(not result.get("ok") and result.get("changeId") == change, "Stop reported the wrong loaded outcome.")
+                require(intent["ChangeId"] == change and all(intent[row]["LiveFile"] and intent[row]["SavedFile"]
+                        for row in ("Target", "Parent", "Sibling")), "Stop intent omitted separately retained native pairs.")
+                observed = tool("test_job", what="undoProbe", args={"action": "measureInterruptedForward",
+                    "closedChange": edit["changeId"], "interruptedChange": change, "archiveAndClose": False}, timeoutSeconds=90,
+                    deadline=monotonic() + 115)
+                evidence["loadedInterruptedRestart"] = observed
+                require(observed.get("ok") and observed.get("value", {}).get("OriginalFilesUnchanged"),
+                        "The fresh worker did not establish the measured state on the exact fixture.")
+                return result
 
             def action(label, verb, name, **fields):
                 nonlocal tool, bridge_stack
@@ -159,6 +209,8 @@ def main():
                                  capture_output=True, text=True, timeout=45)
                     require(status.returncode == 0, f"The scoped {verb} review was refused: {status.stderr}")
                     evidence[label + "Approval"] = json.loads(status.stdout)
+                    if label == "loadedUndo" and args.confirm_stopped_recovery:
+                        return stop_loaded(result, change)
                     if label == "restore" and (args.exercise_release or args.exercise_stop or args.exercise_bridge_restart):
                         point = "first-release" if args.exercise_release else "first-replacement"
                         limit = monotonic() + 150
@@ -244,6 +296,52 @@ def main():
                 evidence["dirtyBaseline"] = fixture("markPublicLoadedChildParentDirty")
                 require(evidence["dirtyBaseline"]["ParentHasUnsavedPlaneRename"],
                         "The parent must contain a genuine unsaved change before the public edit.")
+                if args.confirm_stopped_recovery:
+                    result = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
+                                    purpose="Edit the scoped loaded child to 22 mm in memory",
+                                    targets=[first], params=params, deadline=monotonic() + 180)
+                    evidence["publicLoadedEdit"] = result
+                    require(result.get("ok"), "The opted-in loaded edit did not verify.")
+                    forward = fixture("observePublicLoadedChild")
+                    evidence["forwardIndependentSample"] = forward
+                    require(forward["Child"]["Dirty"] and isclose(forward["Child"]["Depth"], .022)
+                            and isclose(forward["DiskChild"]["Depth"], .030)
+                            and forward["ParentHasUnsavedPlaneRename"]
+                            and all(isclose(point[2], .062) for point in forward["Assembly"]["MateEntities"].values()),
+                            "The independent sample did not prove the forward state.")
+                    undo = action("loadedUndo", "Restore", "sw_undo_change", changeId=result["changeId"])
+                    evidence["publicLoadedUndo"] = undo
+                    require(undo.get("loadedReleaseSha256") and undo.get("recoveryRequires"), "The exact stopped release proof is missing.")
+                    recovered = action("confirmedRecovery", "Restore", "sw_undo_change", changeId=undo["changeId"])
+                    evidence["confirmedRecovery"] = recovered
+                    require(recovered.get("ok") and recovered.get("outcome") == "recovered"
+                            and recovered.get("recoveredReleasedChild") and recovered.get("automaticUndo") is False
+                            and not recovered.get("undo") and recovered.get("stoppedClosureProof")
+                            and recovered.get("solvedClosureProof"),
+                            "The fresh confirmed compensation did not verify or claimed an unsupported inverse.")
+                    stale = public("sw_undo_change", changeId=result["changeId"], deadline=monotonic() + 30)
+                    evidence["staleOriginalRestore"] = stale
+                    require(stale.get("outcome") == "preflight_failed" and not stale.get("ok"),
+                            "The original forward record cannot authorize a restore after the parent stamp changes.")
+                    stale_record = json.loads((root / "changes" / f"{stale['changeId']}.json").read_text(encoding="utf-8"))
+                    require([stage["stage"] for stage in stale_record["stages"]] == ["queued", "preflight", "done"],
+                            "The stale original record advanced beyond preflight.")
+                    measured = tool("test_job", what="undoProbe", args={"action": "measureInterruptedForward",
+                        "closedChange": edit["changeId"], "interruptedChange": undo["changeId"],
+                        "recoveryChange": recovered["changeId"], "archiveAndClose": True}, timeoutSeconds=105,
+                        deadline=monotonic() + 115)
+                    evidence["confirmedRecoveryNative"] = measured
+                    sample = measured.get("value", {})
+                    require(measured.get("ok") and sample.get("OriginalFilesUnchanged") and not sample.get("ChildReadOnly")
+                            and sample.get("Child", {}).get("Dirty") and isclose(sample["Child"]["Depth"], .022)
+                            and isclose(sample["SavedChild"]["Depth"], .030) and sample.get("solvedMate")
+                            and all(isclose(point[2], .062) for point in sample["Assembly"]["MateEntities"].values())
+                            and sample.get("recoveredClosure") and sample.get("cleanup", {}).get("Remaining") == 0,
+                            "Independent native observation did not prove exact recovered depth, solved mate and cleanup.")
+                    evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                    require(evidence["inventory"].get("value") == [], "The exact recovered fixture did not cleanly close.")
+                    evidence["passed"] = True
+                    return
                 result = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
                                 purpose="Check whether an unproven loaded child edit is safely refused",
                                 targets=[first], params=params, deadline=monotonic() + 120)

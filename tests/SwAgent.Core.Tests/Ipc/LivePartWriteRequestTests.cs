@@ -101,6 +101,29 @@ public sealed class LivePartWriteRequestTests
         }).ToJson()));
     }
 
+    [Fact]
+    public void Loaded_release_checkpoint_requires_the_exact_approved_dirty_to_clean_transition()
+    {
+        var hash = new string('A', 64);
+        var parent = new LivePartLoadedParent(@"C:/models/assembly", Disk with { Identity = new(1, 9, 10) },
+            hash, 114, hash, @"C:/models/sibling", Disk with { Identity = new(1, 7, 8) }, hash, 108, .030);
+        var priorScope = new LivePartWriteScope(Instance, Edit, "c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", hash, hash, parent.Path);
+        var stopped = new LivePartWritePlan(priorScope, hash, Disk, .022, true, Disk, Disk, .030, LoadedParent: parent);
+        var approved = new LivePartWriteRequest(Change, "session", Guid.NewGuid().ToString("N"), hash, stopped);
+        var checkpoint = new LoadedChildReleaseCheckpoint(Change, approved.PlanHash, hash, hash, Instance, Edit.Target, Disk,
+            parent with { Stamp = 115 }, .030, .022, 108, hash, 123L);
+
+        Assert.Equal(checkpoint, LoadedChildReleaseCheckpoint.Parse(checkpoint.ToBytes(), approved));
+        Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
+            (checkpoint with { Parent = checkpoint.Parent with { SiblingStamp = 109 } }).ToBytes(), approved));
+        Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
+            (checkpoint with { PreviousMetres = .025 }).ToBytes(), approved));
+        Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
+            checkpoint.ToBytes(), approved with { Plan = stopped with { RestoreDirty = true } }));
+        Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
+            checkpoint.ToBytes(), approved with { Plan = stopped with { Scope = priorScope with { LoadedReleaseHash = hash } } }));
+    }
+
     private static JsonElement Snippet(string code, string[] targets, string effect = "edits-open-document") => JsonSerializer.SerializeToElement(new
     {
         code,

@@ -13,7 +13,10 @@ internal static class LoadedAssemblyMateEvidence
     private const double Tolerance = 1e-7;
     private static readonly double[] Rotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
-    internal static MateState Read(ModelDoc2 parent, string first, double firstDepth, string second, double secondDepth)
+    internal sealed record Endpoint(double FixedFaceZ, double FollowerOriginZ, double FixedEntityZ, double FollowerEntityZ);
+
+    internal static MateState Read(ModelDoc2 parent, string first, double firstDepth, string second, double secondDepth,
+        double? splitFollowerDepth = null, Action<Endpoint>? observe = null)
     {
         var reads = new List<object>();
         Component2? fixedPart = null, follower = null;
@@ -37,7 +40,8 @@ internal static class LoadedAssemblyMateEvidence
             fixedPose = Pose(fixedPart);
             followerPose = Pose(follower);
             var fixedFaceZ = fixedPose[11] + fixedDepth;
-            if (!Near(followerPose[11], fixedFaceZ))
+            var followerZ = fixedPose[11] + (splitFollowerDepth ?? fixedDepth);
+            if (!Near(followerPose[11], followerZ))
                 throw Unsupported("The follower origin has not moved to the expected extrusion face.");
             if (Keep(fixedPart.GetBody() as Body2) is not { } body || !HasFarFace(body, fixedDepth))
                 throw Unsupported("The fixed component does not expose the expected planar extrusion face.");
@@ -47,17 +51,25 @@ internal static class LoadedAssemblyMateEvidence
                 mate.GetMateEntityCount() != 2)
                 throw Unsupported("The one supported coincident mate is missing, unresolved, suppressed or has diagnostics.");
             var entityPaths = new HashSet<string>(PathIdentity.Comparer);
+            double fixedEntityZ = double.NaN, followerEntityZ = double.NaN;
             for (var index = 0; index < 2; index++)
             {
                 var entity = Keep(mate.MateEntity(index));
                 var component = Keep(entity?.ReferenceComponent);
-                if (component is null || entity?.EntityParams is not double[] { Length: >= 6 } data ||
-                    !Near(data[2], fixedFaceZ) || !Near(data[3], 0) || !Near(data[4], 0) || !Near(Math.Abs(data[5]), 1))
+                var entityPath = component?.GetPathName();
+                var expectedZ = PathIdentity.Comparer.Equals(entityPath, fixedPath) ? fixedFaceZ : followerZ;
+                if (entityPath is null || entity?.EntityParams is not double[] { Length: >= 6 } data ||
+                    !Near(data[2], expectedZ) || !Near(data[3], 0) || !Near(data[4], 0) || !Near(Math.Abs(data[5]), 1))
                     throw Unsupported("A mate entity did not provide the expected coordinate and normal.");
-                entityPaths.Add(component.GetPathName());
+                entityPaths.Add(entityPath);
+                if (PathIdentity.Comparer.Equals(entityPath, fixedPath))
+                    fixedEntityZ = data[2];
+                else
+                    followerEntityZ = data[2];
             }
             if (!entityPaths.SetEquals([fixedPath, followerPath]))
                 throw Unsupported("The mate references do not bind both approved children.");
+            observe?.Invoke(new(fixedFaceZ, followerPose[11], fixedEntityZ, followerEntityZ));
             return new(named.Name, fixedPath, fixedPose[9], fixedPose[10], fixedPose[11], followerPose[9], followerPose[10]);
         }
         catch (Exception error) when (error is COMException or InvalidComObjectException)

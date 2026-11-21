@@ -627,7 +627,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     if (prior.Stage != ChangeStage.Done || prior.Approval is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
                     var interruptedPairSeal = prior.UndoAvailable ? null : RetainedPairedPrefix(prior, instance);
-                    if (!prior.UndoAvailable && interruptedPairSeal is null)
+                    var loadedReleaseHash = prior.UndoAvailable ? null : RetainedLoadedRelease(prior, instance);
+                    if (!prior.UndoAvailable && interruptedPairSeal is null && loadedReleaseHash is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
                     if (HasSplitApproval(prior))
                     {
@@ -708,7 +709,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                              !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.LoadedChildCapability)))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
                                 "The original loaded parent and worker capability are required for this child restore."));
-                        var interruptedRecovery = prior.Outcome == "partial";
+                        if (prior.Outcome == "partial" && approved.Plan.LoadedParent is not null && loadedReleaseHash is null)
+                            return (null, ToolResult.Failure(ErrorCode.StaleChange,
+                                "The interrupted loaded operation does not contain an exact retained release checkpoint."));
+                        var interruptedRecovery = prior.Outcome == "partial" && loadedReleaseHash is null;
                         if (interruptedRecovery && (approved.Plan.Scope.Instance != instance ||
                             approved.Plan.Scope.PriorChangeId is not null || approved.Plan.Scope.Edit.SaveToCurrentPath ||
                             approved.Plan.LoadedParent is not null || approved.Plan.Scope.OpenUpgrade is not null))
@@ -716,7 +720,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                                 "The original SolidWorks instance and standalone in-memory edit are required for fresh recovery."));
                         livePart = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, manifestHash,
                             approved.Plan.LoadedParent?.Path, approved.Plan.Scope.OpenUpgrade,
-                            InterruptedOriginalDisk: interruptedRecovery ? approved.Plan.Disk : null);
+                            InterruptedOriginalDisk: interruptedRecovery ? approved.Plan.Disk : null, LoadedReleaseHash: loadedReleaseHash);
                         preflight = livePart.ToPayload();
                         (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, UndoTool, "Inspect live part backup restore");
                     }
@@ -1136,6 +1140,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var description = $"Restore {scope.Edit.Dimension} from {DescribeRestoreLength(plan.LiveMetres)} to " +
                 $"{DescribeRestoreLength(plan.RestoreMetres!.Value)} in the loaded part and solve its existing mate. " +
                 $"The parent stays open with its existing unsaved state. The three saved files remain unchanged.";
+            if (scope.LoadedReleaseHash is not null)
+                description = $"Put back the live state from before the interrupted loaded part restore. " +
+                    $"Return {scope.Edit.Dimension} to {DescribeRestoreLength(plan.RestoreMetres!.Value)} and solve its existing mate. " +
+                    "The dirty parent stays open, its saved files stay unchanged, and the displaced split mate is archived. " +
+                    "This recovery has no direct inverse.";
             if (plan.RestoreDirty)
                 description += " The restored child will show unsaved changes.";
             if (plan.Dirty)
@@ -1706,11 +1715,25 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
                         .WithField("observation", receipt)
                     : result);
-            var canUndo = receipt["automaticUndo"] is null ||
-                receipt["automaticUndo"] is JsonValue available && available.TryGetValue<bool>(out var allowed) && allowed;
-            var verifiedReport = part.OpenUpgrade is { } package ? WithOpenUpgradePackage(result, package) : result;
+            if (part.LoadedReleaseHash is not null &&
+                (receipt["recoveredReleasedChild"] is not JsonValue recovered || !recovered.TryGetValue<bool>(out var exact) || !exact ||
+                 receipt["automaticUndo"] is not JsonValue reversible || !reversible.TryGetValue<bool>(out var hasInverse) || hasInverse ||
+                 ReceiptText(receipt, "stoppedClosureProof") is null || ReceiptText(receipt, "solvedClosureProof") is null))
+                return FinishInterruptedLive(running.Id, stage, part,
+                    ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify exact loaded-child compensation.")
+                        .WithField("observation", receipt));
+            var canUndo = part.LoadedReleaseHash is null && (receipt["automaticUndo"] is null ||
+                receipt["automaticUndo"] is JsonValue available && available.TryGetValue<bool>(out var allowed) && allowed);
+            if (part.LoadedReleaseHash is not null)
+            {
+                var recoveredResult = ToolResult.Success("Recovered the dirty loaded child and solved its mate after the interrupted restore.");
+                foreach (var field in receipt.Where(field => field.Value is not null && field.Key is not ("ok" or "summary")))
+                    recoveredResult = recoveredResult.WithField(field.Key, field.Value!.DeepClone());
+                return changes.Finish(running.Id, stage, "recovered", undoAvailable: false,
+                    WithBackupDirectory(recoveredResult, running.Id)).ToResult();
+            }
             return changes.Finish(running.Id, stage, part.PriorChangeId is null ? "ok" : "restored",
-                canUndo, canUndo ? WithUndoRoute(verifiedReport, running.Id) : WithBackupDirectory(verifiedReport, running.Id)).ToResult();
+                canUndo, canUndo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id)).ToResult();
         }
         if (running.Package is { Binding: { DryRun: true } binding })
             return FinishDryRun(running, stage, result, binding);
@@ -2130,6 +2153,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 report = report.WithField("siblingLiveBackup", JsonValue.Create(live));
         }
         var outcome = lost ? "sw_lost" : verificationInterrupted ? "verify_incomplete" : "partial";
+        if (!lost && !compensated && result.Error == ErrorCode.Cancelled && stage == ChangeStage.Acting &&
+            scope.PriorLoadedParent is not null && scope.LoadedReleaseHash is null &&
+            ReadLoadedReleaseCheckpoint(id) is { } release)
+        {
+            report = report.WithField("manifestSha256", JsonValue.Create(release.Proof.ManifestSha256))
+                .WithField("loadedReleaseSha256", JsonValue.Create(release.Hash))
+                .WithField("recoveryRequires", JsonValue.Create("Use sw_undo_change with this change ID to request fresh verification and confirmation of the exact interrupted read-only child and split mate."));
+            return changes.Finish(id, stage, outcome, undoAvailable: false, report).ToResult();
+        }
         if (!lost && stage == ChangeStage.Acting && scope is { PriorChangeId: null, Edit.SaveToCurrentPath: false, OpenUpgrade: null } &&
             changes.Find(id)?.Approval is { } approval &&
             LivePartWriteRequest.Parse(approval) is { Plan.LoadedParent: null } approved && approved.ChangeId == id &&
@@ -2140,6 +2172,56 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             return changes.Finish(id, stage, outcome, undoAvailable: true, WithUndoRoute(report, id)).ToResult();
         }
         return changes.Finish(id, stage, outcome, undoAvailable: false, report).ToResult();
+    }
+
+    private string? RetainedLoadedRelease(ChangeRecord prior, InstanceRef instance)
+    {
+        if (prior.Outcome != "partial" || prior.ReportError != ErrorCode.Cancelled ||
+            prior.Instance != new ChangeInstance(instance.Pid, instance.Start) ||
+            !HasLiveApproval(prior) || prior.Report is not { } report ||
+            ReceiptText(report, "loadedReleaseSha256") is not { } hash ||
+            !prior.Stages.Any(step => step.Stage == ChangeStage.Acting) ||
+            prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) ||
+            ReadLoadedReleaseCheckpoint(prior.Id) is not { } current || current.Hash != hash ||
+            ReceiptText(report, "manifestSha256") != current.Proof.ManifestSha256)
+            return null;
+        return hash;
+    }
+
+    private (LoadedChildReleaseCheckpoint Proof, string Hash)? ReadLoadedReleaseCheckpoint(string id)
+    {
+        try
+        {
+            if (changes.Find(id)?.Approval is not { } approval)
+                return null;
+            var request = LivePartWriteRequest.Parse(approval);
+            if (request.ChangeId != id || request.Plan.LoadedParent is null ||
+                isRunning(request.Plan.Scope.Instance.Pid, request.Plan.Scope.Instance.Start) == false)
+                return null;
+            var directory = Path.Combine(backupsDirectory, id);
+            var body = Read(Path.Combine(directory, LoadedChildReleaseCheckpoint.Leaf), 16_384);
+            var proof = LoadedChildReleaseCheckpoint.Parse(body, request);
+            if (proof.IntentSha256 != Hash(Read(Path.Combine(directory, "loaded-child-intent.json"), 32_768)) ||
+                proof.ManifestSha256 != Hash(Read(Path.Combine(directory, "live-part-manifest.json"), 32_768)))
+                return null;
+            return (proof, Hash(body));
+        }
+        catch (Exception error) when (IsLedgerFailure(error))
+        {
+            return null;
+        }
+
+        static string Hash(byte[] body) => Convert.ToHexString(SHA256.HashData(body));
+
+        static byte[] Read(string path, int maximum)
+        {
+            using var file = File.OpenRead(path);
+            if (file.Length is <= 0 || file.Length > maximum)
+                throw new IOException("The retained loaded release record length is invalid.");
+            var bytes = new byte[(int)file.Length];
+            file.ReadExactly(bytes);
+            return bytes;
+        }
     }
 
     private string? TryInterruptedLiveManifestHash(LivePartWriteRequest approved)

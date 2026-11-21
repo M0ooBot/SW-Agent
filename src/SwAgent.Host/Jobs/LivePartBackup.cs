@@ -44,6 +44,7 @@ internal sealed record LivePartBackup(string ChangeId, string PlanHash, string T
             (scope.OpenUpgrade is null ? manifest.DiskSavedVersion is not null :
                 manifest.DiskSavedVersion is not > 0 || !manifest.Pair || manifest.Dirty) ||
             (scope.PriorLoadedParent is null ? manifest.ExpectedLoadedParent is not null :
+                scope.LoadedReleaseHash is null &&
                 !PathIdentity.Comparer.Equals(scope.PriorLoadedParent, manifest.ExpectedLoadedParent?.Path)))
             throw new IOException("The retained live part manifest does not match this change and target.");
         manifest.RequireFiles(directory);
