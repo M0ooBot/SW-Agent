@@ -145,3 +145,24 @@ isolated part. Independent sketch relation and metadata changes remain
 outside this comparison. Pass `--recorded-undo` to the same driver to
 reproduce this control on a prepared Spike 02 fixture.
 See `C:\SwAgentBuild\e2-open-save\divergent-recorded-trial-2.json`.
+
+### Native keyboard Undo through the registered Windows client
+
+A Windows Codex test profile used the developer-installed Debug worker and
+Native AOT shim at `0961dbf` on SOLIDWORKS 2026 SP0. The desktop operator
+changed the extrusion in the native Modify dialog, saved 25 mm with Ctrl+S,
+and pressed Ctrl+Z once. The open part returned to 20 mm with its save flag
+clear and its stamp still 168. A private disk copy reopened at 139,895.80 mm³,
+the measured 25 mm volume. An earlier control using the Instant3D inline
+editor yielded a dirty 20 mm part and a changed stamp after Ctrl+Z.
+
+| Registered-client change | Open part | Independent check at the saved path |
+|---|---|---|
+| Edit `c_01M7YH8PG4NA3YCNSKFDQACM7Y` | 22 mm, dirty, stamp 178 | Original 25 mm volume, physical file identity and SHA-256. |
+| Restore `c_01M7YHAJ1HQZA8524E55SBBNAC` | 20 mm, clean | 114,835.18 mm³, matching the captured 20 mm file. |
+| Undo of restore `c_01M7YHM00XNRPDFC8MP5CYCTPW` | 22 mm, dirty, stamp 178, Default | 139,895.80 mm³ and the original 25 mm bytes at the original path, with a new physical file identity. |
+
+The user clicked **Restore part** for each restore. The original and final
+saved files had SHA-256 `9C53F3D14598D79AB0A84CDE1EF5E2AC3951A800BAE2F718466C4A6BA5D93D0B`.
+The registered responses and independent measurements are under
+`C:\SwAgentBuild\e2-hand-undo-registered`.
