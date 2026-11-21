@@ -20,7 +20,7 @@ internal sealed partial class LiveAssemblyRestoreProbe
             ? fixture.Parent : throw new IOException("The exact disposable saved mated parent is unavailable.");
 
     internal static JsonObject RehearseLoadedForward(AttachedInstance instance, DataRoot data, HiddenDoc<ModelDoc2> hidden,
-        WorkerJournal journal, Func<bool> holding, CancellationToken cancel)
+        WorkerJournal journal, Func<bool> holding, bool replayInverse, CancellationToken cancel)
     {
         var app = (ISldWorks)instance.App;
         _ = LoadedForwardParent(instance);
@@ -36,13 +36,24 @@ internal sealed partial class LiveAssemblyRestoreProbe
         var evidence = new JsonObject { ["backupDirectory"] = group.Path, ["parentArchive"] = lease.Original.Path };
         return scope.WithOwnedAssembly((parent, child, sibling) =>
         {
+            if (replayInverse)
+            {
+                Require(holding() && lease.Scope.Active(app) == lease.Identity &&
+                    lease.Scope.Inventory(app).ToHashSet().SetEquals(lease.Documents) &&
+                    FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk &&
+                    MatchesPin(parentArchive.State, lease.Original.Disk) &&
+                    FileFingerprint.Read(lease.Original.Path) == lease.Original.Disk &&
+                    SameParentOffsetContent(ReadModelState.Capture(parent, full: true, cancel), lease.Original.Observed),
+                    "The exact archived fixture parent changed before marking the dirty control.");
+                parent.SetSaveFlag();
+            }
             var initialParent = ReadModelState.Capture(parent, full: true, cancel);
             var parentContent = LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel).ContentSha256;
             var baselineSibling = ReadPart(sibling);
             using var initial = LivePartState.Capture(child, DimensionName, cancel);
-            Require(!initialParent.Dirty && !initial.Dirty && Near(initial.Metres, .030) &&
+            Require(initialParent.Dirty == replayInverse && !initial.Dirty && Near(initial.Metres, .030) &&
                 SameParentOffsetContent(initialParent, lease.Original.Observed) && baselineSibling == lease.SecondLive,
-                "The measured clean parent or loaded child changed before the forward test.");
+                "The measured parent or clean loaded child changed before the forward test.");
             var original = CopyChild("original");
             InspectChild(original, model =>
             {
@@ -110,29 +121,48 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 });
                 evidence["dirtyChildArchive"] = displaced;
 
-                stage = "reloading-the-original-child-for-teardown";
-                RequireCurrent();
                 using var originalPin = group.OpenForBackup(Path.GetFileName(original));
                 using var dirtyPin = group.OpenForBackup(Path.GetFileName(displaced));
                 Require(MatchesPin(originalPin.State, originalFile) && MatchesPin(dirtyPin.State, displacedFile),
                     "The exact original or dirty descendant archive changed before disposable reload.");
-                using var targetPin = folder.PinForInPlaceEdit(Path.GetFileName(fixture.First), lease.First.Identity);
-                using var reads = new ComReads();
-                var extension = reads.Add(child.Extension)!;
-                using (var current = LivePartState.Capture(child, DimensionName, cancel))
-                    Require(edited.SameLiveState(current, (PartDoc)child),
-                        "The dirty loaded target changed after its independent archive verification.");
-                RequireCurrent();
-                Require(extension.ReloadOrReplace(true, fixture.First, true, true) == 0 && child.IsOpenedReadOnly(),
-                    "The exact backed-up dirty child could not release read-only.");
-                RequireCurrent();
-                LoadedAssemblyFileExchange.Reload(child, fixture.First);
-                RequireCurrent();
-                Require(parent.EditRebuild3() && parent.ForceRebuild3(true), "The parent did not re-solve after fixture reload.");
-                RequireCurrent();
-                using var returned = LivePartState.Capture(child, DimensionName, cancel);
-                Require(!returned.Dirty && initial.SameModel(returned, (PartDoc)child), "The original clean child did not return.");
-                _ = LoadedAssemblyRestoreEvidence.ReadMate(parent, fixture.First, .030, fixture.Second, .030);
+                stage = "reloading-the-original-child";
+                ReloadOriginal(edited);
+                evidence["afterUndo"] = Observe();
+                if (replayInverse)
+                {
+                    stage = "replaying-the-independently-archived-dirty-child";
+                    using var noReplaySave = FileWriteObservation.Arm([fixture.First, fixture.Second, fixture.Parent], cancel);
+                    noReplaySave.CaptureBaseline(cancel);
+                    using var clean = LivePartState.Capture(child, DimensionName, cancel);
+                    Require(!clean.Dirty && initial.SameModel(clean, (PartDoc)child),
+                        "The clean child baseline was lost before replay.");
+                    var replay = new LivePartKitRuntime(app, child, edit, CallerContext.Windows, journal,
+                        () =>
+                        {
+                            using var current = LivePartState.Capture(child, DimensionName, cancel);
+                            Require(clean.SameLiveState(current, (PartDoc)child), "The child changed before dirty replay.");
+                        }, RequireCurrent, _ => { }, cancel);
+                    replay.EditOpenPart(SwPath.From(fixture.First, CallerContext.Windows), editor =>
+                    {
+                        using var batch = replay.BeginBatch(editor);
+                        replay.SetDrivingDimension(editor, edit.Dimension, edit.Metres);
+                    });
+                    replay.RequireComplete();
+                    RequireCurrent();
+                    Require(parent.EditRebuild3() && parent.ForceRebuild3(true), "The assembly did not solve the replayed mate.");
+                    RequireCurrent();
+                    using var replayed = LivePartState.Capture(child, DimensionName, cancel);
+                    Require(replayed.Dirty && edited.SameModel(replayed, (PartDoc)child) && parent.GetSaveFlag(),
+                        "Replay did not exactly recover the archived dirty child under the still-dirty parent.");
+                    _ = LoadedAssemblyRestoreEvidence.ReadMate(parent, fixture.First, edit.Metres, fixture.Second, .030);
+                    Require(noReplaySave.Verify(cancel).Count == 0,
+                        "Continuous file observation reported a change while replaying the dirty child.");
+                    noReplaySave.Dispose();
+                    evidence["afterInverse"] = Observe();
+                    evidence["inverseVerified"] = true;
+                    stage = "returning-original-for-teardown";
+                    ReloadOriginal(replayed);
+                }
                 evidence["returnedForTeardown"] = Observe();
                 _nativeParentLease = lease with { FirstLive = ReadPart(child), SecondLive = ReadPart(sibling) };
                 evidence["cleanupEligible"] = true;
@@ -143,6 +173,29 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 evidence["failure"] = error.Message;
             }
             return evidence;
+
+            void ReloadOriginal(LivePartState dirty)
+            {
+                RequireCurrent();
+                using var targetPin = folder.PinForInPlaceEdit(Path.GetFileName(fixture.First), lease.First.Identity);
+                using var reads = new ComReads();
+                var extension = reads.Add(child.Extension)!;
+                using (var current = LivePartState.Capture(child, DimensionName, cancel))
+                    Require(dirty.SameLiveState(current, (PartDoc)child),
+                        "The dirty loaded target changed after independent archive verification.");
+                RequireCurrent();
+                Require(extension.ReloadOrReplace(true, fixture.First, true, true) == 0 && child.IsOpenedReadOnly(),
+                    "The exact backed-up dirty child could not release read-only.");
+                RequireCurrent();
+                LoadedAssemblyFileExchange.Reload(child, fixture.First);
+                RequireCurrent();
+                Require(parent.EditRebuild3() && parent.ForceRebuild3(true), "The parent did not re-solve after fixture reload.");
+                RequireCurrent();
+                using var returned = LivePartState.Capture(child, DimensionName, cancel);
+                Require(!returned.Dirty && initial.SameModel(returned, (PartDoc)child) && (!replayInverse || parent.GetSaveFlag()),
+                    "The original clean child or the initially dirty parent flag did not return.");
+                _ = LoadedAssemblyRestoreEvidence.ReadMate(parent, fixture.First, .030, fixture.Second, .030);
+            }
 
             string CopyChild(string name)
             {

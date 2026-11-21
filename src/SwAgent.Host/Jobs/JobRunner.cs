@@ -1052,7 +1052,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var observed = LiveAssemblyRestoreProbe.RehearseCleanParent(instance, services.DataRoot, rehearsalArgs, hidden, cancel);
                     return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
                 }
-                if (rehearsalAction == "rehearseLoadedForward")
+                if (rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse")
                 {
                     var arguments = new Payload(rehearsalArgs, "rehearseLoadedForward");
                     _ = arguments.RequiredString("action");
@@ -1065,7 +1065,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var data = LiveStepInputHold.Run(app, instance.Pid, LiveAssemblyRestoreProbe.LoadedForwardParent(instance), run,
                         TimeSpan.FromSeconds(90), services.Send, _ => { },
                         hold => LiveAssemblyRestoreProbe.RehearseLoadedForward(instance, services.DataRoot, hidden, state.Journal,
-                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested,
+                            rehearsalAction == "rehearseLoadedForwardInverse", cancel),
                         services.ReleaseInput, cancel);
                     return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
                 }

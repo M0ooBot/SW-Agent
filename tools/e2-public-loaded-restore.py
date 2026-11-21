@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--resume", type=Path, help="Resume a completed closed edit from the previous harness evidence")
     parser.add_argument("--native-parent-rehearsal", choices=("success", "compensate"),
                         help="Test the in-place native sequence on a separate mated clean divergent fixture")
+    parser.add_argument("--rehearse-forward-inverse", action="store_true",
+                        help="Also verify dirty-child replay beneath the already-dirty parent")
     exercises = parser.add_mutually_exclusive_group()
     exercises.add_argument("--exercise-loaded-forward", action="store_true",
                            help="Reproduce public forward refusal and privately measure the loaded child Batch")
@@ -66,6 +68,8 @@ def main():
         parser.error("The full bridge restart control requires the guarded registered installation.")
     if args.native_parent_rehearsal and (not args.exercise_native_parent or args.resume):
         parser.error("The clean-parent rehearsal requires a fresh native parent fixture and a new desktop Undo.")
+    if args.rehearse_forward_inverse and not args.exercise_loaded_forward:
+        parser.error("The inverse rehearsal requires the loaded forward exercise.")
     args.tray = True
     scripts = Path(__file__).resolve().parent
     connect = run_path(str(scripts / "e2-holdoff-probe.py"))["connect"]
@@ -233,7 +237,8 @@ def main():
                 evidence["forwardRefusalStages"] = [step["stage"] for step in record["stages"]]
                 require(evidence["forwardRefusalStages"] == ["queued", "preflight", "done"],
                         "The public loaded-child refusal advanced beyond preflight.")
-                observed = tool("test_job", what="undoProbe", args={"action": "rehearseLoadedForward"},
+                observed = tool("test_job", what="undoProbe", args={"action": "rehearseLoadedForwardInverse" if args.rehearse_forward_inverse
+                                                                    else "rehearseLoadedForward"},
                                 timeoutSeconds=90, deadline=monotonic() + 100)
                 result = observed.get("value") if observed.get("ok") else None
                 evidence["forwardRehearsal"] = result or observed
@@ -245,7 +250,8 @@ def main():
                     evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
                     require(evidence["inventory"].get("value") == [], "The exact loaded forward test fixture did not close.")
                 evidence["passed"] = bool(result and result.get("forwardVerified") and result.get("cleanupEligible")
-                                          and evidence.get("cleanup", {}).get("ok"))
+                                          and evidence.get("cleanup", {}).get("ok")
+                                          and (not args.rehearse_forward_inverse or result.get("inverseVerified")))
                 return
             if args.exercise_native_parent:
                 initial = fixture("openNativeParentUndo", changeId=edit["changeId"])
