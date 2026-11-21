@@ -234,6 +234,27 @@ unsaved 22 mm state. Both controls verified empty final inventories.
 `privateRebuildPassed` applies to this standalone experiment. The stricter
 capture outcomes and public live-write gate keep their original requirements.
 
+#### Attended private rebuild and restore
+
+On November 20, 2026, the user edited `Boss-Extrude1` from 20 to 25 mm,
+saved, and pressed Ctrl+Z once in SOLIDWORKS 2026 SP0. The worker sampled
+25 mm after the save and 20 mm after Undo. Both samples had a clear save
+flag and update stamp 148. Throughout private verification the open part
+kept its 20 mm state. Its disk fingerprint was preserved, and the original
+reopened clean at 25 mm.
+
+The initial copy returned save warning 2. Its hidden working clone returned
+load warning 32 on first open. After a private rebuild, the clone saved and
+independently reopened with zero errors and warnings. Its volume was
+114,835.18 mm³. The independent 25 mm disk archive measured 139,895.80 mm³.
+
+The separate restore control used the exact rebuilt file from this hand Undo
+(SHA-256 `8485553B0264E6163FA26F907B5BD914831B89D4A2B76D9A599ECEEFB530C40A`).
+Restore reopened its target at 20 mm. Undo of the restore recovered that
+target's exact pre-restore 25 mm disk bytes and the known unsaved 22 mm
+edit in its window. A separate document query found zero documents.
+The local trace is `C:\SwAgentBuild\e2-component-rebuild-166b139\attended-hand-undo-80760.json`.
+
 ## Standalone restore control
 
 The opt-in Debug worker can exercise the restore mechanics using a prepared
@@ -273,6 +294,6 @@ the worker preserved the source. The classifier correctly returned
 `fixturePassed: false` with all observations present.
 
 `roundTripPassed` covers the generated standalone part and replay of its one
-known dimension. The clean hand-Undo capture, arbitrary unsaved edits and
-loaded dependencies still need independent evidence. A failure names its stage
+known dimension. The attended trial above also verified the hand-Undo baseline.
+Arbitrary unsaved edits and divergent loaded dependencies still need independent evidence. A failure names its stage
 and retains the files in the trial directory. The public live restore gate stays closed.

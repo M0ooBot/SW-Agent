@@ -99,14 +99,16 @@ diagnostic build records warning bits and both state samples when available. Its
 found the 20 mm source already dirty and declined to save. [Capture evidence](spikes/phaseE-live-part-capture.md#attended-hand-undo-november-20)
 
 The latest opt-in Smoke layout is under
-`C:\SwAgentBuild\e2-recorded-7e3d661\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
+`C:\SwAgentBuild\e2-component-rebuild-166b139\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
 The recorded API Undo reproduced a clean 20 mm part with 25 mm saved in four unattended
 trials. The standard copy dirtied the original. With `AvoidRebuildOnSave`, the copy
 preserved its immediate state and returned `NeedsRebuild`. A subsequent live-volume
 read dirtied the original. Measuring only private copies preserved the clean original
 through verification and cleanup. A hidden clone subsequently rebuilt and reopened with
 zero warnings, and its exact bytes passed the generated restore and undo control.
-The next attended check is a clean hand Undo through that route. [Private rebuild evidence](spikes/phaseE-live-part-capture.md#private-rebuild-candidate)
+The attended Ctrl+Z trial also passed. The live part stayed clean at 20 mm,
+its disk file reopened at 25 mm, and the restore control used the exact
+rebuilt baseline from the hand Undo. [Attended evidence](spikes/phaseE-live-part-capture.md#attended-private-rebuild-and-restore)
 
 The new open-assembly trial verified actual movement of the mated component and preserved
 an unsaved mate and plane rename. The in-place rebuild dirtied a previously clean parent.
