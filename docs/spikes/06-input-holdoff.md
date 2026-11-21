@@ -1,9 +1,13 @@
 # Spike 6 — Input hold-off
 
-The [2026-11-20 follow-up](#2026-11-20-host-owned-hold-off) covers the floating PropertyManager
-edit and its model diff using an opt-in Host build.
+The opt-in Host trials on SOLIDWORKS 2026 SP0 verified a floating PropertyManager edit,
+both tray actions, the five-second input-thread stall and keyboard focus after a taskbar click.
+A separate maximized-window trial measured the SOLIDWORKS dialog's position while the operator
+typed in another app. Keyboard focus immediately after dismissing that dialog, an idle floating
+PropertyManager and input release at a production job deadline still need measurements.
+[Host trials](#2026-11-20-host-owned-hold-off) · [Modal focus trial](#maximized-frame-and-overlapping-foreground-witness)
 
-**Status: answered 2026-11-19, except the release key. The coordinator decided P6-1 to P6-6 the same day. The re-run
+**Original findings from 2026-11-19. The coordinator decided P6-1 to P6-6 the same day. The re-run
 P6-7 (the same night: part D twice, then part E) tested the way out (P6-2). A click on SolidWorks brought it to the
 front, and Esc Esc then ended the hold-off. A single, a held, a slow (2 s) and a 0.72 s pair of Esc did not. Esc on
 SolidWorks' own box closed the box and left the hold-off on. The wheel is swallowed. A floating CommandManager stayed
