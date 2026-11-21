@@ -1397,9 +1397,17 @@ The dialog is a WPF window from the tray app:
   documents that reference a target are expected to turn dirty (editing a part marks the
   assemblies using it modified: SW-Macro-Database
   `entries/assemblies/12-rebuild-scope-and-the-save-flag.md`) and are listed under
-  `dirtiedReferencing`, not failed, as long as their feature count and update stamp match the
-  baseline; a feature added to or removed from one of them (a mate added in the user's assembly) is
-  a failure. *Adopted 2026-11-19 (P2-7, spike 2 user half):* every committed hand edit sets the save
+  `dirtiedReferencing` when their feature count and update stamp match the baseline.
+  **Loaded-child mate solve (approved 2026-11-21).** For a qualified edit or restore of one
+  loaded child, the worker may accept a parent stamp change confined to its own native mate
+  solve. Before acting, rehearse that solve on independent native copies and record the stamp
+  delta and expected mate geometry. Check the live parent's stamp immediately before the
+  solve, then require the exact rehearsed delta immediately afterward. Verify parent structure
+  and content, child and sibling state, solved mate positions, and the original saved files
+  independently. An unexplained stamp change, a new or removed feature or mate, or a
+  mismatch in any of those checks fails verification. A stale change record still requires its
+  own preconditions to match before a restore can act.
+  *Adopted 2026-11-19 (P2-7, spike 2 user half):* every committed hand edit sets the save
   flag just as the job would, and the user can make hand edits during act even under the input
   hold-off, through SolidWorks' tool windows (§8.4), so the flag cannot tell the user's edit from the
   job's. Trade-off: a script that dirties an unrelated document is listed, not failed.
