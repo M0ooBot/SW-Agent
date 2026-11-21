@@ -171,13 +171,15 @@ public sealed class WriteUndoTests
         Assert.Equal("restored", (await Final(client, pending["id"]!.GetValue<string>()))["outcome"]!.GetValue<string>());
     }
 
-    [Fact]
-    public async Task Live_edit_and_two_explicit_restores_use_the_same_durable_gate()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Live_edit_and_two_explicit_restores_use_the_same_durable_gate(bool loadedChild)
     {
         var presenter = new Presenter();
         await using var bridge = await Ready(new BridgeSetup
         {
-            WorkerArgs = ["--fake-attached", "4242", "--fake-live-part-edit"],
+            WorkerArgs = ["--fake-attached", "4242", loadedChild ? "--fake-loaded-child-edit" : "--fake-live-part-edit"],
             InlineWindow = TimeSpan.FromMilliseconds(100),
             WriteApprovalPresenter = presenter,
         });
@@ -210,6 +212,14 @@ public sealed class WriteUndoTests
             Assert.Contains(shouldReplay ? "from 20 mm to 22 mm" : "from 22 mm to 20 mm", review.Purpose, StringComparison.Ordinal);
             Assert.Contains(review.Paths, path => path.Path.EndsWith("live-baseline.SLDPRT", StringComparison.Ordinal));
             var approval = LivePartWriteRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+            if (loadedChild)
+            {
+                var parent = Assert.IsType<LivePartLoadedParent>(approval.Plan.LoadedParent);
+                Assert.Equal(parent.Path, approval.Plan.Scope.PriorLoadedParent);
+                Assert.Contains(review.Paths, path => path.Path == parent.Path && path.Role == "Keep referencing assembly open");
+                Assert.Contains("The three saved files remain unchanged.", review.Purpose, StringComparison.Ordinal);
+                Assert.DoesNotContain("Close and reopen", review.Purpose, StringComparison.Ordinal);
+            }
             Assert.Equal(previous, approval.Plan.Scope.PriorChangeId);
             Assert.Equal(new string('D', 64), approval.Plan.Scope.PriorManifestHash);
             Assert.Equal(shouldReplay, approval.Plan.RestoreDirty);

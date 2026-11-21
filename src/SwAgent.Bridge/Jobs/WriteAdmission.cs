@@ -664,7 +664,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             prior.Report is not { } receipt || ReceiptText(receipt, "manifestSha256") is not { } manifestHash ||
                             !IsSha256(manifestHash))
                             throw new ArgumentException("The retained approval does not identify the original live part change.");
-                        livePart = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, manifestHash);
+                        if (approved.Plan.LoadedParent is not null &&
+                            (approved.Plan.Scope.Instance != instance ||
+                             !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.LoadedChildCapability)))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
+                                "The original loaded parent and worker capability are required for this child restore."));
+                        livePart = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, manifestHash,
+                            approved.Plan.LoadedParent?.Path);
                         preflight = livePart.ToPayload();
                         (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, UndoTool, "Inspect live part backup restore");
                     }
@@ -870,6 +876,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         WriteCapabilities.LoadedAssemblyRestore)) &&
                     (running.LivePart?.Edit.SaveToCurrentPath != true || HasCapability(state, running.Instance,
                         running.WorkerGeneration, LivePartWriteScope.SaveCapability)) &&
+                    (running.LoadedChildParent is null || HasCapability(state, running.Instance,
+                        running.WorkerGeneration, LivePartWriteScope.LoadedChildCapability)) &&
                     (running.NativeClosure is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.NativePartClosure)) &&
                     (running.Export?.ScriptRoles is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ScopedFileScripts)) &&
                     (running.Provenance is not { } provenance || HasCapability(state, running.Instance, running.WorkerGeneration,
@@ -1022,6 +1030,26 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var intent = new LivePartWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
         _ = LivePartWriteRequest.Parse(payload);
+        running.LoadedChildParent = plan.LoadedParent;
+        if (plan.LoadedParent is { } parent)
+        {
+            if (scope.PriorChangeId is not { } prior)
+                return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, null);
+            var description = $"Restore {scope.Edit.Dimension} from {DescribeRestoreLength(plan.LiveMetres)} to " +
+                $"{DescribeRestoreLength(plan.RestoreMetres!.Value)} in the loaded part and solve its existing mate. " +
+                $"The parent stays open with its existing unsaved state. The three saved files remain unchanged.";
+            if (plan.RestoreDirty)
+                description += " The restored child will show unsaved changes.";
+            if (plan.Dirty)
+                description += " The displaced unsaved child state will be independently backed up.";
+            var loadedReview = Approval(running, "restore live part from backup", description, "Restore", scope.Edit.Target, null,
+                [new("Restore loaded part in memory", scope.Edit.Target, plan.Disk.Sha256),
+                 new("Keep referencing assembly open", parent.Path, parent.Disk.Sha256),
+                 new("Preserve other component", parent.SiblingPath, parent.SiblingDisk.Sha256),
+                 new("Retained native copy", Path.Combine(backupsDirectory, prior, "live-baseline.SLDPRT"), plan.RestoreLive!.Sha256)],
+                Path.GetDirectoryName(scope.Edit.Target)!, intent.PlanHash, 1);
+            return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, loadedReview);
+        }
         if (scope.PriorChangeId is not { } previous)
         {
             var save = scope.Edit.SaveToCurrentPath ? Approval(running, "modifies-models",
@@ -1476,9 +1504,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
                 ReceiptText(receipt, "changeId") != running.Id ||
                 !IsSha256(ReceiptText(receipt, "manifestSha256")) ||
-                !PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), part.Edit.Target))
+                !PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), part.Edit.Target) ||
+                running.LoadedChildParent is { } parent &&
+                (!PathIdentity.Comparer.Equals(ReceiptText(receipt, "parent"), parent.Path) ||
+                 !PathIdentity.Comparer.Equals(ReceiptText(receipt, "sibling"), parent.SiblingPath) ||
+                 ReceiptText(receipt, "parentDiskSha256") != parent.Disk.Sha256 ||
+                 ReceiptText(receipt, "siblingDiskSha256") != parent.SiblingDisk.Sha256 ||
+                 receipt["parentSaveFlag"] is not JsonValue parentFlag || !parentFlag.TryGetValue<bool>(out var dirty) || !dirty))
                 return FinishInterruptedLive(running.Id, stage, result.Ok
                     ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
+                        .WithField("observation", receipt)
                     : result);
             var canUndo = receipt["automaticUndo"] is null ||
                 receipt["automaticUndo"] is JsonValue available && available.TryGetValue<bool>(out var allowed) && allowed;
@@ -1892,6 +1927,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WriteNativeClosure? NativeClosure { get; set; }
         public WriteLoadedAssembly? LoadedAssembly { get; set; }
         public LivePartWriteScope? LivePart { get; init; }
+        public LivePartLoadedParent? LoadedChildParent { get; set; }
         public CreatedPartWriteScope? CreatedPart { get; init; }
         public FirstSaveWriteScope? FirstSave { get; init; }
         public ResolvedConfigurationSplit? Split { get; init; }

@@ -2,12 +2,14 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using SwAgent.Core.Paths;
 
 namespace SwAgent.Core.Ipc;
 
 /// <summary>The live target and optionally the previous change whose backed up state should be restored.</summary>
 public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionEdit Edit, string? PriorChangeId = null,
-    string? PriorPlanHash = null, string? PriorManifestHash = null)
+    string? PriorPlanHash = null, string? PriorManifestHash = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorLoadedParent = null)
 {
     /// <summary>The internal STA preflight job.</summary>
     public const string Tool = "live_part_write_preflight";
@@ -17,6 +19,9 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
 
     /// <summary>The experimental worker can save one approved open part in place.</summary>
     public const string SaveCapability = "live-part-save-current-path-v1";
+
+    /// <summary>The worker can preserve an already-dirty assembly while editing and restoring one loaded child.</summary>
+    public const string LoadedChildCapability = "loaded-child-dimension-write-v1";
 
     /// <summary>Serializes the scope for preflight.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.LivePartWriteScope);
@@ -38,14 +43,42 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
             PriorChangeId is not null && (!WriteActRequest.IsChangeId(PriorChangeId) || !IsHash(PriorPlanHash) || !IsHash(PriorManifestHash)))
             throw new ArgumentException("The live part scope is invalid.");
         Edit.Validate();
+        if (PriorLoadedParent is not null && (PriorChangeId is null || Edit.SaveToCurrentPath ||
+            !LivePartLoadedParent.IsNativePath(PriorLoadedParent, ".sldasm")))
+            throw new ArgumentException("The retained loaded-child scope is invalid.");
     }
 
     internal static bool IsHash(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
 }
 
+/// <summary>The exact kept-open parent and untouched loaded sibling in an approved live child edit.</summary>
+public sealed record LivePartLoadedParent(string Path, WriteFileState Disk, string ContentSha256, int Stamp,
+    string MateSha256, string SiblingPath, WriteFileState SiblingDisk, string SiblingStateSha256,
+    int SiblingStamp, double SiblingMetres)
+{
+    /// <summary>The qualified extrusion dimension for the preserving loaded path.</summary>
+    public const string Dimension = "D1@Boss-Extrude1";
+
+    internal bool IsValidFor(LivePartWriteScope scope) =>
+        !scope.Edit.SaveToCurrentPath &&
+        scope.Edit.Dimension == Dimension &&
+        IsNativePath(Path, ".sldasm") && IsNativePath(SiblingPath, ".sldprt") &&
+        !PathIdentity.Comparer.Equals(SiblingPath, scope.Edit.Target) &&
+        (scope.PriorChangeId is null || PathIdentity.Comparer.Equals(Path, scope.PriorLoadedParent)) &&
+        ClosedStepPlan.IsFingerprint(Disk) && ClosedStepPlan.IsFingerprint(SiblingDisk) &&
+        LivePartWriteScope.IsHash(ContentSha256) && LivePartWriteScope.IsHash(MateSha256) &&
+        LivePartWriteScope.IsHash(SiblingStateSha256) && double.IsFinite(SiblingMetres) && SiblingMetres > 0;
+
+    internal static bool IsNativePath(string path, string extension) =>
+        PathTranslator.TryToWindows(path, CallerInfo.Windows, out var normalized, out _) &&
+        PathIdentity.Comparer.Equals(normalized, path) &&
+        string.Equals(System.IO.Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase);
+}
+
 /// <summary>Evidence presented and bound before the worker starts its durable backups.</summary>
 public sealed record LivePartWritePlan(LivePartWriteScope Scope, string Token, WriteFileState Disk, double LiveMetres, bool Dirty,
-    WriteFileState? RestoreDisk = null, WriteFileState? RestoreLive = null, double? RestoreMetres = null, bool RestoreDirty = false)
+    WriteFileState? RestoreDisk = null, WriteFileState? RestoreLive = null, double? RestoreMetres = null, bool RestoreDirty = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LivePartLoadedParent? LoadedParent = null)
 {
     /// <summary>Hashes the exact approved evidence for the durable boundary.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -67,6 +100,12 @@ public sealed record LivePartWritePlan(LivePartWriteScope Scope, string Token, W
     {
         if (Scope is null || !LivePartWriteScope.IsHash(Token) || !ClosedStepPlan.IsFingerprint(Disk) ||
             !double.IsFinite(LiveMetres) ||
+            (LoadedParent is null ? Scope.PriorLoadedParent is not null : !LoadedParent.IsValidFor(Scope)) ||
+            (LoadedParent is { } parent &&
+                (parent.Disk.Identity == Disk.Identity || parent.SiblingDisk.Identity == Disk.Identity ||
+                 parent.Disk.Identity == parent.SiblingDisk.Identity ||
+                 (Scope.PriorChangeId is null ? Dirty : RestoreDisk is not { } restore ||
+                     restore.Length != Disk.Length || restore.Sha256 != Disk.Sha256))) ||
             (Scope.PriorChangeId is null
                 ? RestoreDisk is not null || RestoreLive is not null || RestoreMetres is not null || RestoreDirty
                 : !ClosedStepPlan.IsFingerprint(RestoreDisk) || !ClosedStepPlan.IsFingerprint(RestoreLive) ||

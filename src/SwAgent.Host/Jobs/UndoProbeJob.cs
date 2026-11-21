@@ -92,7 +92,7 @@ internal static class UndoProbeJob
         }
 
 #if HOLD_OFF_PROBE
-        if (action is "openNativeParentUndo" or "observeNativeParentSaved" or "observeNativeParentUndo" or "closeNativeParentUndo")
+        if (action is "openNativeParentUndo" or "openPublicLoadedChild" or "observeNativeParentSaved" or "observeNativeParentUndo" or "closeNativeParentUndo")
         {
             var change = args.OptionalString("changeId") ?? string.Empty;
             args.RejectUnknown();

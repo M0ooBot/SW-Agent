@@ -18,16 +18,24 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
     private PreparedSave? _preparedSave;
 
     internal static void Observe(ISldWorks app, string path, string dimension, string id,
-        string expected, WriteFileState saved, CancellationToken cancel)
+        string expected, WriteFileState saved, CancellationToken cancel) =>
+        Observe(app, path, dimension, id, expected, saved, visible: true, cancel);
+
+    internal static void ObserveLoaded(ISldWorks app, string path, string dimension, string id,
+        string expected, WriteFileState saved, CancellationToken cancel) =>
+        Observe(app, path, dimension, id, expected, saved, visible: false, cancel);
+
+    private static void Observe(ISldWorks app, string path, string dimension, string id,
+        string expected, WriteFileState saved, bool visible, CancellationToken cancel)
     {
         var open = app.GetOpenDocumentByName(path);
         UiDocumentScope? scope = new();
         ReadSessionNotices? notices = null;
         try
         {
-            if (open is not ModelDoc2 model || model is not PartDoc || !model.Visible || model.IsOpenedReadOnly() ||
+            if (open is not ModelDoc2 model || model is not PartDoc || model.Visible != visible || model.IsOpenedReadOnly() ||
                 !PathIdentity.Comparer.Equals(model.GetPathName(), path))
-                throw new IOException("The dirty result no longer has its visible writable model.");
+                throw new IOException("The dirty result no longer has its expected writable model.");
             var identity = scope.Identify(model);
             notices = new ReadSessionNotices(app);
             var stamp = model.GetUpdateStamp();

@@ -10,6 +10,23 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Checks the narrow in-place assembly route before any child release or mutation.</summary>
 internal sealed class LiveAssemblyWriteScope(string parentPath, string firstPath, string secondPath, AttachedInstance instance)
 {
+    internal static (string Parent, string Sibling)? DiscoverLoadedChild(string path, AttachedInstance instance,
+        WriteOwnership ownership)
+    {
+        var targets = DocumentWritePreflight.Classify([path], instance.Pid, ownership.Instances, ownership.Problems);
+        if (targets is not [{ State: DocumentWritePreflight.State.Loaded } loaded])
+            return null;
+        var session = ownership.Instances.Single(value => value.Pid == instance.Pid);
+        if (ownership.Problems.Length == 0 && PathIdentity.Comparer.Equals(loaded.SavedPath, path) &&
+            session.References.Length == 2 && session.References.Where(reference =>
+                PathIdentity.Comparer.Equals(reference.Held, path)).ToArray() is [var owned] &&
+            session.References.Where(reference =>
+                !PathIdentity.Comparer.Equals(reference.Held, path) &&
+                PathIdentity.Comparer.Equals(reference.Holder, owned.Holder)).ToArray() is [var other])
+            return (owned.Holder, other.Held);
+        throw new IOException($"No qualified in-place edit can preserve the referencing documents for {loaded.Display}.");
+    }
+
     internal T WithOwnedAssembly<T>(Func<ModelDoc2, ModelDoc2, ModelDoc2, T> action, CancellationToken cancel,
         bool allowReleased = false)
     {

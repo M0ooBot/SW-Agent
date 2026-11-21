@@ -43,6 +43,8 @@ def main():
     parser.add_argument("--rehearse-forward-inverse", action="store_true",
                         help="Also verify dirty-child replay beneath the already-dirty parent")
     exercises = parser.add_mutually_exclusive_group()
+    exercises.add_argument("--exercise-public-loaded-child", action="store_true",
+                           help="Confirm and independently verify the real public loaded edit and both restore directions")
     exercises.add_argument("--exercise-loaded-forward", action="store_true",
                            help="Reproduce public forward refusal and privately measure the loaded child Batch")
     exercises.add_argument("--exercise-native-parent", action="store_true",
@@ -210,7 +212,7 @@ def main():
                         "The verified parent archive or independently verified empty cleanup is missing.")
 
             prepare_mode = "public-batch-prepare"
-            if args.native_parent_rehearsal or args.exercise_loaded_forward:
+            if args.native_parent_rehearsal or args.exercise_loaded_forward or args.exercise_public_loaded_child:
                 prepare_mode = "public-native-mated-parent-prepare"
             elif args.exercise_native_parent:
                 prepare_mode = "public-native-parent-prepare"
@@ -222,6 +224,66 @@ def main():
                           purpose="Save both exact closed disposable parts at 30 mm", targets=[first, second],
                           params={"dimension": "D1@Boss-Extrude1", "metres": .030})
             require(edit.get("outcome") == "ok" and edit.get("undo") == "backup", "The public closed batch did not verify.")
+            if args.exercise_public_loaded_child:
+                initial = fixture("openPublicLoadedChild", changeId=edit["changeId"])
+                evidence["before"] = initial
+                params = {"dimension": "D1@Boss-Extrude1", "metres": .022}
+                refusal = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
+                                 purpose="Verify refusal under a clean parent", targets=[first], params=params,
+                                 deadline=monotonic() + 45)
+                evidence["clearParentRefusal"] = refusal
+                require(not refusal.get("ok") and "must already be dirty" in refusal.get("error", {}).get("message", "") and
+                        initial["parentPath"] in refusal.get("error", {}).get("message", ""),
+                        "A clean parent should be named and refused before its native solve.")
+                evidence["dirtyBaseline"] = fixture("markPublicLoadedChildParentDirty")
+                hashes = tuple(evidence["dirtyBaseline"][key] for key in ("ChildDisk", "ParentDisk", "SiblingDisk"))
+
+                def verify_sample(label, receipt, value, dirty):
+                    require(receipt.get("ok") and receipt.get("stage") == "verified" and receipt.get("undo") == "backup",
+                            f"The public loaded {label} did not verify with an inverse: {receipt}")
+                    sample = fixture("observePublicLoadedChild")
+                    evidence[label + "IndependentSample"] = sample
+                    assembly = sample["Assembly"]
+                    expected_z = .040 + value
+                    require(isclose(sample["Child"]["Depth"], value, abs_tol=1e-7)
+                            and sample["Child"]["Dirty"] == dirty and assembly["ParentDirty"]
+                            and isclose(sample["DiskChild"]["Depth"], .030, abs_tol=1e-7)
+                            and not sample["DiskChild"]["Dirty"]
+                            and isclose(sample["Sibling"]["Depth"], .030, abs_tol=1e-7) and not sample["Sibling"]["Dirty"]
+                            and isclose(sample["ParentOffset"], .020, abs_tol=1e-7)
+                            and isclose(assembly["FacePoints"][0][2], expected_z, abs_tol=1e-7)
+                            and isclose(assembly["FollowerPose"][11], expected_z, abs_tol=1e-7)
+                            and tuple(sample[key] for key in ("ChildDisk", "ParentDisk", "SiblingDisk")) == hashes,
+                            f"The independent loaded {label} sample missed the approved live or saved state.")
+
+                result = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
+                                purpose="Change the controlled loaded child to 22 mm in memory",
+                                targets=[first], params=params, deadline=monotonic() + 120)
+                evidence["publicLoadedEdit"] = result
+                if not result.get("ok"):
+                    observation = tool("test_job", what="undoProbe", args={"action": "sealPublicLoadedChildCleanup"},
+                                       timeoutSeconds=90, deadline=monotonic() + 100)
+                    evidence["failedEditCleanupEligibility"] = observation
+                    if observation.get("ok"):
+                        evidence["cleanup"] = fixture("closeNativeParentUndo")
+                        evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                verify_sample("forward", result, .022, True)
+                undo = action("loadedUndo", "Restore", "sw_undo_change", changeId=result["changeId"])
+                evidence["publicLoadedUndo"] = undo
+                verify_sample("undo", undo, .030, False)
+                inverse = action("loadedInverse", "Restore", "sw_undo_change", changeId=undo["changeId"])
+                evidence["publicLoadedInverse"] = inverse
+                verify_sample("inverse", inverse, .022, True)
+                teardown = action("loadedTeardown", "Restore", "sw_undo_change", changeId=inverse["changeId"])
+                evidence["publicLoadedTeardown"] = teardown
+                verify_sample("teardown", teardown, .030, False)
+                evidence["cleanupSample"] = fixture("sealPublicLoadedChildCleanup")
+                evidence["cleanup"] = fixture("closeNativeParentUndo")
+                evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                require(evidence["inventory"].get("value") == [], "The public fixture did not cleanly close.")
+                evidence["passed"] = True
+                return
+
             if args.exercise_loaded_forward:
                 initial = fixture("openNativeParentUndo", changeId=edit["changeId"])
                 evidence["before"] = initial

@@ -27,6 +27,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true' And '$(EnableLoadedChildWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LOADED_CHILD_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(EnableLivePartWriteRelease)' != 'false'">
     <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_RELEASE</DefineConstants>
   </PropertyGroup>

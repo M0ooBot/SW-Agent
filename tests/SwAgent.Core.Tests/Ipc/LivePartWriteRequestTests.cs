@@ -63,6 +63,27 @@ public sealed class LivePartWriteRequestTests
         Assert.Throws<ArgumentException>(() => LivePartWriteRequest.Parse(JsonSerializer.SerializeToElement(tampered)));
     }
 
+    [Fact]
+    public void Loaded_child_approval_binds_the_parent_and_sibling_and_cannot_fall_back_to_standalone_restore()
+    {
+        var hash = new string('A', 64);
+        var parent = new LivePartLoadedParent(@"C:\models\assembly.SLDASM", Disk with { Identity = new(1, 9, 10) },
+            hash, 10, hash, @"C:\models\other.SLDPRT", Disk with { Identity = new(1, 7, 8) }, hash, 11, .030);
+        var scope = new LivePartWriteScope(Instance, Edit, "c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", hash, hash, parent.Path);
+        var plan = new LivePartWritePlan(scope, hash, Disk, .022, true, Disk, Disk, .030, LoadedParent: parent);
+        var request = new LivePartWriteRequest(Change, "session", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        Assert.Equal(request, LivePartWriteRequest.Parse(request.ToPayload()));
+
+        var tampered = JsonNode.Parse(request.ToPayload().GetRawText())!;
+        tampered[LivePartWriteRequest.ApprovalField]!["loadedParent"]!["siblingMetres"] = .025;
+        Assert.Throws<ArgumentException>(() => LivePartWriteRequest.Parse(JsonSerializer.SerializeToElement(tampered)));
+        Assert.Throws<ArgumentException>(() => LivePartWritePlan.Read((plan with { LoadedParent = null }).ToJson()));
+        Assert.Throws<ArgumentException>(() => LivePartWritePlan.Read((plan with
+        {
+            LoadedParent = parent with { SiblingPath = Part },
+        }).ToJson()));
+    }
+
     private static JsonElement Snippet(string code, string[] targets, string effect = "edits-open-document") => JsonSerializer.SerializeToElement(new
     {
         code,

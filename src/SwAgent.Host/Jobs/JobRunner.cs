@@ -47,6 +47,7 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal bool LivePartWrites { get; init; }
+    internal bool LoadedChildWrites { get; init; }
     internal bool LoadedAssemblyRestores { get; init; }
     internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
@@ -467,6 +468,7 @@ internal sealed class JobRunner(JobRunnerServices services)
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
         }
         if (!services.LivePartWrites || request.Plan.Scope.Edit.SaveToCurrentPath && !services.LivePartSaves ||
+            request.Plan.LoadedParent is not null && !services.LoadedChildWrites ||
             services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), JobTiming.Zero);
 
@@ -496,11 +498,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                         services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
                     var caller = CallerContext.FromCallerInfo(run.Caller);
                     services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
-                    return LiveStepInputHold.Run(app, instance.Pid, scope.Edit.Target, run,
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.LoadedParent?.Path ?? scope.Edit.Target, run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
-                        hold => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, writableHidden, state.Journal,
-                            boundary, Execute, findings.Add, RestoreFailed,
-                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel), services.ReleaseInput, cancel);
+                        hold => request.Plan.LoadedParent is not null
+                            ? LoadedChildWrite.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                                boundary, Execute, findings.Add, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel)
+                            : LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, writableHidden, state.Journal,
+                                boundary, Execute, findings.Add, RestoreFailed, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
 
                     void RestoreFailed(string detail)
                     {
@@ -862,7 +867,13 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (scope.Edit.SaveToCurrentPath && !services.LivePartSaves)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The explicit open-part save is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-                var observed = LivePartWritePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel);
+                if (scope.Instance != new InstanceRef(instance.Pid, instance.Started))
+                    return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
+                if (scope.PriorLoadedParent is not null && !services.LoadedChildWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "Loaded-child restore is unavailable in this worker."), clock.ElapsedMilliseconds);
+                var observed = services.LoadedChildWrites
+                    ? LoadedChildWrite.Inspect(scope, instance, services.DataRoot, services.Sta, cancel) : null;
+                observed ??= LivePartWritePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel);
                 return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
             }
             if (run.Tool == DocumentWriteInspection.Tool)
@@ -1056,7 +1067,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var observed = LiveAssemblyRestoreProbe.RehearseCleanParent(instance, services.DataRoot, rehearsalArgs, hidden, cancel);
                     return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
                 }
-                if (rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse")
+                if (rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse" or
+                    "markPublicLoadedChildParentDirty" or "observePublicLoadedChild" or "sealPublicLoadedChildCleanup")
                 {
                     var arguments = new Payload(rehearsalArgs, "rehearseLoadedForward");
                     _ = arguments.RequiredString("action");
@@ -1068,9 +1080,12 @@ internal sealed class JobRunner(JobRunnerServices services)
                         services.Log, services.Time);
                     var data = LiveStepInputHold.Run(app, instance.Pid, LiveAssemblyRestoreProbe.LoadedForwardParent(instance), run,
                         TimeSpan.FromSeconds(90), services.Send, _ => { },
-                        hold => LiveAssemblyRestoreProbe.RehearseLoadedForward(instance, services.DataRoot, hidden, state.Journal,
-                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested,
-                            rehearsalAction == "rehearseLoadedForwardInverse", cancel),
+                        hold => rehearsalAction is "rehearseLoadedForward" or "rehearseLoadedForwardInverse"
+                            ? LiveAssemblyRestoreProbe.RehearseLoadedForward(instance, services.DataRoot, hidden, state.Journal,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested,
+                                rehearsalAction == "rehearseLoadedForwardInverse", cancel)
+                            : LiveAssemblyRestoreProbe.SamplePublicLoadedChild(instance, services.DataRoot, hidden, rehearsalAction,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
                         services.ReleaseInput, cancel);
                     return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
                 }

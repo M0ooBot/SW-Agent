@@ -43,13 +43,14 @@ internal sealed partial class LiveAssemblyRestoreProbe
         CancellationToken cancel)
     {
         var generation = FixtureGeneration.Read(app);
+        var opening = action is "openNativeParentUndo" or "openPublicLoadedChild";
         if (action == "openNativeParentUndo" && _preparedPublicBatch is null && app.GetDocumentCount() == 4)
             _preparedPublicBatch = RebindPublicBatch(app, data, change, generation) with { NativeParent = true };
         if (_preparedPublicBatch is not { NativeParent: true } fixture || fixture.Generation != generation)
             throw new IOException("Prepare the exact native Undo parent fixture in this worker first.");
         using var folder = OutputDirectory.Pin(Path.GetDirectoryName(fixture.Parent)!, fixture.Directory);
         using var reads = new ComReads();
-        if (action == "openNativeParentUndo")
+        if (opening)
         {
             var rebound = RebindPublicBatch(app, data, change, generation);
             var count = app.GetDocumentCount();

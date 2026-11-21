@@ -11,7 +11,8 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Separately retains the saved file and the captured in-memory part at an edit boundary.</summary>
 internal sealed record LivePartBackup(string ChangeId, string PlanHash, string Target, string Dimension,
     WriteFileIdentity Directory, WriteFileState Disk, WriteFileState Live, double Metres, bool Dirty, bool Pair, DateTime DiskModifiedUtc,
-    string? ExpectedResultSha256 = null, bool? ExpectedResultDirty = null, string? ExpectedResultDiskSha256 = null)
+    string? ExpectedResultSha256 = null, bool? ExpectedResultDirty = null, string? ExpectedResultDiskSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LivePartLoadedParent? ExpectedLoadedParent = null)
 {
     internal const string DiskLeaf = "backup.SLDPRT";
     internal const string LiveLeaf = "live-baseline.SLDPRT";
@@ -38,7 +39,9 @@ internal sealed record LivePartBackup(string ChangeId, string PlanHash, string T
         var manifest = JsonSerializer.Deserialize<LivePartBackup>(body, Json);
         if (manifest is null || manifest.ChangeId != scope.PriorChangeId || manifest.PlanHash != scope.PriorPlanHash ||
             !PathIdentity.Comparer.Equals(manifest.Target, scope.Edit.Target) || manifest.Dimension != scope.Edit.Dimension ||
-            !double.IsFinite(manifest.Metres))
+            !double.IsFinite(manifest.Metres) ||
+            (scope.PriorLoadedParent is null ? manifest.ExpectedLoadedParent is not null :
+                !PathIdentity.Comparer.Equals(scope.PriorLoadedParent, manifest.ExpectedLoadedParent?.Path)))
             throw new IOException("The retained live part manifest does not match this change and target.");
         manifest.RequireFiles(directory);
         return manifest;

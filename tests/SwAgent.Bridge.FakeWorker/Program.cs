@@ -97,6 +97,7 @@ internal static class Program
     private static bool _nativeClosedPart;
     private static string? _documentRefusal;
     private static bool _livePartEdit;
+    private static bool _loadedChildEdit;
     private static bool _livePartUndoUnavailable;
     private static bool _livePartSave;
     private static bool _createdPartWrite;
@@ -165,6 +166,7 @@ internal static class Program
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
+                case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
                 case "--fake-live-part-undo-unavailable": _livePartUndoUnavailable = true; break;
                 case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
                 case "--fake-created-part-write": _createdPartWrite = true; break;
@@ -297,6 +299,8 @@ internal static class Program
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
                     capabilities.Add(LivePartWriteScope.Capability);
+                if (_loadedChildEdit)
+                    capabilities.Add(LivePartWriteScope.LoadedChildCapability);
                 if (_livePartSave)
                     capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
@@ -636,17 +640,22 @@ internal static class Program
                 var disk = new WriteFileState(new(1, 1, 1), 100, new string('a', 64));
                 var live = new WriteFileState(new(1, 2, 3), 110, new string('b', 64));
                 var currentMetres = liveScope.Edit.SaveToCurrentPath || _fakeLiveDirty ? 0.022 : 0.020;
+                var loadedParent = _loadedChildEdit ? new LivePartLoadedParent(@"C:\models\parent.SLDASM",
+                    disk with { Identity = new(1, 1, 4) }, disk.Sha256, 55, live.Sha256, @"C:\models\sibling.SLDPRT",
+                    disk with { Identity = new(1, 1, 5) }, live.Sha256, 100, .030) : null;
                 var livePlan = liveScope.PriorChangeId is null
-                    ? new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty)
+                    ? new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty, LoadedParent: loadedParent)
                     : new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty,
-                        _fakeLiveDirty ? live : disk, live, _fakeLiveDirty ? 0.020 : 0.022, RestoreDirty: !_fakeLiveDirty);
+                        _fakeLiveDirty && loadedParent is null ? live : disk, live, _fakeLiveDirty ? 0.020 : 0.022,
+                        RestoreDirty: !_fakeLiveDirty, LoadedParent: loadedParent);
                 return Value(run, new { summary = "Observed an eligible live part.", livePartPlan = livePlan.ToJson() });
             case LivePartWriteRequest.Tool when _livePartEdit:
                 var liveAct = LivePartWriteRequest.Parse(run.Payload);
                 _fakeLiveDirty = liveAct.Plan.Scope.PriorChangeId is null
                     ? !liveAct.Plan.Scope.Edit.SaveToCurrentPath : liveAct.Plan.RestoreDirty;
                 return FakeWriteAct(run, liveAct.ChangeId, liveAct.OwnerSessionId, liveAct.Nonce, liveAct.PlanHash,
-                    liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target);
+                    liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target,
+                    loadedParent: liveAct.Plan.LoadedParent);
             case CreatedPartWriteScope.Tool when _createdPartWrite || _createdDocumentTypesWrite:
                 var createdScope = CreatedPartWriteScope.Parse(run.Payload);
                 var createdPlan = createdScope.PriorLease is not null
@@ -797,7 +806,8 @@ internal static class Program
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
         InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null,
-        CreatedPartWriteRequest? createdPart = null, FirstSaveWriteRequest? firstSave = null)
+        CreatedPartWriteRequest? createdPart = null, FirstSaveWriteRequest? firstSave = null,
+        LivePartLoadedParent? loadedParent = null)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
@@ -817,7 +827,9 @@ internal static class Program
         if (liveTarget is not null)
             return Value(run, new { summary = "Verified the live part.", stage = "verified", planHash, changeId,
                 target = liveTarget, manifestSha256 = new string('D', 64),
-                automaticUndo = _livePartUndoUnavailable ? (bool?)false : null });
+                automaticUndo = _livePartUndoUnavailable ? (bool?)false : null,
+                parent = loadedParent?.Path, sibling = loadedParent?.SiblingPath, parentSaveFlag = loadedParent is null ? (bool?)null : true,
+                parentDiskSha256 = loadedParent?.Disk.Sha256, siblingDiskSha256 = loadedParent?.SiblingDisk.Sha256 });
         if (createdPart is not null)
             return Value(run, new { summary = "Verified the untitled document.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
                 documentKind = createdPart.Plan.Scope.DocumentKind,
