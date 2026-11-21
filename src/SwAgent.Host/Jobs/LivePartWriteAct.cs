@@ -56,6 +56,7 @@ internal static class LivePartWriteAct
         else
             Edit();
         current.RequireReceipt(directory, manifestDigest);
+        baseline.ReportBystanderChanges(report, cancel);
         return new JsonObject
         {
             ["summary"] = restoring ? "Restored and verified the standalone part's live and disk state." : saving
@@ -234,7 +235,7 @@ internal static class LivePartWriteAct
                 LivePartState.WithLive(app, path, model => { baseline.RequireUnchanged(app, model, cancel); return 0; });
                 beganClose = true;
                 app.QuitDoc(path);
-                RequireEmpty();
+                RequireReleasedInventory();
                 RequireOriginal(cancel);
                 snapshot.Dispose();
                 // Our intentional replacement is checked separately from the observation of the original.
@@ -254,19 +255,19 @@ internal static class LivePartWriteAct
                     if (published is not null && diskState == published)
                     {
                         // Never discard an open window whose state we cannot attribute to the restore.
-                        if (reopenedByRestore is not null || app.GetDocumentCount() > 0)
+                        if (reopenedByRestore is not null || baseline.TargetIsStillOpen(app))
                         {
                             VerifyVisible(published, desired, prior.RestoreDirty, reopenedByRestore, CancellationToken.None);
                             RequireRestoredIdentity(reopenedByRestore, reopenedScope.Active(app));
                             app.QuitDoc(path);
                         }
-                        RequireEmpty();
+                        RequireReleasedInventory();
                         recoveredDisk = LivePartWritePreflight.ReadFile(stagedCompensation);
                         Publish(stagedCompensation, recoveredDisk, current.Disk, published, compensationDisplaced);
                     }
                     else
                     {
-                        RequireEmpty();
+                        RequireReleasedInventory();
                         if (diskState != plan.Disk)
                             throw new IOException("The saved file cannot be attributed safely after the restore interruption.");
                     }
@@ -285,7 +286,7 @@ internal static class LivePartWriteAct
             {
                 destination.RequireCurrent();
                 directory.RequireCurrent();
-                RequireEmpty();
+                RequireReleasedInventory();
                 LivePartWritePreflight.RequireReleased(scope, instance);
                 WritePreflight.RequireFileAvailable(path);
                 if (LivePartWritePreflight.ReadFile(stagedPath) != stagedFile || !SameBytes(stagedFile, desiredDisk) ||
@@ -300,7 +301,7 @@ internal static class LivePartWriteAct
                 Action? verifying, CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
-                RequireEmpty();
+                RequireReleasedInventory();
                 var modified = File.GetLastWriteTimeUtc(path);
                 RequirePublishedFile();
                 int errors = 0, warnings = 0;
@@ -353,8 +354,9 @@ internal static class LivePartWriteAct
                 {
                     var identity = reopenedScope.Identify(model);
                     RequireRestoredIdentity(expectedIdentity, identity);
-                    if (reopenedScope.Inventory(app) is not [var only] || only != identity || reopenedScope.Active(app) != identity)
-                        throw new IOException("The restored document is not the only open, active part.");
+                    baseline.RequireReopenedInventory(app, model);
+                    if (reopenedScope.Active(app) != identity)
+                        throw new IOException("The restored document is no longer active.");
                     using var restored = LivePartState.Capture(model, edit.Dimension, token);
                     if (restored.Dirty != dirty || !expectedLive.SameModel(restored, (PartDoc)model))
                         throw new IOException("The reopened live part differs from the required live model.");
@@ -364,11 +366,7 @@ internal static class LivePartWriteAct
                     throw new IOException("The restored disk identity or bytes differ from the approved publication.");
             }
 
-            void RequireEmpty()
-            {
-                if (app.GetDocumentCount() != 0)
-                    throw new IOException("The approved live document did not close or another document opened.");
-            }
+            void RequireReleasedInventory() => baseline.RequireReleasedInventory(app);
         }
 
         void ProveReplay(string disk, WriteFileState diskFile, LivePartState expected, bool dirty)

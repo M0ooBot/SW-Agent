@@ -13,7 +13,7 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Holds one observed live object and detached solid across the bridge's approval interval.</summary>
 internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentScope ui, UiDocument identity,
-    UiSelection selection, LivePartState baseline) : IDisposable
+    UiSelection selection, LivePartState baseline, LivePartBystander? bystander) : IDisposable
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(11);
     [ThreadStatic]
@@ -36,15 +36,24 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
         var disk = ReadFile(path);
         var scopeUi = new UiDocumentScope();
         LivePartState? before = null;
+        LivePartBystander? other = null;
         try
         {
             var current = LivePartState.WithLive(app, path, model =>
             {
                 var selected = UiSelection.Capture(scopeUi, model);
-                RequireSoleActive(app, scopeUi, selected.Document);
+                var unrelated = scopeUi.Inventory(app).Where(document => document != selected.Document).ToArray();
+                if (AllowsBystander(scope) && unrelated is [var separate])
+                {
+                    if (string.Equals(Path.GetFileNameWithoutExtension(selected.Document.Title),
+                        Path.GetFileNameWithoutExtension(separate.Title), StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("The two open parts do not have distinct titles for a later restore.");
+                    other = LivePartBystander.Capture(app, scopeUi, separate, disk, cancel);
+                }
+                RequireInventory(app, scopeUi, selected.Document, other);
                 before = LivePartState.Capture(model, scope.Edit.Dimension, cancel,
                     allowCleanPendingRebuild: scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath);
-                RequireSoleActive(app, scopeUi, selected.Document);
+                RequireInventory(app, scopeUi, selected.Document, other);
                 return selected;
             });
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
@@ -64,7 +73,7 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             var observed = new LivePartWritePlan(scope, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
                 disk, before!.Metres, before.Dirty, archive?.RestoreDisk, archive?.Live, archive?.Metres, archive?.RestoreDirty ?? false);
             pending?.Dispose();
-            pending = new(observed, scopeUi, current.Document, current, before);
+            pending = new(observed, scopeUi, current.Document, current, before, other);
             _ = ExpireAsync(sta, observed.Token);
             return new JsonObject
             {
@@ -74,8 +83,12 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
         }
         catch
         {
-            before?.Dispose();
-            scopeUi.Dispose();
+            try { other?.Dispose(); }
+            finally
+            {
+                before?.Dispose();
+                scopeUi.Dispose();
+            }
             throw;
         }
     }
@@ -102,10 +115,38 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
 
     internal void RequireCurrent(ISldWorks app, ModelDoc2 model)
     {
-        RequireSoleActive(app, ui, identity);
+        RequireInventory(app, ui, identity, bystander);
+        bystander?.RequireCurrent(ui);
         var observed = UiSelection.Capture(ui, model);
         if (observed.Document != identity || !selection.Matches(ui, observed, model) || !model.Visible || model.IsOpenedReadOnly())
             throw new IOException("The approved live identity, activation or selection changed.");
+    }
+
+    internal void RequireReleasedInventory(ISldWorks app)
+    {
+        RequireInventory(app, ui, null, bystander);
+        bystander?.RequireCurrent(ui);
+    }
+
+    internal bool TargetIsStillOpen(ISldWorks app) =>
+        ui.Inventory(app).Any(document => PathIdentity.Comparer.Equals(document.Path, plan.Scope.Edit.Target));
+
+    internal void RequireReopenedInventory(ISldWorks app, ModelDoc2 reopened)
+    {
+        RequireInventory(app, ui, ui.Identify(reopened), bystander);
+        bystander?.RequireCurrent(ui);
+    }
+
+    internal void ReportBystanderChanges(Action<JobFinding> report, CancellationToken cancel)
+    {
+        if (bystander is null)
+            return;
+        try { bystander.ReportChanges(ui, report, cancel); }
+        catch (Exception ex) when (ex is IOException or System.Runtime.InteropServices.COMException)
+        {
+            report(new("coverageLost", bystander.Identity.Path,
+                $"The independent part's final observation is incomplete. {ex.Message}"));
+        }
     }
 
     internal static void RequireOwnership(LivePartWriteScope scope, AttachedInstance instance, CancellationToken cancel)
@@ -118,9 +159,12 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
         var inventory = ownership.Instances.Single(value => value.Pid == instance.Pid);
         if (ownership.Problems.Length != 0)
             throw new IOException(string.Join(" ", ownership.Problems));
+        var eligibleInventory = inventory.Documents.Length == 1 || AllowsBystander(scope) && inventory.Documents.Length == 2 &&
+            inventory.Documents.All(document => document.Visible && Path.IsPathFullyQualified(document.Path) &&
+                string.Equals(Path.GetExtension(document.Path), ".sldprt", StringComparison.OrdinalIgnoreCase));
         if (target.State != DocumentWritePreflight.State.Visible ||
             !PathIdentity.Comparer.Equals(target.SavedPath, scope.Edit.Target) ||
-            inventory.Documents.Length != 1 ||
+            !eligibleInventory ||
             DocumentWritePreflight.DescribeReferencingDocuments([target], inventory).Length != 0)
             throw new IOException($"This route requires one independently owned, active saved part. Observed {target.Display}.");
         _ = WritePreflight.ResolveDeclaredPath(scope.Edit.Target, "The approved open part");
@@ -141,10 +185,15 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             throw new IOException($"The target is unavailable after releasing the approved window. Observed {target.Display}.");
     }
 
-    private static void RequireSoleActive(ISldWorks app, UiDocumentScope ui, UiDocument identity)
+    private static bool AllowsBystander(LivePartWriteScope scope) => !scope.Edit.SaveToCurrentPath;
+
+    private static void RequireInventory(ISldWorks app, UiDocumentScope ui, UiDocument? target, LivePartBystander? bystander)
     {
-        if (ui.Inventory(app) is not [var open] || open != identity || ui.Active(app) != identity)
-            throw new IOException("The approved target must remain the only open document and active.");
+        var open = ui.Inventory(app);
+        var expected = (target is null ? 0 : 1) + (bystander is null ? 0 : 1);
+        if (open.Length != expected || (bystander is not null && !open.Contains(bystander.Identity)) ||
+            (target is not null && (!open.Contains(target) || ui.Active(app) != target)))
+            throw new IOException("The approved open-document inventory or active target changed.");
     }
 
     private static async Task ExpireAsync(StaRunner sta, string token)
@@ -166,7 +215,11 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
 
     public void Dispose()
     {
-        baseline.Dispose();
-        ui.Dispose();
+        try { bystander?.Dispose(); }
+        finally
+        {
+            baseline.Dispose();
+            ui.Dispose();
+        }
     }
 }

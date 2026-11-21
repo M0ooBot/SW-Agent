@@ -206,3 +206,48 @@ The user clicked **Restore part** for each restore. The original and final
 saved files had SHA-256 `9C53F3D14598D79AB0A84CDE1EF5E2AC3951A800BAE2F718466C4A6BA5D93D0B`.
 The registered responses and independent measurements are under
 `C:\SwAgentBuild\e2-hand-undo-registered`.
+
+## Independent open part
+
+Before expanding admission, the installed Windows Codex profile refused
+the ordinary dimension edit with two separately owned visible standalone
+parts. Both stayed clean at 20 mm and stamp 138. The same setup refused
+a raw `Save3` request before act. The original trace is
+`C:\SwAgentBuild\e2-installed-input\standalone-bystander-red.json`.
+
+The revised Debug worker observed the second part by exact open model
+identity and separately watched its live and saved state. The installed
+client exercised the edit and both confirmed restores. Independent
+queries found both parts open after each operation and the bystander
+unchanged at 20 mm, clean, stamp 138.
+
+| Public change | Active target | Saved path evidence |
+|---|---|---|
+| Edit `c_01M7YP5YENQ2B4C6WM43JHCGWB` | 22 mm, dirty | Original bytes and file identity |
+| Restore `c_01M7YP6Z49QWEP7E29Z2R1BV0J` | 20 mm, clean | Verified archived 20 mm model |
+| Undo of restore `c_01M7YP8BF983M868DQ1QZQ5B5G` | 22 mm, dirty | Verified original saved bytes |
+
+The raw `Save3` request `c_01M7YP5Y97CSTCX544JRGC1QS7` still refused
+before act. The actor reserves this path for the reviewed in-memory
+dimension edit and its restores. An observed bystander save or saved
+file change carries unknown attribution. If only the final bystander
+observation loses coverage, the report records that finding and keeps
+the independently verified target receipt and undo route.
+
+In a separate installed run, **Release input** took effect at 09:23:09
+UTC while `c_01M7YPMM8RAE8M002DHTEBCTXK` was acting. Desktop automation
+switched to the independent part, renamed a selected reference plane
+from `x` to `q` at 09:23:46, and returned to the approved part by
+09:23:55. The public result verified the target at 22 mm with its
+original saved bytes. It listed the independent part under
+`changedDuringJob` for its in-memory state, with no save attribution.
+An earlier control that returned to the approved part after act resumed
+refused the edit with the backup retained.
+The restore `c_01M7YPRGGMBJ2P5GRQP4E6T42D` and its inverse
+`c_01M7YPSYA8QQXQAN4ZMWBZ13AG` both verified. The target went back to
+20 mm clean, then 22 mm dirty. Independent reads confirmed the
+bystander stayed open, dirty, and renamed to `q`, with its 20 mm
+extrusion and update stamp unchanged across both restores.
+The two positive traces are under `C:\SwAgentBuild\e2-live-bystander`
+in `standalone-bystander-live.json` and
+`standalone-bystander-operated-again.json`.
