@@ -53,10 +53,20 @@ internal static class UndoProbeJob
             var change = args.RequiredString("changeId");
             var witness = args.RequiredInt("witnessPid", 1, int.MaxValue);
             var autoClose = args.OptionalBool("autoClose", false);
+            var keyboard = args.OptionalBool("keyboard", false);
             args.RejectUnknown();
+            if (keyboard && autoClose)
+                throw new ArgumentException("The keyboard trial requires manual modal dismissal.");
             var fixturePath = RetainedLiveWritePath(app, data, change, "restored");
             return HoldOffModalProbe.Run(app, fixturePath, () => LivePartState.WithLive(app, fixturePath, Read),
-                witness, autoClose, run, send, releaseInput, cancel);
+                witness, autoClose, keyboard, run, send, releaseInput, cancel);
+        }
+        if (action == "inspectHoldOffIdle")
+        {
+            var change = args.RequiredString("changeId");
+            args.RejectUnknown();
+            var fixturePath = RetainedLiveWritePath(app, data, change, "restored");
+            return HoldOffModalProbe.InspectIdlePanel(app, fixturePath, () => LivePartState.WithLive(app, fixturePath, Read));
         }
 #endif
         if (action == "prepare")

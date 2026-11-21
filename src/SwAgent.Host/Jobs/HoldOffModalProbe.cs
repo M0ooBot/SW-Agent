@@ -1,4 +1,5 @@
 #if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -8,6 +9,7 @@ using System.Windows.Automation;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
+using SwAgent.Internal;
 using SwAgent.Win32.Windows;
 using static SwAgent.Host.Jobs.FrameInputNative;
 
@@ -20,7 +22,36 @@ internal static class HoldOffModalProbe
     private const uint Close = 0x0010;
     private const int DwmCloaked = 14;
 
-    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, int witnessPid, bool autoClose,
+    internal static JsonObject InspectIdlePanel(ISldWorks app, string path, Func<JsonObject> sample)
+    {
+        var pid = app.GetProcessID();
+        var frame = LiveStepInputHold.ReadFrame(app);
+        using var ui = new Documents.UiDocumentScope();
+        if (ui.Inventory(app) is not [var document] || ui.Active(app) != document ||
+            !string.Equals(document.Path, path, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The exact disposable fixture must be the sole active model.");
+
+        app.GetRunningCommandInfo(out int command, out string title, out _);
+        var busy = Documents.InteractivePrecheck.FindBusy(app, pid);
+        var activePage = LivePartState.WithLive(app, path, model =>
+        {
+            var extension = model.Extension;
+            try { return extension.GetActivePropertyManagerPage(); }
+            finally { ComObjects.Release(extension); }
+        });
+        var ownedWindows = Win32DialogDetector.Snapshot().Where(window => window.Pid == pid && window.RootOwner == frame &&
+            window.Hwnd != frame && window.Visible && !window.Iconic)
+            .Select(window => new { hwnd = window.Hwnd.ToInt64(), window.ClassName, title = WindowSnapshot.Caption(window.Hwnd),
+                bounds = DrawingBounds.From(Bounds(window.Hwnd)) }).ToArray();
+        var file = Documents.FileFingerprint.Read(path);
+        return JsonSerializer.SerializeToNode(new
+        {
+            path, command, title, activePage, busy, frame = frame.ToInt64(), foreground = GetForegroundWindow().ToInt64(), ownedWindows,
+            model = sample(), savedSha256 = file.Sha256, savedIdentity = file.Identity,
+        }, JsonSerializerOptions.Web)!.AsObject();
+    }
+
+    internal static JsonObject Run(ISldWorks app, string path, Func<JsonObject> sample, int witnessPid, bool autoClose, bool keyboard,
         RunMessage run, Action<IpcMessage> send, CancellationToken releaseInput, CancellationToken cancel)
     {
         var pid = app.GetProcessID();
@@ -39,14 +70,17 @@ internal static class HoldOffModalProbe
         var file = Documents.FileFingerprint.Read(path);
         var original = Placement(frame);
         var maximize = original with { ShowCommand = ShowMaximized };
-        var label = $"SW-Agent modal focus probe {Guid.NewGuid():N}";
+        var label = keyboard ? $"SW-Agent keyboard test {Guid.NewGuid():N}" : $"SW-Agent modal focus probe {Guid.NewGuid():N}";
         var foregroundBeforeShow = foreground.ToInt64();
         var maximized = false;
         var removed = false;
         var placementRestored = false;
         var result = 0;
         Survey? evidence = null;
+        KeyboardTrial? keyboardTrial = null;
         using var hold = LiveStepInputHold.Create(app, pid, run, TimeSpan.FromSeconds(45), send);
+        var keys = keyboard ? new ConcurrentQueue<FrameInputHold.ProbeKey>() : null;
+        hold.ProbeKeys = keys;
         using var cancelled = cancel.Register(() => hold.Release("cancelled"));
         using var release = releaseInput.Register(() => hold.Release("release-input"));
         try
@@ -65,10 +99,14 @@ internal static class HoldOffModalProbe
             var beforeModal = GetForegroundWindow();
             if (beforeModal != foreground)
                 throw new IOException("Foreground changed before the probe modal was raised.");
+            var orientation = keyboard ? ReadOrientation(app, path) : null;
             var survey = Task.Run(() => Observe(pid, frame, foreground, hold, label, autoClose));
             result = app.SendMsgToUser2(label, (int)swMessageBoxIcon_e.swMbInformation,
                 (int)swMessageBoxBtn_e.swMbOk);
             evidence = survey.GetAwaiter().GetResult();
+            if (orientation is not null && keys is not null && evidence.Identified && !evidence.CloseRequested &&
+                !IsWindow((nint)evidence.Samples[0].Modal))
+                keyboardTrial = ObserveKeyboard(app, path, frame, hold, keys, orientation, cancel);
         }
         finally
         {
@@ -82,7 +120,7 @@ internal static class HoldOffModalProbe
                 placementRestored = restored.ShowCommand == original.ShowCommand && restored.Normal.Equals(original.Normal);
             }
             var now = GetForegroundWindow();
-            if (now == frame && IsWindow(foreground) && GetWindowThreadProcessId(foreground, out var stillWitness) != 0 &&
+            if (!keyboard && now == frame && IsWindow(foreground) && GetWindowThreadProcessId(foreground, out var stillWitness) != 0 &&
                 stillWitness == witness)
                 _ = SetForegroundWindow(foreground);
         }
@@ -93,17 +131,70 @@ internal static class HoldOffModalProbe
 
         return JsonSerializer.SerializeToNode(new
         {
-            path, maximized, placementRestored, inputHoldRemoved = removed, result,
+            path, label, maximized, placementRestored, inputHoldRemoved = removed, result,
             originalShowCommand = original.ShowCommand, foregroundBeforeShow, foregroundAfter = GetForegroundWindow().ToInt64(),
             foregroundPreserved = evidence.Identified && evidence.Samples.All(point => point.Foreground == foregroundBeforeShow),
             sampleCount = evidence.Samples.Length,
             evidence = evidence.Samples.Take(4).Concat(evidence.Samples.Skip(Math.Max(4, evidence.Samples.Length - 4))),
             probeModalCloseRequested = evidence.CloseRequested,
+            keyboardTrial, holdReason = hold.Reason, frame = frame.ToInt64(),
             modalIdentified = evidence.Identified, modalCloseVerified = evidence.Identified &&
                 !IsWindow((nint)evidence.Samples[0].Modal), before,
             savedSha256 = file.Sha256, savedIdentity = file.Identity,
         }, JsonSerializerOptions.Web)!.AsObject();
     }
+
+    private static KeyboardTrial ObserveKeyboard(ISldWorks app, string path, nint frame, FrameInputHold hold,
+        ConcurrentQueue<FrameInputHold.ProbeKey> keys, double[] before, CancellationToken cancel)
+    {
+        var modalClosedAt = DateTimeOffset.UtcNow;
+        var foregroundAtClose = GetForegroundWindow().ToInt64();
+        FrameInputHold.ProbeKey? blockedLeft = null;
+        double[]? held = null;
+        while (hold.IsHolding && !cancel.WaitHandle.WaitOne(50))
+        {
+            blockedLeft ??= keys.FirstOrDefault(key => key.Key == 0x25 && key.At >= modalClosedAt &&
+                key.Blocked && key.Foreground == frame.ToInt64());
+            if (blockedLeft is null || held is not null)
+                continue;
+            var observed = ReadOrientation(app, path);
+            if (hold.IsHolding)
+                held = observed;
+        }
+        cancel.ThrowIfCancellationRequested();
+        var foregroundAtRelease = GetForegroundWindow().ToInt64();
+        double[]? released = null;
+        if (hold.Reason == "esc-esc" && hold.WaitForProbeEnd(TimeSpan.FromSeconds(2)))
+        {
+            var limit = Stopwatch.StartNew();
+            do
+            {
+                cancel.ThrowIfCancellationRequested();
+                released = ReadOrientation(app, path);
+                if (held is not null && !held.SequenceEqual(released))
+                    break;
+            } while (limit.Elapsed < TimeSpan.FromSeconds(8) && !cancel.WaitHandle.WaitOne(100));
+        }
+        return new(modalClosedAt, foregroundAtClose, foregroundAtRelease, GetForegroundWindow().ToInt64(),
+            blockedLeft is not null, before, held, released, keys.ToArray());
+    }
+
+    private static double[] ReadOrientation(ISldWorks app, string path) => LivePartState.WithLive(app, path, model =>
+    {
+        var view = model.IActiveView;
+        try
+        {
+            var orientation = view?.Orientation3;
+            try
+            {
+                if (orientation?.ArrayData is not double[] matrix || matrix.Length < 9 || !matrix.Take(9).All(double.IsFinite))
+                    throw new IOException("Could not measure the disposable model's view orientation.");
+                return matrix[..9];
+            }
+            finally { ComObjects.Release(orientation); }
+        }
+        finally { ComObjects.Release(view); }
+    });
 
     private static Survey Observe(int pid, nint frame, nint witness, FrameInputHold hold, string label, bool autoClose)
     {
@@ -213,6 +304,9 @@ internal static class HoldOffModalProbe
     }
 
     private sealed record Survey(bool Identified, bool CloseRequested, ModalPoint[] Samples);
+    private sealed record KeyboardTrial(DateTimeOffset ModalClosedAt, long ForegroundAtClose, long ForegroundAtRelease,
+        long ForegroundAfterRelease, bool BlockedLeft, double[] Before, double[]? Held, double[]? Released,
+        FrameInputHold.ProbeKey[] Keys);
     private sealed record ModalPoint(DateTimeOffset ObservedAt, long Milliseconds, long Foreground, long Modal, int ModalZ, int WitnessZ, int HoldZ,
         DrawingBounds ModalBounds, DrawingBounds WitnessBounds, DrawingBounds[] EstimatedUnobscuredModalBounds);
     private readonly record struct DrawingBounds(int Left, int Top, int Right, int Bottom)

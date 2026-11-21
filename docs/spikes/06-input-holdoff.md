@@ -272,10 +272,10 @@ A separate query found zero open documents after cleanup. The run record is
 `C:\SwAgentBuild\e2-open-step-proof\taskbar-focus.json`.
 
 The opt-in probe can deliberately apply the mechanism with an active PropertyManager.
-[The maximized-frame trial](#maximized-frame-and-overlapping-foreground-witness)
-measured modal stacking and typing during the hold. Keyboard input after modal closure
-and an idle floating PropertyManager remain
-unverified. Once a production live edit is available through the installed client, exercise
+[The maximized-frame trials](#maximized-frame-and-overlapping-foreground-witness)
+measured modal stacking, typing during the hold, and keyboard focus immediately after
+modal closure. The idle floating PropertyManager remains unverified. Once a production live
+edit is available through the installed client, exercise
 Release input, Stop now and deadline recovery there and compare the reported changes with the
 actual edit. The five-second stall and normal input expiry have attended evidence above. The
 killed `CommandInProgress` setter has a separate lifecycle check. [E2 acceptance](../../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
@@ -328,6 +328,26 @@ with a successful live-part restore receipt in the matching isolated profile.
 Focus the witness and run `tools/e2-modal-focus-probe.py --help` for the
 driver arguments. Use `--auto-close` for the short rehearsal. The longer
 trial permits typing in the witness before the same scoped modal close.
+
+### Keyboard focus after manual modal dismissal
+
+On November 21, the user selected the disposable SOLIDWORKS window from the Windows taskbar
+and clicked OK on the unique **SW-Agent keyboard test** message. The same SolidWorks frame
+was foreground at modal closure and before and after hold release. The hook blocked a physical
+Left Arrow while the hold continued. The view orientation matrix was identical to its reading
+before the modal opened. Two physical Escape key-down callbacks about 147 ms apart released
+the hold with reason `esc-esc`. The user pressed Left Arrow again and the view orientation
+matrix changed after hook and shield removal. The worker restored the frame placement and
+verified the sole active part retained its 22 mm depth, dirty flag, update stamp 178, and the
+saved file's identity and SHA-256. The local record is
+`C:\SwAgentBuild\e2-keyboard-after-modal\keyboard-20261121-080116-result.json`.
+
+To reproduce, use the same driver and fixture prerequisites as above with
+`--keyboard-after-modal`. Start with the witness focused. Select the disposable SOLIDWORKS
+window from the taskbar and click OK on the **SW-Agent keyboard test** message. Wait about a
+second, tap Left Arrow, wait about a second, then press Esc twice quickly. Tap Left Arrow once
+more after release. Leave the graphics area alone throughout so its orientation isolates the
+keyboard input.
 
 ## Decision
 

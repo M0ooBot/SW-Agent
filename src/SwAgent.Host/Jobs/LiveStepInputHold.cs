@@ -1,4 +1,5 @@
 #if HOLD_OFF_PROBE
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 #endif
@@ -85,6 +86,20 @@ internal sealed partial class FrameInputHold
     private double _stallStarted, _stallEnded;
 
     internal bool TestStall { get; set; }
+#if LIVE_PART_WRITE_CANDIDATE
+    internal ConcurrentQueue<ProbeKey>? ProbeKeys { get; set; }
+
+    internal sealed record ProbeKey(int Key, long Foreground, bool Blocked, DateTimeOffset At);
+
+    partial void ObserveProbeKey(int key, bool down, bool exempt, uint flags, nint foreground)
+    {
+        const int Left = 0x25;
+        const int Escape = 0x1b;
+        const uint Injected = 0x10;
+        if (!exempt && down && key is Left or Escape && (flags & Injected) == 0 && ProbeKeys is { Count: < 32 } keys)
+            keys.Enqueue(new(key, foreground.ToInt64(), true, DateTimeOffset.UtcNow));
+    }
+#endif
 
     private double Seconds => Math.Round(_clock.Elapsed.TotalSeconds, 2);
 

@@ -229,9 +229,11 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
         var data = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
         var key = (int)data.vkCode;
         bool down = (uint)wParam is WM_KEYDOWN or WM_SYSKEYDOWN;
-        bool onFrame = down && GetAncestor(GetForegroundWindow(), GA_ROOT) == frame;
+        var foreground = down ? GetForegroundWindow() : 0;
+        bool onFrame = down && GetAncestor(foreground, GA_ROOT) == frame;
         bool exempt = !onFrame || IsModifier(key) || Pressed(VK_LWIN) || Pressed(VK_RWIN) ||
             (Pressed(VK_MENU) && key is VK_TAB or VK_ESCAPE) || (Pressed(VK_CONTROL) && key == VK_ESCAPE);
+        ObserveProbeKey(key, down, exempt, data.flags, foreground);
         if (key == VK_ESCAPE && _escape.Observe(down, !exempt, data.time))
             Release("esc-esc");
         if (exempt)
@@ -251,6 +253,7 @@ internal sealed partial class FrameInputHold(int pid, nint frame, TimeSpan durat
     partial void ObserveWheel();
     partial void ObserveKeyboardCallback();
     partial void ObserveBlockedKey();
+    partial void ObserveProbeKey(int key, bool down, bool exempt, uint flags, nint foreground);
 
     private void RemoveControls()
     {
