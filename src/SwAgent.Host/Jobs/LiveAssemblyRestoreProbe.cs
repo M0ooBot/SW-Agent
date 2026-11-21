@@ -30,7 +30,8 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
     private JsonObject Run(string mode)
     {
         Require(app.GetDocumentCount() == 0, "Start in an empty disposable SolidWorks instance.");
-        var nativeParent = mode == "public-native-parent-prepare";
+        var matedNativeParent = mode == "public-native-mated-parent-prepare";
+        var nativeParent = mode == "public-native-parent-prepare" || matedNativeParent;
         var publicBatch = mode == "public-batch-prepare" || nativeParent;
         var directory = publicBatch
             ? Directory.CreateDirectory(Path.Combine(@"C:\SwAgentSpikes\fixtures", $"phaseE-assembly-{Guid.NewGuid():N}"))
@@ -140,7 +141,7 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             {
                 Require(app.GetDocumentCount() == 0, "The public native batch requires both targets and parent closed.");
                 _preparedPublicBatch = new(generation, folderIdentity, parent, parentFile,
-                    targetName, target, followerName, follower, nativeParent);
+                    targetName, target, followerName, follower, nativeParent, matedNativeParent);
                 evidence["prepared"] = true;
                 evidence["remainingDocuments"] = 0;
                 return evidence;

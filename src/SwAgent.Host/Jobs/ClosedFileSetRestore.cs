@@ -74,7 +74,8 @@ internal static class ClosedFileSetRestore
                 request.LoadedPrior is { } priorLoaded && priorLoaded.Parent != preview.ParentPath)
                 throw new IOException("The in-place assembly route requires two independently archived existing parts.");
             plan = plan with { LoadedAssembly = LoadedAssemblyRestoreEvidence.Capture(instance, preview.ParentPath,
-                one, two, oneArchive, twoArchive, preview.Verification, preview.Hidden, preview.Token, cancel, request.LoadedPrior),
+                one, two, oneArchive, twoArchive, preview.Verification, preview.Hidden, preview.Token, cancel, request.LoadedPrior,
+                preview.CleanParentProbe),
                 LoadedPrior = request.LoadedPrior };
         }
         var inputs = new StepRestoreInputs(plan, changes[0]!["archive"]?.GetValue<string>(),
@@ -88,7 +89,8 @@ internal static class ClosedFileSetRestore
         };
     }
 
-    internal sealed record LoadedPreview(string ParentPath, OutputDirectory Verification, HiddenDoc<ModelDoc2> Hidden, Guid Token);
+    internal sealed record LoadedPreview(string ParentPath, OutputDirectory Verification, HiddenDoc<ModelDoc2> Hidden, Guid Token,
+        bool CleanParentProbe = false);
 
     internal static string? LoadedParent(WriteRecoveryRequest request, AttachedInstance instance, CancellationToken cancel)
     {

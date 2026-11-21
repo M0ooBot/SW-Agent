@@ -1039,6 +1039,19 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
+#if HOLD_OFF_PROBE
+                if (run.Payload.GetProperty("args") is var rehearsalArgs &&
+                    rehearsalArgs.TryGetProperty("action", out var rehearsalAction) &&
+                    rehearsalAction.ValueKind == JsonValueKind.String && rehearsalAction.GetString() == "rehearseCleanParentRestore")
+                {
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var observed = LiveAssemblyRestoreProbe.RehearseCleanParent(instance, services.DataRoot, rehearsalArgs, hidden, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
 #if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
                 var args = run.Payload.GetProperty("args");
                 if (args.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String &&

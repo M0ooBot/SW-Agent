@@ -36,6 +36,8 @@ def main():
     parser.add_argument("--codex-exe", type=Path)
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--resume", type=Path, help="Resume a completed closed edit from the previous harness evidence")
+    parser.add_argument("--native-parent-rehearsal", choices=("success", "compensate"),
+                        help="Test the in-place native sequence on a separate mated clean divergent fixture")
     exercises = parser.add_mutually_exclusive_group()
     exercises.add_argument("--exercise-native-parent", action="store_true",
                            help="Wait for native assembly Modify, Save and Undo and verify public would-close refusal")
@@ -58,6 +60,8 @@ def main():
         parser.error("Registered runs require the exact isolated instance, Windows Codex executable, and scratch Codex home.")
     if args.exercise_bridge_restart and not registered:
         parser.error("The full bridge restart control requires the guarded registered installation.")
+    if args.native_parent_rehearsal and (not args.exercise_native_parent or args.resume):
+        parser.error("The clean-parent rehearsal requires a fresh native parent fixture and a new desktop Undo.")
     args.tray = True
     scripts = Path(__file__).resolve().parent
     connect = run_path(str(scripts / "e2-holdoff-probe.py"))["connect"]
@@ -197,7 +201,11 @@ def main():
                 require(evidence["cleanup"].get("closedOwnedFixtures") and evidence["inventory"].get("value") == [],
                         "The verified parent archive or independently verified empty cleanup is missing.")
 
-            prepare_mode = "public-native-parent-prepare" if args.exercise_native_parent else "public-batch-prepare"
+            prepare_mode = "public-batch-prepare"
+            if args.native_parent_rehearsal:
+                prepare_mode = "public-native-mated-parent-prepare"
+            elif args.exercise_native_parent:
+                prepare_mode = "public-native-parent-prepare"
             prepared = earlier["prepared"] if earlier else fixture("restoreAssemblyComponent", mode=prepare_mode, pid=args.pid)
             evidence["prepared"] = prepared
             require(prepared.get("prepared") and prepared.get("remainingDocuments") == 0, "Fixture preparation failed.")
@@ -231,8 +239,45 @@ def main():
                 final = fixture("observeNativeParentUndo")
                 evidence["afterRefusal"] = final
                 require(final == undone and not refused.get("ok"), "The restore did not preserve the exact observed parent state.")
-                require(input("Enter cleanup once the original UI settings are restored: ").strip() == "cleanup",
-                        "The exact fixture cleanup was not signalled.")
+                next_phase = "rehearsal" if args.native_parent_rehearsal else "cleanup"
+                require(input(f"Enter {next_phase} once the original UI settings are restored: ").strip() == next_phase,
+                        f"The exact fixture {next_phase} was not signalled.")
+                if args.native_parent_rehearsal:
+                    require(undone["divergentClean"], "The mated parent never reached its clean divergent baseline.")
+                    mode = args.native_parent_rehearsal
+                    rehearsal = fixture("rehearseCleanParentRestore", mode=mode, changeId=edit["changeId"])
+                    evidence["rehearsal"] = rehearsal
+                    if rehearsal.get("stage") == "partial":
+                        before_parent, after_parent = rehearsal["beforeParent"], rehearsal["afterParent"]
+                        evidence["safetyBoundaryObserved"] = (
+                            before_parent["diskSha256"] == after_parent["diskSha256"]
+                            and bool(rehearsal.get("failureStage"))
+                            and [item["destination"] for item in rehearsal["items"]] == [first, second]
+                            and all(item["backup"] for item in rehearsal["items"])
+                        )
+                        if rehearsal.get("retainedCleanupEligible"):
+                            evidence["cleanup"] = fixture("closeNativeParentUndo")
+                            evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                            require(evidence["inventory"].get("value") == [], "The exact retained fixture did not close.")
+                            return
+                        print("The clear-parent rehearsal retained both parent archives and the exact partial fixture.",
+                              flush=True)
+                        return
+                    stage = rehearsal.get("stage")
+                    expected = "verified" if mode == "success" else "compensated"
+                    if stage == "compensated" and (
+                        mode == "success" or "Synthetic disposable failure" not in (rehearsal.get("failure") or "")
+                    ):
+                        evidence["safetyBoundaryObserved"] = True
+                        evidence["cleanup"] = fixture("closeNativeParentUndo")
+                        evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                        require(evidence["inventory"].get("value") == [], "The compensated test fixture did not close.")
+                        return
+                    require(stage == expected, "The scoped native clean-parent proof did not verify.")
+                    if mode == "success":
+                        put_back = fixture("rehearseCleanParentRestore", mode="put-back")
+                        evidence["rehearsalPutBack"] = put_back
+                        require(put_back.get("stage") == "verified", "The narrow test-only inverse did not verify.")
                 evidence["cleanup"] = fixture("closeNativeParentUndo")
                 evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
                 require(evidence["cleanup"].get("closedOwnedFixtures") and evidence["inventory"].get("value") == [],

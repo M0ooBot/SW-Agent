@@ -16,9 +16,16 @@ internal static class LoadedAssemblyRestoreAct
     internal static JsonObject Run(WriteRestoreRequest request, AttachedInstance instance, DataRoot data,
         string[] archives, HiddenDoc<ModelDoc2> hidden, Action<ChangeBoundary> acknowledge,
         Action<string> compensating, Action<string> checkpoint,
-        LoadedAssemblyRestoreEvidence.PendingAssembly approval, CancellationToken cancel)
+        LoadedAssemblyRestoreEvidence.PendingAssembly approval, CancellationToken cancel,
+        Action? requireCleanParentProbeArchives = null)
     {
         var approved = request.Plan.LoadedAssembly ?? throw new IOException("The loaded parent approval is unavailable.");
+        bool cleanParentProbe = requireCleanParentProbeArchives is not null;
+#if !HOLD_OFF_PROBE
+        if (cleanParentProbe)
+            throw new IOException("The disposable clean-parent rehearsal is unavailable.");
+#endif
+        requireCleanParentProbeArchives?.Invoke();
         var batch = request.Plan.NativeBatch!;
         using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         var scope = new LiveAssemblyWriteScope(approved.Path, batch.Files[0].Scope.Destination, batch.Files[1].Scope.Destination, instance);
@@ -32,7 +39,7 @@ internal static class LoadedAssemblyRestoreAct
             var trace = new JsonArray();
             var stage = "backup";
             var input = LoadedAssemblyRestoreEvidence.Capture(instance, approved.Path, first.File, second.File,
-                archives[0], archives[1], backup, hidden, approved.Token, cancel, request.Plan.LoadedPrior);
+                archives[0], archives[1], backup, hidden, approved.Token, cancel, request.Plan.LoadedPrior, cleanParentProbe);
             if (input != approved)
                 throw new IOException("The loaded assembly or one of its two verified child states changed since approval.");
             Visit((parent, left, right) =>
@@ -72,6 +79,8 @@ internal static class LoadedAssemblyRestoreAct
                         {
                             LoadedAssemblyFileExchange.Release(model, item.Path);
                             trace.Add($"released {item.Path}");
+                            if (cleanParentProbe)
+                                RequireParent(parent, strictStamp: false, cancel);
                             if (item.Index == 0)
                                 checkpoint("first-release");
                         }
@@ -96,6 +105,8 @@ internal static class LoadedAssemblyRestoreAct
                             }
                             else
                                 trace.Add($"replaced {item.Path}");
+                            if (cleanParentProbe)
+                                RequireParent(parent, strictStamp: false, cancel);
                             if (item.Index == 0)
                                 checkpoint("first-replacement");
                         }
@@ -111,6 +122,21 @@ internal static class LoadedAssemblyRestoreAct
             }
             catch (Exception failure) when (Operational(failure))
             {
+                try
+                {
+                    backup.RequireCurrent();
+                    AtomicFile.Write(Path.Combine(backup.Path, "failure.json"), JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        request.ChangeId,
+                        request.PlanHash,
+                        Stage = stage,
+                        Reason = failure.Message,
+                    }), flushToDisk: true);
+                }
+                catch (Exception diagnosticError) when (Operational(diagnosticError))
+                {
+                    trace.Add($"Could not persist the original failure before recovery: {diagnosticError.Message}");
+                }
                 if (request.Plan.LoadedPrior?.Interrupted == true)
                     return Report("partial", failure.Message, "The formerly interrupted state has no automatic inverse.");
                 compensating($"{stage}: {failure.Message}");
@@ -232,6 +258,8 @@ internal static class LoadedAssemblyRestoreAct
                     if (LivePartWritePreflight.ReadFile(item.Path) != disk)
                         throw new IOException($"Writable reload did not preserve the approved bytes at '{item.Path}'.");
                     trace.Add($"reloaded writable {item.Path}");
+                    if (cleanParentProbe)
+                        RequireParent(parent, strictStamp: false, token);
                 }, token);
             }
 
@@ -243,7 +271,7 @@ internal static class LoadedAssemblyRestoreAct
                     token.ThrowIfCancellationRequested();
                     RequireMember(left, first, desired, readOnly: false, token);
                     RequireMember(right, second, desired, readOnly: false, token);
-                    if (!parent.EditRebuild3() || !parent.ForceRebuild3(true))
+                    if (!cleanParentProbe && (!parent.EditRebuild3() || !parent.ForceRebuild3(true)))
                         throw new IOException("The exact parent could not rebuild after reloading both components.");
                 }, token);
                 Visit((parent, left, right) =>
@@ -270,6 +298,7 @@ internal static class LoadedAssemblyRestoreAct
 
             void RequireParent(ModelDoc2 parent, bool strictStamp, CancellationToken token)
             {
+                requireCleanParentProbeArchives?.Invoke();
                 var observed = LoadedAssemblyRestoreEvidence.ReadParent(parent, approved.Path, token);
                 if (observed.Disk != approved.Disk || observed.Dirty != approved.Dirty ||
                     observed.ContentSha256 != approved.LiveContentSha256 || strictStamp && observed.Stamp != approved.Stamp)

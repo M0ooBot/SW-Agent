@@ -53,8 +53,9 @@ internal sealed partial class LiveAssemblyRestoreProbe
         {
             var rebound = RebindPublicBatch(app, data, change, generation);
             var count = app.GetDocumentCount();
-            Require(rebound == fixture with { NativeParent = false } && _nativeParentLease is null &&
-                count is 0 or 4, "The durable closed batch and known disposable fixture must match.");
+            Require(rebound == fixture with { NativeParent = false, MatedNativeParent = false } && _nativeParentLease is null &&
+                count is 0 or 4 && (!fixture.MatedNativeParent || count == 0),
+                "The durable closed batch and known disposable fixture must match.");
             using var staging = new UiDocumentScope();
             int errors = 0, warnings = 0;
             const swOpenDocOptions_e mode = swOpenDocOptions_e.swOpenDocOptions_Silent |
@@ -80,6 +81,28 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 _nativeParentLease = new(scope, identity, docs, FileFingerprint.Read(fixture.First),
                     FileFingerprint.Read(fixture.Second), ReadChild(fixture.First), ReadChild(fixture.Second));
                 var live = ReadModelState.Capture(opened!, full: true, cancel);
+                if (fixture.MatedNativeParent)
+                {
+                    var baseline = Archive(opened!, .020, fixture.ParentDisk, live);
+                    using var baselinePin = folder.OpenForBackup(Path.GetFileName(baseline.Path));
+                    Require(MatchesPin(baselinePin.State, baseline.Disk), "The initial parent fixture archive changed.");
+                    var nativeAssembly = (AssemblyDoc)opened!;
+                    var target = Component(nativeAssembly, fixture.FirstName, fixture.First, reads);
+                    var follower = Component(nativeAssembly, fixture.SecondName, fixture.Second, reads);
+                    using var sourcePin = folder.PinForInPlaceEdit(Path.GetFileName(fixture.Parent), fixture.ParentDisk.Identity);
+                    AddMate(opened!, target, follower, reads, .030);
+                    errors = warnings = 0;
+                    Require(opened!.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) &&
+                        errors == 0 && warnings == 0 && !opened.GetSaveFlag() && Near(Offset(opened), .020),
+                        "The disposable native 20 mm parent did not save its known mate.");
+                    var withMate = FileFingerprint.Read(fixture.Parent);
+                    Require(withMate.Identity == fixture.ParentDisk.Identity && !SameBytes(withMate, fixture.ParentDisk),
+                        "The disposable parent mate setup did not retain the original file identity.");
+                    fixture = fixture with { ParentDisk = withMate };
+                    _preparedPublicBatch = fixture;
+                    live = ReadModelState.Capture(opened, full: true, cancel);
+                    _ = LoadedAssemblyRestoreEvidence.ReadMate(opened, fixture.First, .030, fixture.Second, .030);
+                }
                 _nativeParentLease.Original = count == 0
                     ? Archive(opened!, .020, fixture.ParentDisk, live)
                     : AdoptOpenArchive(opened!, live, inventory.Except(docs).Single());
@@ -148,7 +171,8 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 if (remaining is null)
                     continue;
                 Require(lease.Documents.Contains(lease.Scope.Identify(remaining)) && !remaining.Visible && !remaining.GetSaveFlag() &&
-                    ReadChild(childPath) == (Paths.Equals(childPath, fixture.First) ? lease.FirstLive : lease.SecondLive) &&
+                    ReadChild(childPath, Paths.Equals(childPath, fixture.First) ? lease.FirstReadOnly : lease.SecondReadOnly) ==
+                        (Paths.Equals(childPath, fixture.First) ? lease.FirstLive : lease.SecondLive) &&
                     FileFingerprint.Read(childPath) == (Paths.Equals(childPath, fixture.First) ? lease.First : lease.Second),
                     "An open child changed before cleanup and was kept.");
                 app.QuitDoc(childPath);
@@ -162,13 +186,13 @@ internal sealed partial class LiveAssemblyRestoreProbe
         }
         return receipt;
 
-        PartState ReadChild(string path)
+        PartState ReadChild(string path, bool readOnly = false)
         {
             using var children = new ComReads();
             var child = children.Add(app.GetOpenDocumentByName(path) as ModelDoc2);
             Require(child is PartDoc && Paths.Equals(child.GetPathName(), path) &&
-                !child.Visible && !child.GetSaveFlag() && !child.IsOpenedReadOnly(),
-                "An exact clean writable linked child is missing.");
+                !child.Visible && !child.GetSaveFlag() && child.IsOpenedReadOnly() == readOnly,
+                "An exact clean linked child with the measured read-only state is missing.");
             var state = ReadPart(child!);
             Require(Near(state.Depth, .030) && !state.Dirty && state.Diagnostics == 0,
                 "A linked child differs from the verified test batch result.");
@@ -251,7 +275,8 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 lease.Scope.Inventory(app).ToHashSet().SetEquals(lease.Documents) && Paths.Equals(source.GetPathName(), fixture.Parent) &&
                 state.SameAs(ReadModelState.Capture(source, full: true, cancel)) && FileFingerprint.Read(fixture.Parent) == observed &&
                 FileFingerprint.Read(fixture.First) == lease.First && FileFingerprint.Read(fixture.Second) == lease.Second &&
-                ReadChild(fixture.First) == lease.FirstLive && ReadChild(fixture.Second) == lease.SecondLive,
+                ReadChild(fixture.First, lease.FirstReadOnly) == lease.FirstLive &&
+                ReadChild(fixture.Second, lease.SecondReadOnly) == lease.SecondLive,
                 "The exact disposable assembly or native child state changed during observation.");
         }
     }
@@ -284,7 +309,8 @@ internal sealed partial class LiveAssemblyRestoreProbe
         pinned.Identity == expected.Identity && pinned.Length == expected.Length && pinned.Sha256 == expected.Sha256;
 
     private sealed record NativeParentLease(UiDocumentScope Scope, UiDocument Identity, UiDocument[] Documents,
-        FileFingerprint First, FileFingerprint Second, PartState FirstLive, PartState SecondLive)
+        FileFingerprint First, FileFingerprint Second, PartState FirstLive, PartState SecondLive,
+        bool FirstReadOnly = false, bool SecondReadOnly = false)
     {
         internal NativeParentArchive Original { get; set; } = null!;
         internal NativeParentArchive? Saved { get; set; }

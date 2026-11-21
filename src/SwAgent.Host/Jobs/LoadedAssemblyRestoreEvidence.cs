@@ -47,16 +47,22 @@ internal static class LoadedAssemblyRestoreEvidence
     internal static WriteLoadedAssembly Capture(AttachedInstance instance, string parentPath,
         WriteNativeRestoreFile first, WriteNativeRestoreFile second, string firstArchive, string secondArchive,
         OutputDirectory verification, HiddenDoc<ModelDoc2> hidden, Guid token, CancellationToken cancel,
-        WriteLoadedBatchPrior? previous = null)
+        WriteLoadedBatchPrior? previous = null, bool cleanParentProbe = false)
     {
+#if !HOLD_OFF_PROBE
+        if (cleanParentProbe)
+            throw new IOException("The disposable clean-parent rehearsal is unavailable.");
+#endif
         var scope = new LiveAssemblyWriteScope(parentPath, first.Scope.Destination, second.Scope.Destination, instance);
         return scope.WithOwnedAssembly((parent, firstModel, secondModel) =>
         {
             // Rebuilding a parent can set a clear save flag. Preserve this candidate's initially
             // dirty parent and refuse a clear one until it passes a no-displacement proof.
             var initial = ReadParent(parent, parentPath, cancel);
-            if (!initial.Dirty)
+            if (!initial.Dirty && !cleanParentProbe)
                 throw new IOException($"The referencing parent '{parentPath}' has a clear save flag. Its live and saved states must be independently established before any child can be released.");
+            if (initial.Dirty && cleanParentProbe)
+                throw new IOException($"The disposable rehearsal parent '{parentPath}' no longer has its initial clear save flag.");
             if (previous is { Interrupted: true } &&
                 (previous.ParentDisk != initial.Disk || previous.ParentContentSha256 != initial.ContentSha256))
                 throw new IOException($"The original protected parent '{parentPath}' changed after the interrupted restore.");

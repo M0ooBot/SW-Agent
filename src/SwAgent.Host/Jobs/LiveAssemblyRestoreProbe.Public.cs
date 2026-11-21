@@ -321,6 +321,7 @@ internal sealed partial class LiveAssemblyRestoreProbe
     }
 
     private sealed record PublicBatchFixture(FixtureGeneration Generation, FileObjectIdentity Directory, string Parent,
-        FileFingerprint ParentDisk, string FirstName, string First, string SecondName, string Second, bool NativeParent = false);
+        FileFingerprint ParentDisk, string FirstName, string First, string SecondName, string Second, bool NativeParent = false,
+        bool MatedNativeParent = false);
 }
 #endif
