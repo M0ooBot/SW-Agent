@@ -390,6 +390,34 @@ The Release result covers the in-memory `EditOpenPart` operation. Cleanup used a
 confirmed Save and Restore while the hold remained active. Releasing the hold during the
 `SaveOpenPart` operation has a separate act guard and needs its own control.
 
+To reproduce, install a named Debug instance with the existing development installer in a
+scratch Windows `CODEX_HOME`. Enable both worker probes in that installation and leave the
+profile stopped. This test instance should have neither a scheduled task nor a default
+SolidWorks target outside the pinned disposable generation.
+
+```powershell
+$env:EnableHoldOffProbe = 'true'
+$env:EnableLivePartWriteCandidate = 'true'
+./tools/dev-install.ps1 -Instance e2-installed-input -CodexHome C:\SwAgentBuild\input-test\codex-home `
+    -KnowledgeZip C:\path\to\pinned-knowledge.zip -RequireAot -SkipTask -SkipWsl -SkipWindowsClaude
+```
+
+From WSL, use the matching Windows `codex.exe`, the PID and UTC start ticks of a separate
+empty SOLIDWORKS 2026 process, the guarded fixture run ID, and a new evidence path on a
+Windows-local filesystem. Run each case separately and check the final inventory before the
+next case. The runner starts its isolated bridge and verifies the exact job before invoking
+an input control. It retains evidence and leaves an unverified fixture open if an assertion
+fails.
+
+```bash
+python3 tools/e2-installed-input.py release e2-installed-input PID UTC_START_TICKS \
+  20261119-031926-spike02 /mnt/c/path/to/codex.exe /mnt/c/SwAgentBuild/input-test/codex-home \
+  /mnt/c/SwAgentBuild/input-test/release.json
+```
+
+Use `stop` and `deadline` in place of `release` with separate evidence paths for the other
+two controls.
+
 ## Decision
 
 **Preferred outcome: input is held off during act (§8.4)**, by mechanisms owned by the worker.
