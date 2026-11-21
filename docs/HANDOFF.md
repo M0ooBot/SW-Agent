@@ -104,8 +104,14 @@ The recorded API Undo reproduced a clean 20 mm part with 25 mm saved in four una
 trials. The standard copy dirtied the original. With `AvoidRebuildOnSave`, the copy
 preserved its immediate state and returned `NeedsRebuild`. A subsequent live-volume
 read dirtied the original. Measuring only private copies preserved the clean original
-through verification and cleanup. The warning and general restore requirements still gate
-live writes. [Recorded Undo results](spikes/phaseE-live-part-capture.md#recorded-undo-results-on-solidworks-2026-sp0)
+through verification and cleanup. A hidden clone subsequently rebuilt and reopened with
+zero warnings, and its exact bytes passed the generated restore and undo control.
+The next attended check is a clean hand Undo through that route. [Private rebuild evidence](spikes/phaseE-live-part-capture.md#private-rebuild-candidate)
+
+The new open-assembly trial verified actual movement of the mated component and preserved
+an unsaved mate and plane rename. The in-place rebuild dirtied a previously clean parent.
+The earlier stale-mate case and loaded dependencies with divergent live and disk content
+remain open. [Assembly restore trials](spikes/03-saveas-copy-replace.md#phase-e2-assembly-restore-probe)
 The user confirmed that rotation resumed after both tray actions. **Release input** let the probe
 finish, while **Stop now** cancelled the call and replaced its worker. Public snippet preflight
 reported `user_busy` with the Modify box open and returned to ordinary live-backup refusal after

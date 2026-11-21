@@ -166,6 +166,74 @@ direct live-volume check, so it is a diagnostic control. All warning-bearing
 copies remain outside the accepted live-write route. The operator authorized
 discarding the unsaved fixture changes in the two retained test windows.
 
+### Private rebuild candidate
+
+In the opt-in pinned runner, start with an empty disposable SolidWorks 2026
+session. Run `fixture("prepare")`, leave the fixture closed, then run
+`rebuild_undo_capture()`. For the attended variant, call `fixture("prepare")`
+and `fixture("open", fixture="dimension")` in the same runner. In that open
+window, save a 25 mm edit, press Ctrl+Z once, and run
+`rebuild_undo_capture(recorded=False)` as the first worker action after Undo.
+The attended probe leaves the original window in place if private
+verification fails.
+
+The candidate accepts only a successful capture with zero errors and exactly
+`swFileSaveWarning_NeedsRebuild`. It keeps the raw capture and archives the
+25 mm disk file. The worker clones the captured file in the same private
+directory and opens private parts without showing their windows. It checks the
+standalone reference inventory, Default configuration, depth, rebuild status
+and per-feature error and warning flags. The first open of the clone allows
+the observed load warning `swFileLoadWarning_NeedsRegen` (32). The worker
+forces a rebuild on the writable clone, verifies the known volume and centre
+of mass, requires a warning-free save, and repeats the geometry and feature
+checks after a warning-free read-only reopen.
+The only volume reads are on private files. The report includes the source
+window and save flag after each private open, inspection and close. The runner
+checks the original sample and disk fingerprint through the read-only reopen,
+then verifies an empty inventory.
+
+An initial visible-open trial confirmed the capture itself preserved the
+original at clean stamp 148 and left the 25 mm disk fingerprint intact. The
+original was dirty at stamp 158 after the 25 mm archive inspection and close.
+The probe refused cleanup and retained the original window. That trial could
+not distinguish the visible open, measurement and close as causes. The hidden
+variant records a sample at each of those boundaries.
+
+The first hidden-open trial preserved the clean 20 mm source throughout
+inspection of the 25 mm disk archive. It encountered load warning 32 at the
+working copy's first open, then closed the private part without modifying it.
+The original reopened clean at 25 mm, with an unchanged fingerprint, and the
+final inventory was empty.
+
+Allowing the observed initial load warning, the next trial force-rebuilt
+the hidden clone from rebuild status 1 to 0. Its save and independent reopen
+both returned zero errors and warnings. The reopened clone was clean with
+114,835.18 mm³ volume. The independently reopened disk archive held
+139,895.80 mm³. The visible source stayed at 20 mm, clean stamp 148. The
+report exceeded the bridge's result limit, so the client did not receive the
+token to close the original. The compact report retains feature counts,
+hashes of the full feature sequences and explicit error and warning details
+for flagged features.
+
+After a successful candidate run, `restore_rebuilt_capture_control()` uses
+the verified 20 mm artifact as the baseline for the independent standalone
+restore trial. The same worker binds that file by identity, length and SHA-256
+after the capture cleanup, and verifies it again around the restore trial.
+
+The compact-report run in disposable PID 69404 completed both controls.
+The source remained 20 mm in Default with a clear save flag and stamp 148
+through private capture verification. The original reopened read-only at
+25 mm, clean at stamp 148, with its exact disk fingerprint intact. The
+reopened rebuilt clone was clean at stamp 178, with 49 feature rows, zero
+feature warnings or errors and 114,835.18 mm³ volume. Its persisted SHA-256
+was `612652F43D9D69075AFA1E6E0133BE0C287925836884267029EA60DF977C1F0E`.
+The restore control consumed that exact baseline, restored the 20 mm
+geometry, and recovered its own pre-restore 25 mm disk bytes and visible
+unsaved 22 mm state. Both controls verified empty final inventories.
+
+`privateRebuildPassed` applies to this standalone experiment. The stricter
+capture outcomes and public live-write gate keep their original requirements.
+
 ## Standalone restore control
 
 The opt-in Debug worker can exercise the restore mechanics using a prepared

@@ -23,8 +23,10 @@ internal static class UndoProbeJob
     private static string? _folder;
     private static PreparedFixtureAuthority? _authority;
 #if HOLD_OFF_PROBE
-    private sealed record RecordedCaptureCleanup(string Token, string Path, JsonObject Sample, FileFingerprint File);
+    private sealed record RecordedCaptureCleanup(string Token, string Path, JsonObject Sample, FileFingerprint File,
+        bool VerifyPrivateRebuild, bool RequiresVerifiedCopy, RecordedCaptureRebuildProbe.VerifiedCopy? VerifiedCopy);
     private static RecordedCaptureCleanup? _recordedCleanup;
+    private static RecordedCaptureRebuildProbe.VerifiedCopy? _restorableCapture;
 #endif
 
     internal static JsonObject Run(ISldWorks app, JsonElement payload, RunMessage run, Action<IpcMessage> send,
@@ -43,6 +45,18 @@ internal static class UndoProbeJob
             return Prepare(app, fixtureRun, FixtureGeneration.Read(app));
         }
 
+#if HOLD_OFF_PROBE
+        if (action == "restoreAssemblyComponent")
+        {
+            var pid = args.RequiredInt("pid", 1, int.MaxValue);
+            var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen");
+            args.RejectUnknown();
+            var generation = FixtureGeneration.Read(app);
+            if (generation.Pid != pid)
+                throw new InvalidOperationException($"The pinned SolidWorks PID is not {pid}.");
+            return LiveAssemblyRestoreProbe.Run(app, generation, mode, cancel);
+        }
+#endif
         var fixture = args.OptionalChoice("fixture", "", "dimension", "rename");
 #if HOLD_OFF_PROBE
         var cleanupToken = action == "reopenRecordedCapture" ? args.RequiredString("cleanupToken") : null;
@@ -72,8 +86,13 @@ internal static class UndoProbeJob
             "captureRecordedUndo" or "captureRecordedUndoWithoutRebuild" when fixture == "dimension" =>
                 CaptureRecordedUndo(app, path,
                     avoidRebuild: action == "captureRecordedUndoWithoutRebuild", cancel),
+            "rebuildRecordedUndoCapture" or "rebuildHandUndoCapture" when fixture == "dimension" =>
+                CaptureRecordedUndo(app, path, avoidRebuild: true, cancel, verifyPrivateRebuild: true,
+                    recorded: action == "rebuildRecordedUndoCapture"),
             "restoreRoundTripControl" when fixture == "dimension" =>
                 LivePartRestoreProbe.Run(app, path, cancel),
+            "restoreRebuiltCaptureControl" when fixture == "dimension" =>
+                RestoreRebuiltCapture(app, cancel),
 #endif
             "reopen" => Reopen(app, path),
             "close" => ReadActive(app, path, close: true),
@@ -85,22 +104,27 @@ internal static class UndoProbeJob
         throw new InvalidOperationException("Prepare the complete fixture set before using it.");
 
 #if HOLD_OFF_PROBE
-    private static JsonObject CaptureRecordedUndo(ISldWorks app, string path, bool avoidRebuild, CancellationToken cancel)
+    private static JsonObject CaptureRecordedUndo(ISldWorks app, string path, bool avoidRebuild, CancellationToken cancel,
+        bool verifyPrivateRebuild = false, bool recorded = true)
     {
         var evidence = new JsonObject
         {
-            ["fixtureOrigin"] = "recorded-api-undo",
+            ["fixtureOrigin"] = recorded ? "recorded-api-undo" : "hand-undo",
             ["fixturePath"] = path,
             ["stage"] = "open-fixture",
             ["openedByInvocation"] = false,
         };
         try
         {
-            ReadOpened(app, path, readOnly: false, close: false);
+            if (recorded)
+                ReadOpened(app, path, readOnly: false, close: false);
             _recordedCleanup = null;
-            evidence["openedByInvocation"] = true;
-            var capture = LiveCopyProbe.RunRecordedUndo(app, path, () => ReadActive(app, path, close: false),
-                evidence, avoidRebuild, cancel);
+            _restorableCapture = null;
+            evidence["openedByInvocation"] = recorded;
+            JsonObject Sample() => verifyPrivateRebuild ? ReadStandaloneCaptureSource(app, path) : ReadActive(app, path, close: false);
+            var capture = recorded
+                ? LiveCopyProbe.RunRecordedUndo(app, path, Sample, evidence, avoidRebuild, cancel)
+                : LiveCopyProbe.Run(app, path, Sample, avoidRebuild, cancel);
             foreach (var (key, value) in capture)
                 evidence[key] = value?.DeepClone();
 
@@ -111,10 +135,23 @@ internal static class UndoProbeJob
                 if (file.Sha256 != capture["sourceDiskAfterSha256"]?.GetValue<string>() ||
                     !JsonNode.DeepEquals(ReadActive(app, path, close: false), after))
                     throw new InvalidOperationException("The fixture changed after capture. The open window was preserved.");
-                var token = Guid.NewGuid().ToString("N");
-                _recordedCleanup = new(token, path, (JsonObject)after.DeepClone(), file);
-                evidence["cleanupToken"] = token;
                 RecordPrivateDiskCopy(path, file, capture["copyPath"]!.GetValue<string>(), evidence);
+                RecordedCaptureRebuildProbe.VerifiedCopy? verified = null;
+                if (verifyPrivateRebuild)
+                {
+                    verified = new RecordedCaptureRebuildProbe(app, cancel).Run(evidence, path, file, Sample);
+                    if (app.GetDocumentCount() != 1 || FileFingerprint.Read(path) != file ||
+                        !JsonNode.DeepEquals(Sample(), after))
+                        throw new IOException("The original or inventory changed during private verification. Open windows were preserved.");
+                    if (!recorded && verified is null)
+                    {
+                        evidence["stage"] = "private-rebuild-refused";
+                        return evidence;
+                    }
+                }
+                var token = Guid.NewGuid().ToString("N");
+                _recordedCleanup = new(token, path, (JsonObject)after.DeepClone(), file, verifyPrivateRebuild, !recorded, verified);
+                evidence["cleanupToken"] = token;
             }
             else
             {
@@ -129,6 +166,33 @@ internal static class UndoProbeJob
             evidence["recordedUndoError"] = ex.Message;
         }
         return evidence;
+    }
+
+    private static JsonObject ReadStandaloneCaptureSource(ISldWorks app, string path)
+    {
+        var current = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (current is not ModelDoc2 model || current is not PartDoc || !model.Visible || model.IsOpenedReadOnly())
+                throw new InvalidOperationException("The prepared source must be a visible writable part at its path.");
+            return ActOnPrepared(app, path, model, () =>
+            {
+                var extension = model.Extension;
+                try
+                {
+                    var sample = Read(model);
+                    if (sample["configuration"]?.GetValue<string>() != "Default" ||
+                        sample["featureName"]?.GetValue<string>() != OriginalFeature ||
+                        !ComObjects.AsStrings(model.GetConfigurationNames()).SequenceEqual(["Default"]) ||
+                        extension.GetDependencies(false, false, false, true, false) is not (null or Array { Length: 0 }) ||
+                        extension.ListExternalFileReferencesCount() != 0)
+                        throw new IOException("The source is not the known standalone Default dimension fixture.");
+                    return sample;
+                }
+                finally { ComObjects.Release(extension); }
+            });
+        }
+        finally { ComObjects.Release(current); }
     }
 
     private static void RecordPrivateDiskCopy(string path, FileFingerprint expected, string liveCopyPath, JsonObject evidence)
@@ -188,12 +252,45 @@ internal static class UndoProbeJob
                     throw new InvalidOperationException("The recorded capture fixture changed before cleanup. " +
                         $"The open window was preserved. {JsonSerializer.Serialize(diagnostics)}");
                 }
+                if (expected.VerifiedCopy is { } backup)
+                {
+                    if (!File.Exists(backup.Path) || FileFingerprint.Read(backup.Path) != backup.Fingerprint)
+                        throw new IOException("The verified private artifact is missing or changed. The source window was preserved.");
+                }
+                else if (expected.RequiresVerifiedCopy)
+                {
+                    throw new IOException("A verified private artifact is required. The source window was preserved.");
+                }
                 ClosePrepared(app, path, model);
                 return true;
             });
         }
         finally { ComObjects.Release(active); }
-        return ReadOpened(app, path, readOnly: true, close: true);
+        var reopened = ReadOpened(app, path, readOnly: true, close: true);
+        if (expected.VerifyPrivateRebuild)
+        {
+            if (FileFingerprint.Read(path) != expected.File || app.GetDocumentCount() != 0)
+                throw new IOException("The original disk fingerprint or disposable inventory changed after the read-only reopen.");
+            reopened["diskFingerprintPreserved"] = true;
+            if (reopened["depthMetres"]?.GetValue<double>() == 0.025 &&
+                reopened["configuration"]?.GetValue<string>() == "Default" &&
+                reopened["saveFlag"]?.GetValue<bool>() == false &&
+                JsonNode.DeepEquals(reopened["updateStamp"], expected.Sample["updateStamp"]))
+                _restorableCapture = expected.VerifiedCopy;
+        }
+        return reopened;
+    }
+
+    private static JsonObject RestoreRebuiltCapture(ISldWorks app, CancellationToken cancel)
+    {
+        if (_restorableCapture is not { } captured || FileFingerprint.Read(captured.Path) != captured.Fingerprint)
+            throw new IOException("A successful capture, private rebuild and cleanup are required before the restore control.");
+        var result = LivePartRestoreProbe.Run(app, captured.Path, cancel);
+        result["rebuiltBaselinePath"] = captured.Path;
+        result["rebuiltBaselineSha256"] = captured.Fingerprint.Sha256;
+        if (FileFingerprint.Read(captured.Path) != captured.Fingerprint)
+            throw new IOException("The verified capture changed during the restore control.");
+        return result;
     }
 
     internal static string PreparedPath(ISldWorks app, string fixture)
@@ -300,6 +397,7 @@ internal static class UndoProbeJob
         _authority = null;
 #if HOLD_OFF_PROBE
         _recordedCleanup = null;
+        _restorableCapture = null;
 #endif
         var fixtures = Path.Combine(SpikeRoot, "fixtures");
         var source = ResolveSpikePart(fixtures, fixtureRun);

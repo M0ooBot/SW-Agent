@@ -83,3 +83,44 @@ class CaptureEvidenceTests(TestCase):
         self.evidence["privateDiskVolumeM3"] = self.evidence.pop("diskVolumeM3")
         del self.evidence["disk"]
         self.assertFalse(probe.capture_fixture_passed(self.evidence))
+
+    def test_private_rebuild_control_requires_exact_warning_and_preserved_source_through_cleanup(self):
+        before = {"path": "fixture", "depthMetres": 0.02, "configuration": "Default",
+                  "saveFlag": False, "updateStamp": 148}
+        capture = self.evidence["capture"]
+        capture.update(fixtureOrigin="recorded-api-undo", openedByInvocation=True,
+                       stage="capture-collected", saveWarnings=2, before=before,
+                       afterRecordedSave={**before, "depthMetres": 0.025}, afterRecordedUndo=before.copy(),
+                       privateRebuild={"passed": True, "stage": "private-rebuild-verified",
+                                       "sourceDiskUnchanged": True, "sourceAfterPrivateWork": before.copy()})
+        self.evidence.update(fixtureOrigin="recorded-api-undo",
+                             disk={**before, "depthMetres": 0.025, "diskFingerprintPreserved": True})
+        del self.evidence["liveVolumeM3"]
+        self.assertTrue(probe.private_rebuild_passed(self.evidence))
+        self.assertFalse(probe.capture_fixture_passed(self.evidence))
+        capture["saveWarnings"] = 6
+        self.assertFalse(probe.private_rebuild_passed(self.evidence))
+        capture["saveWarnings"] = 2
+        capture["privateRebuild"]["sourceAfterPrivateWork"]["saveFlag"] = True
+        self.assertFalse(probe.private_rebuild_passed(self.evidence))
+        capture["privateRebuild"]["sourceAfterPrivateWork"]["saveFlag"] = False
+        self.evidence["disk"]["diskFingerprintPreserved"] = False
+        self.assertFalse(probe.private_rebuild_passed(self.evidence))
+
+    def test_truncated_private_rebuild_evidence_cannot_pass_or_authorize_cleanup(self):
+        envelope = {"truncated": True, "fullResultPath": "opaque"}
+        self.evidence.update(fixtureOrigin="recorded-api-undo", capture=envelope)
+        self.assertFalse(probe.private_rebuild_passed(self.evidence))
+        for generated in (True, False):
+            self.assertIsNone(probe.capture_reopen_request(envelope, generated=generated, private_rebuild=True))
+
+    def test_failed_attended_rebuild_cannot_authorize_cleanup_even_with_token(self):
+        capture = {"fixtureOrigin": "hand-undo", "cleanupToken": "owned", "stage": "private-rebuild-refused"}
+        self.assertIsNone(probe.capture_reopen_request(capture, generated=False, private_rebuild=True))
+        capture["privateRebuild"] = {"passed": False, "stage": "reopen-rebuilt-copy"}
+        self.assertIsNone(probe.capture_reopen_request(capture, generated=False, private_rebuild=True))
+        capture["privateRebuild"] = {"passed": True, "stage": "private-rebuild-verified"}
+        self.assertIsNone(probe.capture_reopen_request(capture, generated=False, private_rebuild=True))
+        capture["stage"] = "capture-collected"
+        self.assertEqual(probe.capture_reopen_request(capture, generated=False, private_rebuild=True),
+                         ("reopenRecordedCapture", {"fixture": "dimension", "cleanupToken": "owned"}))

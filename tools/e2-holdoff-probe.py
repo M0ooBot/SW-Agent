@@ -60,12 +60,64 @@ def generated_capture_passed(evidence):
     )
 
 
-def capture_reopen_request(capture, *, generated):
+def capture_reopen_request(capture, *, generated, private_rebuild=False):
+    if private_rebuild:
+        capture = capture or {}
+        rebuilt = capture.get("privateRebuild") or {}
+        if (not generated and (capture.get("fixtureOrigin") != "hand-undo"
+                               or capture.get("stage") != "capture-collected"
+                               or rebuilt.get("passed") is not True
+                               or rebuilt.get("stage") != "private-rebuild-verified")):
+            return None
+        token = capture.get("cleanupToken")
+        return ("reopenRecordedCapture", {"fixture": "dimension", "cleanupToken": token}) if token else None
     if not generated:
         return "reopen", {"fixture": "dimension"}
     if capture and capture.get("openedByInvocation") is True and capture.get("cleanupToken"):
         return "reopenRecordedCapture", {"fixture": "dimension", "cleanupToken": capture["cleanupToken"]}
     return None
+
+
+def private_rebuild_passed(evidence):
+    """Classify only the fixture-specific warning/rebuild control."""
+    capture = evidence.get("capture") or {}
+    rebuilt = capture.get("privateRebuild") or {}
+    disk = evidence.get("disk") or {}
+    before = capture.get("before") or {}
+    origin = evidence.get("fixtureOrigin")
+    saved = capture.get("afterRecordedSave") or {}
+    undo_witness = (
+        origin == "hand-undo"
+        or (origin == "recorded-api-undo" and capture.get("openedByInvocation") is True
+            and capture.get("afterRecordedUndo") == before
+            and saved.get("depthMetres") == 0.025 and saved.get("saveFlag") is False
+            and saved.get("updateStamp") == before.get("updateStamp"))
+    )
+    return (
+        undo_witness
+        and capture.get("fixtureOrigin") == origin
+        and not evidence.get("failures")
+        and not capture.get("recordedUndoError")
+        and capture.get("stage") == "capture-collected"
+        and capture.get("saved") is True
+        and capture.get("saveErrors") == 0
+        and capture.get("saveWarnings") == 2
+        and capture.get("sameSourceState") is True
+        and capture.get("sameSourceDisk") is True
+        and rebuilt.get("passed") is True
+        and rebuilt.get("stage") == "private-rebuild-verified"
+        and rebuilt.get("sourceDiskUnchanged") is True
+        and disk.get("diskFingerprintPreserved") is True
+        and before.get("path") == disk.get("path")
+        and before.get("depthMetres") == 0.020
+        and disk.get("depthMetres") == 0.025
+        and before.get("saveFlag") is disk.get("saveFlag") is False
+        and before.get("configuration") == disk.get("configuration") == "Default"
+        and type(before.get("updateStamp")) is int
+        and before["updateStamp"] == disk.get("updateStamp")
+        and before == rebuilt.get("sourceAfterPrivateWork")
+        and evidence.get("openDocuments") == 0
+    )
 
 
 def stop(process, tray_instance=None):
@@ -202,7 +254,7 @@ if __name__ == "__main__":
     def measure(path):
         return tool("sw_query", code=f"MassProperties({json.dumps(path)}).VolumeM3")
 
-    def collect_capture(action, *, fixture_origin, result_key):
+    def collect_capture(action, *, fixture_origin, result_key, private_rebuild=False):
         evidence = {"fixtureOrigin": fixture_origin, "failures": {}}
         generated = fixture_origin == "recorded-api-undo"
 
@@ -224,7 +276,7 @@ if __name__ == "__main__":
         capture = None
         try:
             capture = collect("capture", lambda: fixture(action, fixture="dimension"))
-            if capture is not None:
+            if capture is not None and not private_rebuild:
                 if generated and capture.get("privateDiskCopyPath"):
                     collect("privateDiskVolumeM3", lambda: measure(capture["privateDiskCopyPath"]), diagnostic=True)
                 if capture.get("after") is not None:
@@ -237,14 +289,17 @@ if __name__ == "__main__":
                     collect("copyVolumeM3", lambda: measure(capture["copyPath"]))
         finally:
             # Reopen reads the persisted original independently, then closes it without a save.
-            request = capture_reopen_request(capture, generated=generated)
+            request = capture_reopen_request(capture, generated=generated, private_rebuild=private_rebuild)
             if request:
                 reopen_action, fields = request
                 disk = collect("disk", lambda: fixture(reopen_action, **fields))
-                if disk is not None:
+                if disk is not None and not private_rebuild:
                     collect("diskVolumeM3", lambda: measure(disk["path"]))
             collect("openDocuments", lambda: tool("sw_query", code="OpenDocuments().Count"))
-            evidence[result_key] = (generated_capture_passed(evidence) if generated else capture_fixture_passed(evidence))
+            classifier = private_rebuild_passed if private_rebuild else (
+                generated_capture_passed if generated else capture_fixture_passed
+            )
+            evidence[result_key] = classifier(evidence)
             print("Capture evidence", json.dumps(evidence), flush=True)
         print("Capture preserved this fixture:", evidence[result_key], flush=True)
         return evidence
@@ -259,8 +314,18 @@ if __name__ == "__main__":
         action = "captureRecordedUndoWithoutRebuild" if avoid_rebuild else "captureRecordedUndo"
         return collect_capture(action, fixture_origin="recorded-api-undo", result_key="generatedControlPassed")
 
+    def rebuild_undo_capture(*, recorded=True):
+        """Validate and rebuild only a private clone of the warning-bearing 20 mm capture."""
+        action = "rebuildRecordedUndoCapture" if recorded else "rebuildHandUndoCapture"
+        origin = "recorded-api-undo" if recorded else "hand-undo"
+        return collect_capture(action, fixture_origin=origin, result_key="privateRebuildPassed", private_rebuild=True)
+
     def restore_round_trip_control():
         """Run the generated standalone control on a fresh, closed prepared fixture."""
         return fixture("restoreRoundTripControl", fixture="dimension")
+
+    def restore_rebuilt_capture_control():
+        """Run the standalone restore control from the last verified private rebuild."""
+        return fixture("restoreRebuiltCaptureControl", fixture="dimension")
 
     print("Disposable process verified empty. Use the fixture and measure functions interactively.")
