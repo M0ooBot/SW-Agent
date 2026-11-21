@@ -144,6 +144,19 @@ public static partial class Kit
             upgrade.UpgradeClosedPart(source);
         }
 
+        /// <summary>Stages one new native part for each configuration of the approved closed master.</summary>
+        public static void SplitClosedPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat)
+        {
+            ArgumentNullException.ThrowIfNull(master);
+            ArgumentNullException.ThrowIfNull(outputFolder);
+            ArgumentException.ThrowIfNullOrWhiteSpace(nameFormat);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IClosedPartSplitRuntime split)
+                throw new InvalidOperationException("This job has no closed-part configuration split grant.");
+            split.SplitClosedPartConfigurations(master, outputFolder, nameFormat);
+        }
+
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>

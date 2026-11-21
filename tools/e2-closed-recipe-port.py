@@ -26,6 +26,7 @@ def main():
     parser.add_argument("zip", type=Path)
     parser.add_argument("approval_helper", type=Path)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--only-split", action="store_true")
     args = parser.parse_args()
     args.tray = True
     scripts = Path(__file__).resolve().parent
@@ -56,6 +57,28 @@ def main():
                 value = tool("test_job", what="closedRecipePortProbe", args={"action": action, **extra}, timeoutSeconds=60)
                 require(value.get("ok"), value)
                 return value["value"]
+
+            if args.only_split:
+                prepared = tool("test_job", what="undoProbe", args=dict(action="prepare", pid=args.pid, fixtureRun=args.fixture_run),
+                                timeoutSeconds=60)
+                require(prepared.get("ok"), prepared)
+                folder = PureWindowsPath(prepared["value"]["folder"])
+                baseline = evidence["splitBaseline"] = fixture("prepareSplit", fixture=folder.name.removeprefix("phaseD-undo-"))
+                body = dict(id="split-configurations", params=dict(masters=[baseline["master"]], outputFolder=baseline["previewFolder"]))
+                planned = evidence["dryRun"] = tool("sw_run_script", dryRun=True, **body)
+                require(planned.get("dryRun") and planned.get("masterSha256") == baseline["masterState"]["sha256"] and
+                        [row["configuration"] for row in planned["outputs"]] == ["Default", "Long"], planned)
+                refusal = evidence["publicWriteRefused"] = tool("sw_run_script", **body)
+                require(not refusal.get("ok") and tool("sw_query", code="OpenDocuments().Count").get("value") == 0,
+                        "The unpromoted public split accepted writes or left a document open.")
+                evidence["splitAfterDryRun"] = fixture("measureSplit", token=baseline["token"])
+                require(evidence["splitAfterDryRun"] == baseline, "Planning changed the exact source or output directory.")
+                measured = evidence["privateSplit"] = fixture("probeSplit", token=baseline["token"])
+                evidence["splitAfterStage"] = fixture("measureSplit", token=baseline["token"])
+                require(evidence["splitAfterStage"] == baseline, "The private stage changed the exact source or output directory.")
+                require(measured.get("verified") and measured.get("depthMetres") == {"Default": .020, "Long": .032}, measured)
+                evidence["passed"] = True
+                return
 
             old = evidence["original"] = fixture("prepareUpgrade")
             path = old["path"]

@@ -109,7 +109,7 @@ internal sealed class JobRunner(JobRunnerServices services)
 #endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
-            JobKind.Tool when run.Tool is UpgradeTargetInspection.Tool or DocumentWriteInspection.Tool => await RunOnStaAsync(run, total,
+            JobKind.Tool when run.Tool is UpgradeTargetInspection.Tool or DocumentWriteInspection.Tool or ConfigurationSplitInspection.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
                 () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
@@ -768,6 +768,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                 return Outcome.Failed(new JobError(ErrorCode.InvalidArgument,
                     "The released upgrade-file-version script has no supported write executor."), clock.ElapsedMilliseconds);
             }
+            if (run.Tool == ConfigurationSplitInspection.Tool)
+            {
+                if (!services.ClosedRecipePorts || instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed split candidate is unavailable."), clock.ElapsedMilliseconds);
+                var split = ConfigurationSplitInspection.Parse(run.Payload);
+                return new Outcome(ClosedPartConfigurationSplit.Inspect(split, instance, services.DataRoot.Root, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
             var request = WritePreflightRequest.Parse(run.Payload);
             if (request.NativeEdit?.UpgradeVersion == true && !services.ClosedRecipePorts)
                 return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed recipe port is unavailable."), clock.ElapsedMilliseconds);
@@ -954,7 +962,13 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var recipePort) &&
                 recipePort.ValueKind == JsonValueKind.String && recipePort.GetString() == "closedRecipePortProbe")
             {
-                var recipeFixture = ClosedRecipePortProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                var app = (ISldWorks)instance.App;
+                var state = services.StateFor(instance);
+                var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                var readOnly = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                var recipeFixture = ClosedRecipePortProbe.Run(app, run.Payload.GetProperty("args"), readOnly, writable, cancel);
                 return new Outcome(recipeFixture, null, clock.ElapsedMilliseconds, 0, null);
             }
 #endif

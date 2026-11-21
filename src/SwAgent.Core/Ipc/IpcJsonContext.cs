@@ -37,6 +37,7 @@ namespace SwAgent.Core.Ipc;
 [JsonSerializable(typeof(PackageFolders))]
 [JsonSerializable(typeof(ClosedStepPlan))]
 [JsonSerializable(typeof(ClosedStepInputs))]
+[JsonSerializable(typeof(ConfigurationSplitInspection))]
 [JsonSerializable(typeof(WriteRestoreRequest))]
 [JsonSerializable(typeof(StepRestorePlan))]
 [JsonSerializable(typeof(StepRestoreInputs))]

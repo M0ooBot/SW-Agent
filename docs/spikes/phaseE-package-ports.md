@@ -41,3 +41,34 @@ open documents. The trace is
 
 Assemblies, drawings, dependencies, multiple configurations,
 and open targets have no upgrade write capability in this candidate.
+
+## Configuration split staging
+
+The first isolated split control generated a private master with two
+saved configurations and reopened it hidden with zero open errors and
+warnings. The `ConfigurationsToSave` attempt then returned
+`RPC_E_SERVERFAULT` before a native output appeared. The private stage
+was empty and an independent pinned session read found zero open
+documents after the failure. That control did not capture an independent
+start-of-stage master receipt, so it cannot establish a matching
+before-and-after master fingerprint. The public dry run followed the
+private stage in that driver and therefore did not run.
+
+The revised control records source, private master and output directory
+fingerprints before the public planning call. It uses one separately
+owned writable copy per configuration, deletes the other top-level
+configurations from that copy, rebuilds and saves it, then measures a
+distinct read-only reopen. An existing per-master destination, ambiguous
+filenames or an unverified closed master cause refusal. The public
+profile is dry-run only while private staging and durable multi-output
+publication are qualified.
+
+The revised installed-package run planned `Default` and `Long` from
+the exact closed test master. The public write request refused. Private
+Kit staging then reopened two independent native files, each with one
+matching configuration and measured depth, 20 mm for `Default` and
+32 mm for `Long`. The source and generated master's NTFS identities
+and SHA-256 values matched their pre-dry-run values throughout. The
+exact intended output directory kept its identity and remained empty.
+SOLIDWORKS ended with zero open documents. The trace is
+`C:\SwAgentBuild\e2-public-first-save-candidate\split-package-retry.json`.

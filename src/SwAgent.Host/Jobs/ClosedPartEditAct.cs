@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -448,6 +450,9 @@ internal static class ClosedPartEditAct
     {
         internal bool SameAs(VersionUpgradeContent other) => Content.SameAs(other.Content) && Mass.SequenceEqual(other.Mass);
     }
+
+    internal static string ReadSolidContentHash(ModelDoc2 model, CancellationToken cancel) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(UpgradeContent(model, cancel))));
 
     private sealed class Runtime(ISldWorks app, CallerContext caller, ClosedStepPlan plan, ClosedPartEdit intent,
         string snapshotPath, string stagedPath, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal,

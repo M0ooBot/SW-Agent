@@ -15,7 +15,7 @@ internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, Pa
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
     PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null, bool InspectUpgradeTargets = false,
-    IReadOnlyList<string>? ReadTargets = null)
+    IReadOnlyList<string>? ReadTargets = null, bool InspectConfigurationSplit = false)
 {
     internal static PackagedScriptResolution Failed(ErrorCode code, string message) =>
         new(default, 0, ToolResult.Failure(code, $"{VerifiedScriptRequest.PackageTool}: {message}"));
@@ -51,6 +51,18 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
             CheckUtf8(codeBytes);
             if (inspectUpgrade)
                 return new(UpgradeTargetInspection.Bind(parameters, caller), 0, null, InspectUpgradeTargets: true);
+            if (script.Id == ConfigurationSplitInspection.ScriptId && StrictUtf8.GetString(codeBytes) == ConfigurationSplitInspection.SourceCode)
+            {
+                using var splitMetadata = JsonDocument.Parse(metadataBytes);
+                var declared = splitMetadata.RootElement;
+                if (script.Effects != "writes-new-files" || script.Irreversible || script.OpenTargets ||
+                    !declared.TryGetProperty("supportsDryRun", out var supports) || supports.ValueKind != JsonValueKind.True)
+                    return Failed(ErrorCode.PreflightFailed, "The split candidate does not declare the reviewed closed-source profile.");
+                if (!dryRun)
+                    return Failed(ErrorCode.InvalidArgument, "The closed split candidate currently supports dryRun: true only.");
+                var scope = ConfigurationSplitInspection.Bind(parameters, caller);
+                return new(scope.ToPayload(), 0, null, InspectConfigurationSplit: true);
+            }
             if (write)
             {
                 using var metadata = JsonDocument.Parse(metadataBytes);

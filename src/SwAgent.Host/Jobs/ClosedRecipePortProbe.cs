@@ -2,6 +2,8 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -12,8 +14,10 @@ internal static class ClosedRecipePortProbe
 {
     private const string Root = @"C:\SwAgentSpikes\fixtures";
     private static readonly string[] UpgradeSeedNames = ["knob-1.sldprt", "knob-2.sldprt"];
+    [ThreadStatic] private static SplitWitness? _split;
 
-    internal static JsonObject Run(ISldWorks app, JsonElement args, CancellationToken cancel)
+    internal static JsonObject Run(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> hidden,
+        HiddenDoc<ModelDoc2> writableHidden, CancellationToken cancel)
     {
         if (app.GetDocumentCount() != 0)
             throw new IOException("This recipe fixture requires the disposable SolidWorks instance to be empty.");
@@ -21,8 +25,185 @@ internal static class ClosedRecipePortProbe
         {
             "prepareUpgrade" => PrepareUpgrade(app, cancel),
             "measureUpgrade" => Measure(app, args, cancel),
+            "prepareSplit" => PrepareSplit(app, args, writableHidden, cancel),
+            "measureSplit" => SplitState(app, RequireSplit(args), cancel),
+            "probeSplit" => ProbeSplit(app, args, hidden, writableHidden, cancel),
             _ => throw new ArgumentException("Unknown closed recipe fixture action."),
         };
+    }
+
+    private static JsonObject PrepareSplit(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> writableHidden,
+        CancellationToken cancel)
+    {
+        if (!Guid.TryParseExact(args.GetProperty("fixture").GetString(), "N", out var id))
+            throw new ArgumentException("The originating disposable part fixture ID is required.");
+        var source = Path.Combine(Root, "phaseD-undo-" + id.ToString("N"), "dimension.SLDPRT");
+        using var root = OutputDirectory.Pin(Root, FileObjectIdentity.ReadDirectory(Root));
+        using var work = root.CreateChild("phaseE-recipe-" + Guid.NewGuid().ToString("N"));
+        using var output = work.CreateChild("stage");
+        using var preview = work.CreateChild("output");
+        var sourceDisk = LivePartWritePreflight.ReadFile(source);
+        var master = Path.Combine(work.Path, "multi-configuration.SLDPRT");
+        ClosedPartSnapshot.Copy(source, master);
+        var initial = LivePartWritePreflight.ReadFile(master);
+        if (initial.Identity == sourceDisk.Identity || initial.Sha256 != sourceDisk.Sha256)
+            throw new IOException("The generated master did not start with the exact known copied source.");
+        writableHidden.With(master, model =>
+        {
+            if (model is not PartDoc || model.Visible || model.IsOpenedReadOnly() || model.GetPathName() != master ||
+                ComObjects.AsStrings(model.GetConfigurationNames()) is not ["Default"] ||
+                !LivePartDimension.SameValue(LivePartDimension.Read(model, "D1@Boss-Extrude1"), .020))
+                throw new IOException("The generated private configuration fixture is not the expected baseline.");
+            var manager = model.ConfigurationManager;
+            object? configuration = null;
+            object? parameter = null;
+            try
+            {
+                configuration = manager.AddConfiguration2("Long", "", "", 0, "", "", false);
+                if (configuration is not Configuration created || created.Name != "Long" || created.IsDerived())
+                    throw new IOException("The generated top-level alternate configuration could not be created.");
+                model.ShowConfiguration2("Long");
+                if (KitReader.ActiveConfigurationOf(model, DocType.Part) != "Long" ||
+                    (parameter = model.Parameter("D1@Boss-Extrude1")) is not Dimension dimension ||
+                    dimension.SetSystemValue3(.032, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null) != 0 ||
+                    !model.EditRebuild3() || !LivePartDimension.SameValue(LivePartDimension.Read(model, "D1@Boss-Extrude1"), .032))
+                    throw new IOException("The alternate configuration did not rebuild to its distinctive 32 mm depth.");
+                model.ShowConfiguration2("Default");
+                if (KitReader.ActiveConfigurationOf(model, DocType.Part) != "Default" ||
+                    !LivePartDimension.SameValue(LivePartDimension.Read(model, "D1@Boss-Extrude1"), .020))
+                    throw new IOException("The original configuration changed while creating the alternate.");
+                int errors = 0, warnings = 0;
+                if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                    throw new IOException($"The generated fixture did not save ({errors}/{warnings}).");
+            }
+            finally
+            {
+                ComObjects.Release(parameter);
+                ComObjects.Release(configuration);
+                ComObjects.Release(manager);
+            }
+            return 0;
+        }, cancel, allowedOpenWarnings: 0);
+        var masterDisk = LivePartWritePreflight.ReadFile(master);
+        if (masterDisk.Identity != initial.Identity || masterDisk.Sha256 == initial.Sha256)
+            throw new IOException("The alternate fixture did not persist on the owned private master.");
+        var names = ComObjects.AsStrings(app.GetConfigurationNames(master));
+        if (!names.ToHashSet(StringComparer.Ordinal).SetEquals(["Default", "Long"]))
+            throw new IOException("The closed private master does not carry both measured configurations.");
+        _split = new(Guid.NewGuid(), source, sourceDisk, master, masterDisk, work.Path, work.Identity,
+            output.Path, output.Identity, preview.Path, preview.Identity, names);
+        return SplitState(app, _split, cancel);
+    }
+
+    private static SplitWitness RequireSplit(JsonElement args)
+    {
+        if (!Guid.TryParseExact(args.GetProperty("token").GetString(), "D", out var token) || _split is not { } fixture || fixture.Token != token)
+            throw new IOException("The prepared split fixture lease is unavailable.");
+        return fixture;
+    }
+
+    private static JsonObject SplitState(ISldWorks app, SplitWitness fixture, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        using var preview = OutputDirectory.Pin(fixture.Preview, fixture.PreviewIdentity);
+        if (app.GetDocumentCount() != 0 || Directory.EnumerateFileSystemEntries(preview.Path).Any() ||
+            LivePartWritePreflight.ReadFile(fixture.Source) != fixture.SourceDisk || LivePartWritePreflight.ReadFile(fixture.Master) != fixture.MasterDisk)
+            throw new IOException("The source or master changed, the preview folder is occupied, or a fixture remains open.");
+        return new JsonObject
+        {
+            ["token"] = fixture.Token,
+            ["master"] = fixture.Master,
+            ["previewFolder"] = preview.Path,
+            ["masterState"] = JsonSerializer.SerializeToNode(fixture.MasterDisk, JsonSerializerOptions.Web),
+            ["sourceState"] = JsonSerializer.SerializeToNode(fixture.SourceDisk, JsonSerializerOptions.Web),
+            ["previewIdentity"] = JsonSerializer.SerializeToNode(fixture.PreviewIdentity, JsonSerializerOptions.Web),
+            ["documentCount"] = 0,
+        };
+    }
+
+    private static JsonObject ProbeSplit(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> hidden,
+        HiddenDoc<ModelDoc2> writableHidden, CancellationToken cancel)
+    {
+        var fixture = RequireSplit(args);
+        var start = SplitState(app, fixture, cancel);
+        using var work = OutputDirectory.Pin(fixture.Work, fixture.WorkIdentity);
+        using var output = OutputDirectory.Pin(fixture.Stage, fixture.StageIdentity);
+        if (Directory.EnumerateFileSystemEntries(output.Path).Any())
+            throw new IOException("The retained stage already has files from an earlier attempt.");
+        var split = new FixtureSplitRuntime(app, hidden, writableHidden, fixture.Master, output, fixture.Names, RequireFixture, cancel);
+        IReadOnlyList<ClosedPartConfigurationSplit.Staged> observed;
+        try
+        {
+            using (KitRuntime.Install(split))
+                Kit.Docs.SplitClosedPartConfigurations(fixture.Master, output.Path, ConfigurationSplitOutputs.DefaultFormat);
+            observed = split.Outputs ?? throw new IOException("The fixture's Kit split grant did not stage the approved parts.");
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            return new JsonObject
+            {
+                ["verified"] = false,
+                ["failure"] = error.Message,
+                ["started"] = start,
+                ["afterFailure"] = SplitState(app, fixture, cancel),
+                ["privateStage"] = output.Path,
+            };
+        }
+        var depths = new JsonObject();
+        foreach (var part in observed)
+        {
+            var path = Path.Combine(output.Path, part.Leaf);
+            var depth = hidden.With(path, model => LivePartDimension.Read(model, "D1@Boss-Extrude1"), cancel, allowedOpenWarnings: 0);
+            if (!LivePartDimension.SameValue(depth, part.Configuration == "Default" ? .020 : .032))
+                throw new IOException("An independent reopen did not show the distinctive configuration geometry.");
+            depths[part.Configuration] = depth;
+        }
+        RequireFixture();
+        if (app.GetDocumentCount() != 0)
+            throw new IOException("The private configuration witness left a model open.");
+        return new JsonObject
+        {
+            ["started"] = start,
+            ["after"] = SplitState(app, fixture, cancel),
+            ["outputs"] = JsonSerializer.SerializeToNode(observed, JsonSerializerOptions.Web),
+            ["depthMetres"] = depths,
+            ["verified"] = true,
+        };
+
+        void RequireFixture()
+        {
+            cancel.ThrowIfCancellationRequested();
+            work.RequireCurrent();
+            if (LivePartWritePreflight.ReadFile(fixture.Source) != fixture.SourceDisk ||
+                LivePartWritePreflight.ReadFile(fixture.Master) != fixture.MasterDisk)
+                throw new IOException("The original fixture or generated master changed during the split.");
+        }
+    }
+
+    private sealed record SplitWitness(Guid Token, string Source, WriteFileState SourceDisk, string Master, WriteFileState MasterDisk,
+        string Work, FileObjectIdentity WorkIdentity, string Stage, FileObjectIdentity StageIdentity,
+        string Preview, FileObjectIdentity PreviewIdentity, string[] Names);
+
+    private sealed class FixtureSplitRuntime(ISldWorks app, HiddenDoc<ModelDoc2> hidden, HiddenDoc<ModelDoc2> writableHidden, string master,
+        OutputDirectory output, string[] names, Action requireFixture, CancellationToken cancel) : IClosedPartSplitRuntime
+    {
+        public ISldWorks App => app;
+        public CallerContext Caller => CallerContext.Windows;
+        public CancellationToken Cancel => cancel;
+
+        internal IReadOnlyList<ClosedPartConfigurationSplit.Staged>? Outputs { get; private set; }
+
+        public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
+            throw new InvalidOperationException("The fixture grants only the exact closed configuration split.");
+
+        public void SplitClosedPartConfigurations(SwPath source, SwPath destination, string format)
+        {
+            if (Outputs is not null || source.WindowsPath != master || destination.WindowsPath != output.Path ||
+                format != ConfigurationSplitOutputs.DefaultFormat)
+                throw new IOException("The requested split differs from the measured fixture scope.");
+            var rows = ConfigurationSplitOutputs.Plan(Path.GetFileNameWithoutExtension(master), format, names);
+            Outputs = ClosedPartConfigurationSplit.Stage(master, output, rows, hidden, writableHidden, requireFixture, cancel);
+        }
     }
 
     private static JsonObject PrepareUpgrade(ISldWorks app, CancellationToken cancel)

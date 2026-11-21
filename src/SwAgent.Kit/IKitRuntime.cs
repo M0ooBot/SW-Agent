@@ -97,6 +97,11 @@ internal interface IClosedPartUpgradeRuntime : IKitRuntime
     void UpgradeClosedPart(SwPath source);
 }
 
+internal interface IClosedPartSplitRuntime : IKitRuntime
+{
+    void SplitClosedPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat);
+}
+
 /// <summary>Additional checked feature-tree operations for approved, privately owned closed parts.</summary>
 internal interface IClosedPartFeatureEditRuntime : IKitRuntime
 {
