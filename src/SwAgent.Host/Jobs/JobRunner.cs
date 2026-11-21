@@ -768,6 +768,24 @@ internal sealed class JobRunner(JobRunnerServices services)
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {
 #if CREATED_PART_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSaveCleanup", out _))
+                {
+                    var closed = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Clean first-save fixture", run,
+                        TimeSpan.FromSeconds(30), services.Send, _ => { },
+                        hold => CreatedPartWrite.CloseFirstSaveControl(instance, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(closed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSave", out _))
+                {
+                    var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled first-save fixture", run,
+                        TimeSpan.FromSeconds(60), services.Send, _ => { },
+                        hold => CreatedPartWrite.FirstSaveProbe(instance, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (run.Payload.GetProperty("args").TryGetProperty("knownBystander", out var bystander))
                 {
                     var evidence = CreatedPartWrite.Bystander(instance, bystander.GetString()!, cancel);

@@ -15,7 +15,7 @@ using SwAgent.Win32.Files;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Same-worker ownership of visible pathless parts in the experimental creation route.</summary>
-internal static class CreatedPartWrite
+internal static partial class CreatedPartWrite
 {
     private const int Part = (int)swDocumentTypes_e.swDocPART;
     private const string NativeLeaf = "displaced.SLDPRT";
