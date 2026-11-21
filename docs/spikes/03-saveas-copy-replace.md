@@ -377,3 +377,24 @@ The fixture covers a dirty parent with unsaved structural edits. A clean
 parent with divergent live and saved dimensions remains a separate control.
 Injected interruption is a controlled stop between compensation steps. This
 evidence is for the opt-in test route.
+
+#### Attempted clean divergent non-target parent
+
+An assembly-specific offset plane gave this fixture a measurable parent
+dimension independent of either child's extrusion. The original clean
+20 mm assembly was copied and independently reopened. The assembly
+dimension then read 25 mm with the save flag set.
+`FinishRecordingUndoObject2` returned false on this fixture. A separate
+guarded save followed by `EditUndo2(1)` left the same active parent clean at
+25 mm and stamp 111. Its saved bytes independently reopened clean at 25 mm.
+The two native states were retained as archives. This sequence did not
+produce simultaneous 20 mm live and 25 mm saved.
+
+Public change `c_01M7YKH6Z6P85F3WJ0Q3BTVW2Q` refused both loaded component
+targets during preflight and named their exact saved parent. It preserved the
+stopped 25 mm parent. This establishes the refusal on that actual parent
+state. A physically edited clean divergent parent remains an acceptance case.
+After the native 25 mm reopen and exact inventory and file checks, the worker
+closed only the disposable fixture. A separate query found zero documents.
+See `C:\SwAgentBuild\e2-parent-divergent\parent-refusal-03.json`,
+`parent-refusal-04-observed.json`, and `parent-refusal-04-cleanup.json`.
