@@ -92,6 +92,38 @@ public sealed class WriteAdmissionTests
     }
 
     [Fact]
+    public async Task Public_change_replays_the_document_refusal_with_referencing_parent_details()
+    {
+        const string child = @"C:\models\child.sldprt";
+        const string parent = @"C:\models\parent.sldasm";
+        const string reason = $"Live write to '{child}' (visible open document) needs a verified backup route that preserves the document's identity, references, save flag, and live edits, plus a restore round trip for distinct live and disk states. Referencing documents outside the declared targets: '{parent}' (save flag set). Their live and disk states must be preserved if a restore would close or reload them.";
+        var setup = Setup();
+        await using var bridge = await Ready(setup with { WorkerArgs = [.. setup.WorkerArgs, "--fake-document-refusal", reason] });
+        await using var client = await bridge.ConnectAsync();
+        var (answer, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = "throw new InvalidOperationException();",
+            purpose = "Inspect a live document referenced by an open assembly",
+            effects = "edits-open-document",
+            targets = new[] { child },
+        });
+        if (answer["pending"] is not null)
+            answer = await PollFinal(client, answer["id"]!.GetValue<string>());
+
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.Equal(reason, answer["error"]!["message"]!.GetValue<string>());
+        var changeId = answer["changeId"]!.GetValue<string>();
+        await using var reader = await bridge.ConnectAsync();
+        var replay = await PollFinal(reader, changeId);
+        Assert.Equal("preflight_failed", Code(replay));
+        Assert.Equal(reason, replay["error"]!["message"]!.GetValue<string>());
+        var change = bridge.Host.Changes.Find(changeId)!;
+        Assert.DoesNotContain(change.Stages, step => step.Stage == ChangeStage.Acting);
+        Assert.False(change.UndoAvailable);
+        Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Fact]
     public async Task Completed_checks_produce_durable_capability_refusal_without_running_snippet()
     {
         await using var bridge = await Ready(Setup());

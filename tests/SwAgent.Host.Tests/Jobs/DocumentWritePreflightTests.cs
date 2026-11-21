@@ -75,6 +75,53 @@ public sealed class DocumentWritePreflightTests
         Assert.Contains("'component' (loaded by 'parent')", refusal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Live_edit_refusal_names_observed_referencing_documents_that_a_restore_may_displace(bool visible)
+    {
+        const string component = @"C:\models\child.sldprt";
+        const string dirty = @"C:\models\dirty-parent.sldasm";
+        const string clear = @"C:\models\clear-flag-parent.sldasm";
+        const string declared = @"C:\models\declared-parent.sldasm";
+        const string unrelated = @"C:\models\unrelated.sldasm";
+        var inventory = new WriteOwnership.Inventory(10, DateTimeOffset.UnixEpoch,
+            [new(component, "child", visible), new(declared, "declared-parent", true), new("", "Assembly1", true)],
+            [dirty, declared, unrelated], [(component, dirty), (component, clear), (component, "Assembly1"),
+                (component, declared), (component, dirty.ToUpperInvariant())], []);
+        var targets = DocumentWritePreflight.Classify([component, declared.ToUpperInvariant()], inventory.Pid, [inventory], []);
+
+        var refusal = DocumentWritePreflight.Refusal("edits-open-document", targets,
+            referencingDocuments: () => DocumentWritePreflight.DescribeReferencingDocuments(targets, inventory));
+
+        Assert.Contains("needs a verified backup route", refusal);
+        var observedParents = Assert.Single(refusal!.Split("Referencing documents outside the declared targets:")
+            .Skip(1));
+        Assert.Contains($"'{dirty}' (save flag set)", observedParents);
+        Assert.Contains($"'{clear}'", observedParents);
+        Assert.Contains("'Assembly1' (untitled)", observedParents);
+        Assert.DoesNotContain(declared, observedParents, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(unrelated, observedParents, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, observedParents.Split(dirty, StringSplitOptions.None).Length - 1);
+        Assert.Contains("if a restore would close or reload", observedParents);
+
+        var export = DocumentWritePreflight.Refusal("writes-new-files", targets,
+            referencingDocuments: () => throw new InvalidOperationException("Export should skip parent inspection."));
+        Assert.Contains("Live export", export);
+        Assert.DoesNotContain("Referencing documents outside", export);
+    }
+
+    [Fact]
+    public void Inaccessible_parent_identity_keeps_the_live_write_refusal()
+    {
+        var child = new DocumentWritePreflight.Target("child", DocumentWritePreflight.State.Visible);
+        var refusal = DocumentWritePreflight.Refusal("edits-open-document", [child],
+            referencingDocuments: () => throw new IOException("Parent disappeared during inspection."));
+
+        Assert.Contains("needs a verified backup route", refusal);
+        Assert.Contains("identities could not be verified", refusal);
+    }
+
     [Fact]
     public void Mixed_targets_are_reported_together_and_closed_targets_keep_the_file_route()
     {
@@ -145,6 +192,34 @@ public sealed class DocumentWritePreflightTests
             Assert.Equal(DocumentWritePreflight.State.Loaded, targets[1].State);
             Assert.Null(DocumentWritePreflight.DirtyAssemblyComponents(targets, inventory,
                 _ => throw new InvalidOperationException("The visible assembly already has an inventory.")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Referencing_document_report_excludes_a_declared_parent_under_a_physical_alias()
+    {
+        const string child = @"C:\models\child.sldprt";
+        const string otherParent = @"C:\models\other-parent.sldasm";
+        var folder = Directory.CreateTempSubdirectory("SwAgentParentAlias");
+        try
+        {
+            var parent = Path.Combine(folder.FullName, "physical.bin");
+            var alias = Path.Combine(folder.FullName, "alias.bin");
+            File.WriteAllText(parent, "Synthetic file identity for the inventory.");
+            if (!CreateHardLink(alias, parent, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+
+            var inventory = new WriteOwnership.Inventory(10, DateTimeOffset.UnixEpoch,
+                [new(child, "child", true), new(parent, "parent", true)], [parent],
+                [(child, alias), (child, otherParent)], []);
+            var targets = DocumentWritePreflight.Classify([child, parent], inventory.Pid, [inventory], []);
+
+            var refusal = DocumentWritePreflight.Refusal("modifies-models", targets,
+                referencingDocuments: () => DocumentWritePreflight.DescribeReferencingDocuments(targets, inventory));
+
+            Assert.Contains($"Referencing documents outside the declared targets: '{otherParent}'.", refusal);
+            Assert.DoesNotContain(alias, refusal);
         }
         finally { folder.Delete(recursive: true); }
     }

@@ -48,7 +48,8 @@ internal static class DocumentWritePreflight
         var targets = Classify(names, instance.Pid, ownership.Instances, ownership.Problems);
         var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
         return Refusal(effect, targets, newDocument, documentInspection, closedTargetsOnly,
-            () => DirtyAssemblyComponents(targets, inventory, host.LoadedAssemblyComponents));
+            () => DirtyAssemblyComponents(targets, inventory, host.LoadedAssemblyComponents),
+            () => DescribeReferencingDocuments(targets, inventory));
     }
 
     internal static Target[] Classify(IReadOnlyList<string> targets, int attachedPid,
@@ -116,7 +117,8 @@ internal static class DocumentWritePreflight
     }
 
     internal static string? Refusal(string effect, IReadOnlyList<Target> targets, string? newDocument = null,
-        bool documentInspection = false, bool closedTargetsOnly = false, Func<string?>? dirtyAssemblyComponents = null)
+        bool documentInspection = false, bool closedTargetsOnly = false, Func<string?>? dirtyAssemblyComponents = null,
+        Func<string[]>? referencingDocuments = null)
     {
         var live = targets.Any(target => target.Live);
         var list = string.Join(", ", targets.Select(target => target.Display));
@@ -147,7 +149,46 @@ internal static class DocumentWritePreflight
         if (effect == "modifies-models" && dirtyAssemblyComponents?.Invoke() is { } dirty)
             return dirty;
 
-        return $"Live write to {list} needs a verified backup route that preserves the document's identity, references, save flag, and live edits, plus a restore round trip for distinct live and disk states.";
+        var missingRoute = $"Live write to {list} needs a verified backup route that preserves the document's identity, references, save flag, and live edits, plus a restore round trip for distinct live and disk states.";
+        if (referencingDocuments is null)
+            return missingRoute;
+
+        string[] parents;
+        try { parents = referencingDocuments(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return $"{missingRoute} Referencing document identities could not be verified.";
+        }
+        return parents.Length == 0 ? missingRoute :
+            $"{missingRoute} Referencing documents outside the declared targets: {string.Join(", ", parents)}. Their live and disk states must be preserved if a restore would close or reload them.";
+    }
+
+    internal static string[] DescribeReferencingDocuments(IReadOnlyList<Target> targets, WriteOwnership.Inventory inventory)
+    {
+        var identities = new Dictionary<string, FileObjectIdentity?>(PathIdentity.Comparer);
+        var savedTargets = targets.Select(target => target.SavedPath).OfType<string>().ToArray();
+        var untitledTargets = targets.Where(target => target.State == State.Untitled)
+            .Select(target => target.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var parents = inventory.References.Where(reference =>
+                savedTargets.Any(path => SamePath(reference.Held, path, identities)))
+            .Select(reference => reference.Holder)
+            .Distinct(PathIdentity.Comparer);
+        var observed = new List<string>();
+        foreach (var parent in parents)
+        {
+            if (!Path.IsPathFullyQualified(parent))
+            {
+                if (parent.Length != 0 && !untitledTargets.Contains("doc:" + parent))
+                    observed.Add($"'{parent}' (untitled)");
+                continue;
+            }
+
+            if (savedTargets.Any(path => SamePath(parent, path, identities)))
+                continue;
+            var dirty = inventory.DirtyDocuments.Any(path => SamePath(path, parent, identities));
+            observed.Add(dirty ? $"'{parent}' (save flag set)" : $"'{parent}'");
+        }
+        return [.. observed];
     }
 
     internal static string? DirtyAssemblyComponents(IReadOnlyList<Target> targets, WriteOwnership.Inventory inventory,

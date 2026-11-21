@@ -26,6 +26,7 @@ namespace SwAgent.FakeWorker;
 /// <c>crash</c> exits with code 3 there.</item>
 /// <item><c>--fake-after-ready &lt;stages&gt;</c>: the same, sent after ready (a replay at a later attach).</item>
 /// <item><c>--fake-attached &lt;pid&gt;</c>: report an attached SolidWorks with that pid.</item>
+/// <item><c>--fake-document-refusal &lt;message&gt;</c>: use this reason for document write preflight failures.</item>
 /// <item><c>--fake-ignore-cancel</c>: jobs ignore cancel.</item>
 /// <item><c>--fake-ignore-shutdown</c>: neither shutdown nor a closed pipe ends it (it ends when killed).</item>
 /// <item><c>--fake-shutdown-job-wait &lt;ms&gt;</c>: as the real worker (<c>WorkerHost.ShutdownJobWait</c>), a shutdown or a
@@ -93,6 +94,7 @@ internal static class Program
     private static bool _packagedStepExport;
     private static bool _closedStepPreferences;
     private static bool _nativeClosedPart;
+    private static string? _documentRefusal;
     private static bool _packagedNativeClosedPart;
     private static bool _packagedNativeFeature;
     private static bool _wrongPackagedReceipt;
@@ -153,6 +155,7 @@ internal static class Program
                 case "--fake-silent-when-recovering": silentWhenRecovering = true; break;
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
@@ -600,7 +603,7 @@ internal static class Program
             case DocumentWriteInspection.Tool:
                 var document = DocumentWriteInspection.Parse(run.Payload);
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
-                    $"Inspected {document.Effect} targets: {string.Join(", ", document.Targets)}."), JobTiming.Zero);
+                    _documentRefusal ?? $"Inspected {document.Effect} targets: {string.Join(", ", document.Targets)}."), JobTiming.Zero);
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
