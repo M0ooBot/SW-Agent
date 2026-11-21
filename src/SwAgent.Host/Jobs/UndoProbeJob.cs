@@ -9,6 +9,7 @@ using SwAgent.Core;
 using SwAgent.Core.Ipc;
 #if HOLD_OFF_PROBE
 using SwAgent.Host.Documents;
+using SwAgent.Host.Connection;
 #endif
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
@@ -110,6 +111,8 @@ internal static class UndoProbeJob
             "captureLive" or "captureLiveWithoutRebuild" when fixture == "dimension" =>
                 LiveCopyProbe.Run(app, path, () => ReadActive(app, path, close: false),
                     avoidRebuild: action == "captureLiveWithoutRebuild", cancel),
+            "prepareRecordedDivergent" when fixture == "dimension" =>
+                PrepareRecordedDivergent(app, path, cancel),
             "captureRecordedUndo" or "captureRecordedUndoWithoutRebuild" when fixture == "dimension" =>
                 CaptureRecordedUndo(app, path,
                     avoidRebuild: action == "captureRecordedUndoWithoutRebuild", cancel),
@@ -153,7 +156,11 @@ internal static class UndoProbeJob
         return ObserveLiveWritePair(app, path, FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(path)!), cancel);
     }
 
-    private static string RetainedLiveWritePath(ISldWorks app, DataRoot data, string id, string outcome)
+    private static string RetainedLiveWritePath(ISldWorks app, DataRoot data, string id, string outcome) =>
+        RetainedLiveWritePath(app, data, id, outcome, out _);
+
+    private static string RetainedLiveWritePath(ISldWorks app, DataRoot data, string id, string outcome,
+        out LivePartWriteRequest request)
     {
         if (id.Length != 28 || !id.StartsWith("c_", StringComparison.Ordinal) || !id.AsSpan(2).ToString().All(char.IsAsciiLetterOrDigit))
             throw new ArgumentException("A valid durable live part change ID is required.");
@@ -164,7 +171,7 @@ internal static class UndoProbeJob
         if (root.GetProperty("id").GetString() != id || root.GetProperty("tool").GetString() != expectedTool ||
             root.GetProperty("outcome").GetString() != outcome)
             throw new IOException($"The evidence action requires a live-part restore with outcome '{outcome}' in this profile.");
-        var request = LivePartWriteRequest.Parse(root.GetProperty("approval"));
+        request = LivePartWriteRequest.Parse(root.GetProperty("approval"));
         var generation = FixtureGeneration.Read(app);
         var path = request.Plan.Scope.Edit.Target;
         var parent = Path.GetDirectoryName(path)!;
@@ -177,6 +184,55 @@ internal static class UndoProbeJob
             throw new IOException("The interrupted change does not bind the exact disposable fixture and process generation.");
         _ = WritePreflight.ResolveDeclaredPath(path, "The disposable evidence fixture");
         return path;
+    }
+
+    internal static JsonObject CloseRetainedLiveWritePair(AttachedInstance instance, DataRoot data, JsonElement payload,
+        HiddenDoc<ModelDoc2> hidden, Func<bool> isHolding, CancellationToken cancel)
+    {
+        var args = new Payload(payload, "undoProbe");
+        _ = args.RequiredString("action");
+        var change = args.RequiredString("changeId");
+        args.RejectUnknown();
+        var app = (ISldWorks)instance.App;
+        var path = RetainedLiveWritePath(app, data, change, "restored", out var restored);
+        var approved = restored.Plan.Scope;
+        var predecessorOutcome = approved.Edit.SaveToCurrentPath ? "ok" : "restored";
+        if (approved.PriorChangeId is not { } predecessor ||
+            !StringComparer.OrdinalIgnoreCase.Equals(path,
+                RetainedLiveWritePath(app, data, predecessor, predecessorOutcome, out _)))
+            throw new IOException("An exact verified restore of the standalone test pair is required for cleanup.");
+        LivePartWritePreflight.RequireOwnership(approved, instance, cancel);
+        var archive = LivePartBackup.Read(data, approved);
+        using var storage = ClosedFileSetRecovery.OpenGroup(data, predecessor);
+        var file = LivePartWritePreflight.ReadFile(path);
+        if (!archive.Pair || !archive.Dirty || restored.Plan.RestoreDisk != archive.Disk ||
+            file.Sha256 != archive.Disk.Sha256 || file.Length != archive.Disk.Length)
+            throw new IOException("The original archived disk bytes and expected dirty live fixture are required.");
+        using var scope = new UiDocumentScope();
+        var active = scope.Active(app);
+        using var live = LivePartState.WithLive(app, path, model => LivePartState.Capture(model, archive.Dimension, cancel));
+        hidden.With(Path.Combine(storage.Path, LivePartBackup.LiveLeaf), model =>
+        {
+            using var archived = LivePartState.Capture(model, archive.Dimension, cancel);
+            if (!live.Dirty || archived.Dirty || !live.SameModel(archived, (PartDoc)model))
+                throw new IOException("The archived native live copy differs from the current fixture.");
+            return 0;
+        }, cancel, allowedOpenWarnings: 0);
+        archive.RequireFiles(storage);
+        LivePartWritePreflight.RequireOwnership(approved, instance, cancel);
+        LivePartState.WithLive(app, path, model =>
+        {
+            using var current = LivePartState.Capture(model, archive.Dimension, cancel);
+            if (!isHolding() || scope.Active(app) != active || scope.Identify(model) != active ||
+                scope.Inventory(app) is not [var only] || only != active ||
+                !live.SameLiveState(current, (PartDoc)model) || LivePartWritePreflight.ReadFile(path) != file)
+                throw new IOException("The disposable live fixture or its disk state changed before cleanup.");
+            return 0;
+        });
+        app.QuitDoc(path);
+        if (scope.Inventory(app).Length != 0 || LivePartWritePreflight.ReadFile(path) != file)
+            throw new IOException("The test fixture did not close with its original disk state.");
+        return new JsonObject { ["closedFixture"] = true, ["openDocuments"] = 0, ["retainedChange"] = predecessor };
     }
 
     private static JsonObject ObserveLiveWritePair(ISldWorks app, string path, FileObjectIdentity directory,
@@ -286,6 +342,13 @@ internal static class UndoProbeJob
             finally { ComObjects.Release(live); }
         }
         finally { ComObjects.Release(model); }
+    }
+
+    private static JsonObject PrepareRecordedDivergent(ISldWorks app, string path, CancellationToken cancel)
+    {
+        var evidence = new JsonObject { ["fixturePath"] = path };
+        LiveCopyProbe.PrepareRecordedUndo(app, path, () => ReadStandaloneCaptureSource(app, path), evidence, cancel);
+        return evidence;
     }
 
     private static JsonObject CaptureRecordedUndo(ISldWorks app, string path, bool avoidRebuild, CancellationToken cancel,

@@ -42,7 +42,8 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             {
                 var selected = UiSelection.Capture(scopeUi, model);
                 RequireSoleActive(app, scopeUi, selected.Document);
-                before = LivePartState.Capture(model, scope.Edit.Dimension, cancel);
+                before = LivePartState.Capture(model, scope.Edit.Dimension, cancel,
+                    allowCleanPendingRebuild: scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath);
                 RequireSoleActive(app, scopeUi, selected.Document);
                 return selected;
             });
@@ -93,7 +94,8 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
     internal void RequireUnchanged(ISldWorks app, ModelDoc2 model, CancellationToken cancel)
     {
         RequireCurrent(app, model);
-        using var current = LivePartState.Capture(model, plan.Scope.Edit.Dimension, cancel);
+        using var current = LivePartState.Capture(model, plan.Scope.Edit.Dimension, cancel,
+            allowCleanPendingRebuild: baseline.RequiresPrivateRebuild);
         if (!baseline.SameLiveState(current, (PartDoc)model) || ReadFile(plan.Scope.Edit.Target) != plan.Disk)
             throw new IOException("The live or saved baseline changed since preflight.");
     }

@@ -8,20 +8,22 @@ using SwAgent.Internal;
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Detached observations of the native part, including the evidence shared by edit and restore.</summary>
-internal sealed class LivePartState(ReadModelState state, string qualifiedDimension, double metres, LiveStepGeometry solid,
+internal sealed class LivePartState(ReadModelState state, string qualifiedDimension, double metres, LiveStepGeometry? solid,
     LivePartStructure structure)
     : IDisposable
 {
     internal bool Dirty => state.Dirty;
     internal double Metres => metres;
+    internal bool RequiresPrivateRebuild => solid is null;
     private ReadModelState State => state;
     private string QualifiedDimension => qualifiedDimension;
     private LivePartStructure Structure => structure;
 
-    internal static LivePartState Capture(ModelDoc2 model, string dimension, CancellationToken cancel)
+    internal static LivePartState Capture(ModelDoc2 model, string dimension, CancellationToken cancel,
+        bool allowCleanPendingRebuild = false)
     {
         var initial = ReadModelState.Capture(model, full: true, cancel);
-        RequireStandalone(model, initial.Configuration);
+        var pendingRebuild = RequireStandalone(model, initial.Configuration, allowCleanPendingRebuild && !initial.Dirty);
         var value = LivePartDimension.Read(model, dimension);
         var qualified = model.Parameter(dimension);
         string name;
@@ -35,21 +37,25 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
         if (!initial.Content!.Dimensions.Any(row => row.Name == name && LivePartDimension.SameValue(row.Value, value)))
             throw new IOException($"Dimension '{dimension}' is missing from the complete live dimension inventory.");
         var structure = LivePartStructure.Capture(model, cancel);
-        var solid = LiveStepGeometry.Capture((PartDoc)model);
+        var solid = pendingRebuild ? null : LiveStepGeometry.Capture((PartDoc)model);
         if (model.GetUpdateStamp() != initial.Stamp || model.GetSaveFlag() != initial.Dirty)
         {
-            solid.Dispose();
+            solid?.Dispose();
             throw new IOException("The part changed while SolidWorks captured its solid.");
         }
         return new(initial, name, value, solid, structure);
     }
 
     internal bool SameLiveState(LivePartState other, PartDoc current) =>
-        state.SameAs(other.State) && structure.SameAs(other.Structure) && solid.Matches(current);
+        state.SameAs(other.State) && structure.SameAs(other.Structure) &&
+        RequiresPrivateRebuild == other.RequiresPrivateRebuild && (solid?.Matches(current) ?? true);
 
     internal bool SameModel(LivePartState other, PartDoc current) =>
         LivePartDimension.SameValue(metres, other.Metres) &&
-        SameContent(other, disregardDrivingDimension: false) && structure.SameAs(other.Structure) && solid.Matches(current);
+        SameNativeContent(other) && solid is not null && solid.Matches(current);
+
+    internal bool SameNativeContent(LivePartState other) =>
+        SameContent(other, disregardDrivingDimension: false) && structure.SameAs(other.Structure);
 
     internal bool SameContent(LivePartState other, bool disregardDrivingDimension)
     {
@@ -62,7 +68,8 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
                 .SequenceEqual(Dimensions(actual, other.QualifiedDimension, disregardDrivingDimension));
     }
 
-    internal bool GeometryChanged(PartDoc current) => !solid.Matches(current);
+    internal bool GeometryChanged(PartDoc current) =>
+        !(solid ?? throw new IOException("The part has no independently verified rebuilt solid.")).Matches(current);
 
     internal static T WithLive<T>(ISldWorks app, string path, Func<ModelDoc2, T> inspect)
     {
@@ -94,7 +101,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value);
     }
 
-    private static void RequireStandalone(ModelDoc2 model, string? configuration)
+    private static bool RequireStandalone(ModelDoc2 model, string? configuration, bool allowPendingRebuild)
     {
         if (model is not PartDoc || configuration != "Default" ||
             ComObjects.AsStrings(model.GetConfigurationNames()) is not ["Default"])
@@ -103,13 +110,17 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
         try
         {
             ClosedPartStepExport.RequireConfiguration(model, extension, "Default");
-            if (extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ||
+            var rebuild = extension.NeedsRebuild2;
+            var pendingRebuild = rebuild == (int)swModelRebuildStatus_e.swModelRebuildStatus_NonFrozenFeatureNeedsRebuild;
+            if ((rebuild != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt &&
+                !(allowPendingRebuild && pendingRebuild)) ||
                 extension.GetWhatsWrongCount() != 0 || extension.ListExternalFileReferencesCount() != 0 ||
                 ComObjects.AsStrings(extension.GetDependencies(false, false, false, true, false)).Length != 0)
-                throw new IOException("The live route requires a fully rebuilt part without diagnostics or external references.");
+                throw new IOException("The standalone live route refused the rebuild status, diagnostics or external references.");
+            return pendingRebuild;
         }
         finally { ComObjects.Release(extension); }
     }
 
-    public void Dispose() => solid.Dispose();
+    public void Dispose() => solid?.Dispose();
 }

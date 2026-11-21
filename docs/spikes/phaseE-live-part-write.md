@@ -56,8 +56,9 @@ The actor checks file identity, SHA-256 and modification time on both sides
 of the writable `OpenDoc6` call. This interval has sampled coverage. Continuous
 file observation resumes before any in-memory replay and remains active
 through final verification. This control started with equal clean live and
-saved geometry. The clean-flag hand-Undo fixture with differing contents and
-the loaded dependency round trip remain separate acceptance cases.
+saved geometry. The generated Undo fixture below covers differing live and saved contents.
+The hand-Undo fixture and loaded dependency round trip remain separate
+acceptance cases.
 
 ## Reproduce the Debug candidate
 
@@ -69,7 +70,8 @@ output path, disposable PID, start ticks, fixture run ID and evidence
 destination. The driver pauses before each confirmation.
 
 The release worker withholds this capability. The candidate is limited to one
-active, writable, fully rebuilt standalone part in Default. The replay checks
+active, writable standalone part in Default. The clean pending-rebuild
+case requires a verified private rebuild and replay before editing. The replay checks
 cover sketch geometry, including free construction segments, and reject
 suppressed or unmeasurable sketches. Constraint-only edits and metadata such
 as appearance are outside the replay comparison, so the candidate does not
@@ -115,3 +117,31 @@ reported a ready bridge, Kit 0.5.0 and knowledge package 2.1.0. The bridge
 was deliberately detached for the registration check. `sw_changes_list`
 reported the expected empty history. The receipt is
 `C:\SwAgentBuild\e2-registered-0ac58f7\registered-status.json`.
+
+
+## Clean live Undo state and divergent disk
+
+A disposable SOLIDWORKS 2026 SP0 standalone fixture started at 20 mm with
+its save flag clear and stamp 148 after a recorded native Undo. Its saved
+file independently reopened at 25 mm and 139,895.80 mm³. The preserving
+native copy used `AvoidRebuildOnSave` and returned only save warning 2.
+The hidden working copy opened with warning 32. After a private force
+rebuild and save, its native bytes reopened with zero warnings.
+Before editing the active part, the worker verified its identity, stamp,
+save flag and structural inventory and rehearsed the known 25-to-20 mm
+change on a disposable copy of the original saved file. The initial
+backup records the rebuilt 20 mm geometry from the private copy.
+
+| Public change | Visible part in Default | Independently reopened disk |
+|---|---|---|
+| Edit `c_01M7YGR5SVA9W7YDQQ6ERCAT32` | 22 mm, dirty, stamp 158 | 25 mm, 139,895.80 mm³, exact original identity and SHA-256. |
+| Restore `c_01M7YGSMCW7KG5PA5ER0ZYBZK2` | 20 mm, clean, stamp 178 | 20 mm, 114,835.18 mm³, matching the archived rebuilt bytes. |
+| Undo of restore `c_01M7YGVMY8Q6TRTK813R20A0K8` | 22 mm, dirty, stamp 158 | 25 mm, 139,895.80 mm³, exact original SHA-256. |
+
+The actor avoided evaluating the source solid before the edit. The verified
+private solid supplied its geometry baseline. The worker retained both live
+and disk archives. The trial verified the known driving dimension on the
+isolated part. Independent sketch relation and metadata changes remain
+outside this comparison. Pass `--recorded-undo` to the same driver to
+reproduce this control on a prepared Spike 02 fixture.
+See `C:\SwAgentBuild\e2-open-save\divergent-recorded-trial-2.json`.

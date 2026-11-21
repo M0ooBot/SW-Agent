@@ -15,7 +15,8 @@ namespace SwAgent.Host.Documents;
 /// <param name="app">The attached SolidWorks.</param>
 /// <param name="pid">The SolidWorks process identifier.</param>
 /// <param name="started">The process generation.</param>
-internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffset started) : IHiddenDocHost<ModelDoc2>
+/// <param name="openPrivateWritable">Allows saving an exact hidden worker-owned copy.</param>
+internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffset started, bool openPrivateWritable = false) : IHiddenDocHost<ModelDoc2>
 {
     public (int Pid, DateTimeOffset Started)? SessionIdentity => (pid, started);
 
@@ -241,7 +242,8 @@ internal sealed class SldWorksHiddenDocHost(ISldWorks app, int pid, DateTimeOffs
     {
         errors = 0;
         warnings = 0;
-        return app.OpenDoc6(path, type, OpenOptions, string.Empty, ref errors, ref warnings) as ModelDoc2;
+        var options = openPrivateWritable ? (int)swOpenDocOptions_e.swOpenDocOptions_Silent : OpenOptions;
+        return app.OpenDoc6(path, type, options, string.Empty, ref errors, ref warnings) as ModelDoc2;
     }
 
     /// <inheritdoc/>

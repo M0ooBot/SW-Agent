@@ -15,7 +15,7 @@ namespace SwAgent.Host.Jobs;
 internal static class LivePartWriteAct
 {
     internal static JsonObject Run(LivePartWriteRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
-        HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<ChangeBoundary> acknowledge,
+        HiddenDoc<ModelDoc2> hidden, HiddenDoc<ModelDoc2> writableHidden, WorkerJournal journal, Action<ChangeBoundary> acknowledge,
         Action<IKitRuntime, ScriptParams> execute, Action<JobFinding> report, Action<string> restoreFailed,
         Func<bool> isHolding, CancellationToken cancel)
     {
@@ -36,11 +36,18 @@ internal static class LivePartWriteAct
             snapshot.BackupState.Length != plan.Disk.Length || snapshot.BackupState.Sha256 != plan.Disk.Sha256)
             throw new IOException("The saved part changed after approval.");
         var currentLivePath = Path.Combine(directory.Path, LivePartBackup.LiveLeaf);
-        var liveState = CaptureBackup(baseline, app, path, edit.Dimension, currentLivePath, directory, hidden, cancel);
+        using var rebuilt = baseline.Baseline.RequiresPrivateRebuild
+            ? LivePartRebuildBackup.Capture(baseline, app, path, edit.Dimension, currentLivePath, directory, hidden, writableHidden, cancel)
+            : null;
+        var liveState = rebuilt is null
+            ? CaptureBackup(baseline, app, path, edit.Dimension, currentLivePath, directory, hidden, cancel)
+            : rebuilt.Archive;
         var diskState = new WriteFileState(StepOutputInventory.Wire(snapshot.BackupState.Identity),
             snapshot.BackupState.Length, snapshot.BackupState.Sha256);
         var current = new LivePartBackup(request.ChangeId, request.PlanHash, path, edit.Dimension,
             StepOutputInventory.Wire(directory.Identity), diskState, liveState, plan.LiveMetres, plan.Dirty, restoring || saving, snapshot.ModifiedUtc);
+        if (rebuilt is not null)
+            ProveReplay(snapshot.Backup, current.Disk, rebuilt.State, dirty: true);
         var manifestDigest = current.Commit(directory);
         if (restoring)
             Restore();
@@ -72,6 +79,7 @@ internal static class LivePartWriteAct
             ["liveBackup"] = currentLivePath,
             ["manifest"] = Path.Combine(directory.Path, LivePartBackup.ManifestLeaf),
             ["manifestSha256"] = manifestDigest,
+            ["liveBackupRebuiltPrivately"] = rebuilt is not null,
         };
 
         void Save()
@@ -169,7 +177,7 @@ internal static class LivePartWriteAct
                     using var after = LivePartState.Capture(model, edit.Dimension, cancel);
                     if (!after.Dirty || !LivePartDimension.SameValue(after.Metres, edit.Metres) ||
                         !baseline.Baseline.SameContent(after, disregardDrivingDimension: true) ||
-                        !baseline.Baseline.GeometryChanged((PartDoc)model))
+                        !(rebuilt?.State ?? baseline.Baseline).GeometryChanged((PartDoc)model))
                         throw new IOException("The live part did not retain the expected dimension-only change and a changed solid.");
                     RequireOriginal(cancel);
                     current.RequireFiles(directory);

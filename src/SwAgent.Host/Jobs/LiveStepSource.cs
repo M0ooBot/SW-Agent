@@ -140,7 +140,7 @@ internal sealed class LiveStepSource : IDisposable
         return copy;
     }
 
-    internal static void SaveNativeCopy(ModelDoc2 model, string path)
+    internal static void SaveNativeCopy(ModelDoc2 model, string path, int expectedWarnings = 0)
     {
         if (Path.Exists(path))
             throw new IOException("The private native copy path must be vacant.");
@@ -151,7 +151,7 @@ internal sealed class LiveStepSource : IDisposable
                 swSaveAsOptions_e.swSaveAsOptions_AvoidRebuildOnSave;
             int errors = 0, warnings = 0;
             if (!extension.SaveAs3(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, (int)options,
-                    null, null, ref errors, ref warnings) || errors != 0 || warnings != 0)
+                    null, null, ref errors, ref warnings) || errors != 0 || warnings != expectedWarnings)
                 throw new IOException($"The private live copy failed (SolidWorks errors {errors}, warnings {warnings}).");
         }
         finally { ComObjects.Release(extension); }

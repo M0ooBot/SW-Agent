@@ -13,6 +13,14 @@ internal static class LiveCopyProbe
     internal static JsonObject RunRecordedUndo(ISldWorks app, string path, Func<JsonObject> sample, JsonObject evidence,
         bool avoidRebuild, CancellationToken cancel)
     {
+        PrepareRecordedUndo(app, path, sample, evidence, cancel);
+        evidence["stage"] = "capture";
+        return Run(app, path, sample, avoidRebuild, cancel);
+    }
+
+    internal static void PrepareRecordedUndo(ISldWorks app, string path, Func<JsonObject> sample, JsonObject evidence,
+        CancellationToken cancel)
+    {
         evidence["stage"] = "preflight";
         RequireSingleDocument(app);
         var baseline = sample();
@@ -92,9 +100,6 @@ internal static class LiveCopyProbe
                 throw new InvalidOperationException($"Recorded Undo did not produce the clean divergent state. Saved {saved}. Undone {undone}.");
         }
         finally { ComObjects.Release(active); }
-
-        evidence["stage"] = "capture";
-        return Run(app, path, sample, avoidRebuild, cancel);
     }
 
     internal static void RecordDimensionEdit(ModelDoc2 model, double metres = 0.025)

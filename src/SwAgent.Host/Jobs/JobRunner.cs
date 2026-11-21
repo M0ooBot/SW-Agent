@@ -378,11 +378,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
                     var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
                         services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+                    var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                    var writableHidden = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
                     var caller = CallerContext.FromCallerInfo(run.Caller);
                     services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
                     return LiveStepInputHold.Run(app, instance.Pid, scope.Edit.Target, run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
-                        hold => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                        hold => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, writableHidden, state.Journal,
                             boundary, Execute, findings.Add, RestoreFailed,
                             () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel), services.ReleaseInput, cancel);
 
@@ -759,6 +762,24 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+                var args = run.Payload.GetProperty("args");
+                if (args.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String &&
+                    action.GetString() == "closeRetainedLiveWritePair")
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var closed = LiveStepInputHold.Run(app, instance.Pid, "Close verified disposable fixture", run,
+                        TimeSpan.FromSeconds(45), services.Send, _ => { },
+                        hold => UndoProbeJob.CloseRetainedLiveWritePair(instance, services.DataRoot, args, hidden,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(closed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
                 var sample = UndoProbeJob.Run((ISldWorks)instance.App, services.DataRoot, run.Payload.GetProperty("args"),
                     run, services.Send, services.ReleaseInput, cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
