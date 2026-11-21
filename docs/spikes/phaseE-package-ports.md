@@ -140,6 +140,24 @@ session empty. The traces are
 `C:\SwAgentBuild\e2-open-upgrade-candidate\open-version-dirty-current.json`,
 and `C:\SwAgentBuild\e2-open-upgrade-candidate\open-upgrade-final-closed.json`.
 
+### Kit compatibility for the candidate package
+
+The new Kit entry point requires Kit 0.6.0. The candidate app's compiled
+Kit version and the candidate database's `kit.version` both declare 0.6.0.
+A local schema-2 test archive `2.2.0-e2.floor1` used ZIP SHA-256
+`1E8EB7D31AA0F66EF058A54F109DCB523F0358B04C4299A53B64B9B74466C072`.
+The isolated installer on Kit 0.5.0 refused it with “needs SW-Agent with
+Kit 0.6.0 or later” and did not create a current-package record. Kit
+0.6.0 installed the same archive and recorded manifest SHA-256
+`4426c1675aa0b9b6de9492bbf89acce1149cd6a405abbb79fce103ecc9696932`.
+The trace is
+`C:\SwAgentBuild\e2-unified-kit-floor\compatibility.json`.
+
+An ordinary Release build still verifies and reads the pinned v2.1.0
+archive. The exact packaged bodies compile against Kit 0.6.0 and
+require the matching worker grant at execution. The new version floor
+and the per-operation capabilities are checked independently.
+
 ## Configuration split staging
 
 The first isolated split control generated a private master with two
