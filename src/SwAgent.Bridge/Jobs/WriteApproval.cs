@@ -5,7 +5,7 @@ namespace SwAgent.Bridge.Jobs;
 /// <summary>Immutable review of the canonical scope and exact source offered to the user.</summary>
 internal sealed record WriteApproval(string ChangeId, string Owner, string Caller, string Effect, string Purpose,
     string Action, string Destination, string? Code, ImmutableArray<WriteApprovalPath> Paths,
-    string OutputFolder, string BackupDirectory, string PlanSha256, int PartCount = 0);
+    string OutputFolder, string BackupDirectory, string PlanSha256, int PartCount = 0, string? LiveSourceToken = null);
 
 internal sealed record WriteApprovalPath(string Role, string Path, string? BeforeSha256);
 

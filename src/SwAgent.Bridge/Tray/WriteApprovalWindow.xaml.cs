@@ -101,6 +101,8 @@ internal partial class WriteApprovalWindow : Window
         foreach (var path in approval.Paths)
             if (path.BeforeSha256 is { } hash)
                 text.AppendLine(path.Path + " SHA-256 · " + hash);
+        if (approval.LiveSourceToken is { } liveSourceToken)
+            text.AppendLine("Open source approval ID · " + liveSourceToken);
         text.AppendLine("Plan SHA-256 · " + approval.PlanSha256);
         return text.ToString();
     }

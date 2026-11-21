@@ -10,8 +10,16 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeBatch = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NeutralSource = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClosedTargetsOnly = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ClosedTargetsOnly = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowLiveSource = false)
 {
+    /// <summary>Whether this scope has the single saved-part STEP profile available to the closed or open actor.</summary>
+    [JsonIgnore]
+    public bool SupportsLiveSource => Targets.Count == 1 && Path.IsPathFullyQualified(Targets[0]) &&
+        ClosedStepPlan.IsPartLeaf(Path.GetFileName(Targets[0])) && Path.IsPathFullyQualified(OutputFolder) &&
+        ClosedStepPlan.IsStepLeaf(StepFileName) && NativeEdit is null && !NativeBatch && NeutralSource is null &&
+        ScriptRoles is null && !ClosedTargetsOnly;
+
     /// <summary>Internal worker tool. It is never listed as an MCP tool.</summary>
     public const string Tool = "write_preflight";
 
@@ -110,7 +118,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
     {
         var fields = SnippetRequest.Fields(payload, Tool);
         if (fields.Keys.Any(field => field is not ("instance" or "targets" or "outputFolder" or "stepFileName" or "nativeEdit" or
-            "nativeBatch" or "neutralSource" or "scriptRoles" or "closedTargetsOnly")) ||
+            "nativeBatch" or "neutralSource" or "scriptRoles" or "closedTargetsOnly" or "allowLiveSource")) ||
             !fields.ContainsKey("instance") || !fields.ContainsKey("targets") || !fields.ContainsKey("outputFolder"))
             throw new ArgumentException("Expected only the bound instance, targets and output folder.");
         var request = payload.Deserialize(IpcJsonContext.Default.WritePreflightRequest);
@@ -118,6 +126,8 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
             request.Targets is null || string.IsNullOrWhiteSpace(request.OutputFolder) ||
             (request.NativeBatch ? request.Targets.Count < 2 || request.NativeEdit is not { Feature: null } : request.Targets.Count > 1))
             throw new ArgumentException("The bound export preflight scope is invalid.");
+        if (request.AllowLiveSource && !request.SupportsLiveSource)
+            throw new ArgumentException("The bound open STEP source preflight scope is invalid.");
         if (request.NeutralSource is { } source)
         {
             if (request.Targets.Count != 0 || request.NativeEdit is not null || request.NativeBatch || request.ScriptRoles is not null ||

@@ -324,6 +324,10 @@ if __name__ == "__main__":
         """Run the generated standalone control on a fresh, closed prepared fixture."""
         return fixture("restoreRoundTripControl", fixture="dimension")
 
+    def export_open_step_control():
+        """Export the standalone control's unsaved 22 mm geometry through the opt-in worker."""
+        return tool("test_job", what="closedStepProbe", args={"liveStandalone": True}, timeoutSeconds=75)
+
     def restore_rebuilt_capture_control():
         """Run the standalone restore control from the last verified private rebuild."""
         return fixture("restoreRebuiltCaptureControl", fixture="dimension")

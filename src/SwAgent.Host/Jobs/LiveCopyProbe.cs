@@ -97,7 +97,7 @@ internal static class LiveCopyProbe
         return Run(app, path, sample, avoidRebuild, cancel);
     }
 
-    internal static void RecordDimensionEdit(ModelDoc2 model)
+    internal static void RecordDimensionEdit(ModelDoc2 model, double metres = 0.025)
     {
         var parameter = model.Parameter("D1@Boss-Extrude1");
         try
@@ -111,7 +111,7 @@ internal static class LiveCopyProbe
                 bool finished;
                 try
                 {
-                    var status = dimension.SetSystemValue3(0.025, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null);
+                    var status = dimension.SetSystemValue3(metres, (int)swSetValueInConfiguration_e.swSetValue_InThisConfiguration, null);
                     if (status != 0)
                         throw new IOException($"Setting the recorded dimension returned status {status}.");
                     model.EditRebuild3();

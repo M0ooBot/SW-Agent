@@ -45,11 +45,55 @@ internal static class WritePreflight
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
         var ownership = WriteOwnership.Capture(instance, cancel);
-        if (request.Targets.Count != 0)
+        var liveSource = request.AllowLiveSource
+            ? FindVisibleLiveSource(request, instance, ownership)
+            : null;
+        if (liveSource is null && request.Targets.Count != 0)
             RequireFileOrSupportedLiveProfile(request, instance, ownership);
         if (request.NativeBatch)
             return InspectNativeBatch(request, instance, dataRoot, ownership, cancel);
-        return InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies, recursive, allowNativeClosure, cancel);
+        var report = InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies, recursive,
+            allowNativeClosure, cancel, liveSource);
+        if (request.AllowLiveSource)
+            report["sourceOpen"] = liveSource is not null;
+        if (liveSource is not null)
+        {
+            var inputs = ClosedStepInputs.Read(report["closedStepInputs"]!) ??
+                throw new IOException("The live STEP file backup scope could not be established.");
+            var token = LiveStepSource.Offer(instance, inputs, cancel);
+            report["closedStepInputs"] = (inputs with { LiveSourceToken = token }).ToJson();
+            report["summary"] = "Inspected the active part and its STEP output scope.";
+        }
+        return report;
+    }
+
+    internal static void RecheckLiveStepOwnership(ClosedStepPlan plan, AttachedInstance instance, string dataRoot,
+        CancellationToken cancel)
+    {
+        if (InteractivePrecheck.FindBusy((ISldWorks)instance.App, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var request = new WritePreflightRequest(plan.Instance, [plan.Source], plan.OutputFolder);
+        var observed = InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies: false, recursive: true,
+            allowNativeClosure: false, cancel, plan.Source);
+        if (observed["unverifiedOwnership"] is not JsonArray unresolved ||
+            !PathIdentity.Comparer.Equals(observed["outputFolder"]?.GetValue<string>(), plan.OutputFolder))
+            throw new IOException("The live STEP ownership or output root could not be rechecked.");
+        RequireUnambiguousOwnership(unresolved.Select(item => item!.GetValue<string>()).ToList());
+    }
+
+    private static string? FindVisibleLiveSource(WritePreflightRequest request, AttachedInstance instance,
+        WriteOwnership ownership)
+    {
+        if (!request.SupportsLiveSource)
+            throw new IOException("The live STEP source profile is unsupported for this request.");
+        var classified = DocumentWritePreflight.Classify(request.Targets, instance.Pid, ownership.Instances, ownership.Problems);
+        if (classified is not [{ State: DocumentWritePreflight.State.Visible, SavedPath: { } visible }])
+            return null;
+        var requested = ResolveDeclaredPath(request.Targets[0], "Target");
+        if (!PathIdentity.Comparer.Equals(requested, Resolve(visible)))
+            throw new IOException("The live source must use its canonical saved path.");
+        return requested;
     }
 
     private static void RequireFileOrSupportedLiveProfile(WritePreflightRequest request, AttachedInstance instance, WriteOwnership ownership)
@@ -62,7 +106,7 @@ internal static class WritePreflight
 
     private static JsonObject InspectFile(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, WriteOwnership ownership, bool verifyClosedDependencies, bool recursive,
-        bool allowNativeClosure, CancellationToken cancel)
+        bool allowNativeClosure, CancellationToken cancel, string? liveSource = null)
     {
         var app = (ISldWorks)instance.App;
         cancel.ThrowIfCancellationRequested();
@@ -96,7 +140,7 @@ internal static class WritePreflight
         var existingOutput = request.NativeEdit is null ? Inventory(output, targetIdentities, cancel, recursive) : [];
         var affectedFiles = existingOutput.Where(entry => !entry.Directory).Select(entry => entry.Identity)
             .Concat(targetIdentities).ToHashSet();
-        var unresolved = InspectOwnership(ownership, targetPaths, affectedFiles, output, cancel);
+        var unresolved = InspectOwnership(ownership, targetPaths, affectedFiles, output, cancel, liveSource, instance.Pid);
 
         WriteNativeClosure? closure = null;
         foreach (var path in targetPaths)
@@ -104,7 +148,7 @@ internal static class WritePreflight
             cancel.ThrowIfCancellationRequested();
             if (request.NeutralSource is not null)
                 RequireFileAvailable(path);
-            else if (verifyClosedDependencies)
+            else if (verifyClosedDependencies && !PathIdentity.Comparer.Equals(path, liveSource))
             {
                 if (allowNativeClosure && request is { NativeEdit: { Feature: null }, StepFileName: not null })
                     closure = InspectClosure(app, ownership, path, protectedRoot, outputIdentity, cancel);
@@ -148,7 +192,7 @@ internal static class WritePreflight
             if (request.NeutralSource is not null && stepInputs.ExistingOutput is not null)
                 throw new IOException("STEP import requires a new native output filename.");
             var backupBytes = request.NativeEdit is null
-                ? checked(stepInputs.SourceState.Length +
+                ? checked(stepInputs.SourceState.Length * (liveSource is null ? 1 : 2) +
                     (stepInputs.OutputTree?.Sum(entry => entry.Length ?? 0) ?? stepInputs.ExistingOutput?.Length ?? 0))
                 : checked(stepInputs.SourceState.Length * 3 + (closure is null ? 0 :
                     stepInputs.SourceState.Length + closure.Members.Skip(1).Sum(member => member.State.Length * 2)));
@@ -163,21 +207,31 @@ internal static class WritePreflight
     }
 
     private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,
-        HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel)
+        HashSet<FileObjectIdentity> affectedFiles, string? output, CancellationToken cancel,
+        string? liveSource = null, int attachedPid = 0)
     {
         var unresolved = new List<string>(ownership.Problems);
+        var matchedLiveSource = false;
         foreach (var inventory in ownership.Instances)
         {
             cancel.ThrowIfCancellationRequested();
             foreach (var reference in inventory.UnloadedReferences)
                 CheckLoaded(reference.Path, reference.Path, reference.Holder, inventory.Pid, reference.State);
             foreach (var row in inventory.Documents.Where(row => row.Visible))
-                CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
+            {
+                if (!matchedLiveSource && liveSource is not null && inventory.Pid == attachedPid && row.Path.Length != 0 &&
+                    PathIdentity.Comparer.Equals(Resolve(row.Path), liveSource))
+                    matchedLiveSource = true;
+                else
+                    CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
+            }
             foreach (var (held, holder) in inventory.References)
                 CheckLoaded(held, held, holder, inventory.Pid);
             foreach (var row in inventory.Documents.Where(row => !row.Visible))
                 CheckLoaded(row.Path, row.Title, loadedBy: null, inventory.Pid);
         }
+        if (liveSource is not null && !matchedLiveSource)
+            throw new IOException("The approved live source is no longer a visible document in the attached SolidWorks process.");
         return unresolved;
 
         void CheckLoaded(string path, string title, string? loadedBy, int pid, string? unloadedState = null)

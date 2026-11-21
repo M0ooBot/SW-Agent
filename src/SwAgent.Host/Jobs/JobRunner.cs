@@ -245,7 +245,7 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (!compiled.Succeeded)
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
                     new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
-            return await RunOnStaAsync(run, total, () => ExecuteWriteAct(run, request, compiled.Query, findings, cancel))
+            return await RunOnStaAsync(run, total, () => ExecuteWriteAct(run, request, compiled.Query, total, findings, cancel))
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -255,7 +255,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
-    private Outcome ExecuteWriteAct(RunMessage run, WriteActRequest request, CompiledQuery script,
+    private Outcome ExecuteWriteAct(RunMessage run, WriteActRequest request, CompiledQuery script, Stopwatch total,
         List<JobFinding> findings, CancellationToken cancel)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
@@ -273,7 +273,12 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (request.Plan.NativeEdit is not null)
                 return ClosedPartEditAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary,
                     Execute, findings.Add, cancel);
-            return ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal, boundary, Execute, findings.Add, cancel);
+            return request.Plan.LiveSourceToken is null ? Export() :
+                LiveStepInputHold.Run(app, instance.Pid, request.Plan.Source, run, TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) -
+                    total.Elapsed, services.Send, findings.Add, Export, services.ReleaseInput, cancel);
+
+            JsonObject Export() => ClosedStepAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                boundary, Execute, findings.Add, cancel);
 
             void Execute(IKitRuntime runtime, ScriptParams parameters)
             {
@@ -455,7 +460,10 @@ internal sealed class JobRunner(JobRunnerServices services)
             var request = WritePreflightRequest.Parse(run.Payload);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
-            return new Outcome(WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel), null, clock.ElapsedMilliseconds, 0, null);
+            var report = WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel);
+            if (request.AllowLiveSource)
+                LiveStepSource.ScheduleExpiry(services.Sta, report["closedStepInputs"]?["liveSourceToken"]?.GetValue<string>());
+            return new Outcome(report, null, clock.ElapsedMilliseconds, 0, null);
         }
         catch (WritePreflight.BusyException error)
         {
@@ -644,7 +652,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                     }
                 }
                 else
-                    result = ClosedStepProbe.Run(app, host, hidden, args, cancel);
+                    result = ClosedStepProbe.Run(app, host, hidden, args,
+                        new LiveStepGateProbe(instance, hidden, state.Journal, CallerContext.FromCallerInfo(run.Caller), findings.Add, cancel), cancel);
                 result["HiddenOpenFindings"] = JsonSerializer.SerializeToNode(findings);
                 return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
             }

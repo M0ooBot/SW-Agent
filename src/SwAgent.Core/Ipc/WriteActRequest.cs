@@ -11,7 +11,7 @@ public sealed record WriteFileIdentity(ulong Volume, ulong Low, ulong High);
 /// <summary>The approved identity and content of a file that already exists.</summary>
 public sealed record WriteFileState(WriteFileIdentity Identity, long Length, string Sha256);
 
-/// <summary>The approved scope and code of one compiled closed-part STEP export.</summary>
+/// <summary>The approved scope and code of one guarded file write.</summary>
 public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string Source,
     WriteFileState SourceState, string OutputFolder, WriteFileIdentity OutputIdentity, string FileName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] WriteFileState? ExistingOutput, string Configuration,
@@ -20,7 +20,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartEdit? NativeEdit = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClosedStepInputs>? NativeBatch = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -57,6 +58,10 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             !IsIdentity(OutputIdentity) || !IsFingerprint(SourceState) ||
             (ExistingOutput is not null && !IsFingerprint(ExistingOutput)))
             throw new ArgumentException("The approved closed STEP scope or code is unsupported.");
+        if (LiveSourceToken is { } liveToken &&
+            (!IsLiveSourceToken(liveToken) || Code.Trim() != SupportedCode || Package is not null || ScriptRoles is not null ||
+                NativeEdit is not null || NativeBatch is not null || NativeClosure is not null || OutputTree is null))
+            throw new ArgumentException("Only the guarded built-in STEP export supports an approved open source.");
         ScriptRoles?.Validate(NativeEdit is not null, NativeBatch is not null, "dimension", "metres",
             "feature", "newName", "folder", "fileName", "stepProtocol");
         if (NativeEdit is not null)
@@ -113,7 +118,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
                 !Path.IsPathFullyQualified(item.OutputFolder) || !IsIdentity(item.OutputIdentity) ||
                 item.OutputIdentity.Volume != OutputIdentity.Volume || !IsPartLeaf(item.FileName) ||
                 !IsFingerprint(item.SourceState) || item.SourceState.Identity.Volume != OutputIdentity.Volume ||
-                item.OutputTree is not null || item.NativeClosure is not null || item.ExistingOutput != item.SourceState ||
+                item.OutputTree is not null || item.NativeClosure is not null || item.LiveSourceToken is not null ||
+                item.ExistingOutput != item.SourceState ||
                 !string.Equals(item.Source, Path.Combine(item.OutputFolder, item.FileName), StringComparison.OrdinalIgnoreCase)) ||
             items.Select(item => item.Source).Distinct(StringComparer.OrdinalIgnoreCase).Count() != items.Count ||
             items.Select(item => item.SourceState.Identity).Distinct().Count() != items.Count)
@@ -140,6 +146,9 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             prefix.StartsWith("LPT", StringComparison.Ordinal)) &&
             (char.IsAsciiDigit(prefix[3]) || prefix[3] is '¹' or '²' or '³'));
     }
+
+    private static bool IsLiveSourceToken(string token) =>
+        token.Length == 64 && token.All(character => char.IsAsciiDigit(character) || character is >= 'a' and <= 'f');
 
     internal static bool IsIdentity(WriteFileIdentity? id) => id is not null && (id.Low != 0 || id.High != 0);
 

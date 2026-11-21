@@ -121,6 +121,10 @@ The user confirmed that rotation resumed after both tray actions. **Release inpu
 finish, while **Stop now** cancelled the call and replaced its worker. Public snippet preflight
 reported `user_busy` with the Modify box open and returned to ordinary live-backup refusal after
 Esc. [Input evidence](spikes/06-input-holdoff.md#reproduce-the-probe)
+
+The isolated open-part STEP export passed with 22 mm live and 25 mm saved.
+A separate Open CASCADE import verified the live solid. The checked worker
+rejected a stale approval after a change to 23 mm. [Open-part STEP evidence](spikes/phaseE-live-part-capture.md#open-source-step-export)
 The standalone restore control passed twice on SOLIDWORKS 2026 SP0, including a rerun after
 ownership review. Undo restored byte-identical 25 mm disk contents while the open part showed
 the known dirty 22 mm edit. The public assembly-save preflight now names dirty loaded components

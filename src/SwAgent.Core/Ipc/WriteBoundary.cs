@@ -29,6 +29,9 @@ public static class WriteCapabilities
     /// <summary>A compiled export from one closed independent part to one STEP file.</summary>
     public const string ClosedStep = "closed-step-v1";
 
+    /// <summary>The guarded built-in STEP export can bind an eligible open source to the approved plan.</summary>
+    public const string OpenStepSource = "open-step-source-v1";
+
     /// <summary>Explicit restore of a closed STEP output through a new approved change.</summary>
     public const string ClosedStepRestore = "closed-step-restore-v1";
 

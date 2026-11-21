@@ -98,6 +98,63 @@ public sealed class WriteConfirmationTests
     }
 
     [Theory]
+    [InlineData("valid")]
+    [InlineData("closed")]
+    public async Task A_capable_worker_binds_the_observed_step_source_mode_to_public_approval(string mode)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-open-step-source", mode, "--fake-step-restore"]);
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner);
+        var approval = await presenter.Shown.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var intent = WriteActRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+        Assert.Equal(approval.PlanSha256, intent.PlanHash);
+        Assert.Equal(approval.LiveSourceToken, intent.Plan.LiveSourceToken);
+        Assert.Equal(new string('a', 64), intent.Plan.SourceState.Sha256);
+        if (mode == "valid")
+        {
+            Assert.Equal(new string('c', 64), approval.LiveSourceToken);
+            Assert.Contains(approval.Paths, path => path.Role == "Open source (current geometry, including unsaved changes)" &&
+                path.Path == ExportTargets[0] && path.BeforeSha256 is null);
+            Assert.Contains(approval.Paths, path => path.Role == "Saved source file to back up and preserve" &&
+                path.Path == ExportTargets[0] && path.BeforeSha256 == intent.Plan.SourceState.Sha256);
+        }
+        else
+        {
+            Assert.Null(approval.LiveSourceToken);
+            Assert.Contains(approval.Paths, path => path.Role == "Closed source" && path.Path == ExportTargets[0]);
+        }
+        presenter.Response.SetResult(true);
+        var final = await Poll(owner, id, terminal: true);
+        Assert.True(final["ok"]!.GetValue<bool>(), final.ToJsonString());
+        Assert.Equal(approval.PlanSha256, final["planHash"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("legacy", ClosedStepPlan.SupportedCode, "already open")]
+    [InlineData("valid", ClosedStepPlan.PreferenceCode, "already open")]
+    [InlineData("unexpected-token", ClosedStepPlan.SupportedCode + "\n// Custom C#.", "do not match")]
+    [InlineData("missing-token", ClosedStepPlan.SupportedCode, "do not match")]
+    [InlineData("missing-mode-and-token", ClosedStepPlan.SupportedCode, "do not match")]
+    [InlineData("token-on-closed", ClosedStepPlan.SupportedCode, "do not match")]
+    [InlineData("invalid-token", ClosedStepPlan.SupportedCode, "guarded built-in")]
+    public async Task An_unnegotiated_or_inconsistent_open_source_is_denied_before_approval(string mode, string code, string message)
+    {
+        var presenter = new FakePresenter();
+        await using var bridge = await Ready(presenter, ["--fake-open-step-source", mode, "--fake-step-restore",
+            "--fake-closed-step-preferences", "--fake-packaged-step-export"]);
+        await using var owner = await bridge.ConnectAsync();
+        var id = await Start(owner, code, allowEarlyFailure: true);
+        var result = await Poll(owner, id, terminal: true);
+        Assert.Equal("preflight_failed", result["error"]!["code"]!.GetValue<string>());
+        Assert.Contains(message, result["error"]!["message"]!.GetValue<string>());
+        var durable = bridge.Host.Changes.Find(id)!;
+        Assert.Null(durable.Approval);
+        Assert.DoesNotContain(durable.Stages, stage => stage.Stage == ChangeStage.Acting);
+        Assert.False(presenter.Shown.Task.IsCompleted);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task An_explicit_preference_export_requires_the_capability_and_approval(bool supported)

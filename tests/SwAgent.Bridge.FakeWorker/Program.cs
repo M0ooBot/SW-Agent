@@ -87,6 +87,7 @@ internal static class Program
     private static bool _directSwitch;
     private static string? _workerGeneration;
     private static bool _closedStep;
+    private static string? _openStepSource;
     private static bool _duplicateBoundary;
     private static bool _wrongApproval;
     private static bool _stopAfterActing;
@@ -160,6 +161,7 @@ internal static class Program
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
                 case "--fake-closed-step": _closedStep = true; break;
+                case "--fake-open-step-source": _openStepSource = args[++i]; break;
                 case "--fake-duplicate-boundary": _duplicateBoundary = true; break;
                 case "--fake-wrong-approval": _wrongApproval = true; break;
                 case "--fake-stop-after-acting": _stopAfterActing = true; break;
@@ -259,6 +261,8 @@ internal static class Program
                 var capabilities = new List<string>();
                 if (_closedStep)
                     capabilities.Add(WriteCapabilities.ClosedStep);
+                if (_openStepSource is not (null or "legacy"))
+                    capabilities.Add(WriteCapabilities.OpenStepSource);
                 if (_stepRestore)
                     capabilities.Add(WriteCapabilities.ClosedStepRestore);
                 if (_stepRecovery is not null)
@@ -608,10 +612,26 @@ internal static class Program
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
                     Sleep(5000, cancel);
-                var inputs = _closedStep && scope.StepFileName is { } leaf ? FakeInputs(scope, leaf).ToJson() : null;
-                return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance, closedStepInputs = inputs });
+                if (_openStepSource is { } mode && !scope.AllowLiveSource && mode != "unexpected-token")
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The source is already open in SolidWorks."), JobTiming.Zero);
+                var inputs = _closedStep && scope.StepFileName is { } leaf ? FakeInputs(scope, leaf) : null;
+                if (_openStepSource is null or "missing-mode-and-token")
+                    return Value(run, new { summary = "Inspected the closed export scope.", scope.OutputFolder, scope.Instance,
+                        closedStepInputs = inputs?.ToJson() });
+                var sourceOpen = _openStepSource is not ("closed" or "token-on-closed");
+                if (_openStepSource is not ("closed" or "missing-token") && inputs is not null)
+                    inputs = inputs with
+                    {
+                        LiveSourceToken = _openStepSource == "invalid-token" ? new string('C', 64) : new string('c', 64),
+                    };
+                return Value(run, new { summary = "Inspected the export scope.", scope.OutputFolder, scope.Instance,
+                    sourceOpen, closedStepInputs = inputs?.ToJson() });
             case WriteActRequest.Tool:
                 var act = WriteActRequest.Parse(run.Payload);
+                if (_openStepSource == "valid" && act.Plan.LiveSourceToken != new string('c', 64))
+                    return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
+                        "The approved open source token is missing or differs from preflight."), JobTiming.Zero);
                 return FakeWriteAct(run, act.ChangeId, act.OwnerSessionId, act.Nonce, act.PlanHash, act.Plan.Instance,
                     act.Plan.FileName, act.Plan.Package, cancel);
             case PackageDryRunPreflightRequest.Tool:

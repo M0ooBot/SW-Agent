@@ -19,10 +19,11 @@ internal sealed class LivePartRestoreProbe(ISldWorks app, string source, Cancell
     private const double VolumeRelativeTolerance = 1e-6;
     private const string DimensionName = "D1@Boss-Extrude1";
 
-    internal static JsonObject Run(ISldWorks app, string source, CancellationToken cancel) =>
-        new LivePartRestoreProbe(app, source, cancel).Run();
+    internal static JsonObject Run(ISldWorks app, string source, CancellationToken cancel,
+        LiveStepGateProbe? export = null) =>
+        new LivePartRestoreProbe(app, source, cancel).Run(export);
 
-    private JsonObject Run()
+    private JsonObject Run(LiveStepGateProbe? export)
     {
         RequireEmpty();
         var generation = FixtureGeneration.Read(app);
@@ -71,9 +72,29 @@ internal sealed class LivePartRestoreProbe(ISldWorks app, string source, Cancell
             var target25 = Replace(target20, disk25, saved, "setup");
             PartSample beforeRestore = Inspect(target, target25, readOnly: false, model =>
             {
+                using var diskGeometry = export is null ? null : LiveStepGeometry.Capture((PartDoc)model);
                 Edit(target, model, Unsaved);
+                if (export is not null)
+                    SelectExportFixtureFeature(model);
                 var before = Read(model, target);
                 Record("preRestoreLive22", before, Unsaved, dirty: true);
+                if (export is not null)
+                {
+                    stage = "capture-and-export-live";
+                    if (diskGeometry!.Matches((PartDoc)model))
+                        throw new IOException("The independent persisted solid and the live solid compare equal.");
+                    evidence["diskSolidDistinguished"] = true;
+                    var staleFolder = Directory.CreateDirectory(Path.Combine(folder, "reject-stale")).FullName;
+                    evidence["stalePlan"] = export.Run(target, staleFolder, () => Edit(target, model, 0.023));
+                    if (FileFingerprint.Read(target) != target25)
+                        throw new IOException("The refused stale plan changed the saved source.");
+                    Edit(target, model, Unsaved);
+                    SelectExportFixtureFeature(model);
+                    before = Read(model, target);
+                    Record("preRestoreLive22", before, Unsaved, dirty: true);
+                    ExportLive(model, before, sample25, target25, folder, export, evidence);
+                    return before;
+                }
                 SaveCopy(target, model, live22);
                 var after = Read(model, target);
                 Record("afterPreRestoreCapture", after, Unsaved, dirty: true);
@@ -81,6 +102,16 @@ internal sealed class LivePartRestoreProbe(ISldWorks app, string source, Cancell
                     throw new IOException("Saving the 22 mm backup changed the source state or the 25 mm disk file.");
                 return before;
             });
+            if (export is not null)
+            {
+                RequireEmpty();
+                if (FileFingerprint.Read(target) != target25 || FileFingerprint.Read(source) != original)
+                    throw new IOException("Final disk fingerprints changed after fixture cleanup.");
+                evidence["openDocuments"] = app.GetDocumentCount();
+                evidence.Remove("roundTripPassed");
+                evidence["exportPassed"] = true;
+                return evidence;
+            }
             var sample22 = Inspect(live22, FileFingerprint.Read(live22), readOnly: true, model => Read(model, live22));
             Record("reopenedLiveBackup22", sample22, Unsaved, dirty: false);
             RequireGeometryMatch(beforeRestore, sample22);
@@ -163,6 +194,42 @@ internal sealed class LivePartRestoreProbe(ISldWorks app, string source, Cancell
                 throw new IOException("Replacement did not retain the expected previous object and publish the verified bytes.");
             return published;
         }
+    }
+
+    private static void SelectExportFixtureFeature(ModelDoc2 model)
+    {
+        var feature = (model as PartDoc)?.FeatureByName("Boss-Extrude1") as Feature;
+        try
+        {
+            if (feature?.Select2(false, 17) != true)
+                throw new IOException("The probe could not mark a selection on the live source.");
+        }
+        finally { ComObjects.Release(feature); }
+    }
+
+    private void ExportLive(ModelDoc2 model, PartSample live, PartSample disk, FileFingerprint file,
+        string folder, LiveStepGateProbe export, JsonObject evidence)
+    {
+        var path = live.Path;
+        if (!VolumeSeparates(live, disk))
+            throw new IOException("The private fixture's live and persisted geometry did not diverge.");
+        using var ui = new UiDocumentScope();
+        var session = ClosedStepAct.CaptureSession(app, ui, cancel);
+        var selection = session.Models.Values.Single().Selection.Picks;
+        if (selection is not [{ Mark: 17 }])
+            throw new IOException("The live fixture selection was not identified.");
+        var report = export.Run(path, folder);
+        var destination = report["destination"]?.GetValue<string>() ?? throw new IOException("The export report has no destination.");
+        ClosedStepAct.RequireSession(app, ui, session, cancel);
+        if (Read(model, path) != live || FileFingerprint.Read(path) != file)
+            throw new IOException("The live fixture or its original disk bytes changed.");
+        evidence["publication"] = report;
+        evidence["stepPath"] = destination;
+        evidence["stepFingerprint"] = JsonSerializer.SerializeToNode(FileFingerprint.Read(destination));
+        evidence["sourceDiskFingerprint"] = JsonSerializer.SerializeToNode(file);
+        evidence["sourceSelection"] = JsonSerializer.SerializeToNode(selection);
+        evidence["sourcePreserved"] = true;
+        evidence["solidCoincident"] = report["verification"]?["privateSolidMatchedLive"]?.GetValue<bool>();
     }
 
     private T Inspect<T>(string path, FileFingerprint fingerprint, bool readOnly, Func<ModelDoc2, T> inspect)

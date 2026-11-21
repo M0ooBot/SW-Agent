@@ -297,3 +297,42 @@ the worker preserved the source. The classifier correctly returned
 known dimension. The attended trial above also verified the hand-Undo baseline.
 Arbitrary unsaved edits and divergent loaded dependencies still need independent evidence. A failure names its stage
 and retains the files in the trial directory. The public live restore gate stays closed.
+
+## Open-source STEP export
+
+The original MCP call refused a visible saved part with `preflight_failed`
+and named the missing preserving export route. The opt-in control now runs the
+actual write preflight and STEP actor on a disposable single-solid part in
+`Default`. In the pinned E2 runner, use `fixture("prepare")` and then
+`export_open_step_control()` with an initially empty SolidWorks session.
+
+On SolidWorks 2026 SP0, the worker separately opened and measured the persisted
+25 mm fixture, opened the same bytes for editing, rebuilt an unsaved 22 mm
+extrusion and marked a feature selection. Preflight retained the visible COM
+document and a detached solid. The actor rejected an intervening 23 mm live
+edit before the write boundary, with an empty output folder and the saved
+bytes intact. A fresh 22 mm preflight passed. The isolated native `SaveAs3`
+copy reopened hidden and read-only. Its body matched the approved in-memory
+solid in place, with the same face, edge and vertex counts. The 25 mm body
+failed that comparison. The original path, disk identity and SHA-256, dirty
+flag, update stamp, configuration and persistently identified marked
+selection matched through publication. The observer found continuous NTFS
+coverage, and a separate document query returned zero after cleanup.
+
+The first integrated actor change `c_01M7Y8AA3Y6ASY1TV5N3MY9Y68` published
+STEP SHA-256 `DE6955932875A45F0AE8D431DFED3276507A4A0B252A7BAEBE15003A9CD88059`.
+Open CASCADE imported that exact output as one valid solid of
+124,859.42477796077 mm³. The independently measured 22 mm and 25 mm controls
+were 124,859.4247779608 mm³ and 139,895.79662823846 mm³. The actor checks the
+native copy's body and the staged and published file bytes. The independent
+neutral import is part of the acceptance experiment.
+
+Hashing raw body streams produced different digests for the same unchanged
+live solid, with both associated and temporary bodies. The adopted comparison
+uses a short-lived worker-held solid and requires the coincidence transform
+to be identity. The lease also binds the observed document, saved file and
+output scope. [SolidWorks body comparison API](https://help.solidworks.com/2023/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IBody2~GetCoincidenceTransform2.html)
+
+Local traces are `C:\SwAgentBuild\e2-component-rebuild-166b139\open-step-exact-gate-01.json`
+and `open-step-exact-gate-02.json` in the same directory. The latter includes
+the changed-live-source refusal.

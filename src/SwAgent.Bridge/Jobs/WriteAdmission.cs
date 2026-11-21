@@ -411,6 +411,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         Instance = instance,
                         ClosedTargetsOnly = packagedExport is not null &&
                             HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection),
+                        AllowLiveSource = packagedExport is null && snippet.Scope.SupportsLiveSource &&
+                            request.Original.GetProperty("code").GetString()?.Trim() == ClosedStepPlan.SupportedCode &&
+                            HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.OpenStepSource),
                     };
                     preflight = export.ToPayload();
                     (preflightTool, publicTool, summary) = packagedExport is null
@@ -534,7 +537,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 prepared = running.Package is { } package ? PreparePackage(running, package, observed) :
                     running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
             }
-            catch (ArgumentException error)
+            catch (Exception error) when (error is ArgumentException or JsonException)
             {
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed, error.Message));
             }
@@ -595,6 +598,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     (running.Export?.ScriptRoles is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ScopedFileScripts)) &&
                     (running.Provenance is not { } provenance || HasCapability(state, running.Instance, running.WorkerGeneration,
                         PackagedCapability(provenance))) &&
+                    (running.Export?.AllowLiveSource != true || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.OpenStepSource)) &&
                     (!running.UsesPreferences || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ClosedStepPreferences));
             }
         }
@@ -618,6 +622,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (_running is not { Boundary: { } bound } running || running.Job.IsDone ||
                 running.WorkerGeneration != transition.WorkerGeneration || bound != transition.Identity)
                 return "The worker request does not match the reserved approved change.";
+            if (transition.Next == WriteBoundaryStage.Acting && running.Export?.AllowLiveSource == true &&
+                !HasCapability(slot.Supervisor.Snapshot(), running.Instance, running.WorkerGeneration, WriteCapabilities.OpenStepSource))
+                return "The worker no longer supports the bound STEP source scope.";
             if (transition.Next == WriteBoundaryStage.Acting && running.Cancellation.IsCancellationRequested)
                 return "The owner cancelled before the act began.";
             var from = transition.Expected == WriteBoundaryStage.Backup ? ChangeStage.Backup : ChangeStage.Acting;
@@ -631,16 +638,25 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private PreparedWrite PrepareExport(RunningWrite running, JsonObject observed)
     {
+        var allowsLiveSource = running.Export?.AllowLiveSource == true;
+        var sourceOpen = false;
+        var reportsSourceMode = observed.TryGetPropertyValue("sourceOpen", out var sourceKind);
+        if ((reportsSourceMode && (sourceKind is not JsonValue value || !value.TryGetValue(out sourceOpen))) ||
+            (!reportsSourceMode && allowsLiveSource) || (sourceOpen && !allowsLiveSource))
+            throw new ArgumentException("The observed STEP source mode and its evidence do not match the requested scope.");
         if (running.Export?.NativeBatch == true)
             return PrepareNativeBatch(running, observed);
         if (running.Export?.StepFileName is not { } leaf || observed["closedStepInputs"] is not { } node ||
             ClosedStepInputs.Read(node) is not { } inputs || !string.Equals(inputs.FileName, leaf, StringComparison.Ordinal))
             throw new ArgumentException("This executor supports only the guarded compiled single-part STEP route with complete file evidence.");
+        if (sourceOpen != (inputs.LiveSourceToken is not null))
+            throw new ArgumentException("The observed STEP source mode and its evidence do not match the requested scope.");
         var package = running.PackagedExport;
         var code = package?.Code ?? running.Original.GetProperty("code").GetString()!;
         var plan = new ClosedStepPlan(running.Instance, code, inputs.Source, inputs.SourceState, inputs.OutputFolder,
             inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree, package?.Provenance,
-            running.Export?.NativeEdit, NativeClosure: inputs.NativeClosure, ScriptRoles: running.Export?.ScriptRoles);
+            running.Export?.NativeEdit, NativeClosure: inputs.NativeClosure, ScriptRoles: running.Export?.ScriptRoles,
+            LiveSourceToken: inputs.LiveSourceToken);
         var requestedSource = running.Export?.NeutralSource ?? running.Export?.Targets.SingleOrDefault();
         if (!PathIdentity.Comparer.Equals(plan.Source, requestedSource) ||
             !PathIdentity.Comparer.Equals(plan.OutputFolder, running.Export?.OutputFolder))
@@ -687,9 +703,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         var paths = new List<WriteApprovalPath>
         {
-            new(plan.ImportsPart ? "STEP input to back up and preserve" : "Closed source", plan.Source, plan.SourceState.Sha256),
+            new(plan.ImportsPart ? "STEP input to back up and preserve" :
+                sourceOpen ? "Open source (current geometry, including unsaved changes)" : "Closed source", plan.Source,
+                sourceOpen ? null : plan.SourceState.Sha256),
             new(plan.ImportsPart ? "Create native part" : plan.ExistingOutput is null ? "Create STEP" : "Replace STEP", destination, plan.ExistingOutput?.Sha256),
         };
+        if (sourceOpen)
+            paths.Insert(1, new("Saved source file to back up and preserve", plan.Source, plan.SourceState.Sha256));
         AddSiblingApprovalPaths(paths, plan.OutputFolder, leaf, plan.OutputTree);
         var purpose = package is null ? running.Original.GetProperty("purpose").GetString()! :
             $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
@@ -698,7 +718,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (plan.StepProtocol is { } protocol)
             purpose += FormattableString.Invariant($" · STEP protocol AP{protocol}.");
         var review = Approval(running, "writes-new-files", purpose,
-            plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash);
+            plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash)
+            with { LiveSourceToken = plan.LiveSourceToken };
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using SwAgent.Core.Ipc;
 using Xunit;
 
@@ -15,6 +16,71 @@ public sealed class WriteActRequestTests
 
         Assert.False(request.ToPayload().TryGetProperty("closedTargetsOnly", out _));
         Assert.True(WritePreflightRequest.Parse((request with { ClosedTargetsOnly = true }).ToPayload()).ClosedTargetsOnly);
+    }
+
+    [Fact]
+    public void Open_source_requires_the_single_builtin_preflight_profile()
+    {
+        var instance = new InstanceRef(123, DateTimeOffset.UnixEpoch);
+        var source = Path.GetFullPath("model.SLDPRT");
+        var request = new WritePreflightRequest(instance, [source], Path.GetFullPath("output"), "model.step");
+
+        Assert.False(request.ToPayload().TryGetProperty("allowLiveSource", out _));
+        var live = request with { AllowLiveSource = true };
+        Assert.True(WritePreflightRequest.Parse(live.ToPayload()).AllowLiveSource);
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((live with { ClosedTargetsOnly = true }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((live with { ScriptRoles = new("targets", false, "output") }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((live with { NeutralSource = Path.GetFullPath("input.step") }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((live with { Targets = [] }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((live with { StepFileName = null }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WritePreflightRequest.Parse((live with { Targets = [Path.GetFileName(source)] }).ToPayload()));
+    }
+
+    [Fact]
+    public void An_open_source_token_is_signed_and_does_not_change_legacy_closed_plan_bytes()
+    {
+        const string id = "c_00000000000000000000000001";
+        var source = Path.GetFullPath("model.SLDPRT");
+        var output = Path.GetFullPath("output");
+        var diskHash = new string('a', 64);
+        var token = new string('b', 64);
+        const string legacy = """
+            {"instance":{"pid":123,"start":"1970-01-01T00:00:00+00:00"},"code":CODE,"source":SOURCE,"sourceState":{"identity":{"volume":1,"low":2,"high":0},"length":256,"sha256":"DISKHASH"},"outputFolder":OUTPUT,"outputIdentity":{"volume":1,"low":1,"high":0},"fileName":"model.step","existingOutput":null,"configuration":"Default","outputTree":[]}
+            """;
+        var signedPlan = legacy.Replace("CODE", JsonSerializer.Serialize(ClosedStepPlan.SupportedCode), StringComparison.Ordinal)
+            .Replace("SOURCE", JsonSerializer.Serialize(source), StringComparison.Ordinal)
+            .Replace("OUTPUT", JsonSerializer.Serialize(output), StringComparison.Ordinal)
+            .Replace("DISKHASH", diskHash, StringComparison.Ordinal);
+        var legacyHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(signedPlan)));
+        var nonce = Guid.NewGuid().ToString("N");
+        using var payload = JsonDocument.Parse($$"""
+            {"changeId":"{{id}}","ownerSessionId":"session","nonce":"{{nonce}}","planHash":"{{legacyHash}}","plan":{{signedPlan}}}
+            """);
+        var closed = WriteActRequest.Parse(payload.RootElement);
+        Assert.Null(closed.Plan.LiveSourceToken);
+        Assert.Equal(legacyHash, closed.Plan.ComputeHash());
+        Assert.Equal(signedPlan, closed.ToPayload().GetProperty("plan").GetRawText());
+        var live = closed.Plan with { LiveSourceToken = token };
+        var approved = closed with { Plan = live, PlanHash = live.ComputeHash() };
+        var parsed = WriteActRequest.Parse(approved.ToPayload());
+        Assert.Equal(token, parsed.Plan.LiveSourceToken);
+        Assert.Equal(diskHash, parsed.Plan.SourceState.Sha256);
+        Assert.NotEqual(legacyHash, parsed.PlanHash);
+
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse((approved with { Plan = closed.Plan }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => WriteActRequest.Parse(
+            (approved with { Plan = live with { LiveSourceToken = new string('c', 64) } }).ToPayload()));
+        Reject(live with { LiveSourceToken = string.Empty });
+        Reject(live with { LiveSourceToken = token.ToUpperInvariant() });
+        Reject(live with { Code = ClosedStepPlan.PreferenceCode });
+        Reject(live with { Code = ClosedStepPlan.SupportedCode + "\n// Custom C#." });
+        Reject(live with { OutputTree = null });
+        Reject(live with { Package = new("fake", diskHash, diskHash, "{}", []) });
+        Reject(live with { ScriptRoles = new("targets", false, "output") });
+        Reject(live with { NativeEdit = new("D1@Boss-Extrude1", 0.025) });
+
+        void Reject(ClosedStepPlan plan) => Assert.Throws<ArgumentException>(() =>
+            WriteActRequest.Parse((approved with { Plan = plan, PlanHash = plan.ComputeHash() }).ToPayload()));
     }
 
     [Fact]

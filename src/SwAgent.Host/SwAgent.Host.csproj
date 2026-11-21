@@ -20,13 +20,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
-  <!-- Opt-in E2 experiment. Keep the proven spike implementation out of ordinary builds. -->
+  <!-- Opt-in E2 hold-off probe. The test harness is excluded from ordinary builds. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
     <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
   </PropertyGroup>
-  <ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
-    <Compile Include="..\..\spikes\Spike06.Worker\BlockingWindow.cs;..\..\spikes\Spike06.Worker\HoldOff.cs;..\..\spikes\Spike06.Worker\NativeMethods.cs;..\..\spikes\Spike06.Worker\ProductHoldOff.cs;..\..\spikes\Common\JsonLog.cs" Link="Probes\%(Filename)%(Extension)" />
-  </ItemGroup>
 
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.swcommands">

@@ -7,6 +7,7 @@ using SwAgent.Bridge.Tools;
 using SwAgent.Bridge.Worker;
 using SwAgent.Core.Errors;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -114,6 +115,31 @@ public sealed class WriteUndoTests
     }
 
     [Fact]
+    public async Task A_restored_destination_with_lost_publication_evidence_reports_partial_recovery()
+    {
+        var interrupted = string.Empty;
+        var finding = new JobFinding("writeScopeUnreconciled", Source, "Continuous observation of the approved source was lost.");
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-step-recover", "restored"],
+            BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false, recordFailure: true, finding: finding),
+        });
+        await using var client = await bridge.ConnectAsync();
+
+        var report = await Final(client, interrupted);
+
+        Assert.Equal("partial", (string?)report["outcome"]);
+        Assert.Equal("restored", (string?)report["recovery"]?["stage"]);
+        Assert.Equal("approved destinations", (string?)report["restoreScope"]);
+        Assert.Equal("Act failed.", (string?)report["interruption"]?["error"]?["message"]);
+        var unresolved = Assert.Single(Assert.IsType<JsonArray>(report["unreconciledFindings"]));
+        Assert.Equal(finding.Kind, (string?)unresolved?["kind"]);
+        Assert.Equal(finding.Path, (string?)unresolved?["path"]);
+        Assert.Equal(finding.Detail, (string?)unresolved?["detail"]);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
     public async Task A_retryable_recovery_receipt_is_recorded_before_recovery_finishes()
     {
         var interrupted = string.Empty;
@@ -169,7 +195,7 @@ public sealed class WriteUndoTests
     }
 
     private static string SeedInterrupted(SwAgent.Core.DataRoot data, bool verifying, bool recordFailure = false,
-        ErrorCode fault = ErrorCode.QueryFailed)
+        ErrorCode fault = ErrorCode.QueryFailed, JobFinding? finding = null)
     {
         var store = new ChangeHistory(data.ChangesDir, TimeProvider.System);
         var pinned = new InstanceRef(4242, new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero));
@@ -188,8 +214,12 @@ public sealed class WriteUndoTests
         if (verifying)
             store.Advance(change.Id, ChangeStage.Acting, ChangeStage.Verifying);
         else if (recordFailure)
-            store.Advance(change.Id, ChangeStage.Acting, ChangeStage.NeedsRecovery,
-                interruption: ToolResult.Failure(fault, "Act failed."));
+        {
+            var interruption = ToolResult.Failure(fault, "Act failed.");
+            if (finding is not null)
+                interruption = JobResults.WithFindings(interruption, [finding], CallerInfo.Windows, drives: null);
+            store.Advance(change.Id, ChangeStage.Acting, ChangeStage.NeedsRecovery, interruption: interruption);
+        }
         return change.Id;
     }
 

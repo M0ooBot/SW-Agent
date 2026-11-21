@@ -91,6 +91,7 @@ internal static class UndoProbeJob
                     recorded: action == "rebuildRecordedUndoCapture"),
             "restoreRoundTripControl" when fixture == "dimension" =>
                 LivePartRestoreProbe.Run(app, path, cancel),
+            "prepareOpenStep" when fixture == "dimension" => PrepareOpenStep(app, path, cancel),
             "restoreRebuiltCaptureControl" when fixture == "dimension" =>
                 RestoreRebuiltCapture(app, cancel),
 #endif
@@ -104,6 +105,82 @@ internal static class UndoProbeJob
         throw new InvalidOperationException("Prepare the complete fixture set before using it.");
 
 #if HOLD_OFF_PROBE
+    private static JsonObject PrepareOpenStep(ISldWorks app, string path, CancellationToken cancel)
+    {
+        if (app.GetDocumentCount() != 0)
+            throw new InvalidOperationException("The attended STEP fixture requires the disposable instance to be empty.");
+        var original = FileFingerprint.Read(path);
+        var trial = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(path)!, $"attended-step-{Guid.NewGuid():N}"));
+        var originalCopy = Path.Combine(trial.FullName, "baseline.SLDPRT");
+        var output = trial.CreateSubdirectory("output").FullName;
+        ClosedPartSnapshot.Copy(path, originalCopy);
+        var archived = FileFingerprint.Read(originalCopy);
+        if (archived.Identity == original.Identity || archived.Sha256 != original.Sha256 ||
+            FileFingerprint.Read(path) != original)
+            throw new IOException("The prepared 20 mm baseline could not be backed up.");
+        var model = OpenPrepared(app, path, readOnly: false);
+        try
+        {
+            var saved = ActOnPrepared(app, path, model, () =>
+            {
+                cancel.ThrowIfCancellationRequested();
+                var before = Read(model);
+                if (before["depthMetres"]?.GetValue<double>() != 0.020 || model.GetSaveFlag() ||
+                    FileFingerprint.Read(path) != original)
+                    throw new IOException("The prepared source is no longer the clean 20 mm fixture.");
+                LiveCopyProbe.RecordDimensionEdit(model);
+                int errors = 0, warnings = 0;
+                if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) ||
+                    errors != 0 || warnings != 0 || model.GetSaveFlag())
+                    throw new IOException($"The disposable 25 mm control save failed ({errors}/{warnings}).");
+                return FileFingerprint.Read(path);
+            });
+            if (saved.Identity != original.Identity || saved.Sha256 == original.Sha256)
+                throw new IOException("The disposable saved file did not retain its original file identity and new bytes.");
+            ClosePrepared(app, path, model);
+            var disk = ReadOpened(app, path, readOnly: true, close: true);
+            if (disk["depthMetres"]?.GetValue<double>() != 0.025 || disk["saveFlag"]?.GetValue<bool>() != false)
+                throw new IOException("The persisted fixture did not independently reopen as a clean 25 mm part.");
+            var live = OpenPrepared(app, path, readOnly: false);
+            try
+            {
+                return ActOnPrepared(app, path, live, () =>
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    LiveCopyProbe.RecordDimensionEdit(live, 0.022);
+                    var feature = (live as PartDoc)?.FeatureByName(OriginalFeature) as Feature;
+                    try
+                    {
+                        if (feature?.Select2(false, 17) != true)
+                            throw new IOException("The probe could not mark the prepared source selection.");
+                    }
+                    finally { ComObjects.Release(feature); }
+                    var sample = Read(live);
+                    if (sample["depthMetres"]?.GetValue<double>() != 0.022 || !live.GetSaveFlag() ||
+                        FileFingerprint.Read(path) != saved)
+                        throw new IOException("The disposable part is not dirty 22 mm over its unchanged 25 mm disk state.");
+                    var token = Guid.NewGuid().ToString("N");
+                    _recordedCleanup = new(token, path, sample, saved, false, false, null);
+                    return new JsonObject
+                    {
+                        ["live"] = sample.DeepClone(),
+                        ["disk"] = disk,
+                        ["diskSha256"] = saved.Sha256,
+                        ["outputFolder"] = output,
+                        ["cleanupToken"] = token,
+                    };
+                });
+            }
+            catch (OperationCanceledException) when (!live.GetSaveFlag() && FileFingerprint.Read(path) == saved)
+            {
+                ClosePrepared(app, path, live);
+                throw;
+            }
+            finally { ComObjects.Release(live); }
+        }
+        finally { ComObjects.Release(model); }
+    }
+
     private static JsonObject CaptureRecordedUndo(ISldWorks app, string path, bool avoidRebuild, CancellationToken cancel,
         bool verifyPrivateRebuild = false, bool recorded = true)
     {

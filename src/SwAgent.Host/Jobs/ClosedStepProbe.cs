@@ -15,14 +15,20 @@ internal static class ClosedStepProbe
     private sealed record DecoyState(string Path, int Stamp, bool Dirty, bool Visible, int Selections);
 
     internal static JsonObject Run(ISldWorks app, SldWorksHiddenDocHost host, HiddenDoc<ModelDoc2> hidden,
-        JsonElement payload, CancellationToken cancel)
+        JsonElement payload, LiveStepGateProbe liveGate, CancellationToken cancel)
     {
         var args = new Payload(payload, "closedStepProbe");
         var replace = args.OptionalBool("replaceDuringExport", false);
         var withDecoy = args.OptionalBool("withDecoy", false);
         var native = args.OptionalBool("nativePartEdit", false);
+        var live = args.OptionalBool("liveStandalone", false);
         args.RejectUnknown();
         var source = UndoProbeJob.PreparedPath(app, "dimension.SLDPRT");
+        if (live)
+        {
+            Require(!replace && !withDecoy && !native, "The live STEP experiment takes no other mode.");
+            return LivePartRestoreProbe.Run(app, source, cancel, liveGate);
+        }
         var sourceIdentity = FileObjectIdentity.Read(source);
         if (native)
         {

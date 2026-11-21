@@ -15,7 +15,7 @@ using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
 
-/// <summary>The internal STA action for a confirmed, single-leaf, standalone closed STEP export.</summary>
+/// <summary>The internal STA action for a confirmed, single-leaf standalone STEP export.</summary>
 internal static class ClosedStepAct
 {
     internal static JsonObject Run(WriteActRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
@@ -27,8 +27,10 @@ internal static class ClosedStepAct
             throw new IOException("The approved SolidWorks process generation is no longer attached.");
         var app = (ISldWorks)instance.App;
         if (!string.Equals(app.RevisionNumber(), "34.0.0", StringComparison.Ordinal))
-            throw new IOException("The closed STEP file gate is verified only on SolidWorks 2026 SP0.");
+            throw new IOException("The STEP file gate is verified only on SolidWorks 2026 SP0.");
+        using var live = plan.LiveSourceToken is null ? null : LiveStepSource.Take(plan, instance);
         Recheck(verifyClosedDependencies: !plan.ImportsPart, cancel);
+        live?.RequireUnchanged(app, cancel);
         if (plan.OutputTree is null)
             RequireOutputTree(plan.OutputFolder, plan.FileName, plan.ExistingOutput is not null);
 
@@ -52,11 +54,12 @@ internal static class ClosedStepAct
         if (plan.ImportsPart)
             ClosedNeutralImport.RequireEmpty(app);
         RequireOriginal(snapshot, cancel);
+        live?.RequireUnchanged(app, cancel);
         CheckTree(plan.ExistingOutput is not null, requireApproved: true, cancel);
         acknowledge(ChangeBoundary.Acting);
 
-        var runtime = new ExportRuntime(instance, caller, plan, snapshot, hidden, work, journal,
-            new JournaledPreferences(new SldWorksSettings(app), journal), beforeImport, afterImport, cancel);
+        var runtime = new ExportRuntime(instance, caller, plan, snapshot, hidden, backup, journal,
+            new JournaledPreferences(new SldWorksSettings(app), journal), beforeImport, afterImport, live, cancel);
         var scriptValues = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             [plan.ImportsPart ? "source" : plan.ScriptRoles?.Targets ?? "targets"] = plan.ImportsPart || plan.ScriptRoles?.SingleTarget == true
@@ -84,18 +87,30 @@ internal static class ClosedStepAct
             RecordFailedAct();
             throw;
         }
-        manifest = transaction.Publish(manifest,
-            () => CheckBeforePublication(plan.ExistingOutput is not null),
-            () => CheckBeforePublication(destinationPresent: false));
-        acknowledge(ChangeBoundary.Verifying);
-        snapshot.VerifyCopies();
-        CheckSession(CancellationToken.None);
-        manifest = transaction.Verify(manifest, () =>
+        var protectedFindings = new HashSet<JobFinding>();
+        try
         {
-            tree?.VerifyArchive(CancellationToken.None);
-            CheckTree(present: true, requireApproved: false, CancellationToken.None);
-            RequireOriginal(snapshot, CancellationToken.None);
-        });
+            manifest = transaction.Publish(manifest,
+                () => CheckBeforePublication(plan.ExistingOutput is not null),
+                () => CheckBeforePublication(destinationPresent: false),
+                expectedStage: runtime.StageState);
+            acknowledge(ChangeBoundary.Verifying);
+            RequirePublicationEvidence(plan.Source, snapshot.VerifyCopies, ReportProtectedFailure);
+            RequirePublicationEvidence("(session)", () => CheckSession(CancellationToken.None), ReportProtectedFailure);
+            manifest = transaction.Verify(manifest, () =>
+            {
+                tree?.VerifyArchive(CancellationToken.None);
+                CheckTree(present: true, requireApproved: false, CancellationToken.None);
+                RequirePublicationEvidence("(session)", () => CheckSession(CancellationToken.None), ReportProtectedFailure);
+                RequirePublicationEvidence(plan.Source, () => RequireOriginal(snapshot, CancellationToken.None), ReportProtectedFailure);
+            });
+        }
+        catch
+        {
+            InspectFailedWrite(plan.Source, () => RequireOriginal(snapshot, CancellationToken.None), ReportProtectedFailure);
+            InspectFailedWrite("(session)", () => RequireSessionPreserved(CancellationToken.None), ReportProtectedFailure);
+            throw;
+        }
         var report = transaction.Report(manifest);
         AddPackageProvenance(report, plan.Package, request.PlanHash);
         report["verification"] = new JsonObject
@@ -109,6 +124,12 @@ internal static class ClosedStepAct
                 ? "sampled without checking transient unrelated names"
                 : "continuous through body execution, sampled during gate publication",
         };
+        if (live is not null)
+        {
+            report["summary"] = "Exported the open part's unsaved solid without saving the source.";
+            report["verification"]!["sourceOpen"] = true;
+            report["verification"]!["privateSolidMatchedLive"] = true;
+        }
         if (runtime.ImportVolume is { } volume)
         {
             report["summary"] = "Created a verified independent native part from STEP.";
@@ -142,7 +163,7 @@ internal static class ClosedStepAct
                             ? "outputCoverageLost" : "changedDuringJob", finding.Path, finding.Evidence));
                     }
                 }, reportFinding);
-            InspectFailedWrite("(session)", () => RequireSession(app, ui, before, CancellationToken.None), reportFinding);
+            InspectFailedWrite("(session)", () => CheckSession(CancellationToken.None), reportFinding);
         }
 
         void ReportUnreconciledOutput(JobFinding finding)
@@ -151,32 +172,47 @@ internal static class ClosedStepAct
             reportFinding(finding);
         }
 
-        void Recheck(bool verifyClosedDependencies, CancellationToken token) =>
-            RecheckOwnership(plan.Instance, plan.ImportsPart ? [] : [plan.Source], plan.OutputFolder, instance, data,
-                verifyClosedDependencies, token, plan.ImportsPart ? plan.Source : null);
+        void ReportProtectedFailure(JobFinding finding)
+        {
+            if (protectedFindings.Add(finding))
+                reportFinding(finding);
+        }
+
+        void Recheck(bool verifyClosedDependencies, CancellationToken token)
+        {
+            if (live is null)
+                RecheckOwnership(plan.Instance, plan.ImportsPart ? [] : [plan.Source], plan.OutputFolder, instance, data,
+                    verifyClosedDependencies, token, plan.ImportsPart ? plan.Source : null);
+            else
+                WritePreflight.RecheckLiveStepOwnership(plan, instance, data.Root, token);
+        }
 
         void CheckBeforePublication(bool destinationPresent)
         {
             cancel.ThrowIfCancellationRequested();
             CheckTree(destinationPresent, requireApproved: true, cancel);
-            CheckSession(cancel);
-            RequireOriginal(snapshot, cancel);
+            RequirePublicationEvidence("(session)", () => CheckSession(cancel), ReportProtectedFailure);
+            RequirePublicationEvidence(plan.Source, () => RequireOriginal(snapshot, cancel), ReportProtectedFailure);
             tree?.RequireCoverage(reportFinding, cancel);
-            if (ui.Active(app) != before.Active || !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(before.Models.Keys))
+            RequirePublicationEvidence("(session)", () =>
             {
-                var changed = new JobFinding("changedDuringJob", "(session)", "The open documents or activation changed immediately before publication.");
-                reportFinding(changed);
-                throw new IOException(changed.Detail);
-            }
+                if (ui.Active(app) != before.Active ||
+                    !ui.Inventory(app).Select(document => document.Identity).ToHashSet().SetEquals(before.Models.Keys))
+                {
+                    var changed = new JobFinding("changedDuringJob", "(session)", "The open documents or activation changed immediately before publication.");
+                    reportFinding(changed);
+                    throw new IOException(changed.Detail);
+                }
+            }, ReportProtectedFailure);
             // The source already passed dependency preflight and its continuous observer is still armed.
-            Recheck(verifyClosedDependencies: false, cancel);
+            RequirePublicationEvidence(plan.Source, () => Recheck(verifyClosedDependencies: false, cancel), ReportProtectedFailure);
         }
         void CheckTree(bool present, bool requireApproved, CancellationToken token) =>
             StepOutputBackup.Check(tree, plan.OutputFolder, plan.FileName, present, requireApproved, reportFinding, token);
 
         void CheckSession(CancellationToken token)
         {
-            try { RequireSession(app, ui, before, token); }
+            try { RequireSessionPreserved(token); }
             catch (SessionChangedException changed)
             {
                 reportFinding(new JobFinding("changedDuringJob", changed.Model, changed.Message));
@@ -184,6 +220,11 @@ internal static class ClosedStepAct
             }
         }
 
+        void RequireSessionPreserved(CancellationToken token)
+        {
+            RequireSession(app, ui, before, token);
+            live?.RequireUnchanged(app, token);
+        }
     }
 
     internal static void InspectFailedWrite(string path, Action inspect, Action<JobFinding> report)
@@ -194,6 +235,20 @@ internal static class ClosedStepAct
         {
             var target = error is SessionChangedException changed ? changed.Model : path;
             report(Unreconciled(target, VerifiedReadFindings.Diagnosis(error)));
+        }
+#pragma warning restore CA1031
+    }
+
+    /// <summary>Records a protected-scope comparison failure before allowing output-only recovery.</summary>
+    internal static void RequirePublicationEvidence(string path, Action require, Action<JobFinding> report)
+    {
+#pragma warning disable CA1031 // COM, file, and identity failures all leave protected evidence unverified.
+        try { require(); }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            var target = error is SessionChangedException changed ? changed.Model : path;
+            report(Unreconciled(target, VerifiedReadFindings.Diagnosis(error)));
+            throw;
         }
 #pragma warning restore CA1031
     }
@@ -345,14 +400,16 @@ internal static class ClosedStepAct
         _ = CaptureSession(app, ui, cancel, expected);
 
     private sealed class ExportRuntime(AttachedInstance instance, CallerContext caller, ClosedStepPlan plan,
-        ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, string work, WorkerJournal journal,
-        JournaledPreferences preferences, Action? beforeImport, Action? afterImport, CancellationToken cancel)
+        ClosedPartSnapshot snapshot, HiddenDoc<ModelDoc2> hidden, OutputDirectory work, WorkerJournal journal,
+        JournaledPreferences preferences, Action? beforeImport, Action? afterImport, LiveStepSource? live,
+        CancellationToken cancel)
         : IDocumentExportRuntime, IDocumentImportRuntime, IPreferenceRuntime
     {
         public ISldWorks App => (ISldWorks)instance.App;
         public CallerContext Caller => caller;
         public CancellationToken Cancel => cancel;
-        internal bool Staged { get; private set; }
+        internal bool Staged => StageState is not null;
+        internal OutputFileState? StageState { get; private set; }
         internal double? ImportVolume { get; private set; }
         internal bool Denied { get; private set; }
         private bool _preferenceActive;
@@ -365,9 +422,10 @@ internal static class ClosedStepAct
                 !PathIdentity.Comparer.Equals(destination.WindowsPath, Path.Combine(plan.OutputFolder, plan.FileName)))
                 throw Reject("The STEP import arguments do not match the approved scope.");
             RequireOriginal(snapshot, cancel);
-            var stage = Path.Combine(work, StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, plan.FileName));
+            var leaf = StepOutputChange.StorageLeaf(StepOutputChange.StagedLeaf, plan.FileName);
+            var stage = Path.Combine(work.Path, leaf);
             ImportVolume = ClosedNeutralImport.Stage(instance, journal, hidden, snapshot.Snapshot, stage, cancel, beforeImport, afterImport);
-            Staged = true;
+            CaptureStage(leaf);
         }
 
         public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
@@ -394,17 +452,37 @@ internal static class ClosedStepAct
                 !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source) ||
                 !PathIdentity.Comparer.Equals(destination.WindowsPath, Path.Combine(plan.OutputFolder, plan.FileName)))
                 throw Reject("The export arguments or preference scope do not match the approved grant.");
-            var staged = Path.Combine(work, StepOutputChange.StagedLeaf);
+            var staged = Path.Combine(work.Path, StepOutputChange.StagedLeaf);
             var host = new SldWorksHiddenDocHost(App, plan.Instance.Pid, plan.Instance.Start);
-            if (host.Dependencies(snapshot.Snapshot).Count != 0)
+            var privateSource = snapshot.Snapshot;
+            FileFingerprint? liveCopy = null;
+            if (live is not null)
+            {
+                privateSource = Path.Combine(work.Path, $"live-{Guid.NewGuid():N}.SLDPRT");
+                RequireOriginal(snapshot, cancel);
+                live.RequireUnchanged(App, cancel);
+                liveCopy = live.CaptureNativeCopy(App, privateSource);
+                live.RequireUnchanged(App, cancel);
+            }
+            if (host.Dependencies(privateSource).Count != 0)
                 throw new IOException("The private snapshot reports external file dependencies.");
-            hidden.With(snapshot.Snapshot, model =>
+            hidden.With(privateSource, model =>
             {
                 RequireOriginal(snapshot, cancel);
-                ClosedPartStepExport.Write(model, snapshot.Snapshot, staged, plan.Configuration);
+                if (live is not null)
+                    live.RequireCopiedGeometry(model, privateSource);
+                ClosedPartStepExport.Write(model, privateSource, staged, plan.Configuration);
+                CaptureStage(StepOutputChange.StagedLeaf);
                 return 0;
             }, cancel);
-            Staged = true;
+            if (liveCopy is not null && FileFingerprint.Read(privateSource) != liveCopy)
+                throw new IOException("The private live copy changed during export.");
+        }
+
+        private void CaptureStage(string leaf)
+        {
+            using var staged = work.OpenForBackup(leaf);
+            StageState = staged.State;
         }
 
         private InvalidOperationException Reject(string message)

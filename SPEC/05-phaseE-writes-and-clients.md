@@ -79,6 +79,8 @@ Compare against the live baseline, including D's dimension and content compariso
 
 ## 7. E2 restore and acceptance
 
+The isolated open-part STEP trial on SOLIDWORKS 2026 SP0 exported a visible, dirty, fully rebuilt standalone part in its single Default configuration. The live edit was 22 mm and the saved file held 25 mm. An independent STEP import yielded one valid solid of 124,859.42 mm³, matching the live edit. The source retained its original disk bytes and marked selection. Changing the edit to 23 mm after preflight invalidated the old approval before publication. The actor verifies the native copy against the approved solid and checks the staged output bytes at publication. Independent STEP import is part of the acceptance test. [Open-part STEP evidence](../docs/spikes/phaseE-live-part-capture.md#open-source-step-export)
+
 On November 20 the public `sw_run_snippet` entry point in a local Windows Debug build
 returned a durable `preflight_failed` change for a visible part, a mixed open/closed pair,
 a missing untitled document, and a request to create a visible part. The worker ran on

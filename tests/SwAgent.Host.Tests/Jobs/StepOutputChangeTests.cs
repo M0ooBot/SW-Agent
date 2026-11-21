@@ -1,3 +1,4 @@
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Jobs;
 using SwAgent.Win32.Files;
 using Xunit;
@@ -178,6 +179,53 @@ public sealed class StepOutputChangeTests : IDisposable
         Assert.Equal("original", File.ReadAllText(path));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Lost_publication_evidence_is_reported_even_when_output_rollback_succeeds(bool afterPublish, bool sessionChanged)
+    {
+        using var output = NewDirectory("output");
+        using var work = NewDirectory("work");
+        const string name = "part.step";
+        const string source = "part.SLDPRT";
+        const string model = "interactive.SLDPRT";
+        var path = Path.Combine(output.Path, name);
+        File.WriteAllText(path, "original");
+        var transaction = new StepOutputChange(output, work, name);
+        var before = BackUp(transaction, "export", ReadPinned(output, name));
+        File.WriteAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf), "staged");
+        var findings = new List<JobFinding>();
+        var failure = sessionChanged
+            ? new ClosedStepAct.SessionChangedException(model, "An open model changed during STEP publication.")
+            : new IOException("Continuous observation of the approved source was lost.");
+
+        StepOutputManifest? published = null;
+        if (afterPublish)
+            published = transaction.Publish(before, static () => { });
+        var thrown = Record.Exception(() =>
+        {
+            if (published is not null)
+                transaction.Verify(published, CheckEvidence);
+            else
+                transaction.Publish(before, static () => { }, CheckEvidence);
+        });
+
+        Assert.Same(failure, thrown);
+        Assert.Equal(afterPublish ? OutputChangeStage.Published : OutputChangeStage.Displaced, transaction.Read().Stage);
+        Assert.Contains(findings, finding => finding.Kind == "writeScopeUnreconciled" &&
+            finding.Path == (sessionChanged ? model : source) && finding.Detail.Contains(failure.Message, StringComparison.Ordinal));
+        Assert.Equal(OutputChangeStage.Restored, transaction.Recover(transaction.Read()).Stage);
+        Assert.Equal("original", File.ReadAllText(path));
+        if (afterPublish)
+            Assert.Equal("staged", File.ReadAllText(Path.Combine(work.Path, StepOutputChange.RecoveredLeaf)));
+        else
+            Assert.Equal("staged", File.ReadAllText(Path.Combine(work.Path, StepOutputChange.StagedLeaf)));
+
+        void CheckEvidence() => ClosedStepAct.RequirePublicationEvidence(source, () => throw failure, findings.Add);
+    }
+
     [Fact]
     public void A_late_verification_failure_retains_the_publication_and_archived_files()
     {
@@ -200,8 +248,10 @@ public sealed class StepOutputChangeTests : IDisposable
     private static StepOutputManifest BackUp(StepOutputChange change, string id, OutputFileState? original) =>
         change.BackUp(id, "source", new(default, 1, "source-hash"), new(default, 1, "source-hash"), DateTime.UnixEpoch, original);
 
-    [Fact]
-    public void A_changed_independently_checked_stage_cannot_displace_the_original()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_changed_independently_checked_stage_cannot_displace_the_original(bool sameBytesNewIdentity)
     {
         using var output = NewDirectory("output");
         using var work = NewDirectory("work");
@@ -213,10 +263,28 @@ public sealed class StepOutputChangeTests : IDisposable
         var expected = ReadPinned(work, StepOutputChange.StagedLeaf);
         var change = new StepOutputChange(output, work, leaf);
         var backup = BackUp(change, "export", ReadPinned(output, leaf));
-        File.WriteAllText(staging, "different");
+        if (sameBytesNewIdentity)
+        {
+            var replacement = Path.Combine(work.Path, "replacement.step");
+            File.WriteAllText(replacement, "checked");
+            File.Move(replacement, staging, overwrite: true);
+        }
+        else
+            File.WriteAllText(staging, "changed");
         Assert.Throws<IOException>(() => change.Publish(backup, static () => { }, expectedStage: expected));
         Assert.Equal("original", File.ReadAllText(destination));
         Assert.Equal(OutputChangeStage.BackedUp, change.Read().Stage);
+    }
+
+    [Fact]
+    public void Cancellation_during_publication_evidence_collection_is_not_a_scope_finding()
+    {
+        var findings = new List<JobFinding>();
+        var cancellation = new OperationCanceledException();
+        var thrown = Assert.Throws<OperationCanceledException>(() =>
+            ClosedStepAct.RequirePublicationEvidence("(session)", () => throw cancellation, findings.Add));
+        Assert.Same(cancellation, thrown);
+        Assert.Empty(findings);
     }
 
     private OutputDirectory NewDirectory(string name)
