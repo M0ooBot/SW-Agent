@@ -6,7 +6,7 @@ For a writes-new-files STEP snippet, supply one independent saved part in target
 
     Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));
 
-On SolidWorks 2026 SP0, this exact body also exports the unsaved geometry of an active saved part when SolidWorks has marked it as modified (`GetSaveFlag` is true). It must be the only open document, fully rebuilt, writable, and have one visible solid body, no sheet bodies or external references, and one configuration named Default. The export preserves the live part and its saved file.
+On SolidWorks 2026 SP0, this body also exports an active saved part's unsaved geometry when GetSaveFlag is true. The part must be the only open document, writable and fully rebuilt, with one visible solid body, no sheet bodies or external references, and one configuration named Default. Export preserves the part and its saved file.
 
 For an AP214 export from a closed part, set params.stepProtocol to 214 and wrap the export in Kit.Prefs.With(swUserPreferenceIntegerValue_e.swStepAP, 214, () => { ... });.
 
