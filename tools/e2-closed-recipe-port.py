@@ -31,6 +31,7 @@ def main():
     mode.add_argument("--only-split", action="store_true")
     mode.add_argument("--publish-split", action="store_true")
     mode.add_argument("--interrupt-split", action="store_true")
+    mode.add_argument("--open-split-proof", action="store_true")
     mode.add_argument("--restore-incomplete-split", type=Path)
     args = parser.parse_args()
     args.tray = True
@@ -67,10 +68,11 @@ def main():
                           capture_output=True, text=True, timeout=50)
             require(install.returncode == 0, install.stderr or install.stdout)
         with ExitStack() as stack:
-            tool = connect(args, stack, instance=instance, bridge_options=("--test-commands", "--test-approve-writes"))
+            options = () if args.open_split_proof else ("--test-commands", "--test-approve-writes")
+            tool = connect(args, stack, instance=instance, bridge_options=options)
 
-            def fixture(action, **extra):
-                value = tool("test_job", what="closedRecipePortProbe", args={"action": action, **extra}, timeoutSeconds=60)
+            def fixture(action, *, timeout=60, **extra):
+                value = tool("test_job", what="closedRecipePortProbe", args={"action": action, **extra}, timeoutSeconds=timeout)
                 require(value.get("ok"), value)
                 return value["value"]
 
@@ -115,7 +117,7 @@ def main():
                 evidence["passed"] = True
                 return
 
-            if args.only_split or args.publish_split or args.interrupt_split:
+            if args.only_split or args.publish_split or args.interrupt_split or args.open_split_proof:
                 prepared = tool("test_job", what="undoProbe", args=dict(action="prepare", pid=args.pid, fixtureRun=args.fixture_run),
                                 timeoutSeconds=60)
                 require(prepared.get("ok"), prepared)
@@ -127,6 +129,14 @@ def main():
                         [row["configuration"] for row in planned["outputs"]] == ["Default", "Long"], planned)
                 evidence["splitAfterDryRun"] = fixture("measureSplit", token=baseline["token"])
                 require(evidence["splitAfterDryRun"] == baseline, "Planning changed the exact source or output directory.")
+                if args.open_split_proof:
+                    result = evidence["openSplit"] = fixture("probeOpenSplit", token=baseline["token"], timeout=85)
+                    require(result.get("verified") and result["depths"] == {"Default": .024, "Long": .037} and
+                            result["after"] == baseline, result)
+                    require(tool("sw_query", code="OpenDocuments().Count").get("value") == 0,
+                            "The private open split left a native fixture open.")
+                    evidence["passed"] = True
+                    return
                 if args.interrupt_split:
                     require(fixture("armFirstSplitPublication", token=baseline["token"]).get("armed"), "The checkpoint did not arm.")
                     interrupted = approved("Split configurations", planned["outputFolder"], "sw_run_script",

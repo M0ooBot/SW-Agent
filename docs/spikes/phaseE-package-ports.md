@@ -247,3 +247,22 @@ published file identities and SHA-256 values. Independent public tool
 reads then confirmed the two paths were absent and no models remained
 open. The trace is
 `C:\SwAgentBuild\e2-split-checkpoint\public-split-incomplete-withdrawal.json`.
+
+## Open configuration master native capture
+
+The private `--open-split-proof` witness exercised the exact disposable
+two-configuration master on SOLIDWORKS 2026 SP0. Its saved depths were
+20 mm in Default and 32 mm in Long. Both live depths were changed without
+switching the visible active configuration, to 24 mm and 37 mm.
+The read-only native reopen of the private capture verified both live
+values. The privately staged split then independently reopened both reduced
+outputs, each with exactly its intended configuration and depth.
+
+The visible dirty master kept Default active, its measured content and
+stamp, and the original saved physical identity and SHA-256
+`51055C78BEEDB65438073DBAFA631008113CE61607C89C896454AF5F6A3BA4A5`
+through staging. The guarded close of the test-owned fixture left zero
+documents. The runner trace is
+`C:\SwAgentBuild\e2-first-save-overwrite\open-split-live-capture.json`.
+Public split still admits only closed masters. This proof used the
+private staging path and did not publish either output.

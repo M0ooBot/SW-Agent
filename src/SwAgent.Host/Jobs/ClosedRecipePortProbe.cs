@@ -11,7 +11,7 @@ using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
 
-internal static class ClosedRecipePortProbe
+internal static partial class ClosedRecipePortProbe
 {
     private const string Root = @"C:\SwAgentSpikes\fixtures";
     private static readonly string[] UpgradeSeedNames = ["knob-1.sldprt", "knob-2.sldprt"];

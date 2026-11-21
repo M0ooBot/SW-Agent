@@ -1155,6 +1155,15 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
                 var readOnly = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
                 var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                if (run.Payload.GetProperty("args").GetProperty("action").GetString() == "probeOpenSplit")
+                {
+                    var result = LiveStepInputHold.Run(app, instance.Pid, "Disposable open configuration split", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => ClosedRecipePortProbe.ProbeOpenSplit(app, run.Payload.GetProperty("args"), readOnly, writable,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 var recipeFixture = ClosedRecipePortProbe.Run(app, run.Payload.GetProperty("args"), readOnly, writable, cancel);
                 return new Outcome(recipeFixture, null, clock.ElapsedMilliseconds, 0, null);
             }
