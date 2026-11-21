@@ -266,3 +266,15 @@ documents. The runner trace is
 `C:\SwAgentBuild\e2-first-save-overwrite\open-split-live-capture.json`.
 Public split still admits only closed masters. This proof used the
 private staging path and did not publish either output.
+
+## Kit 0.6 closed upgrade regression
+
+The installed `2.2.0-e2.floor1` candidate retained the public closed
+`upgrade-file-version` route with Kit 0.6. The ordinary confirmed write
+`c_01M7Z1DH43X33HAMSKP2DQ3Z3H` upgraded a private closed part from
+version 18000 to 19000. An independent native open measured the same
+432,000 mm³. Confirmed restore `c_01M7Z1EZ0Y5VXBAQ28Y6K7BQPV`
+recovered version 18000 and the exact original SHA-256
+`3D67B0437AE549FE23390C958DF6EBE574FCAE306ED0F948AFA37EBF33F115AE`.
+The final registered query found zero documents. The trace is
+`C:\SwAgentBuild\e2-open-upgrade-candidate\closed-same-id-final.json`.

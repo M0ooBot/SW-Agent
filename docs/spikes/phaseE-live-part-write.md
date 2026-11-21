@@ -369,3 +369,18 @@ the independently changed feature name and dirty flag. See
 `standalone-save-red-timing.json`, `standalone-save-green-first.json`
 and `standalone-save-cleanup-green.json` under
 `C:\SwAgentBuild\e2-live-bystander`.
+
+## Two standalone edit targets
+
+The installed Windows Codex plugin submitted two distinct standalone parts
+to the ordinary Release worker in `c_01M7Z1KJJ0QV6283TCPGTVW7D4`.
+The script requested 22 mm and 23 mm in separate Kit batches. Both parts
+were visible, clean, saved at 20 mm and independently owned before the
+request. Preflight named both paths and refused the request before approval,
+backup or act because no two-target recovery route was available.
+
+Independent worker samples confirmed both live depths, viewport handles,
+stamps, dirty flags, saved file identities and hashes stayed the same.
+The two disposable parts closed cleanly and the final registered query
+returned zero documents. The trace is
+`C:\SwAgentBuild\e2-open-upgrade-candidate\paired-standalone-release-red.json`.

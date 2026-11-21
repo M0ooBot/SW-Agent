@@ -92,6 +92,13 @@ internal static class UndoProbeJob
         }
 
 #if HOLD_OFF_PROBE
+        if (action == "sampleStandalonePair")
+        {
+            var folder = Guid.ParseExact(args.RequiredString("folder"), "N");
+            args.RejectUnknown();
+            return PairedStandaloneProbe.Inspect(app, folder, cancel);
+        }
+
         if (action is "openNativeParentUndo" or "openPublicLoadedChild" or "observeNativeParentSaved" or "observeNativeParentUndo" or "closeNativeParentUndo")
         {
             var change = args.OptionalString("changeId") ?? string.Empty;
