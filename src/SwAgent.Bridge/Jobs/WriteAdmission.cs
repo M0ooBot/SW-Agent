@@ -633,17 +633,27 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     else if (HasFirstSaveApproval(prior))
                     {
                         var approved = FirstSaveWriteRequest.Parse(prior.Approval.Value);
-                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, approved.Plan.Scope.RequiredCapability))
-                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled first-save inverse is unavailable."));
                         if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
                             approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt ||
-                            !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty ||
-                            ReceiptText(receipt, "manifestSha256") is not { } seal || !IsSha256(seal) ||
                             approved.Plan.Scope.Direction == FirstSaveDirection.RestoreSaved)
                             throw new ArgumentException("The retained first-save approval does not match the applicable exact receipt.");
-                        var direction = approved.Plan.Scope.Direction == FirstSaveDirection.Save
-                            ? FirstSaveDirection.RestoreUntitled : FirstSaveDirection.RestoreSaved;
-                        firstSave = new(instance, approved.Plan.Scope.Edit, direction, prior.Id, lease, seal);
+                        if (prior.Outcome == "partial" && approved.Plan.Scope is { Direction: FirstSaveDirection.RestoreUntitled, Edit.Overwrite: true } &&
+                            ReceiptText(receipt, "resumeReleaseSha256") is { } releaseSeal && IsSha256(releaseSeal))
+                        {
+                            firstSave = approved.Plan.Scope with { Direction = FirstSaveDirection.ResumeUntitled,
+                                Resume = new(prior.Id, approved.PlanHash, releaseSeal) };
+                        }
+                        else
+                        {
+                            if (!Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty ||
+                                ReceiptText(receipt, "manifestSha256") is not { } seal || !IsSha256(seal))
+                                throw new ArgumentException("The retained first-save work has no exact live lease.");
+                            var direction = approved.Plan.Scope.Direction == FirstSaveDirection.Save
+                                ? FirstSaveDirection.RestoreUntitled : FirstSaveDirection.RestoreSaved;
+                            firstSave = new(instance, approved.Plan.Scope.Edit, direction, prior.Id, lease, seal);
+                        }
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, firstSave.RequiredCapability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled first-save inverse is unavailable."));
                         preflight = firstSave.ToPayload();
                         (preflightTool, publicTool, summary) = (FirstSaveWriteScope.Tool, UndoTool, "Inspect first-save inverse");
                     }
@@ -1161,6 +1171,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var intent = new FirstSaveWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var (action, purpose) = scope.Direction switch
         {
+            FirstSaveDirection.ResumeUntitled => ("Recover untitled",
+                $"Resume the interrupted recovery. Return the exact retained original file to the vacant path {scope.Edit.Destination}, and open the original untitled content in a new visible window."),
             FirstSaveDirection.Save when scope.Edit.Overwrite => ("First save",
                 $"Save {plan.Title} in its existing window at {scope.Edit.Destination}. Replace the exact closed file there after retaining its original object and a verified backup."),
             FirstSaveDirection.Save => ("First save",
@@ -1174,10 +1186,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             _ => ("Restore saved",
                 $"Close {plan.Title} and reopen a new saved window at {scope.Edit.Destination}. Restore the retained native file at the vacant destination and replay its verified later live edit if present."),
         };
-        List<WriteApprovalPath> evidenceRows = [new("Exact visible source", plan.Title, null),
+        List<WriteApprovalPath> evidenceRows = [new(scope.Direction == FirstSaveDirection.ResumeUntitled
+                ? "Previously closed source" : "Exact visible source", plan.Title, null),
             new("Native destination", scope.Edit.Destination, plan.CurrentDisk?.Sha256)];
         if (plan.RetainedDestination is { } displaced)
             evidenceRows.Add(new("Retained file to restore", scope.Edit.Destination, displaced.Sha256));
+        if (scope.Resume is { } released)
+            evidenceRows.Add(new("Verified release checkpoint",
+                Path.Combine(backupsDirectory, released.InterruptedChangeId, "first-save-released.json"), released.ReleaseSha256));
         var review = Approval(running, scope.Direction == FirstSaveDirection.Save ? "writes-new-files" : "first-save inverse",
             purpose, action, scope.Edit.Destination,
             scope.Direction == FirstSaveDirection.Save ? UntitledPartFirstSave.Code : null,
@@ -1751,7 +1767,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not acknowledge first-save act.")
                 : result);
         var report = result.ToJson();
-        var expectedPath = scope.Direction == FirstSaveDirection.RestoreUntitled ? "" : scope.Edit.Destination;
+        var untitled = scope.Direction is FirstSaveDirection.RestoreUntitled or FirstSaveDirection.ResumeUntitled;
+        var expectedPath = untitled ? "" : scope.Edit.Destination;
         if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(report, "stage") != "verified" ||
             ReceiptText(report, "changeId") != running.Id || ReceiptText(report, "planHash") != running.Boundary?.PlanSha256 ||
             !PathIdentity.Comparer.Equals(ReceiptText(report, "path"), expectedPath) ||
@@ -1762,7 +1779,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 !PathIdentity.Comparer.Equals(ReceiptText(report, "priorDestinationArchive"),
                     Path.Combine(backupsDirectory, running.Id, "prior-destination-backup.SLDPRT")) ||
                 !PathIdentity.Comparer.Equals(ReceiptText(report, "priorDestinationLocation"),
-                    scope.Direction == FirstSaveDirection.RestoreUntitled ? scope.Edit.Destination :
+                    untitled ? scope.Edit.Destination :
                     Path.Combine(backupsDirectory, running.Id, "prior-destination-escrow.SLDPRT")))) ||
             report["sameWindow"] is not JsonValue flag || !flag.TryGetValue<bool>(out var sameWindow) ||
             sameWindow != (scope.Direction == FirstSaveDirection.Save))
@@ -1782,9 +1799,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var group = scope.Direction == FirstSaveDirection.RestoreSaved ? scope.PriorChangeId! : id;
             report = report.WithField("expectedEscrow", JsonValue.Create(Path.Combine(backupsDirectory, group, "saved-escrow.SLDPRT"))!);
         }
+        if (scope.Resume is { } released)
+            report = report.WithField("expectedInterruptedEscrow",
+                JsonValue.Create(Path.Combine(backupsDirectory, released.InterruptedChangeId, "saved-escrow.SLDPRT"))!);
         if (scope.Edit.Overwrite)
         {
-            var group = scope.Direction == FirstSaveDirection.RestoreUntitled ? scope.PriorChangeId! : id;
+            var group = scope.Direction is FirstSaveDirection.RestoreUntitled or FirstSaveDirection.ResumeUntitled ? scope.PriorChangeId! : id;
             report = report
                 .WithField("expectedPriorDestinationArchive", JsonValue.Create(Path.Combine(backupsDirectory, id, "prior-destination-backup.SLDPRT"))!)
                 .WithField("expectedPriorDestinationEscrow", JsonValue.Create(Path.Combine(backupsDirectory, group, "prior-destination-escrow.SLDPRT"))!)
@@ -1792,6 +1812,27 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (scope.Direction == FirstSaveDirection.Save)
                 report = report.WithField("expectedParkedFirstSaveReservation",
                     JsonValue.Create(Path.Combine(backupsDirectory, id, "uncommitted-first-save-reservation.SLDPRT"))!);
+        }
+        if (stage == ChangeStage.Acting && scope.Edit.Overwrite && result.ToJson()["findings"] is JsonArray findings)
+        {
+            if (scope.Direction == FirstSaveDirection.RestoreUntitled &&
+                Finding("firstSaveResumeRelease") is { } digest && IsSha256(digest))
+            {
+                report = report.WithField("resumeReleaseSha256", JsonValue.Create(digest)!);
+                return changes.Finish(id, stage, "partial", undoAvailable: true, WithUndoRoute(report, id)).ToResult();
+            }
+            if (scope.Direction == FirstSaveDirection.Save &&
+                Finding("firstSaveResumeSaved")?.Split(' ') is [var token, var seal] &&
+                Guid.TryParseExact(token, "D", out var lease) && lease != Guid.Empty && IsSha256(seal))
+            {
+                report = report.WithField("lease", JsonValue.Create(lease)!)
+                    .WithField("manifestSha256", JsonValue.Create(seal)!);
+                return changes.Finish(id, stage, "partial", undoAvailable: true, WithUndoRoute(report, id)).ToResult();
+            }
+
+            string? Finding(string kind) =>
+                findings.OfType<JsonObject>().Where(item => (string?)item["kind"] == kind)
+                    .Take(2).ToArray() is [var found] ? (string?)found["detail"] : null;
         }
         return FinishInterruptedCreatedPart(id, stage, report);
     }

@@ -58,6 +58,7 @@ internal sealed record JobRunnerServices(
     internal bool ClosedPartUpgrades { get; init; }
     internal bool FirstSaveWrites { get; init; }
     internal bool FirstSaveOverwrites { get; init; }
+    internal bool FirstSaveResumes { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
     public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
@@ -631,6 +632,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     return LiveStepInputHold.Run(app, instance.Pid, request.Plan.Title, run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
                         hold => CreatedPartWrite.RunFirstSave(request, instance, services.DataRoot, boundary, Execute, findings.Add,
+                            services.FirstSaveResumes,
                             () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
                         services.ReleaseInput, cancel);
 
@@ -832,7 +834,8 @@ internal sealed class JobRunner(JobRunnerServices services)
     }
 
     private bool CanFirstSave(FirstSaveWriteScope scope) =>
-        services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites);
+        services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites) &&
+        (scope.Direction != FirstSaveDirection.ResumeUntitled || services.FirstSaveResumes);
 
     private Outcome ExecuteWritePreflight(RunMessage run, CancellationToken cancel)
     {

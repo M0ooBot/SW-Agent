@@ -63,6 +63,26 @@ public sealed class UntitledPartFirstSaveTests
         Assert.Throws<ArgumentException>(() => UntitledPartFirstSave.Bind(JsonSerializer.SerializeToElement(raw), inspection, CallerInfo.Windows));
     }
 
+    [Fact]
+    public void Resume_requires_the_exact_distinct_interrupted_change_and_a_vacant_destination()
+    {
+        var edit = new UntitledPartFirstSave("Part2", @"C:\Work\Output", "new.SLDPRT", Overwrite: true);
+        const string prior = "c_01M7Y8RWXCNDF2ENQG4FWRFX7Y";
+        const string interrupted = "c_01M7YYQ2MB520Q8NA4Q7TAEG6G";
+        var bound = new FirstSaveResumeBinding(interrupted, new string('B', 64), new string('C', 64));
+        var scope = new FirstSaveWriteScope(new(21, DateTimeOffset.UnixEpoch), edit, FirstSaveDirection.ResumeUntitled,
+            prior, Guid.NewGuid(), new string('D', 64), bound);
+        var native = new WriteFileState(new(1, 3, 0), 10, new string('E', 64));
+        var plan = new FirstSaveWritePlan(scope, Guid.NewGuid(), "first-saved.SLDPRT", 49, true, new string('F', 64),
+            new(1, 2, 0), RetainedDestination: native);
+        Assert.Equal(FirstSaveWriteScope.ResumeCapability, scope.RequiredCapability);
+        Assert.Equal(plan, FirstSaveWritePlan.Read(plan.ToJson()));
+        Assert.Throws<ArgumentException>(() => FirstSaveWritePlan.Read((plan with { CurrentDisk = native }).ToJson()));
+        Assert.Throws<ArgumentException>(() => FirstSaveWriteScope.Parse((scope with { Resume = null }).ToPayload()));
+        Assert.Throws<ArgumentException>(() => FirstSaveWriteScope.Parse(
+            (scope with { Resume = bound with { InterruptedChangeId = prior } }).ToPayload()));
+    }
+
     [Theory]
     [InlineData("doc:Part2", "sibling\\new.SLDPRT")]
     [InlineData("doc:Part2", "new.STEP")]

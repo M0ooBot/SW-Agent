@@ -140,6 +140,7 @@ internal static class Program
 #endif
 #if FIRST_SAVE_OVERWRITE_CANDIDATE
                     FirstSaveWriteScope.OverwriteCapability,
+                    FirstSaveWriteScope.ResumeCapability,
 #endif
 #if CLOSED_RECIPE_PORT_CANDIDATE || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     WriteCapabilities.PackagedNativeUpgrade,

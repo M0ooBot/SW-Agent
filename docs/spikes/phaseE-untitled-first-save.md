@@ -313,5 +313,50 @@ The local traces are
 and
 `C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-14ad975802f74398a37ef5df5be729c5.json`.
 These tests verify retained outputs and truthful partial reports.
-Confirmed late recovery and killed-worker replay require separate
-proof. Ordinary Release continues to advertise the vacant profile.
+Ordinary Release continues to advertise the vacant profile.
+
+### Confirmed recovery of an interrupted occupied first save
+
+The opt-in same-worker recovery offers a second ordinary confirmation
+only when the interrupted save completed its native callback and can
+be independently verified, or when the saved window is gone, the
+destination is vacant, and both exact native objects and the rehearsal
+files are still retained. The release checkpoint binds the interrupted
+approval, the original sealed first-save archive, and the pinned output
+directory. Recovery rechecks other owners, uses create-new moves for
+both retained objects, and confirms the new visible untitled successor.
+If the worker is lost or the evidence no longer matches, the native
+archives remain available and the same-worker recovery is refused.
+
+The first run created the correct successor and returned the original
+object, but named an escrow instead of the actual destination in the
+receipt. A second run paired the corrected worker with a Bridge that
+still expected the old receipt field. It rejected the corrected receipt
+after verification. The native object locations and visible scope were
+independently checked before closing each test-owned window. Both
+reports and both sets of archives were retained.
+
+In the paired Windows build, the after-close control interrupted
+`c_01M7Z12YDC2J03NPSX5J4TQCFZ` at a vacant destination with zero
+documents. The independently reopened escrows contained the old
+19-feature and new 18-feature parts. **Recover untitled part**
+(`c_01M7Z13RGBHST88BNGW0DZ01ZQ`) returned the original NTFS object to
+its initial path and recovered `Part114` as the sole dirty, pathless
+window. **Restore saved part** (`c_01M7Z1445PKTC6TFRCKNV33YAG`) returned
+the exact 18-feature saved replacement to that path and put the old
+object back into its private escrow. The saved successor reopened
+independently before the final zero-document inventory. The trace is
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-1fbfda5c75244059a448223e49ca87b6.json`.
+
+The after-save control interrupted `c_01M7Z173P5AVR0HXAK84X5MJW4`
+after the successful native callback. Its partial receipt offered
+backup recovery after independently verifying the new native file, its
+unchanged visible identity, and the exact original object in escrow.
+The ordinary **Restore untitled part** confirmation
+(`c_01M7Z18AG2B628TVMQQMNN9VXQ`) returned the original file and created
+the sole dirty, pathless `Part120`. The following normal **Restore
+saved part** confirmation used `c_01M7Z198AF27ED6MVTT77EJHZH`. The
+inverse reinstalled the exact new saved object and escrowed the exact
+original again. Independent native reopen read 18 features and the
+final inventory was empty. The trace is
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-39fd11e08ffa4532b970ffb5a010bfef.json`.

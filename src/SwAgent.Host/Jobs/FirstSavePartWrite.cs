@@ -41,6 +41,8 @@ internal static partial class CreatedPartWrite
         WritePreflight.RequireBackupCapability(data, directory.Identity, 0);
         using var ui = new UiDocumentScope();
         var before = ObserveFirstSaveWindows(app, ui);
+        if (scope.Direction == FirstSaveDirection.ResumeUntitled)
+            return InspectFirstSaveResume(scope, instance, data, directory, before, cancel);
         RetireClosedFirstSaveLeases(app, scope.Instance);
         var prior = scope.Direction == FirstSaveDirection.Save ? null : FirstSavePrior(scope, data);
         var observedDisk = RequireFirstSaveDestination(scope, directory, prior);
@@ -73,7 +75,7 @@ internal static partial class CreatedPartWrite
 
     internal static JsonObject RunFirstSave(FirstSaveWriteRequest request, AttachedInstance instance, DataRoot data,
         Action<ChangeBoundary> acknowledge, Action<Action> execute, Action<JobFinding> report,
-        Func<bool> holding, CancellationToken cancel)
+        bool allowResume, Func<bool> holding, CancellationToken cancel)
     {
         var plan = request.Plan;
         var scope = plan.Scope;
@@ -90,7 +92,12 @@ internal static partial class CreatedPartWrite
         var initial = ObserveFirstSaveWindows(app, ui);
         var stage = "binding the exact live source";
         cancel.ThrowIfCancellationRequested();
-        try { return VisitFirstSaveTarget(app, scope, ui, approved.Pointer, Act); }
+        try
+        {
+            return scope.Direction == FirstSaveDirection.ResumeUntitled
+                ? RunFirstSaveResume(request, instance, data, output, backup, ui, acknowledge, point => stage = point, cancel)
+                : VisitFirstSaveTarget(app, scope, ui, approved.Pointer, Act);
+        }
         catch (Exception failure) when (FirstSaveInspectionFailure(failure))
         {
             report(new("firstSaveInterrupted", scope.Edit.Destination, $"Last attempted stage: {stage}. {failure.Message}"));
@@ -103,7 +110,7 @@ internal static partial class CreatedPartWrite
             if (scope.Edit.Overwrite)
                 ReportOptional(() =>
                 {
-                    using var history = scope.Direction == FirstSaveDirection.RestoreUntitled
+                    using var history = scope.Direction is FirstSaveDirection.RestoreUntitled or FirstSaveDirection.ResumeUntitled
                         ? ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!) : null;
                     var priorStorage = history ?? backup;
                     if (priorStorage.Find(FirstSavePriorEscrow) is not null)
@@ -127,6 +134,8 @@ internal static partial class CreatedPartWrite
                     windows.Length == 0 ? "No open documents were observed after the interruption." :
                     $"Open documents after interruption: {string.Join(", ", windows.Select(window => $"{window.Title} ({(window.Path.Length == 0 ? "untitled" : window.Path)})"))}."));
             });
+            if (allowResume && scope.Direction == FirstSaveDirection.RestoreUntitled)
+                ReportOptional(() => OfferFirstSaveResume(request, instance, data, output, backup, ui, report));
             throw;
         }
 
@@ -172,6 +181,7 @@ internal static partial class CreatedPartWrite
                 acknowledge(ChangeBoundary.Acting);
                 SafeFileHandle? targetPin = null;
                 bool nativeSaveEntered = false;
+                bool nativeSaveCompleted = false;
                 try
                 {
                     RequireSource();
@@ -207,40 +217,67 @@ internal static partial class CreatedPartWrite
                         nativeSaveEntered = true;
                         SaveFirstTime(model, scope.Edit.Destination);
                     });
+                    nativeSaveCompleted = true;
 #if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
                     HitFirstSaveFault("saved", scope, plan, backup, output);
 #endif
                 }
                 catch (Exception failure)
                 {
-                    targetPin?.Dispose();
                     staged.Dispose();
-                    if (prior is not null && intent is not null && !nativeSaveEntered && FirstSaveInspectionFailure(failure))
-                        CompensateUncommittedSave(prior, reservation, intent);
+                    try
+                    {
+                        if (prior is not null && intent is not null && FirstSaveInspectionFailure(failure))
+                        {
+                            if (!nativeSaveEntered)
+                            {
+                                targetPin?.Dispose();
+                                CompensateUncommittedSave(prior, reservation, intent);
+                            }
+                            else if (nativeSaveCompleted && allowResume && !cancel.IsCancellationRequested)
+                            {
+                                ReportOptional(() =>
+                                {
+                                    using var intentPin = backup.OpenForBackup(FirstSaveIntent);
+                                    if (intentPin.State.Sha256 != intent || prior.ReadCurrentState() != prior.State)
+                                        throw new IOException("The exact save intent or prior destination changed.");
+                                    var verified = VerifySaved();
+                                    report(new("firstSaveResumeSaved", Path.Combine(backup.Path, FirstSaveManifest),
+                                        $"{verified["lease"]!.GetValue<Guid>():D} {verified["manifestSha256"]!.GetValue<string>()}"));
+                                });
+                            }
+                        }
+                    }
+                    finally { targetPin?.Dispose(); }
                     throw;
                 }
                 using var pin = targetPin;
                 acknowledge(ChangeBoundary.Verifying);
-                stage = "independently verifying the live remap and published file";
-                var observed = ui.Identify(model);
-                var disk = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
-                if (observed.Identity != source.Identity || !PathIdentity.Comparer.Equals(observed.Path, scope.Edit.Destination) ||
-                    ui.Active(app) != observed || ReadFirstSaveSample(model, cancel) is not { Dirty: false } actual ||
-                    actual.Content != baseline.Content || disk.Identity != reservation.Identity)
-                    throw new IOException("The approved first save did not preserve the exact visible model and owned file identity.");
-                using var observer = FirstSaveObserver(scope.Edit.Destination);
-                var verification = StagePrivate(scope.Edit.Destination, disk, "verify-first-save");
-                UsePrivate(verification, ObserveFirstSaveWindows(app, ui), copy =>
+                return VerifySaved();
+
+                JsonObject VerifySaved()
                 {
-                    if (ReadFirstSaveSample(copy, cancel) is not { Dirty: false } persisted || persisted.Content != baseline.Content)
-                        throw new IOException("The independently reopened published native file differs from the original live part.");
-                    return persisted;
-                });
-                VerifyPublication(disk, observer);
-                RequireBystanders(observed);
-                var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination, baseline.Content, baseline.Dirty,
-                    original.Native, original.Template, disk, null, null, previous);
-                return RecordFirstSave(model, observed, manifest, sameWindow: true, prior);
+                    stage = "independently verifying the live remap and published file";
+                    var observed = ui.Identify(model);
+                    var disk = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
+                    if (observed.Identity != source.Identity || !PathIdentity.Comparer.Equals(observed.Path, scope.Edit.Destination) ||
+                        ui.Active(app) != observed || ReadFirstSaveSample(model, cancel) is not { Dirty: false } actual ||
+                        actual.Content != baseline.Content || disk.Identity != reservation.Identity)
+                        throw new IOException("The approved first save did not preserve the exact visible model and owned file identity.");
+                    using var observer = FirstSaveObserver(scope.Edit.Destination);
+                    var verification = StagePrivate(scope.Edit.Destination, disk, "verify-first-save");
+                    UsePrivate(verification, ObserveFirstSaveWindows(app, ui), copy =>
+                    {
+                        if (ReadFirstSaveSample(copy, cancel) is not { Dirty: false } persisted || persisted.Content != baseline.Content)
+                            throw new IOException("The independently reopened published native file differs from the original live part.");
+                        return persisted;
+                    });
+                    VerifyPublication(disk, observer);
+                    RequireBystanders(observed);
+                    var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination, baseline.Content, baseline.Dirty,
+                        original.Native, original.Template, disk, null, null, previous);
+                    return RecordFirstSave(request, backup, output, model, observed, manifest, sameWindow: true, prior);
+                }
             }
 
             JsonObject RestoreUntitled()
@@ -298,6 +335,8 @@ internal static partial class CreatedPartWrite
                     RequireUnchangedBystanders();
                     saved.MoveNoReplace(backup, FirstSaveSaved);
                 }
+                if (allowResume && previous is not null && others.Length == 0)
+                    RecordFirstSaveRelease(request, output, backup, original, previous, ancestor, later, replay);
 #if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
                 HitFirstSaveFault("released", scope, plan, backup, output);
 #endif
@@ -332,7 +371,9 @@ internal static partial class CreatedPartWrite
                     var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination,
                         ancestor.OriginalContent, ancestor.OriginalDirty, original.Native,
                         original.Template, ancestor.SavedDisk, later, replay, previous);
-                    return RecordFirstSave(untitled, recovered, manifest, sameWindow: false, priorObject);
+                    var receipt = RecordFirstSave(request, backup, output, untitled, recovered, manifest, sameWindow: false, priorObject);
+                    RetireFirstSaveRelease(request.ChangeId);
+                    return receipt;
                 }
                 finally { ComObjects.Release(untitled); }
             }
@@ -428,7 +469,7 @@ internal static partial class CreatedPartWrite
                     var manifest = new FirstSaveArchive(request.ChangeId, scope.Edit.Destination,
                         ancestor.OriginalContent, ancestor.OriginalDirty, original.Native,
                         original.Template, published, postLiveState, ancestor.Replay, previous);
-                    return RecordFirstSave(saved, reloaded, manifest, sameWindow: false, priorObject);
+                    return RecordFirstSave(request, backup, output, saved, reloaded, manifest, sameWindow: false, priorObject);
                 }
                 finally { ComObjects.Release(opened); }
             }
@@ -762,47 +803,7 @@ internal static partial class CreatedPartWrite
                 return new(native, template);
             }
 
-            JsonObject RecordFirstSave(ModelDoc2 result, UiDocument document, FirstSaveArchive manifest, bool sameWindow,
-                OutputDirectory.OutputFile? previousFile)
-            {
-                using var previousCopy = manifest.PreviousDestination is null ? null : backup.OpenForBackup(FirstSavePriorCopy);
-                if (manifest.PreviousDestination is { } prior)
-                {
-                    if (previousFile is null || previousCopy is null || State(previousFile) != prior.Original ||
-                        State(previousCopy) != prior.Copy ||
-                        (scope.Direction == FirstSaveDirection.RestoreUntitled ? output.Find(scope.Edit.FileName) :
-                            backup.Find(FirstSavePriorEscrow)) != ClosedStepAct.Identity(prior.Original.Identity))
-                        throw new IOException("The verified original file or its independent prior-destination archive changed.");
-                }
-                var body = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
-                var digest = Convert.ToHexString(SHA256.HashData(body));
-                AtomicFile.Write(Path.Combine(backup.Path, FirstSaveManifest), body, flushToDisk: true);
-                if (ReadFile(backup, FirstSaveManifest).Sha256 != digest ||
-                    ReadFile(backup, FirstSaveNative) != manifest.OriginalNative || ReadFile(backup, FirstSaveTemplate) != manifest.OriginalTemplate ||
-                    (manifest.DisplacedLive is not null && ReadFile(backup, FirstSaveLater) != manifest.DisplacedLive))
-                    throw new IOException("The sealed first-save backup differs from the retained artifacts.");
-                if (scope.PriorLease is { } old && _firstSaveLeases!.Remove(old, out var retired))
-                    Marshal.Release(retired.Pointer);
-                var token = Guid.NewGuid();
-                (_firstSaveLeases ??= []).Add(token, new(request.ChangeId, scope.Instance, scope.Direction, digest,
-                    Marshal.GetIUnknownForObject(result)));
-                var receipt = new JsonObject
-                {
-                    ["summary"] = sameWindow ? "Saved the exact untitled part in its existing window." :
-                        "Verified the destination and the new visible successor window.",
-                    ["stage"] = "verified", ["changeId"] = request.ChangeId, ["planHash"] = request.PlanHash,
-                    ["title"] = document.Title, ["path"] = document.Path, ["destination"] = scope.Edit.Destination,
-                    ["sameWindow"] = sameWindow, ["lease"] = token, ["manifestSha256"] = digest,
-                };
-                if (manifest.PreviousDestination is { } previous)
-                {
-                    receipt["priorDestinationSha256"] = previous.Original.Sha256;
-                    receipt["priorDestinationArchive"] = Path.Combine(backup.Path, FirstSavePriorCopy);
-                    receipt["priorDestinationLocation"] = scope.Direction == FirstSaveDirection.RestoreUntitled
-                        ? scope.Edit.Destination : Path.Combine(backup.Path, FirstSavePriorEscrow);
-                }
-                return receipt;
-            }
+
         }
 
         void RequireHold()
@@ -825,6 +826,51 @@ internal static partial class CreatedPartWrite
             try { inspect(); }
             catch (Exception error) when (FirstSaveInspectionFailure(error)) { }
         }
+    }
+
+    private static JsonObject RecordFirstSave(FirstSaveWriteRequest request, OutputDirectory backup, OutputDirectory output,
+        ModelDoc2 result, UiDocument document, FirstSaveArchive manifest, bool sameWindow,
+        OutputDirectory.OutputFile? previousFile)
+    {
+        var scope = request.Plan.Scope;
+        var untitled = scope.Direction is FirstSaveDirection.RestoreUntitled or FirstSaveDirection.ResumeUntitled;
+        using var previousCopy = manifest.PreviousDestination is null ? null : backup.OpenForBackup(FirstSavePriorCopy);
+        if (manifest.PreviousDestination is { } prior)
+        {
+            if (previousFile is null || previousCopy is null || State(previousFile) != prior.Original ||
+                State(previousCopy) != prior.Copy ||
+                (untitled ? output.Find(scope.Edit.FileName) :
+                    backup.Find(FirstSavePriorEscrow)) != ClosedStepAct.Identity(prior.Original.Identity))
+                throw new IOException("The verified original file or its independent prior-destination archive changed.");
+        }
+        var body = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
+        var digest = Convert.ToHexString(SHA256.HashData(body));
+        AtomicFile.Write(Path.Combine(backup.Path, FirstSaveManifest), body, flushToDisk: true);
+        if (ReadFile(backup, FirstSaveManifest).Sha256 != digest ||
+            ReadFile(backup, FirstSaveNative) != manifest.OriginalNative || ReadFile(backup, FirstSaveTemplate) != manifest.OriginalTemplate ||
+            (manifest.DisplacedLive is not null && ReadFile(backup, FirstSaveLater) != manifest.DisplacedLive))
+            throw new IOException("The sealed first-save backup differs from the retained artifacts.");
+        if (scope.PriorLease is { } old && _firstSaveLeases?.Remove(old, out var retired) == true)
+            Marshal.Release(retired.Pointer);
+        var token = Guid.NewGuid();
+        (_firstSaveLeases ??= []).Add(token, new(request.ChangeId, scope.Instance, scope.Direction, digest,
+            Marshal.GetIUnknownForObject(result)));
+        var receipt = new JsonObject
+        {
+            ["summary"] = sameWindow ? "Saved the exact untitled part in its existing window." :
+                "Verified the destination and the new visible successor window.",
+            ["stage"] = "verified", ["changeId"] = request.ChangeId, ["planHash"] = request.PlanHash,
+            ["title"] = document.Title, ["path"] = document.Path, ["destination"] = scope.Edit.Destination,
+            ["sameWindow"] = sameWindow, ["lease"] = token, ["manifestSha256"] = digest,
+        };
+        if (manifest.PreviousDestination is { } previous)
+        {
+            receipt["priorDestinationSha256"] = previous.Original.Sha256;
+            receipt["priorDestinationArchive"] = Path.Combine(backup.Path, FirstSavePriorCopy);
+            receipt["priorDestinationLocation"] = untitled
+                ? scope.Edit.Destination : Path.Combine(backup.Path, FirstSavePriorEscrow);
+        }
+        return receipt;
     }
 
     private static bool FirstSaveSameBytes(WriteFileState state, WriteFileState other) =>
@@ -1076,7 +1122,9 @@ internal static partial class CreatedPartWrite
                 ? FirstSaveDirection.Save : FirstSaveDirection.RestoreUntitled;
             if (_firstSaveLeases is null || !_firstSaveLeases.TryGetValue(scope.PriorLease!.Value, out var lease) ||
                 lease.ChangeId != scope.PriorChangeId || lease.Instance != scope.Instance ||
-                lease.Direction != expectedDirection || lease.Seal != scope.PriorManifestHash)
+                (lease.Direction != expectedDirection &&
+                 !(scope.Direction == FirstSaveDirection.RestoreSaved && lease.Direction == FirstSaveDirection.ResumeUntitled)) ||
+                lease.Seal != scope.PriorManifestHash)
                 throw new IOException("The exact first-save lease was lost or consumed. Keep the current windows and retained archives.");
             if (binding is { } approved && approved != lease.Pointer)
                 throw new IOException("The live first-save identity changed after approval.");
@@ -1321,6 +1369,10 @@ internal static partial class CreatedPartWrite
     private sealed record FirstSaveLease(string ChangeId, InstanceRef Instance, FirstSaveDirection Direction, string Seal, nint Pointer);
     private sealed record FirstSavePending(FirstSaveWritePlan Plan, nint Pointer, long At) : IDisposable
     {
-        public void Dispose() => Marshal.Release(Pointer);
+        public void Dispose()
+        {
+            if (Pointer != 0)
+                Marshal.Release(Pointer);
+        }
     }
 }

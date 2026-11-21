@@ -16,11 +16,18 @@ public enum FirstSaveDirection
 
     /// <summary>Restore the displaced saved path and its verified live state.</summary>
     RestoreSaved,
+
+    /// <summary>After an exact saved-window release, confirm completion from the retained files.</summary>
+    ResumeUntitled,
 }
+
+/// <summary>The exact interrupted inverse and separately sealed release checkpoint.</summary>
+public sealed record FirstSaveResumeBinding(string InterruptedChangeId, string InterruptedPlanHash, string ReleaseSha256);
 
 /// <summary>The exact source/destination and the sealed ancestor receipt for an inverse.</summary>
 public sealed record FirstSaveWriteScope(InstanceRef Instance, UntitledPartFirstSave Edit, FirstSaveDirection Direction,
-    string? PriorChangeId = null, Guid? PriorLease = null, string? PriorManifestHash = null)
+    string? PriorChangeId = null, Guid? PriorLease = null, string? PriorManifestHash = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FirstSaveResumeBinding? Resume = null)
 {
     /// <summary>The attached worker capability.</summary>
     public const string Capability = "first-save-untitled-part-v1";
@@ -28,9 +35,13 @@ public sealed record FirstSaveWriteScope(InstanceRef Instance, UntitledPartFirst
     /// <summary>The additionally qualified first-save profile with a closed occupied destination.</summary>
     public const string OverwriteCapability = "first-save-untitled-part-overwrite-v1";
 
+    /// <summary>The worker can resume an observed inverse from two exact escrows.</summary>
+    public const string ResumeCapability = "first-save-resume-released-v1";
+
     /// <summary>The capability required for the exact requested and durably recorded profile.</summary>
     [JsonIgnore]
-    public string RequiredCapability => Edit.Overwrite ? OverwriteCapability : Capability;
+    public string RequiredCapability => Direction == FirstSaveDirection.ResumeUntitled ? ResumeCapability :
+        Edit.Overwrite ? OverwriteCapability : Capability;
 
     /// <summary>The internal read-only preflight tool.</summary>
     public const string Tool = "first_save_part_preflight";
@@ -54,7 +65,12 @@ public sealed record FirstSaveWriteScope(InstanceRef Instance, UntitledPartFirst
             (Direction == FirstSaveDirection.Save
                 ? PriorChangeId is not null || PriorLease is not null || PriorManifestHash is not null
                 : !WriteActRequest.IsChangeId(PriorChangeId) || PriorLease is not { } lease ||
-                  lease == Guid.Empty || !LivePartWriteScope.IsHash(PriorManifestHash)))
+                  lease == Guid.Empty || !LivePartWriteScope.IsHash(PriorManifestHash)) ||
+            (Direction == FirstSaveDirection.ResumeUntitled
+                ? !Edit.Overwrite || Resume is not { } interrupted || interrupted.InterruptedChangeId == PriorChangeId ||
+                  !WriteActRequest.IsChangeId(interrupted.InterruptedChangeId) ||
+                  !LivePartWriteScope.IsHash(interrupted.InterruptedPlanHash) || !LivePartWriteScope.IsHash(interrupted.ReleaseSha256)
+                : Resume is not null))
             throw new ArgumentException("The first-save scope does not bind the exact operation and previous receipt.");
         Edit.Validate();
     }
@@ -85,7 +101,8 @@ public sealed record FirstSaveWritePlan(FirstSaveWriteScope Scope, Guid Token, s
     {
         if (Scope is null || Token == Guid.Empty || string.IsNullOrWhiteSpace(Title) || Title.Length > 512 ||
             Title.Any(char.IsControl) || !LivePartWriteScope.IsHash(Content) || OutputDirectory is not { Volume: > 0 } ||
-            (Scope.Direction == FirstSaveDirection.RestoreUntitled || Scope.Edit?.Overwrite == true
+            (Scope.Direction == FirstSaveDirection.RestoreUntitled ||
+             Scope.Direction != FirstSaveDirection.ResumeUntitled && Scope.Edit?.Overwrite == true
                 ? !ClosedStepPlan.IsFingerprint(CurrentDisk) : CurrentDisk is not null) ||
             (Scope.Edit?.Overwrite == true && Scope.Direction != FirstSaveDirection.Save
                 ? !ClosedStepPlan.IsFingerprint(RetainedDestination) || CurrentDisk?.Identity == RetainedDestination?.Identity
@@ -116,6 +133,7 @@ public sealed record FirstSaveWriteRequest(string ChangeId, string OwnerSessionI
         var request = payload.Deserialize(IpcJsonContext.Default.FirstSaveWriteRequest);
         if (request?.Plan is null || !WriteActRequest.IsChangeId(request.ChangeId) ||
             request.ChangeId == request.Plan.Scope?.PriorChangeId || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
+            request.ChangeId == request.Plan.Scope?.Resume?.InterruptedChangeId ||
             !Guid.TryParseExact(request.Nonce, "N", out var nonce) || nonce == Guid.Empty ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))
             throw new ArgumentException("The first-save approval does not match its plan.");

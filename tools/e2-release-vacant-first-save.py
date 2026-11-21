@@ -48,11 +48,14 @@ def main():
     parser.add_argument("--overwrite", action="store_true", help="Measure both inverses for an explicitly occupied Debug destination")
     parser.add_argument("--interrupt", choices=("reserved", "takeover", "after-save", "after-release"),
                         help="Measure a guarded interruption before or after a native transition")
+    parser.add_argument("--resume", action="store_true", help="Confirm recovery and its inverse after the exact window release")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.instance):
         parser.error("instance must contain 1–32 lowercase letters, digits or hyphens and begin with a letter or digit")
     if args.interrupt and not args.overwrite:
         parser.error("--interrupt requires the occupied Debug fixture")
+    if args.resume and args.interrupt not in {"after-save", "after-release"}:
+        parser.error("--resume requires a post-native interruption")
     history = local_history(args.instance)
     pinned = dict(pid=args.pid, utc_start_ticks=args.utc_start_ticks, tray=True)
     release = SimpleNamespace(app=args.release_app, **pinned)
@@ -68,7 +71,8 @@ def main():
         require(item.get("Title") == title and item.get("IsActive") and item.get("Visible") and
                 item.get("Dirty") is dirty and (item.get("Path") or None) == path, result)
 
-    def measure(tool, label, method, request, action, direction, title, *, previous=None, same_window, partial=False):
+    def measure(tool, label, method, request, action, direction, title, *, previous=None, same_window, partial=False,
+                interrupted=None):
         with ThreadPoolExecutor(max_workers=1) as pool:
             outcome = pool.submit(tool, method, **request, deadline=monotonic() + 170)
             change = pending(history / "changes", outcome, method, args.pid)
@@ -82,8 +86,12 @@ def main():
                     (previous is None or scope.get("priorLease") == previous["lease"] and
                      scope.get("priorManifestHash") == previous["manifestSha256"]), durable)
             if args.overwrite and label != "priorSeed":
-                require(scope["edit"].get("overwrite") is True and plan["currentDisk"] == (
-                    initial["savedDisk"] if direction == 1 else seed["savedDisk"]), durable)
+                current = None if direction == 3 else initial["savedDisk"] if direction == 1 else seed["savedDisk"]
+                require(scope["edit"].get("overwrite") is True and plan.get("currentDisk") == current, durable)
+            if interrupted is not None:
+                resume = scope["resume"]
+                require(resume["interruptedChangeId"] == interrupted["changeId"] and
+                        resume["releaseSha256"] == interrupted["resumeReleaseSha256"], durable)
             print(f"VISIBLE APPROVAL {action} exact change {change}, part {title}, "
                   f"destination {destination}, predecessor {predecessor}", flush=True)
             receipt = report[label] = outcome.result(timeout=150)
@@ -170,6 +178,11 @@ def main():
                     intent["reservation"]["sha256"] not in observation and "firstSaveCompensated" not in findings, failure)
             old = findings["firstSavePriorEscrow"]
             require(original_id in old["detail"] and saved_tree(tool, "savedOldEscrow", old["path"]) == original_tree, failure)
+            if args.resume:
+                require(failure.get("undo") == "backup" and failure.get("lease") and failure.get("manifestSha256"), failure)
+                manifest = (history / "backups" / failure["changeId"] / "first-save-manifest.json").read_bytes()
+                require(sha256(manifest).hexdigest().upper() == failure["manifestSha256"], failure)
+                return failure | {"title": leaf}, json.loads(manifest)
             close_clean_fixture(tool, "closedAfterInterruptedSave", {"title": leaf})
             result = saved_tree(tool, "afterInterruptedSaveNativeTree")
             require(any(row[0] == "FirstSketch" for row in result) and not any(row[0] == "LaterSketch" for row in result), result)
@@ -209,6 +222,7 @@ def main():
         result = saved_tree(tool, "releasedSavedEscrow", displaced["path"])
         require(any(row[0] == "FirstSketch" for row in result) and not any(row[0] == "LaterSketch" for row in result), result)
         require(tool("sw_query", code="OpenDocuments()").get("value") == [], failure)
+        return failure
 
     try:
         folder.mkdir()
@@ -234,18 +248,26 @@ def main():
                 require(not refusal.get("ok") and "occupied" in json.dumps(refusal).lower(), refusal)
             visible(tool, "initialRelease", fixture["title"])
             if args.interrupt and args.interrupt != "after-release":
-                verify_interruption(tool, fixture, seed, original_tree)
-                report["passed"] = True
-                return
-            saved, initial = first_save(tool, "saved", fixture, overwrite=args.overwrite)
+                measured = verify_interruption(tool, fixture, seed, original_tree)
+                if not args.resume:
+                    report["passed"] = True
+                    return
+                saved, initial = measured
+            else:
+                saved, initial = first_save(tool, "saved", fixture, overwrite=args.overwrite)
             require(initial["originalContent"] == fixture["sketchStateSha256"] and initial["originalDirty"], initial)
             visible(tool, "afterSave", saved["title"], path=destination, dirty=False)
             if args.interrupt == "after-release":
-                verify_interrupted_release(tool, fixture, saved, initial, seed, original_tree)
-                report["passed"] = True
-                return
-            recovered, restored = measure(tool, "restored", "sw_undo_change", {"changeId": saved["changeId"]},
-                "Restore untitled", 1, saved["title"], previous=saved, same_window=False)
+                interrupted = verify_interrupted_release(tool, fixture, saved, initial, seed, original_tree)
+                if not args.resume:
+                    report["passed"] = True
+                    return
+                require(interrupted.get("undo") == "backup" and len(interrupted.get("resumeReleaseSha256", "")) == 64, interrupted)
+                recovered, restored = measure(tool, "resumed", "sw_undo_change", {"changeId": interrupted["changeId"]},
+                    "Recover untitled", 3, saved["title"], previous=saved, same_window=False, interrupted=interrupted)
+            else:
+                recovered, restored = measure(tool, "restored", "sw_undo_change", {"changeId": saved["changeId"]},
+                    "Restore untitled", 1, saved["title"], previous=saved, same_window=False)
             require(initial["savedDisk"] == restored["savedDisk"] and
                     initial["originalContent"] == restored["originalContent"], restored)
             if seed is None:
