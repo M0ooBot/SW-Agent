@@ -28,6 +28,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private int _recoveryRetries;
     private Task? _recoveryTask;
     private (string ChangeId, long Started)? _waitingForRecoveryAttachment;
+    private ITimer? _recoveryAttachmentTimer;
     private bool _stopping;
     private int _checkingRecovery;
 
@@ -134,6 +135,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         lock (_gate)
         {
             _stopping = true;
+            EndRecoveryAttachmentWait();
             if (_running is { } running && changes.SlotStatus is { Stage: "preflight" or "confirming" })
                 RequestCancellation(running);
         }
@@ -168,6 +170,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 !HasCapability(supervisor, instance, generation, WriteCapabilities.ClosedStepRecovery) ||
                 _recoveryAttempt == (held.ChangeId, generation))
                 return;
+            EndRecoveryAttachmentWait();
             _recoveryAttempt = (held.ChangeId, generation);
             _recoveryRetries = 0;
             _recoveryTask = Task.Run(() => ReconcileAsync(held.ChangeId, instance, generation));
@@ -187,12 +190,20 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return;
             if (_waitingForRecoveryAttachment is not { } waiting || waiting.ChangeId != id)
             {
+                EndRecoveryAttachmentWait();
                 _waitingForRecoveryAttachment = (id, time.GetTimestamp());
-                _ = RecheckAfterAttachGraceAsync();
+                _recoveryAttachmentTimer = time.CreateTimer(_ => WorkerChanged(), null, RecoveryAttachGrace, Timeout.InfiniteTimeSpan);
                 return;
             }
-            if (time.GetElapsedTime(waiting.Started) < RecoveryAttachGrace)
+            var remaining = RecoveryAttachGrace - time.GetElapsedTime(waiting.Started);
+            if (remaining > TimeSpan.Zero)
+            {
+                // A timer can wake just before the monotonic grace deadline. Do not lose that final recheck.
+                var delay = remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining;
+                _recoveryAttachmentTimer!.Change(delay, Timeout.InfiniteTimeSpan);
                 return;
+            }
+            EndRecoveryAttachmentWait();
             if (HasSplitApproval(record))
             {
                 var split = SplitRecoveryScope(record, new InstanceRef(record.Instance.Pid, record.Instance.Started));
@@ -228,10 +239,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
     }
 
-    private async Task RecheckAfterAttachGraceAsync()
+    private void EndRecoveryAttachmentWait()
     {
-        await Task.Delay(RecoveryAttachGrace, time, CancellationToken.None).ConfigureAwait(false);
-        WorkerChanged();
+        _waitingForRecoveryAttachment = null;
+        _recoveryAttachmentTimer?.Dispose();
+        _recoveryAttachmentTimer = null;
     }
 
     private async Task ReconcileAsync(string id, InstanceRef attached, string generation)

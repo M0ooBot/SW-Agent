@@ -424,37 +424,122 @@ public sealed class WriteUndoTests
     [Fact]
     public async Task Restart_releases_the_slot_with_a_named_conflict_when_the_original_process_has_exited()
     {
+        var clock = new EarlyRecoveryClock();
         var interrupted = string.Empty;
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
+            Time = clock,
             IsRunning = (_, _) => false,
             BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false),
         });
         await using var client = await bridge.ConnectAsync();
+        var cancel = TestContext.Current.CancellationToken;
+        await clock.GraceArmed.Task.WaitAsync(TimeSpan.FromSeconds(10), cancel);
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.Equal(TimeSpan.FromSeconds(1), await clock.RemainingArmed.Task.WaitAsync(TimeSpan.FromSeconds(3), cancel));
+        Assert.Equal(ChangeStage.NeedsRecovery, bridge.Host.Changes.Find(interrupted)!.Stage);
+        clock.Advance(TimeSpan.FromSeconds(1));
         var report = await Final(client, interrupted);
         Assert.Equal("partial", report["outcome"]!.GetValue<string>());
         Assert.Equal("sw_lost", report["error"]!["code"]!.GetValue<string>());
         Assert.Equal(Path.Combine(Output, Leaf), report["recovery"]!["destination"]!.GetValue<string>());
         Assert.Null(bridge.Host.Changes.SlotStatus);
+        Assert.True(clock.Disposed.Task.IsCompletedSuccessfully);
         Assert.DoesNotContain(bridge.Host.Changes.Find(interrupted)!.Stages, step => step.Stage == ChangeStage.RestorePending);
+    }
+
+    private sealed class EarlyRecoveryClock : TimeProvider
+    {
+        private long _ticks;
+        public TaskCompletionSource<RecoveryTimer> GraceArmed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<TimeSpan> RemainingArmed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan by)
+        {
+            Interlocked.Add(ref _ticks, by.Ticks);
+            GraceArmed.Task.GetAwaiter().GetResult().Fire();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (period == Timeout.InfiniteTimeSpan && dueTime == TimeSpan.FromSeconds(5) && !GraceArmed.Task.IsCompleted)
+            {
+                var timer = new RecoveryTimer(callback, state, RemainingArmed, Disposed);
+                GraceArmed.TrySetResult(timer);
+                return timer;
+            }
+            return TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+        }
+
+        public sealed class RecoveryTimer(TimerCallback callback, object? state, TaskCompletionSource<TimeSpan> rearmed,
+            TaskCompletionSource disposed) : ITimer
+        {
+            public void Fire()
+            {
+                if (!disposed.Task.IsCompleted)
+                    callback(state);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (disposed.Task.IsCompleted || period != Timeout.InfiniteTimeSpan)
+                    return false;
+                if (dueTime < TimeSpan.FromSeconds(5))
+                    rearmed.TrySetResult(dueTime);
+                return true;
+            }
+
+            public void Dispose() => disposed.TrySetResult();
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     [Fact]
     public async Task Recovery_waits_for_the_next_eligible_attachment_after_solidworks_exits()
     {
+        var clock = new EarlyRecoveryClock();
         var interrupted = string.Empty;
         await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
         {
+            Time = clock,
             WorkerArgs = ["--fake-attach-later", "4343", "800", "--fake-step-recover", "restored"],
             IsRunning = (pid, _) => pid == 4343,
             BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false, recordFailure: true, fault: ErrorCode.SwLost),
         });
+        await clock.GraceArmed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         await using var client = await bridge.ConnectAsync();
         var report = await Final(client, interrupted);
         Assert.Equal("restored", report["outcome"]!.GetValue<string>());
         Assert.Equal("restored", report["recovery"]!["stage"]!.GetValue<string>());
         Assert.Equal("sw_lost", report["error"]!["code"]!.GetValue<string>());
         Assert.Null(bridge.Host.Changes.SlotStatus);
+        Assert.True(clock.Disposed.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Stopping_disposes_the_attachment_grace_timer_without_finishing_recovery()
+    {
+        var clock = new EarlyRecoveryClock();
+        var interrupted = string.Empty;
+        await using var bridge = await BridgeUnderTest.StartAsync(new BridgeSetup
+        {
+            Time = clock,
+            IsRunning = (_, _) => false,
+            BeforeStart = data => interrupted = SeedInterrupted(data, verifying: false),
+        });
+        await clock.GraceArmed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await bridge.Host.StopAsync();
+        Assert.True(clock.Disposed.Task.IsCompletedSuccessfully);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(ChangeStage.NeedsRecovery, bridge.Host.Changes.Find(interrupted)!.Stage);
     }
 
     private static string SeedInterrupted(SwAgent.Core.DataRoot data, bool verifying, bool recordFailure = false,

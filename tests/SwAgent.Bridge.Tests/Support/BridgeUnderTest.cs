@@ -53,6 +53,7 @@ internal sealed record BridgeSetup
 
     /// <summary>The process check behind the pin and the in-flight marker; every process "runs" when null.</summary>
     public Func<int, DateTimeOffset, bool?>? IsRunning { get; init; }
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>Whether <c>test_job</c> is listed.</summary>
     public bool TestJobs { get; init; }
@@ -108,7 +109,7 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
             new KitHelp(kitXmlPath, null),
             Log,
             null,
-            TimeProvider.System,
+            setup.Time,
             new SchedulerOptions(setup.QueueWait, TimeSpan.FromHours(1), TimeSpan.FromMilliseconds(50)),
             new DispatcherOptions(setup.InlineWindow),
             TestCommands: setup.TestCommands)
