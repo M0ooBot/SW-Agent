@@ -24,7 +24,7 @@ public sealed record LoadedChildReleaseCheckpoint(string ChangeId, string PlanHa
             plan.Scope.LoadedReleaseHash is not null || !plan.Dirty || plan.RestoreDirty || plan.RestoreMetres is not { } released ||
             proof.ChangeId != approved.ChangeId || proof.PlanHash != approved.PlanHash || proof.Instance != plan.Scope.Instance ||
             !PathIdentity.Comparer.Equals(proof.Target, plan.Scope.Edit.Target) || proof.TargetDisk != plan.Disk ||
-            proof.Parent is null || proof.Parent with { Stamp = parent.Stamp } != parent ||
+            proof.Parent != parent ||
             !LivePartWriteScope.IsHash(proof.ManifestSha256) || !LivePartWriteScope.IsHash(proof.IntentSha256) ||
             !LivePartWriteScope.IsHash(proof.ReleasedContentSha256) || proof.ParentView == 0 ||
             released != proof.ReleasedMetres || plan.LiveMetres != proof.PreviousMetres || proof.ReleasedMetres == proof.PreviousMetres)

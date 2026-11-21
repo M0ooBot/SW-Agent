@@ -111,9 +111,11 @@ public sealed class LivePartWriteRequestTests
         var stopped = new LivePartWritePlan(priorScope, hash, Disk, .022, true, Disk, Disk, .030, LoadedParent: parent);
         var approved = new LivePartWriteRequest(Change, "session", Guid.NewGuid().ToString("N"), hash, stopped);
         var checkpoint = new LoadedChildReleaseCheckpoint(Change, approved.PlanHash, hash, hash, Instance, Edit.Target, Disk,
-            parent with { Stamp = 115 }, .030, .022, 108, hash, 123L);
+            parent, .030, .022, 108, hash, 123L);
 
         Assert.Equal(checkpoint, LoadedChildReleaseCheckpoint.Parse(checkpoint.ToBytes(), approved));
+        Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
+            (checkpoint with { Parent = parent with { Stamp = 115 } }).ToBytes(), approved));
         Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
             (checkpoint with { Parent = checkpoint.Parent with { SiblingStamp = 109 } }).ToBytes(), approved));
         Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
@@ -122,6 +124,28 @@ public sealed class LivePartWriteRequestTests
             checkpoint.ToBytes(), approved with { Plan = stopped with { RestoreDirty = true } }));
         Assert.Throws<ArgumentException>(() => LoadedChildReleaseCheckpoint.Parse(
             checkpoint.ToBytes(), approved with { Plan = stopped with { Scope = priorScope with { LoadedReleaseHash = hash } } }));
+    }
+
+    [Fact]
+    public void Clear_loaded_parent_is_hash_bound_for_forward_and_ineligible_for_restore()
+    {
+        var hash = new string('A', 64);
+        var parent = new LivePartLoadedParent(@"C:\models\assembly.SLDASM", Disk with { Identity = new(1, 9, 10) },
+            hash, 55, hash, @"C:\models\sibling.SLDPRT", Disk with { Identity = new(1, 7, 8) }, hash, 100, .030);
+        var dirtyForward = new LivePartWritePlan(new(Instance, Edit), hash, Disk, .020, false, LoadedParent: parent);
+        var clearForward = dirtyForward with { LoadedParent = parent with { SaveFlagClear = true } };
+        Assert.Equal(dirtyForward, LivePartWritePlan.Read(dirtyForward.ToJson()));
+        Assert.False(dirtyForward.ToJson()["loadedParent"]!.AsObject().ContainsKey("saveFlagClear"));
+        Assert.True(clearForward.ToJson()["loadedParent"]!["saveFlagClear"]!.GetValue<bool>());
+        Assert.NotEqual(dirtyForward.ComputeHash(), clearForward.ComputeHash());
+        var request = new LivePartWriteRequest(Change, "session", Guid.NewGuid().ToString("N"), clearForward.ComputeHash(), clearForward);
+        Assert.Equal(request, LivePartWriteRequest.Parse(request.ToPayload()));
+        Assert.Throws<ArgumentException>(() => LivePartWriteRequest.Parse((request with { Plan = dirtyForward }).ToPayload()));
+
+        var restoreScope = new LivePartWriteScope(Instance, Edit, "c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", hash, hash, parent.Path);
+        var restore = new LivePartWritePlan(restoreScope, hash, Disk, .022, true, Disk, Disk, .020,
+            LoadedParent: clearForward.LoadedParent);
+        Assert.Throws<ArgumentException>(() => LivePartWritePlan.Read(restore.ToJson()));
     }
 
     private static JsonElement Snippet(string code, string[] targets, string effect = "edits-open-document") => JsonSerializer.SerializeToElement(new

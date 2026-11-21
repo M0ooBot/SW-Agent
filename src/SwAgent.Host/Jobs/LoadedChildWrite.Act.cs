@@ -39,7 +39,10 @@ internal sealed partial class LoadedChildWrite
             var siblingLiveCopy = Path.Combine(root.Path, "sibling-live" + Path.GetExtension(guard.SiblingPath));
             LoadedAssemblyNativeBackup? liveParent = null;
             var recoveringReleasedChild = recovery is not null;
-            LoadedAssemblyPrivateRestoreProof.ProofReceipt? currentClosure = null, prospectiveClosure = null;
+            LoadedAssemblyPrivateRestoreProof.ProofReceipt? currentClosure = null, prospectiveClosure = null, savedParentClosure = null;
+            var expectedStamp = guard.Stamp;
+            var expectedDirty = !guard.SaveFlagClear;
+            int? solvedStamp = null;
             using var parentFolder = PinParent(guard.Path);
             using var targetFolder = PinParent(path);
             using var siblingFolder = PinParent(guard.SiblingPath);
@@ -101,6 +104,19 @@ internal sealed partial class LoadedChildWrite
                 liveParent = LoadedAssemblyNativeBackup.Capture(app, parent, parentLiveCopy, assembly, guard.ContentSha256,
                     path, guard.SiblingPath, plan.LiveMetres, guard.SiblingMetres, hidden, root, cancel);
             using var parentLiveArchive = root.OpenForBackup(Path.GetFileName(parentLiveCopy));
+            if (guard.SaveFlagClear)
+            {
+                try
+                {
+                    savedParentClosure = LoadedAssemblyPrivateRestoreProof.VerifyPrivateRestore(instance, parent, root, guard, path,
+                        parentCopy, savedCopy, siblingCopy, plan.LiveMetres, pending.ChildBaseline,
+                        rehearseSolve: false, journal, report, checkpoint, cancel);
+                }
+                catch (IOException error)
+                {
+                    throw new IOException($"The clean referencing parent '{guard.Path}' differs from its independently reopened saved closure. {error.Message}", error);
+                }
+            }
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
             using var priorDir = archive is null ? null : ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
             using var retainedPin = priorDir?.OpenForBackup(LivePartBackup.LiveLeaf);
@@ -120,10 +136,12 @@ internal sealed partial class LoadedChildWrite
                 if (!LivePartDimension.SameValue(expected.Metres, desiredMetres) || priorLive.Dirty)
                     throw new IOException("The prior live state cannot be reconstructed from the unchanged saved file.");
             }
-            if (futureChild is not null)
-                prospectiveClosure = LoadedAssemblyPrivateRestoreProof.VerifyPrivateRestore(instance, parent, root, guard, path,
-                    parentLiveCopy, futureChild, siblingLiveCopy, desiredMetres, expected,
-                    rehearseSolve: true, journal, report, checkpoint, cancel);
+            prospectiveClosure = LoadedAssemblyPrivateRestoreProof.VerifyPrivateRestore(instance, parent, root, guard, path,
+                parentLiveCopy, futureChild ?? savedCopy, siblingLiveCopy, desiredMetres, expected,
+                rehearseSolve: true, journal, report, checkpoint, cancel);
+            var predictedDelta = prospectiveClosure.SolveStampDelta ??
+                throw new IOException("The independent prospective parent did not establish a solve stamp delta.");
+            var predictedStamp = checked(guard.Stamp + predictedDelta);
             var manifest = new LivePartBackup(request.ChangeId, request.PlanHash, path, edit.Dimension,
                 StepOutputInventory.Wire(root.Identity), saved, live, plan.LiveMetres, plan.Dirty, Pair: true,
                 File.GetLastWriteTimeUtc(path), expected.NativeContentSha256(), desiredDirty, plan.Disk.Sha256);
@@ -140,6 +158,10 @@ internal sealed partial class LoadedChildWrite
                 request.PlanHash,
                 CurrentPrivateClosure = currentClosure,
                 ProspectivePrivateClosure = prospectiveClosure,
+                SavedParentClosure = savedParentClosure,
+                ParentSaveFlagBefore = !guard.SaveFlagClear,
+                ParentStampBefore = guard.Stamp,
+                PredictedParentStamp = predictedStamp,
                 Target = new { Path = path, SavedCopy = savedCopy, SavedFile = saved, LiveCopy = liveCopy, LiveFile = live },
                 Parent = new { Path = guard.Path, SavedCopy = parentCopy, SavedFile = savedParent, LiveCopy = parentLiveCopy, LiveFile = liveParent.File },
                 Sibling = new { Path = guard.SiblingPath, SavedCopy = siblingCopy, SavedFile = savedSibling, LiveCopy = siblingLiveCopy, LiveFile = siblingLive },
@@ -218,14 +240,14 @@ internal sealed partial class LoadedChildWrite
                 using var actual = Capture(child, cancel);
                 RequireCurrent(false);
                 if (actual.Dirty != desiredDirty || !expected.SameModel(actual, (PartDoc)child))
-                    throw new IOException("The loaded child does not match the independently rehearsed solid and save flag.");
+                    throw new ParentBoundaryConflict("The loaded child does not match the independently rehearsed solid and save flag.");
                 var mate = ReadMate(parent, path, actual.Metres, guard.SiblingPath, guard.SiblingMetres);
                 if (mate != guard.MateSha256)
-                    throw new IOException("The protected parent has a different mate binding after solve.");
+                    throw new ParentBoundaryConflict($"The protected parent '{guard.Path}' has a different mate binding after solve.");
                 manifest.RequireReceipt(root, digest);
                 RequireArchivePins();
                 recovery?.RequireSealedArchives();
-                manifest = manifest with { ExpectedLoadedParent = guard with { Stamp = parent.GetUpdateStamp() } };
+                manifest = manifest with { ExpectedLoadedParent = guard with { Stamp = expectedStamp, SaveFlagClear = false } };
                 digest = manifest.Commit(root);
                 if (desiredDirty && recovery is null)
                     LivePartReleaseWitness.ObserveLoaded(app, path, edit.Dimension, request.ChangeId,
@@ -238,6 +260,7 @@ internal sealed partial class LoadedChildWrite
                 report(new("loadedChildVerificationIncomplete", path, error.Message));
                 var receipt = Receipt("partial", automaticUndo: false, error.Message);
                 receipt["failedDuring"] = stage;
+                receipt["parentBoundaryConflict"] = error is ParentBoundaryConflict;
                 try
                 {
                     var file = LivePartWritePreflight.ReadFile(path);
@@ -245,8 +268,10 @@ internal sealed partial class LoadedChildWrite
                     receipt["observedOriginalDiskIdentity"] = file.Identity == plan.Disk.Identity;
                     receipt["observedParentDiskSha256"] = LivePartWritePreflight.ReadFile(guard.Path).Sha256;
                     receipt["observedSiblingDiskSha256"] = LivePartWritePreflight.ReadFile(guard.SiblingPath).Sha256;
+                    receipt["observedParentSaveFlag"] = parent.GetSaveFlag();
+                    receipt["observedParentStamp"] = parent.GetUpdateStamp();
                     var released = child.IsOpenedReadOnly();
-                    pending.RequireCurrent(app, parent, child, sibling, false, released, CancellationToken.None);
+                    pending.RequireCurrent(app, parent, child, sibling, false, released, CancellationToken.None, parent.GetSaveFlag());
                     using var observed = Capture(child, CancellationToken.None);
                     receipt["observedLiveMetres"] = observed.Metres;
                     receipt["observedSaveFlag"] = observed.Dirty;
@@ -275,6 +300,12 @@ internal sealed partial class LoadedChildWrite
                 ["afterMetres"] = reason is null ? desiredMetres : null,
                 ["saveFlag"] = reason is null ? desiredDirty : null,
                 ["parentSaveFlag"] = reason is null ? true : null,
+                ["parentSaveFlagBefore"] = !guard.SaveFlagClear,
+                ["parentStampBefore"] = guard.Stamp,
+                ["parentStampAfter"] = reason is null ? solvedStamp : null,
+                ["parentSolveStampDelta"] = predictedDelta,
+                ["parentSolveProof"] = prospectiveClosure.Path,
+                ["dirtiedReferencing"] = reason is null && guard.SaveFlagClear ? new JsonArray(JsonValue.Create(guard.Path)) : null,
                 ["resultingDiskSha256"] = reason is null ? plan.Disk.Sha256 : null,
                 ["parentDiskSha256"] = reason is null ? guard.Disk.Sha256 : null,
                 ["siblingDiskSha256"] = reason is null ? guard.SiblingDisk.Sha256 : null,
@@ -327,7 +358,8 @@ internal sealed partial class LoadedChildWrite
             void RequireArchivePins()
             {
                 if (currentClosure is not null && LivePartWritePreflight.ReadFile(currentClosure.Path) != currentClosure.File ||
-                    prospectiveClosure is not null && LivePartWritePreflight.ReadFile(prospectiveClosure.Path) != prospectiveClosure.File)
+                    LivePartWritePreflight.ReadFile(prospectiveClosure.Path) != prospectiveClosure.File ||
+                    savedParentClosure is not null && LivePartWritePreflight.ReadFile(savedParentClosure.Path) != savedParentClosure.File)
                     throw new IOException("An independently verified private assembly proof record changed.");
                 if (!Matches(savedPin.State, saved) || !Matches(livePin.State, live) ||
                     !Matches(parentArchive.State, savedParent) || !Matches(siblingArchive.State, savedSibling) ||
@@ -345,7 +377,8 @@ internal sealed partial class LoadedChildWrite
                 siblingFolder.RequireCurrent();
                 if (!holding())
                     throw new IOException("The input hold ended before the complete loaded-child boundary.");
-                pending.RequireCurrent(app, parent, child, sibling, originalStamp, released ?? recoveringReleasedChild, cancel);
+                pending.RequireCurrent(app, parent, child, sibling, originalStamp, released ?? recoveringReleasedChild, cancel,
+                    parentDirty: expectedDirty, parentStamp: expectedStamp);
             }
 
             void RequireRecoverySource()
@@ -360,9 +393,21 @@ internal sealed partial class LoadedChildWrite
             void Solve()
             {
                 RequireCurrent(false);
+                if (parent.GetSaveFlag() != expectedDirty || parent.GetUpdateStamp() != expectedStamp)
+                    throw new ParentBoundaryConflict($"The protected parent '{guard.Path}' changed immediately before its solve.");
                 if (!parent.EditRebuild3() || !parent.ForceRebuild3(true))
-                    throw new IOException("The protected parent did not solve its existing mate.");
+                    throw new ParentBoundaryConflict($"The protected parent '{guard.Path}' did not solve its existing mate.");
+                var observedStamp = parent.GetUpdateStamp();
+                if (observedStamp != predictedStamp)
+                    throw new ParentBoundaryConflict($"The protected parent '{guard.Path}' solved at update stamp {observedStamp}, expected {predictedStamp}.");
+                if (!parent.GetSaveFlag())
+                    throw new ParentBoundaryConflict($"The protected parent '{guard.Path}' did not retain the expected dirty state after its solve.");
+                expectedStamp = predictedStamp;
+                expectedDirty = true;
                 RequireCurrent(false);
+                RequireParentRebuilt(parent, guard.Path);
+                RequireCurrent(false);
+                solvedStamp = expectedStamp;
             }
 
             void Apply(double value, bool scripted)

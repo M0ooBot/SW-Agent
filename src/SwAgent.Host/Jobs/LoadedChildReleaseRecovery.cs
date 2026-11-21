@@ -27,12 +27,12 @@ internal sealed class LoadedChildReleaseRecovery(OutputDirectory group, LoadedCh
         var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, guard.Path, cancel);
         if (!child.IsOpenedReadOnly() || current.Dirty || !saved.SameModel(current, (PartDoc)child) ||
             !LivePartDimension.SameValue(cleanDepth, current.Metres) || !parentState.Dirty ||
-            parentState.Disk != guard.Disk || parentState.ContentSha256 != guard.ContentSha256 ||
+            parentState.Disk != guard.Disk || parentState.Stamp != guard.Stamp || parentState.ContentSha256 != guard.ContentSha256 ||
             SplitMate(parent, plan.Scope.Edit.Target, cleanDepth, guard, plan.LiveMetres) != guard.MateSha256)
             throw new IOException("The native read-only release did not reproduce the recoverable split mate.");
         using var intent = directory.OpenForBackup(IntentLeaf);
         var record = new LoadedChildReleaseCheckpoint(request.ChangeId, request.PlanHash, manifestDigest, intent.State.Sha256,
-            plan.Scope.Instance, plan.Scope.Edit.Target, plan.Disk, guard with { Stamp = parentState.Stamp },
+            plan.Scope.Instance, plan.Scope.Edit.Target, plan.Disk, guard,
             cleanDepth, plan.LiveMetres, child.GetUpdateStamp(), current.NativeContentSha256(), View(parent));
         var bytes = record.ToBytes();
         _ = LoadedChildReleaseCheckpoint.Parse(bytes, request);

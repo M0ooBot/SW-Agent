@@ -2,12 +2,14 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Sta;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
@@ -50,9 +52,11 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
             try
             {
                 var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, loaded.Parent, cancel);
-                if (!parentState.Dirty)
-                    throw new IOException($"The referencing parent '{loaded.Parent}' must already be dirty. Solving its mate could change a clear save flag.");
-#if !LOADED_CHILD_FORWARD_CANDIDATE
+                if (!parentState.Dirty && scope.PriorChangeId is not null)
+                    throw new IOException($"The prior loaded edit no longer has the referencing parent '{loaded.Parent}' in its verified dirty state.");
+                if (recovery is null)
+                    RequireParentRebuilt(parent, loaded.Parent);
+#if DEBUG && !LOADED_CHILD_FORWARD_CANDIDATE
                 if (scope.PriorChangeId is null)
                     throw new IOException($"The referencing parent '{loaded.Parent}' has no independently verified native restore route in this worker.");
 #endif
@@ -75,7 +79,7 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
                     ReadMate(parent, edit.Target, targetState.Metres, loaded.Sibling, siblingState.Metres);
                 var observation = new LivePartLoadedParent(loaded.Parent, parentState.Disk, parentState.ContentSha256,
                     parentState.Stamp, mate, loaded.Sibling, siblingDisk, siblingState.NativeContentSha256(),
-                    sibling.GetUpdateStamp(), siblingState.Metres);
+                    sibling.GetUpdateStamp(), siblingState.Metres, SaveFlagClear: !parentState.Dirty);
                 var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
                 if (archive is null)
                 {
@@ -95,7 +99,7 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
                         LivePartReleaseWitness.Require(child, scope.PriorChangeId!);
                 }
                 WritePreflight.RequireBackupCapability(data, ClosedStepAct.Identity(disk.Identity),
-                    checked(disk.Length * 8 + siblingDisk.Length * 2 + parentState.Disk.Length + (archive?.Live.Length ?? 0)));
+                    checked(disk.Length * 12 + siblingDisk.Length * 5 + parentState.Disk.Length * 6 + (archive?.Live.Length ?? 0)));
                 var observed = new LivePartWritePlan(scope, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
                     disk, targetState.Metres, targetState.Dirty, archive?.RestoreDisk, archive?.Live, archive?.Metres,
                     archive?.RestoreDirty ?? false, observation);
@@ -156,7 +160,8 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
     }
 
     private void RequireCurrent(ISldWorks app, ModelDoc2 parent, ModelDoc2 child, ModelDoc2 sibling,
-        bool requireOriginalParentStamp, bool childReleased, CancellationToken cancel)
+        bool requireOriginalParentStamp, bool childReleased, CancellationToken cancel, bool? parentDirty = null,
+        int? parentStamp = null)
     {
         var approved = plan.LoadedParent!;
         var current = UiSelection.Capture(identities, parent);
@@ -168,11 +173,31 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
             throw new IOException("The protected assembly, exact component identities, or parent selection changed.");
         var state = LoadedAssemblyRestoreEvidence.ReadParent(parent, approved.Path, cancel);
         using var other = Capture(sibling, cancel);
-        if (!state.Dirty || state.Disk != approved.Disk || state.ContentSha256 != approved.ContentSha256 ||
-            requireOriginalParentStamp && state.Stamp != approved.Stamp || !siblingBaseline.SameLiveState(other, (PartDoc)sibling) ||
+        var stamp = parentStamp ?? (requireOriginalParentStamp ? approved.Stamp : (int?)null);
+        if (state.ContentSha256 != approved.ContentSha256)
+            throw new ParentBoundaryConflict($"The protected parent '{approved.Path}' changed its independently compared content.");
+        if (state.Dirty != (parentDirty ?? !approved.SaveFlagClear) || parent.GetSaveFlag() != state.Dirty)
+            throw new ParentBoundaryConflict($"The protected parent '{approved.Path}' changed its save flag outside the verified solve.");
+        if (stamp is { } expected && (state.Stamp != expected || parent.GetUpdateStamp() != expected))
+            throw new ParentBoundaryConflict($"The protected parent '{approved.Path}' has update stamp {parent.GetUpdateStamp()}, expected {expected}.");
+        if (state.Disk != approved.Disk || !siblingBaseline.SameLiveState(other, (PartDoc)sibling) ||
             LivePartWritePreflight.ReadFile(approved.SiblingPath) != approved.SiblingDisk ||
             LivePartWritePreflight.ReadFile(plan.Scope.Edit.Target) != plan.Disk)
             throw new IOException("The protected parent, untouched child, or one of the three saved files changed.");
+    }
+
+    private sealed class ParentBoundaryConflict(string message) : IOException(message);
+
+    private static void RequireParentRebuilt(ModelDoc2 parent, string path)
+    {
+        var extension = parent.Extension;
+        try
+        {
+            if (extension.NeedsRebuild2 != (int)swModelRebuildStatus_e.swModelRebuildStatus_FullyRebuilt ||
+                extension.GetWhatsWrongCount() != 0)
+                throw new ParentBoundaryConflict($"The protected parent '{path}' is not fully rebuilt with zero diagnostics.");
+        }
+        finally { ComObjects.Release(extension); }
     }
 
     private void RequireChild(ModelDoc2 child, CancellationToken cancel)

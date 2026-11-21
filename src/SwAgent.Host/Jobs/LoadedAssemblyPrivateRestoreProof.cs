@@ -19,7 +19,7 @@ namespace SwAgent.Host.Jobs;
 
 internal static class LoadedAssemblyPrivateRestoreProof
 {
-    internal sealed record ProofReceipt(string Path, WriteFileState File);
+    internal sealed record ProofReceipt(string Path, WriteFileState File, int? SolveStampDelta = null);
 
     internal static ProofReceipt VerifyPrivateRestore(AttachedInstance instance, ModelDoc2 source, OutputDirectory storage,
         LivePartLoadedParent guard, string targetPath, string parentArchive, string childArchive, string siblingArchive,
@@ -60,6 +60,7 @@ internal static class LoadedAssemblyPrivateRestoreProof
         var rehearsed = Path.Combine(storage.Path, $"private-solved-{tag}.SLDASM");
         var proofPath = Path.Combine(storage.Path, $"private-proof-{tag}.json");
         var trace = new JsonArray();
+        int? solveStampDelta = null;
         var measured = new JsonObject { ["privateReads"] = trace, ["expectedParentContent"] = guard.ContentSha256,
             ["expectedMate"] = guard.MateSha256, ["expectedChild"] = childMetres, ["expectedSibling"] = guard.SiblingMetres,
             ["expectedSplitFollowerDepth"] = splitFollowerDepth,
@@ -84,7 +85,7 @@ internal static class LoadedAssemblyPrivateRestoreProof
         {
             FlushProof();
         }
-        return new(proofPath, LivePartWritePreflight.ReadFile(proofPath));
+        return new(proofPath, LivePartWritePreflight.ReadFile(proofPath), solveStampDelta);
 
         void FlushProof()
         {
@@ -145,9 +146,17 @@ internal static class LoadedAssemblyPrivateRestoreProof
                     throw new IOException("The independent private parent acquired a save flag.");
                 if (solve)
                 {
+                    var beforeSolve = parent.GetUpdateStamp();
+                    phase["parentStampBeforeSolve"] = beforeSolve;
+                    phase["parentSaveFlagBeforeSolve"] = parent.GetSaveFlag();
                     if (!parent.EditRebuild3() || !parent.ForceRebuild3(true))
                         throw new IOException("The private prospective parent could not solve.");
-                    phase["prospectiveParentSaveFlagAtCheckpoint"] = parent.GetSaveFlag();
+                    var afterSolve = parent.GetUpdateStamp();
+                    phase["parentStampAfterSolve"] = afterSolve;
+                    if (afterSolve < beforeSolve || !parent.GetSaveFlag())
+                        throw new IOException("The private prospective parent did not establish an exact stamp delta and dirty result.");
+                    solveStampDelta = checked(afterSolve - beforeSolve);
+                    phase["prospectiveParentSaveFlagAtCheckpoint"] = true;
                     FlushProof();
                     checkpoint("private-closure");
                 }

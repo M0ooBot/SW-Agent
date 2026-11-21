@@ -98,6 +98,8 @@ internal static class Program
     private static string? _documentRefusal;
     private static bool _livePartEdit;
     private static bool _loadedChildEdit;
+    private static string? _loadedBackups;
+    private static string? _loadedReceipt;
     private static bool _livePartUndoUnavailable;
     private static bool _livePartSave;
     private static bool _createdPartWrite;
@@ -167,6 +169,8 @@ internal static class Program
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-loaded-child-edit": _livePartEdit = _loadedChildEdit = true; break;
+                case "--fake-loaded-backups": _loadedBackups = args[++i]; break;
+                case "--fake-loaded-receipt": _loadedReceipt = args[++i]; break;
                 case "--fake-live-part-undo-unavailable": _livePartUndoUnavailable = true; break;
                 case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
                 case "--fake-created-part-write": _createdPartWrite = true; break;
@@ -642,7 +646,9 @@ internal static class Program
                 var currentMetres = liveScope.Edit.SaveToCurrentPath || _fakeLiveDirty ? 0.022 : 0.020;
                 var loadedParent = _loadedChildEdit ? new LivePartLoadedParent(@"C:\models\parent.SLDASM",
                     disk with { Identity = new(1, 1, 4) }, disk.Sha256, 55, live.Sha256, @"C:\models\sibling.SLDPRT",
-                    disk with { Identity = new(1, 1, 5) }, live.Sha256, 100, .030) : null;
+                    disk with { Identity = new(1, 1, 5) }, live.Sha256, 100, .030,
+                    SaveFlagClear: liveScope.PriorChangeId is null &&
+                        _loadedReceipt is ("clear" or "false-before" or "missing-dirtied" or "wrong-dirtied")) : null;
                 var livePlan = liveScope.PriorChangeId is null
                     ? new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty, LoadedParent: loadedParent)
                     : new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty,
@@ -825,11 +831,33 @@ internal static class Program
         if (_verifyCrash)
             Environment.Exit(3);
         if (liveTarget is not null)
-            return Value(run, new { summary = "Verified the live part.", stage = "verified", planHash, changeId,
+        {
+            var start = loadedParent?.Stamp + (_loadedReceipt == "stale-before" ? 1 : 0);
+            var delta = loadedParent is null ? (int?)null : _loadedReceipt switch
+            {
+                "negative" => -1,
+                "overflow" => int.MaxValue,
+                "zero" => 0,
+                _ => 2,
+            };
+            string[]? dirtiedReferencing = loadedParent is not null &&
+                (loadedParent.SaveFlagClear && _loadedReceipt != "missing-dirtied" || _loadedReceipt == "false-dirtied")
+                ? [_loadedReceipt == "wrong-dirtied" ? @"C:\models\different.SLDASM" : loadedParent.Path] : null;
+            return Value(run, new { summary = "Verified the live part.", stage = _loadedReceipt == "outside-solve" ? "partial" : "verified",
+                planHash, changeId, parentBoundaryConflict = _loadedReceipt == "outside-solve" ? (bool?)true : null,
                 target = liveTarget, manifestSha256 = new string('D', 64),
                 automaticUndo = _livePartUndoUnavailable ? (bool?)false : null,
-                parent = loadedParent?.Path, sibling = loadedParent?.SiblingPath, parentSaveFlag = loadedParent is null ? (bool?)null : true,
+                parent = loadedParent?.Path, sibling = loadedParent?.SiblingPath,
+                parentSaveFlag = loadedParent is null ? (bool?)null : _loadedReceipt != "false-after",
+                parentSaveFlagBefore = loadedParent is null ? (bool?)null : _loadedReceipt == "false-before" || !loadedParent.SaveFlagClear,
+                parentStampBefore = start,
+                parentStampAfter = unchecked(start + delta + (_loadedReceipt == "wrong-delta" ? 1 : 0)),
+                parentSolveStampDelta = delta,
+                parentSolveProof = loadedParent is null ? null : Path.Combine(_loadedBackups!,
+                    _loadedReceipt == "wrong-proof" ? "wrong-change" : changeId, "private-proof-fake.json"),
+                dirtiedReferencing,
                 parentDiskSha256 = loadedParent?.Disk.Sha256, siblingDiskSha256 = loadedParent?.SiblingDisk.Sha256 });
+        }
         if (createdPart is not null)
             return Value(run, new { summary = "Verified the untitled document.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
                 documentKind = createdPart.Plan.Scope.DocumentKind,

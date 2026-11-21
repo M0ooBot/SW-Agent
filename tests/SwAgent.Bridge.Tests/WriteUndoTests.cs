@@ -261,6 +261,53 @@ public sealed class WriteUndoTests
     public void Restore_length_display_preserves_the_approved_value(double metres, string expected) =>
         Assert.Equal(expected, WriteAdmission.DescribeRestoreLength(metres));
 
+    [Theory]
+    [InlineData("dirty", true)]
+    [InlineData("clear", true)]
+    [InlineData("zero", true)]
+    [InlineData("negative", false)]
+    [InlineData("overflow", false)]
+    [InlineData("wrong-delta", false)]
+    [InlineData("stale-before", false)]
+    [InlineData("outside-solve", false)]
+    [InlineData("false-before", false)]
+    [InlineData("false-after", false)]
+    [InlineData("false-dirtied", false)]
+    [InlineData("missing-dirtied", false)]
+    [InlineData("wrong-dirtied", false)]
+    [InlineData("wrong-proof", false)]
+    public async Task Loaded_parent_receipt_requires_the_approved_stamp_and_exact_solve_evidence(string receipt, bool accepted)
+    {
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-loaded-child-edit", "--fake-loaded-receipt", receipt],
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (reply, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = LivePartDimensionEdit.Code,
+            purpose = "Change the loaded extrusion length",
+            effects = "edits-open-document",
+            targets = Targets,
+            @params = new { dimension = LivePartLoadedParent.Dimension, metres = .022 },
+        });
+        var result = reply["pending"] is null ? reply : await Final(client, reply["id"]!.GetValue<string>());
+        var change = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+        Assert.Equal(accepted, change.UndoAvailable);
+        Assert.Equal(accepted, result["ok"]!.GetValue<bool>());
+        if (accepted)
+            Assert.Equal("backup", result["undo"]!.GetValue<string>());
+        else
+        {
+            Assert.Null(result["undo"]);
+            var error = result["error"]!;
+            Assert.Equal(receipt == "outside-solve" ? "verify_failed" : "verify_incomplete", error["code"]!.GetValue<string>());
+            if (receipt == "outside-solve")
+                Assert.Contains(@"C:\models\parent.SLDASM", error["message"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.Contains(change.Stages, stage => stage.Stage == ChangeStage.Verifying);
+        }
+    }
+
     [Fact]
     public async Task Verified_live_edit_preserves_the_receipt_when_automatic_undo_is_unavailable()
     {

@@ -95,6 +95,8 @@ internal sealed class BridgeUnderTest : IAsyncDisposable
         var shape = setup.Supervisor ?? (o => o);
         SupervisorOptions Options(SlotId slot, IReadOnlyList<string> args)
         {
+            if (args.Contains("--fake-loaded-child-edit", StringComparer.Ordinal))
+                args = [.. args, "--fake-loaded-backups", DataRoot.BackupsDir];
             var options = shape(FakeWorkers.Options(setup.KillEnabled, [.. args, "--fake-starts", StartsFile]));
             return options with { Launch = options.Launch with { Slot = slot } };
         }

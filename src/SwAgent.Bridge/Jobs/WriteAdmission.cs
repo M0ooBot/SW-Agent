@@ -1139,7 +1139,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, null);
             var description = $"Restore {scope.Edit.Dimension} from {DescribeRestoreLength(plan.LiveMetres)} to " +
                 $"{DescribeRestoreLength(plan.RestoreMetres!.Value)} in the loaded part and solve its existing mate. " +
-                $"The parent stays open with its existing unsaved state. The three saved files remain unchanged.";
+                $"The parent stays open and dirty after the mate solve. The three saved files remain unchanged.";
             if (scope.LoadedReleaseHash is not null)
                 description = $"Put back the live state from before the interrupted loaded part restore. " +
                     $"Return {scope.Edit.Dimension} to {DescribeRestoreLength(plan.RestoreMetres!.Value)} and solve its existing mate. " +
@@ -1705,16 +1705,23 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 !IsSha256(ReceiptText(receipt, "manifestSha256")) ||
                 !PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), part.Edit.Target) ||
                 (part.OpenUpgrade is { } upgrade && !VerifiedOpenUpgrade(receipt, upgrade, running.OpenUpgradePlan)) ||
-                running.LoadedChildParent is { } parent &&
-                (!PathIdentity.Comparer.Equals(ReceiptText(receipt, "parent"), parent.Path) ||
-                 !PathIdentity.Comparer.Equals(ReceiptText(receipt, "sibling"), parent.SiblingPath) ||
-                 ReceiptText(receipt, "parentDiskSha256") != parent.Disk.Sha256 ||
-                 ReceiptText(receipt, "siblingDiskSha256") != parent.SiblingDisk.Sha256 ||
-                 receipt["parentSaveFlag"] is not JsonValue parentFlag || !parentFlag.TryGetValue<bool>(out var dirty) || !dirty))
-                return FinishInterruptedLive(running.Id, stage, part, result.Ok
-                    ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
-                        .WithField("observation", receipt)
-                    : result);
+                running.LoadedChildParent is { } parent && !VerifiedLoadedParent(receipt, parent, running.Id))
+            {
+                if (result.Ok && running.LoadedChildParent is { } protectedParent &&
+                    ReceiptText(receipt, "stage") == "partial" &&
+                    ReceiptText(receipt, "changeId") == running.Id &&
+                    ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
+                    PathIdentity.Comparer.Equals(ReceiptText(receipt, "parent"), protectedParent.Path) &&
+                    PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), part.Edit.Target) &&
+                    receipt["parentBoundaryConflict"] is JsonValue conflict && conflict.TryGetValue<bool>(out var changed) && changed)
+                    result = ToolResult.Failure(ErrorCode.VerifyFailed,
+                            $"The protected parent '{protectedParent.Path}' failed the independently verified mate-solve boundary.")
+                        .WithField("observation", receipt);
+                else if (result.Ok)
+                    result = ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
+                        .WithField("observation", receipt);
+                return FinishInterruptedLive(running.Id, stage, part, result);
+            }
             if (part.LoadedReleaseHash is not null &&
                 (receipt["recoveredReleasedChild"] is not JsonValue recovered || !recovered.TryGetValue<bool>(out var exact) || !exact ||
                  receipt["automaticUndo"] is not JsonValue reversible || !reversible.TryGetValue<bool>(out var hasInverse) || hasInverse ||
@@ -2172,6 +2179,30 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             return changes.Finish(id, stage, outcome, undoAvailable: true, WithUndoRoute(report, id)).ToResult();
         }
         return changes.Finish(id, stage, outcome, undoAvailable: false, report).ToResult();
+    }
+
+    private bool VerifiedLoadedParent(JsonObject receipt, LivePartLoadedParent parent, string id)
+    {
+        if (!PathIdentity.Comparer.Equals(ReceiptText(receipt, "parent"), parent.Path) ||
+            !PathIdentity.Comparer.Equals(ReceiptText(receipt, "sibling"), parent.SiblingPath) ||
+            ReceiptText(receipt, "parentDiskSha256") != parent.Disk.Sha256 ||
+            ReceiptText(receipt, "siblingDiskSha256") != parent.SiblingDisk.Sha256 ||
+            receipt["parentSaveFlagBefore"] is not JsonValue prior || !prior.TryGetValue<bool>(out var dirtyBefore) ||
+            dirtyBefore == parent.SaveFlagClear ||
+            receipt["parentSaveFlag"] is not JsonValue flag || !flag.TryGetValue<bool>(out var dirty) || !dirty ||
+            receipt["parentStampBefore"] is not JsonValue before || !before.TryGetValue<int>(out var start) || start != parent.Stamp ||
+            receipt["parentStampAfter"] is not JsonValue after || !after.TryGetValue<int>(out var end) ||
+            receipt["parentSolveStampDelta"] is not JsonValue delta || !delta.TryGetValue<int>(out var expected) ||
+            expected < 0 || (long)start + expected != end ||
+            ReceiptText(receipt, "parentSolveProof") is not { } path ||
+            !PathIdentity.Comparer.Equals(Path.GetDirectoryName(path), Path.Combine(backupsDirectory, id)) ||
+            !Path.GetFileName(path).StartsWith("private-proof-", StringComparison.Ordinal))
+            return false;
+        return parent.SaveFlagClear
+            ? receipt["dirtiedReferencing"] is JsonArray affected && affected is [JsonValue changed] &&
+                changed.TryGetValue<string>(out var changedPath) &&
+                PathIdentity.Comparer.Equals(changedPath, parent.Path)
+            : receipt["dirtiedReferencing"] is null;
     }
 
     private string? RetainedLoadedRelease(ChangeRecord prior, InstanceRef instance)

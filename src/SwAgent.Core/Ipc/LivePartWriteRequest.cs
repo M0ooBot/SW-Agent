@@ -65,7 +65,8 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
 /// <summary>The exact kept-open parent and untouched loaded sibling in an approved live child edit.</summary>
 public sealed record LivePartLoadedParent(string Path, WriteFileState Disk, string ContentSha256, int Stamp,
     string MateSha256, string SiblingPath, WriteFileState SiblingDisk, string SiblingStateSha256,
-    int SiblingStamp, double SiblingMetres)
+    int SiblingStamp, double SiblingMetres,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SaveFlagClear = false)
 {
     /// <summary>The qualified extrusion dimension for the preserving loaded path.</summary>
     public const string Dimension = "D1@Boss-Extrude1";
@@ -75,7 +76,7 @@ public sealed record LivePartLoadedParent(string Path, WriteFileState Disk, stri
         scope.Edit.Dimension == Dimension &&
         IsNativePath(Path, ".sldasm") && IsNativePath(SiblingPath, ".sldprt") &&
         !PathIdentity.Comparer.Equals(SiblingPath, scope.Edit.Target) &&
-        (scope.PriorChangeId is null || PathIdentity.Comparer.Equals(Path, scope.PriorLoadedParent)) &&
+        (scope.PriorChangeId is null || !SaveFlagClear && PathIdentity.Comparer.Equals(Path, scope.PriorLoadedParent)) &&
         ClosedStepPlan.IsFingerprint(Disk) && ClosedStepPlan.IsFingerprint(SiblingDisk) &&
         LivePartWriteScope.IsHash(ContentSha256) && LivePartWriteScope.IsHash(MateSha256) &&
         LivePartWriteScope.IsHash(SiblingStateSha256) && double.IsFinite(SiblingMetres) && SiblingMetres > 0;

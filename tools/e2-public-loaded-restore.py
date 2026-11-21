@@ -48,7 +48,7 @@ def main():
                         help="Verify durable live and saved archives of both children and the genuinely dirty parent")
     exercises = parser.add_mutually_exclusive_group()
     exercises.add_argument("--exercise-public-loaded-child", action="store_true",
-                           help="Verify that an edit without an independently proven native restore refuses before mutation")
+                           help="Verify loaded-child refusal with the Debug forward gate disabled, or use the Stop recovery exercise")
     exercises.add_argument("--exercise-loaded-forward", action="store_true",
                            help="Reproduce public forward refusal and privately measure the loaded child Batch")
     exercises.add_argument("--exercise-native-parent", action="store_true",
@@ -286,13 +286,14 @@ def main():
                 initial = fixture("openPublicLoadedChild", changeId=edit["changeId"])
                 evidence["before"] = initial
                 params = {"dimension": "D1@Boss-Extrude1", "metres": .022}
-                refusal = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
-                                 purpose="Verify refusal under a clean parent", targets=[first], params=params,
-                                 deadline=monotonic() + 45)
-                evidence["clearParentRefusal"] = refusal
-                require(not refusal.get("ok") and "must already be dirty" in refusal.get("error", {}).get("message", "") and
-                        initial["parentPath"] in refusal.get("error", {}).get("message", ""),
-                        "A clean parent should be named and refused before its native solve.")
+                if not args.confirm_stopped_recovery:
+                    refusal = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
+                                     purpose="Verify loaded-child refusal with the Debug forward gate disabled", targets=[first], params=params,
+                                     deadline=monotonic() + 45)
+                    evidence["clearParentRefusal"] = refusal
+                    require(not refusal.get("ok") and "no independently verified native restore route" in refusal.get("error", {}).get("message", "") and
+                            initial["parentPath"] in refusal.get("error", {}).get("message", ""),
+                            "The disabled forward gate should name the clean parent and refuse before its native solve.")
                 evidence["dirtyBaseline"] = fixture("markPublicLoadedChildParentDirty")
                 require(evidence["dirtyBaseline"]["ParentHasUnsavedPlaneRename"],
                         "The parent must contain a genuine unsaved change before the public edit.")
