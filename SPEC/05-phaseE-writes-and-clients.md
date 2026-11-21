@@ -79,6 +79,14 @@ Compare against the live baseline, including D's dimension and content compariso
 
 ## 7. E2 restore and acceptance
 
+### Release qualification on November 21, 2026
+
+The registered Windows client verified a single standalone edit and a paired edit of two open parts. Both kept the saved files intact and recovered the earlier live state through confirmed undo. A separate Debug fault trial killed the worker after the first paired edit, then verified a fresh confirmed recovery of that member and the inverse of that recovery. The Release worker also qualified blank part, assembly and drawing creation, first save to vacant and occupied destinations, and a two-component restore under a kept-open dirty assembly. [Standalone and paired edits](../docs/spikes/phaseE-live-part-write.md) · [Created documents](../docs/spikes/phaseE-created-part.md) · [First save](../docs/spikes/phaseE-untitled-first-save.md) · [Assembly restore](../docs/spikes/03-saveas-copy-replace.md#separate-native-live-and-saved-archives)
+
+The two Kit 0.6 package ports passed their qualified open and closed cases using an isolated package installation. A separate dirty-open STEP export replaced an existing STEP and restored its exact bytes on undo while the source retained its unsaved edit. [Package qualification](../docs/spikes/phaseE-package-ports.md#ordinary-release-qualification) · [STEP overwrite and restore](../docs/spikes/phaseE-live-part-capture.md#overwrite-and-restore-while-the-source-stays-dirty)
+
+**Full E2 sign-off is pending a design decision for edits to loaded children.** DESIGN §12.6 requires an unchanged referencing-assembly update stamp. On SOLIDWORKS 2026 SP0, a clean assembly and its independent rehearsal both advanced from 112 to 114 during the mate solve. The opt-in edit verified the expected movement and detected a separate native structural edit. The ordinary worker withholds this forward edit. The remaining input-layout limitation is a floating PropertyManager that stays visible after the active command and selection both clear. The tested native panels disappeared in that state. [Isolated clean-parent proof](https://github.com/M0ooBot/SW-Agent/blob/4fd3297/docs/spikes/03-saveas-copy-replace.md#clean-matching-parent-and-the-solve-stamp) · [Loaded-child trial](../docs/spikes/03-saveas-copy-replace.md#forward-batch-on-a-loaded-child) · [Input trials](../docs/spikes/06-input-holdoff.md)
+
 The maximized-frame modal control on SOLIDWORKS 2026 SP0 kept the overlapping
 disposable text window foreground in all 276 samples. The operator typed the
 expected marker while the product input hold and the SOLIDWORKS modal were
