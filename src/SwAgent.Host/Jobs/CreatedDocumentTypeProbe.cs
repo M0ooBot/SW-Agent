@@ -98,7 +98,7 @@ internal static partial class CreatedPartWrite
     }
 
     internal static JsonObject ProbeDocumentType(ISldWorks app, DataRoot data, JsonElement args, Func<bool> isHolding,
-        CancellationToken cancel)
+        HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
     {
         var fixture = CreatedDocumentType.Read(args.GetProperty("newDocumentType").GetString());
         if (args.TryGetProperty("cleanRetained", out var retained))
@@ -113,6 +113,19 @@ internal static partial class CreatedPartWrite
         if (!isHolding())
             throw new IOException("The input hold ended before creating the disposable document.");
         var cleanup = args.TryGetProperty("retainedCleanCreation", out var supplied) ? supplied : default;
+        TemplateInspection? inspectedTemplate = null;
+        if (cleanup.ValueKind != JsonValueKind.Object &&
+            args.TryGetProperty("qualifyTemplate", out var qualify) && qualify.ValueKind == JsonValueKind.True)
+        {
+            if (before.Length != 0)
+                throw new IOException("Template qualification requires the exact disposable session to be empty.");
+            var active = scope.Active(app);
+            using var directory = ClosedStepAct.NewBackupDirectory(data, "template-read-" + Guid.NewGuid().ToString("N"));
+            inspectedTemplate = InspectDefaultTemplate(app, fixture, template, directory, hidden, cancel);
+            if (!isHolding() || scope.Active(app) != active || !SameWindowState(before, ReadWindowState(app, scope)) ||
+                LivePartWritePreflight.ReadFile(template) != templateState)
+                throw new IOException("The exact inventory, template or input state changed during its independent read.");
+        }
         var model = cleanup.ValueKind == JsonValueKind.Object
             ? FindCleanGeneratedType(app, scope, fixture, cleanup, before, cancel)
             : OpenNew(app, scope, template, before.Select(window => window.Document).ToArray(), fixture.Type, fixture.Kind);
@@ -139,6 +152,23 @@ internal static partial class CreatedPartWrite
                 evidence["components"] = assembly.GetComponentCount(false);
             else if (model is DrawingDoc drawing)
                 evidence["sheets"] = JsonSerializer.SerializeToNode(ComObjects.AsStrings(drawing.GetSheetNames()));
+            if (inspectedTemplate is not null)
+            {
+                evidence["hiddenTemplate"] = JsonSerializer.SerializeToNode(inspectedTemplate, JsonSerializerOptions.Web);
+                try
+                {
+                    var visible = InspectTemplateContent(model, cancel);
+                    evidence["visibleTemplate"] = JsonSerializer.SerializeToNode(visible, JsonSerializerOptions.Web);
+                    evidence["matchesIndependentRead"] = inspectedTemplate.Matches(visible);
+                }
+                catch (Exception error) when (error is IOException or InvalidOperationException or
+                    System.Runtime.InteropServices.COMException)
+                {
+                    evidence["retained"] = true;
+                    evidence["failure"] = error.Message;
+                    return evidence;
+                }
+            }
 
             if (cleanup.ValueKind == JsonValueKind.Object ||
                 args.TryGetProperty("nativeRecovery", out var nativeRecovery) && nativeRecovery.ValueKind == JsonValueKind.True)

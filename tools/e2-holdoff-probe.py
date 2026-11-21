@@ -388,12 +388,13 @@ if __name__ == "__main__":
         evidence = tool("test_job", what="createdPartProbe", args={"newDocumentType": kind}, timeoutSeconds=45)
         return {"public": public, "native": evidence}
 
-    def native_document_type_probe(kind):
-        """Measure native and recovery-template reopening in private storage."""
+    def native_document_type_probe(kind, *, qualify_template=False):
+        """Measure private recovery rehearsal or independently read the configured template first."""
         if kind not in {"assembly", "drawing"}:
             raise ValueError("Choose assembly or drawing.")
         return tool("test_job", what="createdPartProbe",
-                    args=dict(newDocumentType=kind, nativeRecovery=True), timeoutSeconds=65)
+                    args=dict(newDocumentType=kind, nativeRecovery=not qualify_template, qualifyTemplate=qualify_template),
+                    timeoutSeconds=65)
 
     def first_save_gate_refusal(receipt, output_folder):
         """Reproduce the current first-save refusal through the installed tool."""

@@ -288,3 +288,34 @@ An independent Windows build of `f9053cb` produced zero warnings and errors
 in both Release and the opt-in Debug configuration. Across the six test
 projects the Debug run passed 2,829 tests and skipped 26. The full log is
 `C:\SwAgentBuild\e2-created-types-suite-f9053cb\candidate-tests.log`.
+
+### Independent read of configured defaults
+
+The Host pinned each configured template, copied its exact bytes to a new
+private native path, checked the closed copy for saved dependencies, then
+opened it hidden and read-only through the ordinary hidden document
+journal. It verified that the window inventory, active document, and
+template fingerprint were unchanged before creating each disposable
+visible untitled document from the original configured template. Both
+native opens had zero errors and warnings.
+
+On SOLIDWORKS 2026 SP0, the configured assembly template
+`MMGS 8 Decimals.asmdot` and visible `Assem28` matched the measured
+content hash, ordered feature inventory and absent annotations.
+`Assem28` was clean with zero components. This measured a configured
+site template. The candidate does not use a machine-specific digest as
+the admission rule.
+
+The configured `Drawing.drwdot` and visible `Draw7 - Sheet1` matched
+the ordered feature inventory, absent annotations and `*.drt` format
+sentinel. Their measured content hashes differed. The ordinary Release
+drawing route remains withheld until the differing fields can be
+independently qualified. No external sheet-format file was established
+for this sentinel.
+
+The scoped controls closed their exact clean fixtures. Independent
+public tool reads found no documents open after either test. See
+`C:\SwAgentBuild\e2-split-public-commit\default-template-qualification.json`.
+The worker still cannot close a live pathless document after losing its
+COM ownership lease at restart. The earlier test-only cleanup used
+external fixture ownership and required the matching native archive.

@@ -1095,10 +1095,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                 }
                 if (run.Payload.GetProperty("args").TryGetProperty("newDocumentType", out _))
                 {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
                     var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled template fixture", run,
                         TimeSpan.FromSeconds(55), services.Send, _ => { },
                         hold => CreatedPartWrite.ProbeDocumentType((ISldWorks)instance.App, services.DataRoot, run.Payload.GetProperty("args"),
-                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, hidden, cancel),
                         services.ReleaseInput, cancel);
                     return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
                 }
