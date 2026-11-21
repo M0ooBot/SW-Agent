@@ -353,3 +353,25 @@ Open CASCADE imported the published SHA-256
 `D5B68236167F8D6735E71E9F58503B0DC7D0EF9F070FE75D0292101998E8B1A1`
 as one valid solid of 124,859.42477796077 mm³. The shim transcript and fixture
 samples are in `C:\SwAgentBuild\e2-open-step-proof\attended-02.json`.
+
+### Overwrite and restore while the source stays dirty
+
+On SOLIDWORKS 2026 SP0, an isolated Debug bridge and worker at `176361d`
+used the normal confirmation dialog for **Replace** and **Restore**. The
+development helper invoked the exact buttons for the approved destination.
+Change `c_01M7ZD4N7JBXS04V9XN65E9JDB` backed up the existing 20 mm STEP
+and replaced it with the unsaved 22 mm solid. Open CASCADE independently
+imported one valid solid from each STEP and measured 114,835.18 mm³ for
+the seed and 124,859.42 mm³ for the replacement. The replacement hash
+matched the verified publication.
+
+Confirmed restore `c_01M7ZD5DS9GY7V0BZ0T1BF06D8` recovered the exact seed
+bytes. The source stayed open and dirty at 22 mm in `Default`, stamp 158,
+through both operations. Its saved fingerprint matched the backup, and
+guarded cleanup checked the same fingerprint before independently
+reopening the clean 25 mm saved part. The final inventory was empty.
+The [runner](../../tools/e2-open-step-overwrite.py) uses a pinned disposable
+generation, a Windows-local copy of the development approval helper and
+Python with the Open CASCADE bindings. The trace and retained publication
+are `C:/SwAgentBuild/e2-open-step-overwrite/overwrite-01.json` and
+`C:/SwAgentBuild/e2-open-step-overwrite/overwrite-01.step`.
