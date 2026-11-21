@@ -64,6 +64,23 @@ public sealed class LivePartWriteRequestTests
     }
 
     [Fact]
+    public void Interrupted_standalone_restore_binds_the_exact_original_file_and_requires_an_observed_dirty_result()
+    {
+        var hash = new string('A', 64);
+        var scope = new LivePartWriteScope(Instance, Edit, "c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", hash, hash,
+            InterruptedOriginalDisk: Disk);
+        var plan = new LivePartWritePlan(scope, hash, Disk, .022, true, Disk, Disk, .020);
+        var request = new LivePartWriteRequest(Change, "session", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        Assert.Equal(request, LivePartWriteRequest.Parse(request.ToPayload()));
+
+        Assert.Throws<ArgumentException>(() => LivePartWritePlan.Read((plan with { Dirty = false }).ToJson()));
+        Assert.Throws<ArgumentException>(() => LivePartWritePlan.Read((plan with
+        {
+            Disk = Disk with { Identity = new(1, 2, 4) },
+        }).ToJson()));
+    }
+
+    [Fact]
     public void Loaded_child_approval_binds_the_parent_and_sibling_and_cannot_fall_back_to_standalone_restore()
     {
         var hash = new string('A', 64);

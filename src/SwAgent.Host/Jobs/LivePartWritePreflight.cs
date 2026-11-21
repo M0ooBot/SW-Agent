@@ -47,6 +47,9 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
         if (WritePreflight.Contains(data.Root, path))
             throw new IOException("A live write cannot target the private SW-Agent data root.");
         var disk = ReadFile(path);
+        if (scope.InterruptedOriginalDisk is { } original &&
+            (!StableRelease || original != disk))
+            throw new IOException("The interrupted edit no longer has its exact original saved file.");
         var upgrade = scope.OpenUpgrade;
         var version = upgrade is null ? (NativePartVersion?)null : WritePreflight.ReadVersion(app, path, cancel);
         if (scope.PriorChangeId is null && version is { IsCurrent: true } currentVersion)
@@ -74,11 +77,12 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
                 }
                 RequireInventory(app, scopeUi, selected.Document, other);
                 before = LivePartState.Capture(model, scope.Edit.Dimension, cancel,
-                    allowCleanPendingRebuild: !StableRelease && scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath,
+                    allowCleanPendingRebuild: upgrade is null && scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath,
                     compareStrict: StableRelease || upgrade is not null);
                 if (upgrade is not null && before.Dirty)
                     throw new IOException("The older open version target must have a clean, fully rebuilt live model.");
-                RequireObservedDirty(scope, model, before, disk);
+                if (scope.InterruptedOriginalDisk is null)
+                    RequireObservedDirty(scope, model, before, disk);
                 RequireInventory(app, scopeUi, selected.Document, other);
                 return selected;
             });
@@ -86,10 +90,20 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             if (StableRelease || upgrade is not null)
             {
                 if (archive is null && !scope.Edit.SaveToCurrentPath && before!.Dirty)
-                    throw new IOException("The standalone edit requires a clean fully rebuilt baseline and leaves the saved part unchanged.");
+                    throw new IOException("The standalone edit requires a clean baseline and leaves the saved part unchanged.");
+                if (before!.RequiresPrivateRebuild && other is not null)
+                    throw new IOException("A pending-rebuild source requires an otherwise empty standalone session.");
                 if (archive is not null && (archive.ExpectedResultSha256 != before!.NativeContentSha256() ||
                     archive.ExpectedResultDirty != before.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256))
                     throw new IOException("The live part no longer matches the result of the selected change. Its recovery archives remain available.");
+            }
+            if (scope.InterruptedOriginalDisk is not null)
+            {
+                if (archive?.ExpectedResultSha256 is not { } expected || !before!.Dirty ||
+                    !LivePartDimension.SameValue(before.Metres, scope.Edit.Metres))
+                    throw new IOException("The interrupted edit did not leave the exact replayable result. Its recovery archives remain available.");
+                LivePartReleaseWitness.Observe(app, path, scope.Edit.Dimension, scope.PriorChangeId!, expected, disk, cancel,
+                    recoveryOnly: true);
             }
             var bytes = archive is null ? checked(disk.Length * (scope.Edit.SaveToCurrentPath ? 5 : 3)) :
                 checked(disk.Length * 5 + archive.Live.Length + archive.RestoreDisk.Length * 2);
@@ -237,7 +251,8 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             throw new IOException($"The target is unavailable after releasing the approved window. Observed {target.Display}.");
     }
 
-    private static bool AllowsBystander(LivePartWriteScope scope) => !scope.Edit.SaveToCurrentPath;
+    private static bool AllowsBystander(LivePartWriteScope scope) =>
+        !scope.Edit.SaveToCurrentPath && scope.InterruptedOriginalDisk is null;
 
     private static void RequireInventory(ISldWorks app, UiDocumentScope ui, UiDocument? target, LivePartBystander? bystander)
     {

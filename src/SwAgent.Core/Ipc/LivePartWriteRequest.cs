@@ -10,7 +10,8 @@ namespace SwAgent.Core.Ipc;
 public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionEdit Edit, string? PriorChangeId = null,
     string? PriorPlanHash = null, string? PriorManifestHash = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorLoadedParent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OpenPartVersionUpgrade? OpenUpgrade = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OpenPartVersionUpgrade? OpenUpgrade = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteFileState? InterruptedOriginalDisk = null)
 {
     /// <summary>The internal STA preflight job.</summary>
     public const string Tool = "live_part_write_preflight";
@@ -50,6 +51,9 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
         if (PriorLoadedParent is not null && (PriorChangeId is null || Edit.SaveToCurrentPath ||
             !LivePartLoadedParent.IsNativePath(PriorLoadedParent, ".sldasm")))
             throw new ArgumentException("The retained loaded-child scope is invalid.");
+        if (InterruptedOriginalDisk is not null && (PriorChangeId is null || Edit.SaveToCurrentPath ||
+            PriorLoadedParent is not null || OpenUpgrade is not null || !ClosedStepPlan.IsFingerprint(InterruptedOriginalDisk)))
+            throw new ArgumentException("Interrupted recovery requires one original standalone edit and its exact saved file.");
     }
 
     internal static bool IsHash(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
@@ -106,6 +110,7 @@ public sealed record LivePartWritePlan(LivePartWriteScope Scope, string Token, W
     {
         if (Scope is null || !LivePartWriteScope.IsHash(Token) || !ClosedStepPlan.IsFingerprint(Disk) ||
             !double.IsFinite(LiveMetres) ||
+            (Scope.InterruptedOriginalDisk is { } original && (original != Disk || !Dirty)) ||
             (LoadedParent is null ? Scope.PriorLoadedParent is not null : !LoadedParent.IsValidFor(Scope)) ||
             (LoadedParent is { } parent &&
                 (parent.Disk.Identity == Disk.Identity || parent.SiblingDisk.Identity == Disk.Identity ||

@@ -207,6 +207,63 @@ saved files had SHA-256 `9C53F3D14598D79AB0A84CDE1EF5E2AC3951A800BAE2F718466C4A6
 The registered responses and independent measurements are under
 `C:\SwAgentBuild\e2-hand-undo-registered`.
 
+### Ordinary Release with a clean divergent part
+
+The same registered public request against the ordinary Release Host first
+refused a recorded Undo fixture at 20 mm in memory with a clear save flag
+and a saved 25 mm part. Change `c_01M7Z6V2JTQPE0230WM7XZ3KP7` stopped
+at preflight. An independent sample found the same live dimension, stamp,
+configuration, save flag, original file identity and digest.
+
+A subsequent ordinary Release Host used the existing preserving-copy
+route on that same window. The raw private copy reopened with warning 32.
+The privately rebuilt copy reopened without warnings. The Host compared
+strict native state, including sketch relations and document metadata, and
+independently reproduced the captured solid by changing only the approved
+driving dimension on a copy of the saved file. It then rehearsed the
+proposed edit from the rebuilt 20 mm baseline.
+
+| Registered public change | Visible part in Default | Independently reopened saved part |
+|---|---|---|
+| Edit `c_01M7Z6VFQCABWQB7X54D6AVC7G` | 22 mm, dirty | 25 mm, original physical file and SHA-256 |
+| Restore `c_01M7Z6XD76Q92EB17FHXRTNJAE` | 20 mm, clean | 20 mm, independently verified rebuilt live archive |
+| Inverse `c_01M7Z6Z528V66SQ61GC41TP4EC` | 22 mm, dirty | 25 mm, exact pre-restore SHA-256 at the original path on a new physical file |
+
+The two restore calls used the ordinary visible **Restore part** action
+through the pinned Debug transport's disposable fixture driver. The Release
+Host had no test feature enabled. The separate hand-Undo rehearsal also
+observed 20 mm live with the same clear flag and stamp 148 after a native
+25 mm Modify and Ctrl+S. The full Release round trip above used recorded
+Undo. Local traces are `recorded-run.json` and `hand-native-baseline.json`
+under `C:\SwAgentBuild\e2-strict-divergent`.
+
+### Fresh confirmation after an interrupted in-memory edit
+
+An isolated test build paused after the native Kit batch changed a clean
+20 mm part to 22 mm and before the worker acknowledged verification. The
+development driver invoked the installed **Stop now** handler through the
+guarded Debug transport. The public change `c_01M7Z78V27G7XCPGC0TZXGYJ60`
+recorded `cancelled` and `partial`, retained its two native archives and
+offered a conditional backup restore. No recovery write ran at interruption.
+
+A fresh Bridge and ordinary Release Host replayed the partial result. The
+registered client found the exact original visible part in Default, dirty,
+with the 22 mm volume of 124,859.42 mm³. A new ordinary **Restore part**
+confirmation ran as `c_01M7Z7D1JTZ8JV991P4DDHBVG5`. The actor verified the
+original physical saved-file fingerprint, separately archived the displaced
+dirty part and its disk file, and proved the replay before closing the exact
+window. It restored the original saved SHA-256. The registered client measured
+114,835.18 mm³ independently in the clean reopened part and the recovery's
+saved archive. Final inventory was empty. The trace is
+`C:\SwAgentBuild\e2-strict-divergent\recovered-forward-stop.json`.
+
+Fresh recovery requires the original running SolidWorks process, the exact
+original saved file and the matching strictly observed dirty result. A
+missing or changed manifest gives no restore offer. An interrupted restore
+retains its archives and identifies unobserved states when compensation
+cannot be verified. Durable restart tests cover `partial`, `verify_incomplete`
+and `sw_lost` without treating a lost CAD instance as a live recovery target.
+
 ## Independent open part
 
 Before expanding admission, the installed Windows Codex profile refused

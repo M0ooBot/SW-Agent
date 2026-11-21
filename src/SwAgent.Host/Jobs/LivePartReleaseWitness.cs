@@ -8,9 +8,10 @@ using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
-/// <summary>Proves a dirty window still belongs to the last verified standalone change in this worker.</summary>
+/// <summary>Tracks the exact dirty window from verification or scoped recovery inspection until the next write.</summary>
 internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope scope, UiDocument identity,
-    ModelDoc2 retainedModel, ReadSessionNotices notices, int stamp, string nativeContent, WriteFileState saved) : IDisposable
+    ModelDoc2 retainedModel, ReadSessionNotices notices, int stamp, string nativeContent, WriteFileState saved,
+    bool recoveryOnly) : IDisposable
 {
     [ThreadStatic]
     private static LivePartReleaseWitness? current;
@@ -18,15 +19,15 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
     private PreparedSave? _preparedSave;
 
     internal static void Observe(ISldWorks app, string path, string dimension, string id,
-        string expected, WriteFileState saved, CancellationToken cancel) =>
-        Observe(app, path, dimension, id, expected, saved, visible: true, cancel);
+        string expected, WriteFileState saved, CancellationToken cancel, bool recoveryOnly = false) =>
+        Observe(app, path, dimension, id, expected, saved, visible: true, recoveryOnly, cancel);
 
     internal static void ObserveLoaded(ISldWorks app, string path, string dimension, string id,
         string expected, WriteFileState saved, CancellationToken cancel) =>
-        Observe(app, path, dimension, id, expected, saved, visible: false, cancel);
+        Observe(app, path, dimension, id, expected, saved, visible: false, recoveryOnly: false, cancel);
 
     private static void Observe(ISldWorks app, string path, string dimension, string id,
-        string expected, WriteFileState saved, bool visible, CancellationToken cancel)
+        string expected, WriteFileState saved, bool visible, bool recoveryOnly, CancellationToken cancel)
     {
         var open = app.GetOpenDocumentByName(path);
         UiDocumentScope? scope = new();
@@ -39,7 +40,7 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
             var identity = scope.Identify(model);
             notices = new ReadSessionNotices(app);
             var stamp = model.GetUpdateStamp();
-            var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp, expected, saved);
+            var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp, expected, saved, recoveryOnly);
             notices.Track(app, model, identity, allModelItems: true, preparedSave: witness.IsPreparedSaveNotice);
             using var live = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
             if (!live.Dirty || live.NativeContentSha256() != expected || !witness.Matches(model, id))
@@ -71,7 +72,7 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
 
     internal static void RequireForSave(ModelDoc2 model, LivePartState state, WriteFileState disk)
     {
-        if (current is not { } observation)
+        if (current is not { RecoveryOnly: false } observation)
             throw new IOException("This save requires a dirty result continuously observed from a verified edit or restore in this worker.");
         if (!observation.Matches(model, observation.ChangeId) ||
             !observation.MatchesKnownContent(state, disk))
@@ -120,6 +121,7 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
     }
 
     private string ChangeId => changeId;
+    private bool RecoveryOnly => recoveryOnly;
 
     private bool Matches(ModelDoc2 model, string expectedChange) =>
         expectedChange == changeId && model.GetUpdateStamp() == stamp && StillObserved(model);

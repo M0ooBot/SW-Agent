@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SwAgent.Bridge.Knowledge;
@@ -438,8 +439,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         ToolResult.Failure(ErrorCode.Cancelled, "The bridge restarted before any write was dispatched."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending }
                     live && HasLiveApproval(live))
-                    FinishInterruptedLive(live.Id, live.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
-                        "The bridge restarted before the live part operation could be verified."));
+                    FinishInterruptedLive(live.Id, live.Stage, LivePartWriteRequest.Parse(live.Approval!.Value).Plan.Scope,
+                        ToolResult.Failure(ErrorCode.BridgeRestarted, "The bridge restarted before the live part operation could be verified."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending }
                     paired && HasPairedApproval(paired))
                     FinishInterruptedPaired(paired.Id, paired.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
@@ -703,8 +704,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                              !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.LoadedChildCapability)))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
                                 "The original loaded parent and worker capability are required for this child restore."));
+                        var interruptedRecovery = prior.Outcome == "partial";
+                        if (interruptedRecovery && (approved.Plan.Scope.Instance != instance ||
+                            approved.Plan.Scope.PriorChangeId is not null || approved.Plan.Scope.Edit.SaveToCurrentPath ||
+                            approved.Plan.LoadedParent is not null || approved.Plan.Scope.OpenUpgrade is not null))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
+                                "The original SolidWorks instance and standalone in-memory edit are required for fresh recovery."));
                         livePart = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, manifestHash,
-                            approved.Plan.LoadedParent?.Path, approved.Plan.Scope.OpenUpgrade);
+                            approved.Plan.LoadedParent?.Path, approved.Plan.Scope.OpenUpgrade,
+                            InterruptedOriginalDisk: interruptedRecovery ? approved.Plan.Disk : null);
                         preflight = livePart.ToPayload();
                         (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, UndoTool, "Inspect live part backup restore");
                     }
@@ -934,7 +942,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 if (changes.Find(running.Id) is not { Stage: ChangeStage.Acting or ChangeStage.Verifying } interrupted)
                     throw;
-                return FinishInterruptedLive(running.Id, interrupted.Stage,
+                return FinishInterruptedLive(running.Id, interrupted.Stage, running.LivePart,
                     ToolResult.Failure(ErrorCode.VerifyIncomplete, "The live part receipt could not be recorded. The retained archives require inspection.")
                         .WithField("observation", acted.ToJson()));
             }
@@ -1674,7 +1682,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                  ReceiptText(receipt, "parentDiskSha256") != parent.Disk.Sha256 ||
                  ReceiptText(receipt, "siblingDiskSha256") != parent.SiblingDisk.Sha256 ||
                  receipt["parentSaveFlag"] is not JsonValue parentFlag || !parentFlag.TryGetValue<bool>(out var dirty) || !dirty))
-                return FinishInterruptedLive(running.Id, stage, result.Ok
+                return FinishInterruptedLive(running.Id, stage, part, result.Ok
                     ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
                         .WithField("observation", receipt)
                     : result);
@@ -2002,10 +2010,28 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         changes.Finish(id, stage, result.Error == ErrorCode.SwLost ? "sw_lost" : "partial",
             undoAvailable: false, WithBackupDirectory(result, id)).ToResult();
 
-    private ToolResult FinishInterruptedLive(string id, ChangeStage stage, ToolResult result)
+    private ToolResult FinishInterruptedLive(string id, ChangeStage stage, LivePartWriteScope scope, ToolResult result)
     {
+        if (result.Error == ErrorCode.BridgeRestarted && isRunning(scope.Instance.Pid, scope.Instance.Start) == false)
+            result = ToolResult.Failure(ErrorCode.SwLost,
+                    "The original SolidWorks process exited before the live operation could be verified.")
+                .WithField("interruption", result.ToJson());
         var lost = result.Error == ErrorCode.SwLost;
+        var verificationInterrupted = !lost && scope.PriorChangeId is null && stage == ChangeStage.Verifying &&
+            result.Error != ErrorCode.VerifyFailed;
+        if (verificationInterrupted && result.Error != ErrorCode.VerifyIncomplete)
+            result = ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                    "The act ended, but verification was interrupted. The live and disk archives were retained.")
+                .WithField("interruption", result.ToJson());
         var body = result.ToJson();
+        var compensated = scope.PriorChangeId is not null && body["findings"] is JsonArray findings &&
+            findings.OfType<JsonObject>().Any(finding => ReceiptText(finding, "kind") == "restoreCompensated");
+        body["items"] = new JsonArray(new JsonObject
+        {
+            ["target"] = scope.Edit.Target,
+            ["diskOutcome"] = compensated ? "put_back" : "unobserved",
+            ["documentOutcome"] = lost ? "solidworks_lost" : compensated ? "prior_live_state_restored" : "unobserved",
+        });
         body["backupDir"] = Path.Combine(backupsDirectory, id);
         body["liveBackup"] = Path.Combine(backupsDirectory, id, "live-baseline.SLDPRT");
         body["diskBackup"] = Path.Combine(backupsDirectory, id, "backup.SLDPRT");
@@ -2019,7 +2045,41 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (RetainedLoadedArchive(id, "sibling-live.SLDPRT") is { } live)
                 report = report.WithField("siblingLiveBackup", JsonValue.Create(live));
         }
-        return changes.Finish(id, stage, lost ? "sw_lost" : "partial", undoAvailable: false, report).ToResult();
+        var outcome = lost ? "sw_lost" : verificationInterrupted ? "verify_incomplete" : "partial";
+        if (!lost && stage == ChangeStage.Acting && scope is { PriorChangeId: null, Edit.SaveToCurrentPath: false, OpenUpgrade: null } &&
+            changes.Find(id)?.Approval is { } approval &&
+            LivePartWriteRequest.Parse(approval) is { Plan.LoadedParent: null } approved && approved.ChangeId == id &&
+            TryInterruptedLiveManifestHash(approved) is { } seal)
+        {
+            report = report.WithField("manifestSha256", JsonValue.Create(seal)!)
+                .WithField("recoveryRequires", JsonValue.Create("Freshly observed exact standalone result and original saved file, followed by confirmation.")!);
+            return changes.Finish(id, stage, outcome, undoAvailable: true, WithUndoRoute(report, id)).ToResult();
+        }
+        return changes.Finish(id, stage, outcome, undoAvailable: false, report).ToResult();
+    }
+
+    private string? TryInterruptedLiveManifestHash(LivePartWriteRequest approved)
+    {
+        try
+        {
+            using var manifest = File.OpenRead(Path.Combine(backupsDirectory, approved.ChangeId, "live-part-manifest.json"));
+            if (manifest.Length is <= 0 or > 32768)
+                return null;
+            var bytes = new byte[(int)manifest.Length];
+            manifest.ReadExactly(bytes);
+            var body = JsonNode.Parse(bytes);
+            return body is JsonObject receipt && ReceiptText(receipt, "changeId") == approved.ChangeId &&
+                ReceiptText(receipt, "planHash") == approved.PlanHash &&
+                PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), approved.Plan.Scope.Edit.Target) &&
+                ReceiptText(receipt, "expectedResultDiskSha256") == approved.Plan.Disk.Sha256 &&
+                IsSha256(ReceiptText(receipt, "expectedResultSha256")) &&
+                receipt["expectedResultDirty"] is JsonValue dirty && dirty.TryGetValue<bool>(out var value) && value
+                ? Convert.ToHexString(SHA256.HashData(bytes)) : null;
+        }
+        catch (Exception error) when (IsLedgerFailure(error))
+        {
+            return null;
+        }
     }
 
     private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);

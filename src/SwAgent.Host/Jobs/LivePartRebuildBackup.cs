@@ -43,14 +43,15 @@ internal sealed record LivePartRebuildBackup(LivePartState State, WriteFileState
                 writableHidden.With(working, model =>
                 {
                     RequirePrivate(model, working);
-                    using var pending = LivePartState.Capture(model, dimension, cancel, allowCleanPendingRebuild: true);
+                    using var pending = LivePartState.Capture(model, dimension, cancel, allowCleanPendingRebuild: true,
+                        compareStrict: LivePartWritePreflight.StableRelease);
                     if (pending.Dirty || !before.Baseline.SameNativeContent(pending))
                         throw new IOException("The pending native copy differs from the approved live content.");
                     if (LivePartWritePreflight.ReadFile(working) != staged)
                         throw new IOException("The private working part changed during open.");
                     if (!model.ForceRebuild3(true))
                         throw new IOException("SolidWorks failed to rebuild the private working part.");
-                    rebuilt = LivePartState.Capture(model, dimension, cancel);
+                    rebuilt = LivePartState.Capture(model, dimension, cancel, compareStrict: LivePartWritePreflight.StableRelease);
                     if (!before.Baseline.SameNativeContent(rebuilt))
                         throw new IOException("The private rebuild changed the approved native content.");
                     RequirePrivate(model, working);
@@ -67,7 +68,8 @@ internal sealed record LivePartRebuildBackup(LivePartState State, WriteFileState
                 throw new IOException("The verified private rebuild did not update the same working file.");
             hidden.With(working, model =>
             {
-                using var checkedState = LivePartState.Capture(model, dimension, cancel);
+                using var checkedState = LivePartState.Capture(model, dimension, cancel,
+                    compareStrict: LivePartWritePreflight.StableRelease);
                 if (checkedState.Dirty || !rebuilt!.SameModel(checkedState, (PartDoc)model))
                     throw new IOException("The persisted private rebuild did not reopen with the verified solid and native state.");
                 return 0;

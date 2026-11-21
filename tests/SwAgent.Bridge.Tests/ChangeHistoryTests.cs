@@ -6,12 +6,59 @@ using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Tools;
 using SwAgent.Core;
 using SwAgent.Core.Errors;
+using SwAgent.Core.Ipc;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
 
 public sealed class ChangeHistoryTests
 {
+    [Theory]
+    [InlineData(false, true, true, "partial", ErrorCode.BridgeRestarted, true)]
+    [InlineData(false, true, false, "partial", ErrorCode.BridgeRestarted, false)]
+    [InlineData(true, true, true, "verify_incomplete", ErrorCode.VerifyIncomplete, false)]
+    [InlineData(false, false, true, "sw_lost", ErrorCode.SwLost, false)]
+    public void Restart_replays_standalone_write_boundary_and_qualified_recovery_route(
+        bool verifying, bool running, bool validSeal, string outcome, ErrorCode error, bool undo)
+    {
+        using var folder = new TempFolder();
+        var directory = Path.Combine(folder.Path, "changes");
+        var backups = Path.Combine(folder.Path, "backups");
+        var history = new ChangeHistory(directory, TimeProvider.System);
+        var instance = new InstanceRef(42, DateTimeOffset.UnixEpoch);
+        var scope = new LivePartWriteScope(instance, new(@"C:\fixture\part.SLDPRT", "D1@Boss-Extrude1", .022));
+        var hash = new string('A', 64);
+        var plan = new LivePartWritePlan(scope, hash, new(new(1, 2, 3), 4096, hash), .020, false);
+        Assert.True(history.TryAdmit(new ChangeOwner("owner", "fixture"), new ChangeInstance(instance.Pid, instance.Start),
+            "sw_run_snippet", "Edit fixture", JsonSerializer.SerializeToElement(new { }), out var admitted));
+        var approved = new LivePartWriteRequest(admitted.Id, "owner", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        history.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+        history.Advance(admitted.Id, ChangeStage.Preflight, ChangeStage.Backup, approval: approved.ToPayload());
+        history.Advance(admitted.Id, ChangeStage.Backup, ChangeStage.Acting);
+        if (verifying)
+            history.Advance(admitted.Id, ChangeStage.Acting, ChangeStage.Verifying);
+        var group = Directory.CreateDirectory(Path.Combine(backups, admitted.Id));
+        File.WriteAllText(Path.Combine(group.FullName, "live-part-manifest.json"), JsonSerializer.Serialize(new
+        {
+            changeId = admitted.Id,
+            planHash = validSeal ? approved.PlanHash : hash,
+            target = scope.Edit.Target,
+            expectedResultSha256 = hash,
+            expectedResultDiskSha256 = plan.Disk.Sha256,
+            expectedResultDirty = true,
+        }));
+
+        var restarted = new ChangeHistory(directory, TimeProvider.System);
+        var admission = new WriteAdmission(restarted, null!, null!, TimeProvider.System, backups, null, (_, _) => running);
+        admission.SettleInterruptedPreflight();
+        var replayed = new ChangeHistory(directory, TimeProvider.System).Find(admitted.Id)!;
+        Assert.Equal(outcome, replayed.Outcome);
+        Assert.Equal(error, replayed.ReportError);
+        Assert.Equal(undo, replayed.UndoAvailable);
+        Assert.Equal(scope.Edit.Target, replayed.Report!["items"]![0]!["target"]!.GetValue<string>());
+        Assert.Equal(undo, replayed.Report["manifestSha256"] is not null);
+    }
+
     [Fact]
     public async Task Concurrent_polling_and_history_reads_do_not_block_durable_recovery_updates()
     {
