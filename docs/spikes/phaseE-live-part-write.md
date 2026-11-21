@@ -340,6 +340,22 @@ disposable streams and confirms only the changed path is named. The
 registered raw Save3 request refused at preflight. That control did not
 execute a save through an admitted in-memory snippet.
 
+In the registered Debug client, Release input took effect after the actor
+acknowledged Acting for `c_01M7ZB20JTFFWDR26Q17A6B70R`. Native Ctrl+S
+then saved the sole dirty target while the approved 23 mm edit waited at
+the test checkpoint. The public result returned `verify_failed` and
+named the exact `dimension.SLDPRT` path in `protectedFileChanged`, with
+unknown initiator. It retained the backup and supplied no automatic undo.
+A fresh native sample found the target clean at 22 mm. Its saved bytes
+and independently reopened private native copy shared SHA-256
+`39BD5EC5218A3CA2360A5AFBF5F1622CDE41EB28010DFED50449D07649B3CE53`.
+The live and private saved models both measured 124,859.42478 mm³.
+Closing the clean fixture left an empty public inventory. The trace
+`standalone-protected-save-red-01.json` records the edit, release and
+saved state. The delayed downstream query returned pending, so
+`standalone-protected-save-red-cleanup-02.json` records the independent
+native reads and clean teardown without the test delay.
+
 ## Release standalone subset
 
 The Release candidate accepts a clean, fully rebuilt standalone part when
