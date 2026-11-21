@@ -252,7 +252,24 @@ The two positive traces are under `C:\SwAgentBuild\e2-live-bystander`
 in `standalone-bystander-live.json` and
 `standalone-bystander-operated-again.json`.
 
-## Opt-in Release subset
+In the registered Debug client, a native Ctrl+S on the dirty independent
+part during released input left the approved target active before
+act resumed. The target edit `c_01M7YSKKNVVVX35M591Z5A2YY6` reached
+22 mm dirty with unchanged saved bytes. The independent part's dirty
+flag cleared, and the job reported the save with unknown initiator
+under `changedDuringJob`.
+
+A separate native **Save As** remapped the independent window to
+`bystander-remapped.SLDPRT` during released input. The proposed target
+edit `c_01M7YSR084FA60HZVX801P805X` refused on the changed inventory
+before changing the target. The partial receipt retained its backups,
+and independent queries still found the approved part active at
+22 mm dirty, stamp 148, with the original saved bytes. After cleanup,
+all three saved paths reopened at 114,835.18 mm³ and the inventory was
+empty. See `standalone-bystander-save-semantics.json` and
+`standalone-release-bystander-save-cleanup.json` in the same directory.
+
+## Release standalone subset
 
 The Release candidate accepts a clean, fully rebuilt standalone part when
 its independently reopened saved model matches the visible baseline. It
@@ -266,9 +283,10 @@ An automatic restore of a dirty result requires continuous observation
 of the exact model in the worker that produced that result. The worker
 checks the document identity, update stamp, saved fingerprint, notices
 and observed content again before closing the model. A changed or
-unobserved dirty result retains the recovery archives. Explicit in-place
-save, general dirty replay and automatic dirty restore after a worker
-restart remain outside this candidate.
+unobserved dirty result retains the recovery archives. The worker tracks
+the most recent dirty result eligible for automatic restore. Explicit
+in-place save, general dirty replay and automatic dirty restore after a
+worker restart remain outside the Release subset.
 
 In the first registered Release-worker trial, the ordinary edit
 `c_01M7YQMXT82M4EG03CV9XVXF4J` verified at 22 mm and preserved the
