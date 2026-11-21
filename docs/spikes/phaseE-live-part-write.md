@@ -14,6 +14,22 @@ confirmation. The confirmation expired with `not_confirmed`. The final
 inventory contained the same visible dirty part. The trial did not execute
 either restore.
 
+On the next attended run the operator approved restoring the same fixture.
+The visible **Restore part** button submitted change
+`c_01M7YDMFBT6KK3Y6YFY2TDCNNK`. The worker replaced the file, reopened the
+part, entered verification, and began compensation before its 30-second job
+deadline expired. The bridge retained a partial result without an undo receipt.
+The original verification failure was unavailable after the worker exited.
+
+A fresh worker found the sole visible part at 20 mm in Default, with stamp
+138 and a clear save flag. The file at its original path matched the
+pre-restore disk SHA-256 and had a new file identity. A private copy reopened
+at 114,835.18 mm³, the 20 mm control volume. The separate pre-restore live
+archive reopened at 124,859.42 mm³, the 22 mm control volume. These measurements
+establish the live and saved state left by this partial operation. It did not
+complete an undo-of-restore. See `live-write-partial-independent.json` and
+`live-write-partial-current-pair.json` under `C:\SwAgentBuild\e2-live-memory-baseline`.
+
 The candidate requires both `EnableHoldOffProbe=true` and
 `EnableLivePartWriteCandidate=true` for the reproduction driver.
 Use [the pinned fixture runner setup](06-input-holdoff.md#reproduce-the-probe)

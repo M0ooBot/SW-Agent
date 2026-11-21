@@ -92,7 +92,8 @@ continuous file observation from sampled namespace checks at publication.
 The E2 hands-on session verified a committed edit through a floating PropertyManager while model
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
 backup limitation: silent SaveAs copied the live geometry correctly and dirtied the original.
-E2 still needs a preserving backup route, the restore round trip and its remaining input checks.
+Later tests below verified a preserving backup for the standalone fixture. Loaded
+components and restore through the public tool have separate acceptance checks.
 The attended `AvoidRebuildOnSave` trial produced a copy with the 20 mm volume and warning 2
 (`NeedsRebuild`). The live source's post-copy state remains unknown for that trial. The later
 diagnostic build records warning bits and both state samples when available. Its latest precheck
@@ -126,6 +127,16 @@ The user approved the isolated public STEP export through **Create STEP**. The
 part retained its unsaved 22 mm edit and its saved 25 mm bytes. Open CASCADE
 verified the exact published solid. The worker also rejected a stale approval
 after a change to 23 mm. [Open-part STEP evidence](spikes/phaseE-live-part-capture.md#open-source-step-export)
+
+The Debug live-edit candidate changed the open part from 20 to 22 mm and preserved
+the saved file's identity, bytes and independently measured 20 mm geometry. A confirmed
+restore subsequently reached verification and timed out during compensation. A fresh worker
+read the live part at 20 mm with a clear save flag and independently measured the 22 mm
+pre-restore archive. That change is recorded as partial. [Live edit trial](spikes/phaseE-live-part-write.md)
+
+The opt-in new-document trial recovered the renamed untitled part's two sketches in
+a new visible, dirty part and protected a bystander that reused the old title. The
+public creation route still refuses the request. [Untitled part trial](spikes/phaseE-created-part.md)
 The standalone restore control passed twice on SOLIDWORKS 2026 SP0, including a rerun after
 ownership review. Undo restored byte-identical 25 mm disk contents while the open part showed
 the known dirty 22 mm edit. The public assembly-save preflight now names dirty loaded components
