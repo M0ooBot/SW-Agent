@@ -163,3 +163,8 @@ not introduce a competing file or a competing input event.
 
 The combined receipt and independent samples are in
 `C:\SwAgentBuild\e2-public-first-save-candidate\attended-public.json`.
+
+At commit `aa6e494`, both the Windows Release build and the Debug build
+with all three E2 switches enabled finished with zero warnings and errors.
+Across the six Windows test modules, 2,822 tests passed, 26 were skipped
+and none failed. Logs are in `C:\SwAgentBuild\e2-first-save-suite-aa6e494`.
