@@ -1228,8 +1228,9 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var arguments = new Payload(rehearsalArgs, rehearsalAction);
                     _ = arguments.RequiredString("action");
                     var folder = Guid.ParseExact(arguments.RequiredString("folder"), "N");
+                    var hardLoss = arguments.OptionalBool("hardLoss", false);
                     arguments.RejectUnknown();
-                    var armed = PairedStandaloneProbe.ArmFirstMemberFailure((ISldWorks)instance.App, folder, cancel);
+                    var armed = PairedStandaloneProbe.ArmFirstMemberFailure((ISldWorks)instance.App, folder, hardLoss, cancel);
                     return new Outcome(armed, null, clock.ElapsedMilliseconds, 0, null);
                 }
                 if (rehearsalAction == "rehearsePairedStandaloneReload")

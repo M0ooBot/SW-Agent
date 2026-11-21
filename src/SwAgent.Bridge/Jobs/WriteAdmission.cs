@@ -443,8 +443,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         ToolResult.Failure(ErrorCode.BridgeRestarted, "The bridge restarted before the live part operation could be verified."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending }
                     paired && HasPairedApproval(paired))
-                    FinishInterruptedPaired(paired.Id, paired.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
-                        "The bridge restarted before the paired live edit could be verified. Inspect the exact open parts and both retained archives."));
+                    FinishInterruptedPaired(paired.Id, paired.Stage, PairedStandaloneWriteRequest.Parse(paired.Approval!.Value).Plan.Scope,
+                        ToolResult.Failure(ErrorCode.BridgeRestarted,
+                            "The bridge restarted before the paired live edit could be verified. Inspect the exact open parts and both retained archives."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } created && HasCreatedPartApproval(created))
                     FinishInterruptedCreatedPart(created.Id, created.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The worker can no longer prove the untitled part's live identity. Open windows were preserved."));
@@ -950,7 +951,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 if (changes.Find(running.Id) is not { Stage: ChangeStage.Acting or ChangeStage.Verifying } interrupted)
                     throw;
-                return FinishInterruptedPaired(running.Id, interrupted.Stage,
+                return FinishInterruptedPaired(running.Id, interrupted.Stage, running.Paired,
                     ToolResult.Failure(ErrorCode.VerifyIncomplete, "The paired receipt could not be verified. Both archives were retained.")
                         .WithField("observation", acted.ToJson()));
             }
@@ -1968,7 +1969,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             return changes.Finish(running.Id, stage, "restored", undoAvailable: false,
                 WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyFailed, "The paired operation stopped and its applied changes were restored.")
                     .WithField("observation", receipt), running.Id)).ToResult();
-        return FinishInterruptedPaired(running.Id, stage, result.Ok
+        return FinishInterruptedPaired(running.Id, stage, plan.Scope, result.Ok
             ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The paired operation did not verify both exact parts. Both archives were retained.")
                 .WithField("observation", receipt)
             : result);
@@ -2007,9 +2008,54 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private static bool HasPairedApproval(ChangeRecord change) => change.Approval is { ValueKind: JsonValueKind.Object } approval &&
         approval.TryGetProperty(PairedStandaloneWriteRequest.ApprovalField, out _);
 
-    private ToolResult FinishInterruptedPaired(string id, ChangeStage stage, ToolResult result) =>
-        changes.Finish(id, stage, result.Error == ErrorCode.SwLost ? "sw_lost" : "partial",
-            undoAvailable: false, WithBackupDirectory(result, id)).ToResult();
+    private ToolResult FinishInterruptedPaired(string id, ChangeStage stage, PairedStandaloneScope scope, ToolResult result)
+    {
+        var processExited = isRunning(scope.Instance.Pid, scope.Instance.Start) == false;
+        var lost = processExited || result.Error == ErrorCode.SwLost;
+        var interruptedVerification = !lost && stage == ChangeStage.Verifying && result.Error != ErrorCode.VerifyFailed;
+        if (processExited && result.Error != ErrorCode.SwLost)
+            result = ToolResult.Failure(ErrorCode.SwLost, "The original SolidWorks process exited before the paired edit could be verified.")
+                .WithField("interruption", result.ToJson());
+        else if (interruptedVerification && result.Error != ErrorCode.VerifyIncomplete)
+            result = ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                    "The paired act ended before verification could finish. Both native archive groups were retained.")
+                .WithField("interruption", result.ToJson());
+
+        var directory = Path.Combine(backupsDirectory, id);
+        var approved = changes.Find(id)?.Approval is { } approval ? PairedStandaloneWriteRequest.Parse(approval) : null;
+        var progress = approved is not null ? PairedInterruption.Read(directory, approved) : null;
+        var members = progress?["members"] as JsonArray;
+        var items = new JsonArray();
+        for (var index = 0; index < 2; index++)
+        {
+            var target = index == 0 ? scope.Edit.First.Target : scope.Edit.Second.Target;
+            var member = members?[index];
+            var number = index + 1;
+            items.Add(new JsonObject
+            {
+                ["target"] = target,
+                ["documentOutcome"] = lost ? "solidworks_lost" : "unobserved",
+                ["diskOutcome"] = "unobserved",
+                ["lastVerifiedEndpoint"] = member?["lastVerified"]?.DeepClone(),
+                ["lastVerifiedModel"] = member?["model"]?.DeepClone(),
+                ["lastVerifiedDisk"] = member is not null && approved is not null
+                    ? JsonSerializer.SerializeToNode(approved.Plan.Current[index].Disk, JsonSerializerOptions.Web) : null,
+                ["inFlightAtLastCheckpoint"] = member?["inFlight"]?.DeepClone(),
+                ["savedBackup"] = RetainedLoadedArchive(id, $"part-{number}-saved.SLDPRT"),
+                ["liveBackup"] = RetainedLoadedArchive(id, $"part-{number}-live.SLDPRT"),
+                ["expectedBackup"] = RetainedLoadedArchive(id, $"part-{number}-expected.SLDPRT"),
+            });
+        }
+        var body = WithBackupDirectory(result, id).ToJson();
+        body["items"] = items;
+        if (progress is not null)
+        {
+            body["lastCheckpointPhase"] = progress["phase"]!.DeepClone();
+            body["retainedManifestSha256"] = progress["manifestSha256"]!.DeepClone();
+        }
+        var outcome = lost ? "sw_lost" : interruptedVerification ? "verify_incomplete" : "partial";
+        return changes.Finish(id, stage, outcome, undoAvailable: false, ToolResult.FromPersisted(body, result.Error)).ToResult();
+    }
 
     private ToolResult FinishInterruptedLive(string id, ChangeStage stage, LivePartWriteScope scope, ToolResult result)
     {

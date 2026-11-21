@@ -14,7 +14,9 @@ namespace SwAgent.Host.Jobs;
 internal static class PairedStandaloneProbe
 {
     private const string Dimension = "D1@Boss-Extrude1";
-    [ThreadStatic] private static string[]? armedPair;
+    [ThreadStatic] private static ArmedPair? armedPair;
+
+    private sealed record ArmedPair(string First, string Second, bool HardLoss);
 
     internal static JsonObject Inspect(ISldWorks app, Guid folderId, CancellationToken cancel)
     {
@@ -212,7 +214,7 @@ internal static class PairedStandaloneProbe
         }
     }
 
-    internal static JsonObject ArmFirstMemberFailure(ISldWorks app, Guid folderId, CancellationToken cancel)
+    internal static JsonObject ArmFirstMemberFailure(ISldWorks app, Guid folderId, bool hardLoss, CancellationToken cancel)
     {
         var parts = Inspect(app, folderId, cancel)["parts"]!.AsArray();
         if (armedPair is not null || parts.Any(row => row!["dirty"]!.GetValue<bool>() ||
@@ -221,21 +223,26 @@ internal static class PairedStandaloneProbe
         var paths = parts.Select(row => row!["path"]!.GetValue<string>()).ToArray();
         foreach (var path in paths)
             UndoProbeJob.RequirePreparedPath(app, path);
-        armedPair = paths;
-        return new JsonObject { ["armed"] = true };
+        armedPair = new(paths[0], paths[1], hardLoss);
+        return new JsonObject { ["armed"] = true, ["workerPid"] = System.Environment.ProcessId };
     }
 
     internal static void FailAfterFirstMember(ISldWorks app, PairedStandaloneWriteRequest request, int member)
     {
-        if (member != 0 || request.Plan.Scope.PriorChangeId is not null || armedPair is not [var first, var second] ||
-            request.Plan.Scope.Edit.First.Target != first || request.Plan.Scope.Edit.Second.Target != second)
+        if (member != 0 || request.Plan.Scope.PriorChangeId is not null || armedPair is not { } armed ||
+            request.Plan.Scope.Edit.First.Target != armed.First || request.Plan.Scope.Edit.Second.Target != armed.Second)
             return;
         armedPair = null;
-        UndoProbeJob.RequirePreparedPath(app, first);
-        UndoProbeJob.RequirePreparedPath(app, second);
-        if (LivePartWritePreflight.ReadFile(first) != request.Plan.Current[0].Disk ||
-            LivePartWritePreflight.ReadFile(second) != request.Plan.Current[1].Disk)
+        UndoProbeJob.RequirePreparedPath(app, armed.First);
+        UndoProbeJob.RequirePreparedPath(app, armed.Second);
+        if (LivePartWritePreflight.ReadFile(armed.First) != request.Plan.Current[0].Disk ||
+            LivePartWritePreflight.ReadFile(armed.Second) != request.Plan.Current[1].Disk)
             throw new IOException("The exact test-owned saved pair changed before the scoped fault.");
+        if (armed.HardLoss)
+        {
+            using var worker = System.Diagnostics.Process.GetCurrentProcess();
+            worker.Kill();
+        }
         throw new IOException("Injected disposable paired edit interruption after exactly one verified member.");
     }
 

@@ -65,23 +65,26 @@ internal static class PairedStandaloneAct
         var desired = original.Select((part, index) => part with { Model = expected[index] }).ToArray();
         var savedCoverageLost = false;
         var verifyingAcknowledged = false;
+        var compensating = false;
+        var progress = new PairedStandaloneProgress(directory, request, seal);
         observation.RequireCurrentOwnership(scope, cancel);
         RequirePrepared();
         RequirePair(original, cancel);
         RequireArchives();
+        progress.Prepare();
 
         if (prior is not null)
         {
             acknowledge(ChangeBoundary.Acting);
             var result = PairedStandaloneRestore.Run(current, prior, Observe, ReloadAndReplay,
-                startCompensating, cancel, compensation);
+                BeginCompensation, cancel, compensation);
             if (!result.Restored)
                 return Partial(result);
             try { return Verify(); }
             catch (Exception error) when (PairedStandaloneRestore.IsObservedFailure(error))
             {
                 return Partial(PairedStandaloneRestore.Compensate(current, edits.Length, error, Observe, ReloadAndReplay,
-                    startCompensating, compensation));
+                    BeginCompensation, compensation));
             }
         }
         return Edit();
@@ -160,6 +163,7 @@ internal static class PairedStandaloneAct
                 throw new IOException("The final standalone pair no longer matches the independently verified result.");
             RequireArchives();
             verifySaved?.Invoke();
+            progress.VerifyPair();
             return Receipt("verified", after, null, compensated: false);
         }
 
@@ -190,9 +194,11 @@ internal static class PairedStandaloneAct
                         observation.RequireCurrentOwnership(scope, token);
                         RequirePair(expectedPositions, token);
                         RequireArchives();
+                        progress.Attempt(index, compensating: false);
                         attempted = index + 1;
                         observation.RunNative(index, action, token);
-                        RequirePair(expectedPositions, token);
+                        var witnessed = RequirePair(expectedPositions, token);
+                        progress.Witness(index, witnessed[index], compensating: false);
                         afterMember(index);
                     }, () => observation.RequireBound(cancel), report, cancel);
                 execute!(runtime, new ScriptParams(new Dictionary<string, object?>
@@ -233,7 +239,7 @@ internal static class PairedStandaloneAct
                 observationOnDisk.Dispose();
                 observationOnDisk = null;
                 return Partial(PairedStandaloneRestore.Compensate(current, journaledAttempt, error, Observe, ReloadAndReplay,
-                    startCompensating, compensation));
+                    BeginCompensation, compensation));
             }
             finally { observationOnDisk?.Dispose(); }
         }
@@ -259,6 +265,7 @@ internal static class PairedStandaloneAct
                         observation.RequireCurrentOwnership(scope, token);
                         if (Observe(token)[index] != source)
                             throw new IOException("The exact standalone part changed immediately before native reload.");
+                        progress.Attempt(index, compensating);
                     }, token);
                     var reloaded = observation.Read(token)[index];
                     if (AsObserved(reloaded) != new PairedStandaloneRestore.Observed(part.Disk, part.SavedModel) ||
@@ -279,6 +286,10 @@ internal static class PairedStandaloneAct
                 throw;
             }
             FenceSavedFiles();
+            var witnessed = Observe(token)[index];
+            if (witnessed != new PairedStandaloneRestore.Observed(part.Disk, target))
+                throw new IOException("The paired native replay endpoint could not be recorded.");
+            progress.Witness(index, witnessed, compensating);
 
             void FenceSavedFiles()
             {
@@ -339,10 +350,19 @@ internal static class PairedStandaloneAct
             return observed;
         }
 
-        void RequirePair(IReadOnlyList<PairedStandaloneRestore.Observed> state, CancellationToken token)
+        IReadOnlyList<PairedStandaloneRestore.Observed> RequirePair(
+            IReadOnlyList<PairedStandaloneRestore.Observed> state, CancellationToken token)
         {
-            if (!Observe(token).SequenceEqual(state))
+            var observed = Observe(token);
+            if (!observed.SequenceEqual(state))
                 throw new IOException("An exact standalone pair changed outside the verified boundary.");
+            return observed;
+        }
+
+        void BeginCompensation(string detail)
+        {
+            compensating = true;
+            startCompensating(detail);
         }
 
         JsonObject Partial(PairedStandaloneRestore.Result result)
