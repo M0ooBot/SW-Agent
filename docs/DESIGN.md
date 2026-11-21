@@ -2185,9 +2185,11 @@ file name from the user's machine in it.
      Subsequent Host trials verified both tray actions, input during a five-second hold-off thread
      stall, a committed edit through a floating PropertyManager, taskbar focus, modal stacking
      and keyboard focus immediately after manual modal dismissal. The Dimension PropertyManager
-     reported busy during selection and disappeared when cleared. Remaining measurements include
-     a visible idle floating PropertyManager, release at a production deadline and the idle reset time after killing the
-     `CommandInProgress` setter. [Input hold-off trials](spikes/06-input-holdoff.md#2026-11-20-host-owned-hold-off)
+     reported busy during selection and disappeared when cleared. A registered-client standalone
+     edit continued after Release input. Stop and the act deadline replaced the worker and
+     preserved the independently verified baseline. Remaining measurements include a visible idle
+     floating PropertyManager and the idle reset time after killing the `CommandInProgress`
+     setter. [Input hold-off trials](spikes/06-input-holdoff.md#registered-client-release-and-interruption)
    - **spike 4, finished** (`04-user-busy.md`, run 2026-11-19; re-run P4-7 the same night, the
      user watching SolidWorks, and its part (d) in a second run): the precheck can see everything §8.4 named, plus modal
      dialogs, Measure, Mass Properties and the Modify box through the window list, and a rename and a

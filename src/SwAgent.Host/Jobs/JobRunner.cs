@@ -843,9 +843,18 @@ internal sealed class JobRunner(JobRunnerServices services)
 #if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
                 var args = run.Payload.GetProperty("args");
                 if (args.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.String &&
-                    action.GetString() == "closeRetainedLiveWritePair")
+                    action.GetString() is "closeRetainedLiveWritePair" or "closeInterruptedLiveEdit")
                 {
                     var app = (ISldWorks)instance.App;
+                    if (action.GetString() == "closeInterruptedLiveEdit")
+                    {
+                        var cleanup = LiveStepInputHold.Run(app, instance.Pid, "Close unchanged interrupted test fixture", run,
+                            TimeSpan.FromSeconds(45), services.Send, _ => { },
+                            hold => UndoProbeJob.CloseUnchangedInterruptedEdit(app, services.DataRoot, args,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                            services.ReleaseInput, cancel);
+                        return new Outcome(cleanup, null, clock.ElapsedMilliseconds, 0, null);
+                    }
                     var state = services.StateFor(instance);
                     var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
                     var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,

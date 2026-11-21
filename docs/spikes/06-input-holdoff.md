@@ -3,8 +3,8 @@
 The opt-in Host trials on SOLIDWORKS 2026 SP0 verified a floating PropertyManager edit,
 both tray actions, the five-second input-thread stall, and keyboard focus after a taskbar click
 or modal dismissal. A maximized-window trial also measured the SOLIDWORKS dialog's position
-while the operator typed in another app. A visible idle floating PropertyManager and input
-release at a production job deadline still need measurements.
+while the operator typed in another app. Registered-client trials covered release, Stop,
+and a write deadline. A visible idle floating PropertyManager still needs measurement.
 [Host trials](#2026-11-20-host-owned-hold-off) · [Modal focus trial](#maximized-frame-and-overlapping-foreground-witness)
 
 **Original findings from 2026-11-19. The coordinator decided P6-1 to P6-6 the same day. The re-run
@@ -274,11 +274,9 @@ A separate query found zero open documents after cleanup. The run record is
 The opt-in probe can deliberately apply the mechanism with an active PropertyManager.
 [The maximized-frame trials](#maximized-frame-and-overlapping-foreground-witness)
 measured modal stacking, typing during the hold, and keyboard focus immediately after
-modal closure. The idle floating PropertyManager remains unverified. Once a production live
-edit is available through the installed client, exercise
-Release input, Stop now and deadline recovery there and compare the reported changes with the
-actual edit. The five-second stall and normal input expiry have attended evidence above. The
-killed `CommandInProgress` setter has a separate lifecycle check. [E2 acceptance](../../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
+modal closure. The idle floating PropertyManager remains unverified. The five-second stall and
+normal input expiry have attended evidence above. The killed `CommandInProgress` setter has a
+separate lifecycle check. [E2 acceptance](../../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
 
 ## Maximized frame and overlapping foreground witness
 
@@ -365,6 +363,32 @@ trials establish that the precheck clears once the pane closes. The case of a Pr
 that remains visible and floating while idle is still open. Raw snapshots are
 `idle-panel-20261121-080236.json` and `idle-panel-20261121-080315.json` under
 `C:\SwAgentBuild\e2-keyboard-after-modal`.
+
+### Registered client release and interruption
+
+On November 21, a separate Windows Codex profile used the registered SW-Agent plugin and
+its installed Native AOT shim on a pinned SOLIDWORKS 2026 SP0 session. The public
+`sw_run_snippet` request submitted the ordinary standalone `Kit.Docs.EditOpenPart` body.
+The existing Debug `--test-delay-work` switch paused each test immediately before the
+Kit edit, after the durable acting boundary. The hold, backup, act, verification, and
+recovery used the normal write path.
+
+| Control | Public outcome and worker | Independent fixture evidence |
+| --- | --- | --- |
+| Installed **Release input** button, `c_01M7YMA50GQDDSSHZDXKWMH890` | `ok`, worker 60968 remained attached. The exact job logged `off release-input` while acting and continued. | Dirty depth changed from 22 to 23 mm. Saved file identity and SHA-256 stayed fixed. Both private disk copies reopened at 114,835.18 mm³, the saved 20 mm baseline. |
+| **Stop now** handler, `c_01M7YMG9KS9DMYP673RPDFHG3Z` | `cancelled` / `partial`, worker 43828 was replaced by 98216. The bridge retained the live and saved backups. | The replacement worker found the exact same active clean 20 mm part. Independent private disk copies reopened at 114,835.18 mm³ with the same saved identity and SHA-256. |
+| One-minute act deadline, `c_01M7YMHTMKEK83XCSTXKRDTZ64` | `timeout` / `partial`, worker 37204 was replaced by 97352. The hold expired with `maxDuration` about 16.5 seconds before the separate act deadline killed the worker. | The replacement worker found the same clean active 20 mm part with its original file identity and SHA-256. Both independent disk copies reopened at 114,835.18 mm³. |
+
+The Release trial invoked the installed notification's actual button. The Stop trial invoked
+the same handler as the tray menu through the existing Debug test pipe. The earlier attended
+probe covered selecting **Stop now** from the menu. Each trial's guarded cleanup returned an
+empty document inventory. Local evidence is in `release-f2b7c36c81-evidence.json`,
+`stop-59f39ddd10-evidence.json`, and `deadline-7b2a573151-evidence.json` under
+`C:\SwAgentBuild\e2-installed-input`.
+
+The Release result covers the in-memory `EditOpenPart` operation. Cleanup used a separately
+confirmed Save and Restore while the hold remained active. Releasing the hold during the
+`SaveOpenPart` operation has a separate act guard and needs its own control.
 
 ## Decision
 

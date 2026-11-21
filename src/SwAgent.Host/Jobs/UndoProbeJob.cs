@@ -7,6 +7,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 #if HOLD_OFF_PROBE
 using SwAgent.Host.Documents;
 using SwAgent.Host.Connection;
@@ -47,6 +48,15 @@ internal static class UndoProbeJob
             var outcome = args.OptionalChoice("outcome", "partial", "partial", "ok", "restored");
             args.RejectUnknown();
             return SampleRetainedLiveWritePair(app, data, change, outcome, cancel);
+        }
+        if (action == "sampleInterruptedLiveEdit")
+        {
+            var change = args.RequiredString("changeId");
+            var stamp = args.RequiredInt("baselineStamp", 0, int.MaxValue);
+            args.RejectUnknown();
+            var (interruptedPath, _) = RequireUnchangedInterruptedEdit(app, data, change, stamp);
+            return ObserveLiveWritePair(app, interruptedPath,
+                FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(interruptedPath)!), cancel);
         }
         if (action == "holdOffModal")
         {
@@ -182,17 +192,20 @@ internal static class UndoProbeJob
         RetainedLiveWritePath(app, data, id, outcome, out _);
 
     private static string RetainedLiveWritePath(ISldWorks app, DataRoot data, string id, string outcome,
-        out LivePartWriteRequest request)
+        out LivePartWriteRequest request, string? requiredTool = null)
     {
         if (id.Length != 28 || !id.StartsWith("c_", StringComparison.Ordinal) || !id.AsSpan(2).ToString().All(char.IsAsciiLetterOrDigit))
             throw new ArgumentException("A valid durable live part change ID is required.");
         var record = Path.Combine(data.ChangesDir, id + ".json");
         using var json = JsonDocument.Parse(File.ReadAllBytes(record));
         var root = json.RootElement;
-        var expectedTool = outcome == "ok" ? SnippetRequest.Tool : "sw_undo_change";
+        var expectedTool = requiredTool ?? (outcome == "ok" ? SnippetRequest.Tool : "sw_undo_change");
         if (root.GetProperty("id").GetString() != id || root.GetProperty("tool").GetString() != expectedTool ||
             root.GetProperty("outcome").GetString() != outcome)
-            throw new IOException($"The evidence action requires a live-part restore with outcome '{outcome}' in this profile.");
+            throw new IOException($"The evidence action requires a live-part change with outcome '{outcome}' in this profile.");
+        if (requiredTool == SnippetRequest.Tool && outcome == "partial" &&
+            (!root.TryGetProperty("reportError", out var interruption) || interruption.GetString() is not ("cancelled" or "timeout")))
+            throw new IOException("The partial edit must be recorded as stopped or past its deadline.");
         request = LivePartWriteRequest.Parse(root.GetProperty("approval"));
         var generation = FixtureGeneration.Read(app);
         var path = request.Plan.Scope.Edit.Target;
@@ -206,6 +219,50 @@ internal static class UndoProbeJob
             throw new IOException("The interrupted change does not bind the exact disposable fixture and process generation.");
         _ = WritePreflight.ResolveDeclaredPath(path, "The disposable evidence fixture");
         return path;
+    }
+
+    private static (string Path, WriteFileState Disk) RequireUnchangedInterruptedEdit(ISldWorks app, DataRoot data,
+        string changeId, int baselineStamp)
+    {
+        var path = RetainedLiveWritePath(app, data, changeId, "partial", out var request, SnippetRequest.Tool);
+        var plan = request.Plan;
+        if (plan.Scope.PriorChangeId is not null || plan.Scope.Edit.SaveToCurrentPath || plan.Dirty ||
+            LivePartWritePreflight.ReadFile(path) != plan.Disk)
+            throw new IOException("Only an interrupted edit with the original clean disposable disk state can be sampled.");
+        using var scope = new UiDocumentScope();
+        if (scope.Inventory(app) is not [var only] || scope.Active(app) != only || !PathIdentity.Comparer.Equals(only.Path, path))
+            throw new IOException("The exact interrupted fixture must be the sole active model.");
+        LivePartState.WithLive(app, path, model =>
+        {
+            var state = Read(model);
+            if (scope.Identify(model) != only || state["saveFlag"]?.GetValue<bool>() != false ||
+                state["updateStamp"]?.GetValue<int>() != baselineStamp || state["configuration"]?.GetValue<string>() != "Default" ||
+                state["depthMetres"]?.GetValue<double>() is not { } metres || !LivePartDimension.SameValue(metres, plan.LiveMetres))
+                throw new IOException("The live disposable fixture differs from its clean baseline.");
+            return 0;
+        });
+        return (path, plan.Disk);
+    }
+
+    internal static JsonObject CloseUnchangedInterruptedEdit(ISldWorks app, DataRoot data, JsonElement payload,
+        Func<bool> isHolding, CancellationToken cancel)
+    {
+        var args = new Payload(payload, "undoProbe");
+        _ = args.RequiredString("action");
+        var change = args.RequiredString("changeId");
+        var stamp = args.RequiredInt("baselineStamp", 0, int.MaxValue);
+        args.RejectUnknown();
+        using var scope = new UiDocumentScope();
+        var original = scope.Active(app);
+        var (path, disk) = RequireUnchangedInterruptedEdit(app, data, change, stamp);
+        cancel.ThrowIfCancellationRequested();
+        if (original is null || scope.Active(app) != original || scope.Inventory(app) is not [var only] ||
+            only != original || !isHolding())
+            throw new IOException("The input hold or the exact disposable model changed before close.");
+        app.QuitDoc(path);
+        if (scope.Inventory(app).Length != 0 || LivePartWritePreflight.ReadFile(path) != disk)
+            throw new IOException("The disposable fixture did not close with its original disk state.");
+        return new JsonObject { ["closedFixture"] = true, ["openDocuments"] = 0, ["retainedChange"] = change };
     }
 
     internal static JsonObject CloseRetainedLiveWritePair(AttachedInstance instance, DataRoot data, JsonElement payload,
