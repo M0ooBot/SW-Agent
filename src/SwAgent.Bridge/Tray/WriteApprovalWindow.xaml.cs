@@ -27,7 +27,9 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = approval.Action + (approval.PartCount > 1
+        ConfirmButton.Content = approval.Action + (approval.UntitledDocumentKind is { } kind
+            ? $" {kind}"
+            : approval.PartCount > 1
             ? " parts"
             : approval.Action is "Close" or "Recover" ||
                 string.Equals(Path.GetExtension(approval.Destination), ".sldprt", StringComparison.OrdinalIgnoreCase) ? " part" : " STEP");

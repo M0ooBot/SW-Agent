@@ -51,6 +51,7 @@ internal sealed record JobRunnerServices(
     internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
     internal bool CreatedDocumentTypeWrites { get; init; }
+    internal bool QualifiedAssemblyWrites { get; init; }
     internal bool ClosedRecipePorts { get; init; }
     internal bool FirstSaveWrites { get; init; }
 
@@ -578,8 +579,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
-    private bool CanCreate(CreatedPartWriteScope scope) => scope.Kind is null
-        ? services.CreatedPartWrites : services.CreatedDocumentTypeWrites;
+    private bool CanCreate(CreatedPartWriteScope scope) => scope.QualifiedAssembly ? services.QualifiedAssemblyWrites :
+        scope.Kind is null ? services.CreatedPartWrites : services.CreatedDocumentTypeWrites;
 
     private async Task<ResultMessage> RunFirstSaveWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
         CancellationToken cancel)
@@ -837,7 +838,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (!CanCreate(scope))
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-                return new Outcome(CreatedPartWrite.Inspect(scope, instance, services.DataRoot, cancel), null,
+                HiddenDoc<ModelDoc2>? reads = null;
+                if (scope.QualifiedAssembly && scope.PriorChangeId is null)
+                {
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    reads = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                }
+                return new Outcome(CreatedPartWrite.Inspect(scope, instance, services.DataRoot, reads, cancel), null,
                     clock.ElapsedMilliseconds, 0, null);
             }
             if (run.Tool == LivePartWriteScope.Tool)

@@ -319,3 +319,35 @@ public tool reads found no documents open after either test. See
 The worker still cannot close a live pathless document after losing its
 COM ownership lease at restart. The earlier test-only cleanup used
 external fixture ownership and required the matching native archive.
+
+### Qualified empty assembly in Release
+
+The Release worker qualifies a configured assembly template before
+visible creation. The supported structure has a single configuration,
+zero components, the measured built-in feature kinds and no annotations,
+attachments, OLE objects, equations or design table. The worker measures
+units and the three reference-plane transforms, and compares the complete
+sample with the newly created assembly. It holds the original template's
+verified file identity and bytes through creation. A later close requires
+the same worker, exact COM lease, clean save flag, unchanged stamp and
+uninterrupted observation of substantive changes.
+
+The first ordinary Release preflight correctly kept the session empty
+when a non-null `GetDesignTable` result was interpreted as a real table.
+The corrected check uses the dedicated
+[`HasDesignTable` query](https://help.solidworks.com/2023/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDocExtension~HasDesignTable.html).
+A drawing request still refused before creating a window.
+
+On SOLIDWORKS 2026 SP0, the ordinary Release Host created clean
+`Assem30` in `Default` (`c_01M7YT4NYSFPE6NFJSQCPYZP5H`). Confirmed
+close `c_01M7YT4VCACJKQJZKAM4DT2YDB` archived it and left zero
+documents. Confirmed recovery `c_01M7YT6PBNH9RRWMNNQBHATKT8` recreated
+the same measured state in clean `Assem32`. Confirmed cleanup
+`c_01M7YT7JH3P96X5DASZ1RS8WZX` archived that fixture again and a public
+inventory read found zero open documents. Every approval used its normal
+visible button with the isolated transport's developer approval mode
+disabled. The trace is
+`C:\SwAgentBuild\e2-split-public-commit\ordinary-release-qualified-assembly.json`.
+The isolated transport runs the ordinary Release Host with a private
+diagnostic data root. Its executable separately rejected the Debug
+instance switch when launched directly.

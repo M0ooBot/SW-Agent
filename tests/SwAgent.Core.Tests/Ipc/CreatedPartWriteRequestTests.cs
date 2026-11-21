@@ -53,6 +53,20 @@ public sealed class CreatedPartWriteRequestTests
         Assert.Throws<ArgumentException>(() => CreatedPartWriteScope.Parse(mixed.ToPayload()));
     }
 
+    [Fact]
+    public void Qualified_assembly_creation_requires_an_independent_template_digest()
+    {
+        var scope = new CreatedPartWriteScope(new(42, DateTimeOffset.UnixEpoch), Kind: "assembly", QualifiedAssembly: true);
+        var digest = new string('A', 64);
+        var plan = new CreatedPartWritePlan(scope, Guid.NewGuid(), "template", false,
+            TemplateFile: @"C:\Templates\default", TemplateState: new(new(1, 2, 4), 24, digest),
+            TemplateQualification: digest);
+        Assert.Equal(CreatedPartWriteScope.QualifiedAssemblyCapability, scope.RequiredCapability);
+        Assert.Equal(plan, CreatedPartWritePlan.Read(plan.ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWritePlan.Read((plan with { TemplateQualification = null }).ToJson()));
+        Assert.Throws<ArgumentException>(() => CreatedPartWriteScope.Parse((scope with { Kind = "drawing" }).ToPayload()));
+    }
+
     private static JsonElement Snippet(string code, string newDocument, string[] targets) =>
         JsonSerializer.SerializeToElement(new { code, purpose = "Create a part", effects = "edits-open-document", newDocument, targets });
 

@@ -1,4 +1,6 @@
+using System.Globalization;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Documents;
 using SwAgent.Internal;
@@ -8,12 +10,24 @@ namespace SwAgent.Host.Jobs;
 
 internal static partial class CreatedPartWrite
 {
+    private static readonly (int Depth, string Kind)[] EmptyAssemblyFeatures =
+    [
+        (0, "CommentsFolder"), (0, "FavoriteFolder"), (0, "HistoryFolder"), (0, "SelectionSetFolder"),
+        (0, "SensorFolder"), (0, "LiveSectionFolder"), (0, "DocsFolder"), (0, "DetailCabinet"),
+        (1, "NotesAreaFtrFolder"), (1, "NotesAreaFtrFolder"), (0, "EnvFolder"),
+        (1, "AmbientLight"), (1, "DirectionLight"), (1, "DirectionLight"), (1, "DirectionLight"),
+        (0, "InkMarkupFolder"), (0, "EqnFolder"), (0, "RefPlane"), (0, "RefPlane"), (0, "RefPlane"),
+        (0, "OriginProfileFeature"), (0, "MateGroup"),
+    ];
+
     // Read the content without opening or changing the actual configured template.
-    private static TemplateInspection InspectDefaultTemplate(ISldWorks app, CreatedDocumentType type, string template,
-        OutputDirectory directory, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
+    private static T InspectDefaultTemplate<T>(ISldWorks app, CreatedDocumentType type, string template, WriteFileState expected,
+        OutputDirectory directory, HiddenDoc<ModelDoc2> hidden, Func<ModelDoc2, T> read, CancellationToken cancel)
     {
         using var parent = OutputDirectory.Pin(Path.GetDirectoryName(template)!, FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(template)!));
         using var configured = parent.OpenForBackup(Path.GetFileName(template));
+        if (State(configured) != expected)
+            throw new IOException("The exact configured template changed before independent inspection.");
         var nativeLeaf = "template-inspection" + type.NativeExtension;
         var exactCopy = Path.Combine(directory.Path, nativeLeaf);
         configured.CopyBackup(exactCopy);
@@ -26,7 +40,7 @@ internal static partial class CreatedPartWrite
             if (model.GetType() != type.Type || model.Visible || !model.IsOpenedReadOnly() || model.GetSaveFlag() ||
                 !string.Equals(model.GetPathName(), exactCopy, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("The native template bytes did not independently open as an exact hidden clean copy.");
-            return InspectTemplateContent(model, cancel);
+            return read(model);
         }, cancel, allowedOpenWarnings: 0);
         if (DefaultTemplate(app, type.Type, type.Kind) != template || LivePartWritePreflight.ReadFile(template) != State(configured))
             throw new IOException("The configured default template changed during independent inspection.");
@@ -87,6 +101,60 @@ internal static partial class CreatedPartWrite
                 current = next;
             }
         }
+    }
+
+    private static string ReadQualifiedAssemblyContent(ModelDoc2 model, CancellationToken cancel)
+    {
+        if (model is not AssemblyDoc assembly || assembly.GetComponentCount(false) != 0 ||
+            ComObjects.AsStrings(model.GetConfigurationNames()) is not [var configuration])
+            throw new IOException("The configured assembly template must contain one configuration and no components.");
+        var template = InspectTemplateContent(model, cancel);
+        if (template.HasAnnotations || !template.Features.Select(feature => (feature.Depth, feature.Kind)).SequenceEqual(EmptyAssemblyFeatures))
+            throw new IOException("The configured assembly template contains annotations or unsupported features.");
+
+        var extension = model.Extension;
+        var equationManager = model.GetEquationMgr();
+        try
+        {
+            var attachments = extension.GetAttachmentCount();
+            var embedded = extension.GetOLEObjectCount((int)swOleObjectOptions_e.swOleObjectOptions_GetAll);
+            var equations = equationManager?.GetCount();
+            var designTable = extension.HasDesignTable();
+            if (attachments != 0 || embedded != 0 || equations != 0 || designTable)
+                throw new IOException($"The configured assembly template needs unsupported metadata verification (attachments {attachments}, embedded objects {embedded}, equations {equations?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}, design table present {designTable}).");
+        }
+        finally
+        {
+            ComObjects.Release(equationManager);
+            ComObjects.Release(extension);
+        }
+
+        var referencePlanes = template.Features.Where(feature => feature.Kind == "RefPlane").ToArray();
+        if (referencePlanes.Select(feature => feature.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != referencePlanes.Length)
+            throw new IOException("The configured assembly template's reference plane names are ambiguous.");
+        var planes = referencePlanes.Select(feature =>
+        {
+            var item = assembly.FeatureByName(feature.Name);
+            object? details = null;
+            MathTransform? transform = null;
+            try
+            {
+                if (item is not Feature plane || (details = plane.GetSpecificFeature2()) is not RefPlane reference ||
+                    (transform = reference.Transform)?.ArrayData is not double[] { Length: 16 } coordinates ||
+                    !coordinates.All(double.IsFinite))
+                    throw new IOException("The configured assembly template's reference planes could not be measured.");
+                return coordinates;
+            }
+            finally
+            {
+                ComObjects.Release(transform);
+                ComObjects.Release(details);
+                ComObjects.Release(item);
+            }
+        }).ToArray();
+        if (model.GetUnits() is not short[] { Length: > 0 } units)
+            throw new IOException("The configured assembly template's units could not be measured.");
+        return Hash(new { template, configuration, planes, units });
     }
 
     private sealed record TemplateFeature(int Depth, string Name, string Kind);

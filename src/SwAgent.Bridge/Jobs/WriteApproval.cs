@@ -8,6 +8,7 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
     string OutputFolder, string BackupDirectory, string PlanSha256, int PartCount = 0, string? LiveSourceToken = null)
 {
     internal bool LoadedParts { get; init; }
+    internal string? UntitledDocumentKind { get; init; }
 
 #if DEBUG
     internal (Guid Nonce, SwAgent.Core.Ipc.InstanceRef Instance)? TestBinding { get; init; }

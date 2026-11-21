@@ -50,6 +50,31 @@ public sealed class WriteApprovalRenderTests
         });
     }
 
+    [Theory]
+    [InlineData("Close", "assembly")]
+    [InlineData("Recover", "assembly")]
+    [InlineData("Close", "drawing")]
+    [InlineData("Recover", "drawing")]
+    [InlineData("Close", "part")]
+    [InlineData("Recover", "part")]
+    public void Untitled_confirmation_button_names_the_exact_document_kind(string action, string kind)
+    {
+        RunSta(() =>
+        {
+            const string title = "Owned untitled fixture";
+            var approval = new WriteApproval("c_01JD0000000000000000000000", "Codex", "Windows",
+                "restore from backup", "Restore the approved untitled document.", action, title, null,
+                [], @"C:\Work", @"C:\Backups", new string('a', 64), PartCount: 1) { UntitledDocumentKind = kind };
+            var window = new WriteApprovalWindow(approval);
+            try
+            {
+                Assert.Equal($"{action} {title}?", Assert.IsType<TextBlock>(window.FindName("Heading")).Text);
+                Assert.Equal($"{action} {kind}", Assert.IsType<Button>(window.FindName("ConfirmButton")).Content);
+            }
+            finally { window.Close(); }
+        });
+    }
+
     private static void InspectDetachedView(string? folder, int dpi)
     {
         const int width = 880;

@@ -123,6 +123,9 @@ internal static class Program
 #if CREATED_DOCUMENT_TYPE_WRITE_CANDIDATE
                     CreatedPartWriteScope.OtherTypesCapability,
 #endif
+#if !DEBUG
+                    CreatedPartWriteScope.QualifiedAssemblyCapability,
+#endif
 #if FIRST_SAVE_WRITE_CANDIDATE
                     FirstSaveWriteScope.Capability,
 #endif

@@ -7,7 +7,8 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>One visible untitled part and the previous receipt authorizing its inverse, if any.</summary>
 public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorChangeId = null,
-    Guid? PriorLease = null, string? PriorManifestHash = null, string? Kind = null)
+    Guid? PriorLease = null, string? PriorManifestHash = null, string? Kind = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool QualifiedAssembly = false)
 {
     /// <summary>The only approved body for the initial creation candidate.</summary>
     public const string Code = "ctx.SetResult(ctx.Document is not null);";
@@ -18,13 +19,17 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
     /// <summary>Separate opt-in capability for the clean assembly and drawing candidate.</summary>
     public const string OtherTypesCapability = "create-visible-untitled-assembly-drawing-v1";
 
+    /// <summary>Admission for a configured empty assembly qualified before visibility.</summary>
+    public const string QualifiedAssemblyCapability = "create-visible-qualified-empty-assembly-v1";
+
     /// <summary>The native kind, with absent kind representing the legacy part route.</summary>
     [JsonIgnore]
     public string DocumentKind => Kind ?? "part";
 
     /// <summary>The worker capability required for this exact document kind.</summary>
     [JsonIgnore]
-    public string RequiredCapability => Kind is null ? Capability : OtherTypesCapability;
+    public string RequiredCapability => QualifiedAssembly ? QualifiedAssemblyCapability :
+        Kind is null ? Capability : OtherTypesCapability;
 
     /// <summary>The private native filename for this kind.</summary>
     [JsonIgnore]
@@ -67,6 +72,7 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
     {
         if (Instance is not { Pid: > 0, Start: var started } || started == default ||
             Kind is not (null or "assembly" or "drawing") ||
+            (QualifiedAssembly && Kind != "assembly") ||
             (PriorChangeId is null ? PriorLease is not null || PriorManifestHash is not null :
                 !WriteActRequest.IsChangeId(PriorChangeId) ||
                 (PriorLease is { } lease ? lease == Guid.Empty || PriorManifestHash is not null :
@@ -77,7 +83,8 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
 
 /// <summary>Preflight evidence bound to the same live worker across approval.</summary>
 public sealed record CreatedPartWritePlan(CreatedPartWriteScope Scope, Guid Token, string Title, bool Dirty,
-    string? Content = null, int? Stamp = null, string? TemplateFile = null, WriteFileState? TemplateState = null)
+    string? Content = null, int? Stamp = null, string? TemplateFile = null, WriteFileState? TemplateState = null,
+    string? TemplateQualification = null)
 {
     /// <summary>Hashes the exact plan at the durable write boundary.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(
@@ -99,6 +106,8 @@ public sealed record CreatedPartWritePlan(CreatedPartWriteScope Scope, Guid Toke
     {
         if (Scope is null || Token == Guid.Empty || string.IsNullOrWhiteSpace(Title) || Title.Length > 512 ||
             Title.Any(char.IsControl) || (Scope.Kind is not null && Dirty) ||
+            (Scope.QualifiedAssembly && Scope.PriorChangeId is null
+                ? !LivePartWriteScope.IsHash(TemplateQualification) : TemplateQualification is not null) ||
             (Scope.PriorLease is not null ? !LivePartWriteScope.IsHash(Content) || Stamp is null ||
                 TemplateFile is not null || TemplateState is not null :
                 Content is not null || Stamp is not null ||

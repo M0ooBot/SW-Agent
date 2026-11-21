@@ -545,10 +545,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         (preflightTool, publicTool, summary) = (FirstSaveWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled first save");
                     }
                     else if (CreatedPartWriteScope.Accepts(document.Original, document.Scope, allowOtherTypes: true) &&
-                        HasCapability(supervisor, instance, supervisor.WorkerGeneration,
-                            document.Scope.NewDocument == "part" ? CreatedPartWriteScope.Capability : CreatedPartWriteScope.OtherTypesCapability))
+                        CreationScope(supervisor, instance, document.Scope.NewDocument) is { } creation)
                     {
-                        createdPart = new(instance, Kind: document.Scope.NewDocument == "part" ? null : document.Scope.NewDocument);
+                        createdPart = creation;
                         preflight = createdPart.ToPayload();
                         (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, SnippetRequest.Tool,
                             $"Inspect untitled {createdPart.DocumentKind} creation");
@@ -632,7 +631,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             throw new ArgumentException("The retained untitled part approval does not match the attached generation.");
                         var lease = Guid.TryParse(ReceiptText(receipt, "lease"), out var token) && token != Guid.Empty ? token : (Guid?)null;
                         var seal = ReceiptText(receipt, "manifestSha256");
-                        createdPart = new(instance, prior.Id, lease, seal, approved.Plan.Scope.Kind);
+                        createdPart = new(instance, prior.Id, lease, seal, approved.Plan.Scope.Kind, approved.Plan.Scope.QualifiedAssembly);
                         _ = CreatedPartWriteScope.Parse(createdPart.ToPayload());
                         preflight = createdPart.ToPayload();
                         (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, UndoTool, $"Inspect untitled {createdPart.DocumentKind} restore");
@@ -1067,7 +1066,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var review = Approval(running, $"restore untitled {kind} from backup", purpose, closing ? "Close" : "Recover",
             plan.Title, null, [new(closing ? $"{char.ToUpperInvariant(kind[0])}{kind[1..]} to close" : $"Previously closed {kind}", plan.Title, null),
                 new("Private native capture", Path.Combine(folder, scope.NativeLeaf), null)], folder, intent.PlanHash, 1);
-        return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
+        return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, review with { UntitledDocumentKind = kind });
     }
 
     private PreparedWrite PrepareFirstSave(RunningWrite running, FirstSaveWriteScope scope, JsonObject observed)
@@ -1430,6 +1429,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
                 ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
                 (created.Kind is not null && ReceiptText(receipt, "documentKind") != created.Kind) ||
+                (created.QualifiedAssembly && (receipt["qualifiedAssembly"] is not JsonValue qualified ||
+                    !qualified.TryGetValue<bool>(out var measured) || !measured || !IsSha256(ReceiptText(receipt, "contentSha256")))) ||
                 string.IsNullOrWhiteSpace(ReceiptText(receipt, "title")) ||
                 (created.PriorLease is null
                     ? !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty
@@ -1785,6 +1786,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         supervisor.Connection?.Revision == "34.0.0" &&
         supervisor.State == BridgeState.Ready && !supervisor.SelectionPending &&
         supervisor.WriteCapabilities?.Contains(capability, StringComparer.Ordinal) == true;
+
+    private static CreatedPartWriteScope? CreationScope(SupervisorSnapshot supervisor, InstanceRef instance, string? kind)
+    {
+        var qualified = kind == "assembly" &&
+            HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.QualifiedAssemblyCapability);
+        var scope = new CreatedPartWriteScope(instance, Kind: kind == "part" ? null : kind, QualifiedAssembly: qualified);
+        return HasCapability(supervisor, instance, supervisor.WorkerGeneration, scope.RequiredCapability) ? scope : null;
+    }
 
     private static ToolResult Cancelled() => ToolResult.Failure(ErrorCode.Cancelled, "The owner cancelled before the export ran.");
 

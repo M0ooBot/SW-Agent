@@ -121,7 +121,8 @@ internal static partial class CreatedPartWrite
                 throw new IOException("Template qualification requires the exact disposable session to be empty.");
             var active = scope.Active(app);
             using var directory = ClosedStepAct.NewBackupDirectory(data, "template-read-" + Guid.NewGuid().ToString("N"));
-            inspectedTemplate = InspectDefaultTemplate(app, fixture, template, directory, hidden, cancel);
+            inspectedTemplate = InspectDefaultTemplate(app, fixture, template, templateState, directory, hidden,
+                model => InspectTemplateContent(model, cancel), cancel);
             if (!isHolding() || scope.Active(app) != active || !SameWindowState(before, ReadWindowState(app, scope)) ||
                 LivePartWritePreflight.ReadFile(template) != templateState)
                 throw new IOException("The exact inventory, template or input state changed during its independent read.");
