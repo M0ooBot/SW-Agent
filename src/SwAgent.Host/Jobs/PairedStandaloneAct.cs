@@ -210,11 +210,7 @@ internal static class PairedStandaloneAct
                 }));
                 runtime.RequireComplete();
                 RequirePair(desired, cancel);
-                return Verify(() =>
-                {
-                    if (observationOnDisk.Verify(cancel).Count != 0)
-                        throw new IOException("The protected saved pair changed during the in-memory edit.");
-                });
+                return Verify(() => VerifyProtectedFiles(cancel));
             }
             catch (Exception error) when (enteredAct && PairedStandaloneRestore.IsObservedFailure(error))
             {
@@ -222,15 +218,12 @@ internal static class PairedStandaloneAct
                 try
                 {
                     using var fence = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    if (observationOnDisk.Verify(fence.Token).Count != 0)
-                    {
-                        journaledAttempt = 0;
-                        savedCoverageLost = true;
-                        report(new("pairedSavedFilesChanged", directory.Path,
-                            "The saved pair changed or could not be continuously observed. No automatic reload was attempted."));
-                    }
+                if (error is LiveEditDiskVerification.ChangedException)
+                    throw;
+                    VerifyProtectedFiles(fence.Token);
                 }
-                catch (Exception observationError) when (PairedStandaloneRestore.IsObservedFailure(observationError))
+                catch (Exception observationError) when (PairedStandaloneRestore.IsObservedFailure(observationError) &&
+                    observationError is not LiveEditDiskVerification.ChangedException)
                 {
                     journaledAttempt = 0;
                     savedCoverageLost = true;
@@ -246,6 +239,17 @@ internal static class PairedStandaloneAct
 
         void ReloadAndReplay(int index, PairedStandaloneRestore.Observed source, PairedStandaloneModelState target, CancellationToken token)
         {
+
+            void VerifyProtectedFiles(CancellationToken token)
+            {
+                var files = observationOnDisk!.Verify(token);
+                var changed = paths.Where((path, index) =>
+                {
+                    try { return LivePartWritePreflight.ReadFile(path) != original[index].Disk; }
+                    catch (Exception error) when (LiveEditDiskVerification.IsMissing(error)) { return true; }
+                });
+                LiveEditDiskVerification.RequireUnchanged(changed, files, report);
+            }
             if (savedCoverageLost)
                 throw new IOException("The exact saved pair lost file observation. The retained states were preserved.");
             var part = current.Parts[index];

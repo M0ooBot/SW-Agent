@@ -295,6 +295,7 @@ internal static class LivePartWriteAct
                     execute(runtime, values);
                     runtime.RequireComplete();
                     acknowledge(ChangeBoundary.Verifying);
+                    VerifyProtectedFile(cancel, report);
                     baseline.RequireCurrent(app, model);
                     using var after = Capture(model, cancel);
                     if (!after.Dirty || !LivePartDimension.SameValue(after.Metres, edit.Metres) ||
@@ -302,16 +303,40 @@ internal static class LivePartWriteAct
                         (stableResult is not null && !stableResult.SameModel(after, (PartDoc)model)) ||
                         !(rebuilt?.State ?? baseline.Baseline).GeometryChanged((PartDoc)model))
                         throw new IOException("The live part did not retain the expected dimension-only change and a changed solid.");
-                    RequireOriginal(cancel);
+                    VerifyProtectedFile(cancel, report);
                     current.RequireFiles(directory);
                 }
                 catch (Exception error) when (IsOperationFailure(error))
                 {
-                    ClosedStepAct.InspectFailedWrite(path, () => RequireOriginal(CancellationToken.None), report);
+                    if (error is not (LiveEditDiskVerification.ChangedException or LiveEditDiskVerification.CoverageException))
+                    {
+                        using var fence = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        try { VerifyProtectedFile(fence.Token, report); }
+                        catch (LiveEditDiskVerification.CoverageException) { /* The observer already named the affected file. */ }
+                        catch (Exception diagnostic) when (IsOperationFailure(diagnostic) &&
+                            diagnostic is not LiveEditDiskVerification.ChangedException)
+                        {
+                            report(new("coverageLost", path, diagnostic.Message));
+                        }
+                    }
                     throw;
                 }
                 return 0;
             });
+
+            void VerifyProtectedFile(CancellationToken token, Action<JobFinding> reportFinding)
+            {
+                SourceObservation sample;
+                try { sample = snapshot.VerifySource(token); }
+                catch (Exception error) when (LiveEditDiskVerification.IsMissing(error))
+                {
+                    reportFinding(new("protectedFileChanged", path,
+                        "The saved target disappeared during an in-memory operation. The initiator is unknown."));
+                    throw new LiveEditDiskVerification.ChangedException([path]);
+                }
+                LiveEditDiskVerification.RequireUnchanged(sample.Current == snapshot.Baseline ? [] : [path],
+                    sample.Findings, reportFinding);
+            }
         }
 
         void Restore()

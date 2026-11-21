@@ -941,6 +941,8 @@ internal sealed class JobRunner(JobRunnerServices services)
             {
                 WritePreflight.BusyException when !lost && !cancel.IsCancellationRequested =>
                     new JobError(ErrorCode.UserBusy, error.Message),
+                LiveEditDiskVerification.ChangedException when !lost && entered is not null =>
+                    new JobError(ErrorCode.VerifyFailed, error.Message),
                 _ when !lost && entered == ChangeBoundary.Verifying && run.Tool == PackageDryRunActRequest.Tool &&
                     error is not OperationCanceledException => new JobError(ErrorCode.VerifyFailed, error.Message),
                 _ when lost || cancel.IsCancellationRequested || entered == ChangeBoundary.Acting =>

@@ -326,6 +326,20 @@ all three saved paths reopened at 114,835.18 mm³ and the inventory was
 empty. See `standalone-bystander-save-semantics.json` and
 `standalone-release-bystander-save-cleanup.json` in the same directory.
 
+The standalone and paired in-memory edit verifiers distinguish a changed
+protected target from an unrelated save. After the durable act boundary,
+a change to a target's identity, saved fingerprint or observed file
+metadata returns `verify_failed` naming that path under
+`protectedFileChanged`. The paired route retains both archives and
+avoids reload in this case. An oplock break alone is loss of coverage
+and supplies no writer attribution. The native Save notification on a
+bystander also supplies no initiator. The installed Ctrl+S control above
+therefore reports `changedDuringJob` and retains the verified target
+receipt. The Windows regression uses an actual NTFS write to one of two
+disposable streams and confirms only the changed path is named. The
+registered raw Save3 request refused at preflight. That control did not
+execute a save through an admitted in-memory snippet.
+
 ## Release standalone subset
 
 The Release candidate accepts a clean, fully rebuilt standalone part when
