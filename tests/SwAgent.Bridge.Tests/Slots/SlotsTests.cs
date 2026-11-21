@@ -279,17 +279,39 @@ public sealed class SlotsTests
         var marker = bridge.DataRoot.InflightPath(SlotId.User);
         await Until(() => bridge.Host.Supervisor.Snapshot().Attached is not null, "the attach after ready"); // a marker is written only while attached
 
-        var (pending, _) = await client.CallAsync("sw_query", new { code = "sleep:1500" });
-        var id = pending["id"]!.GetValue<string>();
-        using (var json = JsonDocument.Parse(File.ReadAllBytes(marker)))
+        var (pending, submitError) = await client.CallAsync("sw_query", new { code = "holdoff" });
+        Assert.False(submitError, pending.ToJsonString());
+        Assert.True(JobId.TryParse(pending["id"]?.GetValue<string>(), out var job));
+        string? generation = null;
+        // The fake reports its hold only after receiving the Run whose marker the bridge writes first.
+        await Until(() =>
         {
-            Assert.Equal(id, json.RootElement.GetProperty("jobId").GetString());
+            var running = bridge.Host.Supervisor.Snapshot();
+            if (running.RunningJob != job || running.HoldOffDeadline is null)
+                return false;
+            generation = running.WorkerGeneration;
+            return generation is not null;
+        }, "the worker receiving the marked run");
+
+        bool released;
+        try
+        {
+            using var json = JsonDocument.Parse(File.ReadAllBytes(marker));
+            Assert.Equal(job.Value, json.RootElement.GetProperty("jobId").GetString());
             Assert.Equal(4242, json.RootElement.GetProperty("swPid").GetInt32());
         }
-        JsonObject final;
-        do
-            (final, _) = await client.CallAsync("sw_change", new { id, waitSeconds = 5 });
-        while (final["pending"] is not null);
+        finally
+        {
+            released = await bridge.Host.Supervisor.ReleaseInputAsync(job, generation!);
+        }
+        Assert.True(released);
+
+        var (final, resultError) = await client.CallAsync("sw_change", new { id = job.Value, waitSeconds = 5 });
+        for (var retry = 0; retry < 5 && final["pending"] is not null; retry++)
+            (final, resultError) = await client.CallAsync("sw_change", new { id = job.Value, waitSeconds = 5 });
+        Assert.False(resultError, final.ToJsonString());
+        Assert.Null(final["pending"]);
+        Assert.Equal("job continued after release", final["value"]?.GetValue<string>());
         Assert.False(File.Exists(marker));
     }
 
