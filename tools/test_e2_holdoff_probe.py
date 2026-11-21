@@ -78,3 +78,8 @@ class CaptureEvidenceTests(TestCase):
         capture["cleanupToken"] = "owned"
         self.assertEqual(probe.capture_reopen_request(capture, generated=True),
                          ("reopenRecordedCapture", {"fixture": "dimension", "cleanupToken": "owned"}))
+
+    def test_private_disk_measurement_does_not_replace_reopen_or_empty_inventory(self):
+        self.evidence["privateDiskVolumeM3"] = self.evidence.pop("diskVolumeM3")
+        del self.evidence["disk"]
+        self.assertFalse(probe.capture_fixture_passed(self.evidence))

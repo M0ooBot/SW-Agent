@@ -23,7 +23,7 @@ internal static class UndoProbeJob
     private static string? _folder;
     private static PreparedFixtureAuthority? _authority;
 #if HOLD_OFF_PROBE
-    private sealed record RecordedCaptureCleanup(string Token, string Path, JsonNode Sample, FileFingerprint File);
+    private sealed record RecordedCaptureCleanup(string Token, string Path, JsonObject Sample, FileFingerprint File);
     private static RecordedCaptureCleanup? _recordedCleanup;
 #endif
 
@@ -51,6 +51,10 @@ internal static class UndoProbeJob
         if (_folder is null || fixture.Length == 0)
             throw new InvalidOperationException("Prepare the undo probe on this instance first and name its fixture.");
         var path = Path.Combine(_folder, fixture + ".SLDPRT");
+#if HOLD_OFF_PROBE
+        if (action == "reopenRecordedCapture" && fixture == "dimension")
+            return ReopenRecordedCapture(app, path, cleanupToken!);
+#endif
         RequirePreparedPath(app, path);
         return action switch
         {
@@ -68,7 +72,6 @@ internal static class UndoProbeJob
             "captureRecordedUndo" or "captureRecordedUndoWithoutRebuild" when fixture == "dimension" =>
                 CaptureRecordedUndo(app, path,
                     avoidRebuild: action == "captureRecordedUndoWithoutRebuild", cancel),
-            "reopenRecordedCapture" when fixture == "dimension" => ReopenRecordedCapture(app, path, cleanupToken!),
             "restoreRoundTripControl" when fixture == "dimension" =>
                 LivePartRestoreProbe.Run(app, path, cancel),
 #endif
@@ -102,15 +105,16 @@ internal static class UndoProbeJob
                 evidence[key] = value?.DeepClone();
 
             evidence["stage"] = "verify-cleanup-state";
-            if (capture["after"] is JsonNode after && capture["sameSourceDisk"]?.GetValue<bool>() == true)
+            if (capture["after"] is JsonObject after && capture["sameSourceDisk"]?.GetValue<bool>() == true)
             {
                 var file = FileFingerprint.Read(path);
                 if (file.Sha256 != capture["sourceDiskAfterSha256"]?.GetValue<string>() ||
                     !JsonNode.DeepEquals(ReadActive(app, path, close: false), after))
                     throw new InvalidOperationException("The fixture changed after capture. The open window was preserved.");
                 var token = Guid.NewGuid().ToString("N");
-                _recordedCleanup = new(token, path, after.DeepClone(), file);
+                _recordedCleanup = new(token, path, (JsonObject)after.DeepClone(), file);
                 evidence["cleanupToken"] = token;
+                RecordPrivateDiskCopy(path, file, capture["copyPath"]!.GetValue<string>(), evidence);
             }
             else
             {
@@ -127,11 +131,35 @@ internal static class UndoProbeJob
         return evidence;
     }
 
+    private static void RecordPrivateDiskCopy(string path, FileFingerprint expected, string liveCopyPath, JsonObject evidence)
+    {
+        var directory = Path.GetDirectoryName(liveCopyPath)!;
+        var archive = Path.Combine(directory, "recorded-disk-25-" + Guid.NewGuid().ToString("N") + ".SLDPRT");
+        try
+        {
+            RequirePlainPath(directory, directory: true);
+            if (FileFingerprint.Read(path) != expected)
+                throw new IOException("The original disk file changed before the private disk copy.");
+            ClosedPartSnapshot.Copy(path, archive);
+            var actual = FileFingerprint.Read(archive);
+            if (actual.Identity == expected.Identity || actual.Length != expected.Length ||
+                actual.Sha256 != expected.Sha256 || FileFingerprint.Read(path) != expected)
+                throw new IOException("The private copy could not be verified against the saved disk file.");
+            evidence["privateDiskCopyPath"] = archive;
+            evidence["privateDiskCopySha256"] = actual.Sha256;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            evidence["privateDiskCopyError"] = ex.Message;
+        }
+    }
+
     private static JsonObject ReopenRecordedCapture(ISldWorks app, string path, string cleanupToken)
     {
         if (_recordedCleanup is not { } expected || expected.Token != cleanupToken ||
             !string.Equals(expected.Path, path, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("No matching recorded capture owns this cleanup.");
+        _recordedCleanup = null;
         var active = app.ActiveDoc;
         try
         {
@@ -139,8 +167,27 @@ internal static class UndoProbeJob
                 throw new InvalidOperationException("The recorded capture window is no longer the only document.");
             ActOnPrepared(app, path, model, () =>
             {
-                if (FileFingerprint.Read(path) != expected.File || !JsonNode.DeepEquals(Read(model), expected.Sample))
-                    throw new InvalidOperationException("The recorded capture fixture changed before cleanup. The open window was preserved.");
+                var observedFile = FileFingerprint.Read(path);
+                var observedSample = Read(model);
+                if (observedFile != expected.File || !JsonNode.DeepEquals(observedSample, expected.Sample))
+                {
+                    var changes = expected.Sample.Select(field => field.Key).Union(observedSample.Select(field => field.Key))
+                        .Where(key => expected.Sample.ContainsKey(key) != observedSample.ContainsKey(key) ||
+                            !JsonNode.DeepEquals(expected.Sample[key], observedSample[key]));
+                    var diagnostics = new
+                    {
+                        ChangedSampleFields = changes.ToArray(),
+                        FileIdentityChanged = observedFile.Identity != expected.File.Identity,
+                        FileLengthChanged = observedFile.Length != expected.File.Length,
+                        FileSha256Changed = observedFile.Sha256 != expected.File.Sha256,
+                        ExpectedFile = expected.File,
+                        ObservedFile = observedFile,
+                        ExpectedSample = expected.Sample,
+                        ObservedSample = observedSample,
+                    };
+                    throw new InvalidOperationException("The recorded capture fixture changed before cleanup. " +
+                        $"The open window was preserved. {JsonSerializer.Serialize(diagnostics)}");
+                }
                 ClosePrepared(app, path, model);
                 return true;
             });

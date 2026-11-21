@@ -140,9 +140,31 @@ with `recorded_undo_capture_control(avoid_rebuild=False)` for the stock flags.
 If Save3 returns a different file identity or verification fails, the probe
 reports the stage and baseline backup path. It preserves the open window
 when it cannot verify the same owned document and disk state for cleanup.
+The runner independently measures a verified private copy of the saved disk
+file and samples the original on either side of the live-volume read. When ownership
+checks pass but the sample or fingerprint differs, the cleanup refusal reports both.
+The private copy supplies disk geometry evidence even when the original
+remains open.
 The report marks this run as `recorded-api-undo`. Its
 `generatedControlPassed` result covers the generated fixture. The hand-Undo
 acceptance case remains separate.
+
+#### Recorded Undo results on SOLIDWORKS 2026 SP0
+
+All four runs reproduced a clean 20 mm live part after Undo at the same update
+stamp (148) as the 25 mm save. The captures occurred on fresh private fixtures.
+
+| Capture and verification | Observation |
+|---|---|
+| Standard silent copy | The copy measured 20 mm. Copying changed the original's save flag from clear to set and its stamp from 148 to 158. Its disk fingerprint held, it reopened at 25 mm, and cleanup ended with zero documents. |
+| Avoid rebuild, first trial | The copy returned warning 2 (`NeedsRebuild`), zero errors, and preserved both immediate source samples and the disk fingerprint. During subsequent verification the original became dirty. The cleanup guard preserved the window. |
+| Avoid rebuild, instrumented repeat | The 25 mm disk archive measured 139,895.80 mm³. Immediately before the live-volume read the original was clean at stamp 148. Immediately after, it was dirty at stamp 158. Both samples read 20 mm. The live part and its capture measured 114,835.18 mm³. Physical disk identity, length and SHA-256 matched through cleanup refusal. |
+| Avoid rebuild, volumes measured only on private copies | The independent disk archive and captured live copy measured 139,895.80 and 114,835.18 mm³, respectively. The original still read 20 mm, clean at stamp 148 after both measurements. Verified cleanup reopened the original disk path at 25 mm and the final inventory was empty. The copy still returned warning 2. |
+
+The last run isolates the side effect of measuring the original. It omits the
+direct live-volume check, so it is a diagnostic control. All warning-bearing
+copies remain outside the accepted live-write route. The operator authorized
+discarding the unsaved fixture changes in the two retained test windows.
 
 ## Standalone restore control
 

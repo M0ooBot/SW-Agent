@@ -206,26 +206,33 @@ if __name__ == "__main__":
         evidence = {"fixtureOrigin": fixture_origin, "failures": {}}
         generated = fixture_origin == "recorded-api-undo"
 
-        def collect(name, call):
+        def collect(name, call, *, diagnostic=False):
+            failure_key = "diagnosticFailures" if diagnostic else "failures"
             try:
                 payload = call()
                 if payload.get("ok") is False or payload.get("value") is None:
-                    evidence["failures"][name] = payload
+                    evidence.setdefault(failure_key, {})[name] = payload
                     return None
                 value = payload["value"]
                 evidence[name] = value
                 return value
             except Exception as error:
                 # Later evidence and cleanup can still succeed after an earlier call fails.
-                evidence["failures"][name] = f"{type(error).__name__}: {error}"
+                evidence.setdefault(failure_key, {})[name] = f"{type(error).__name__}: {error}"
                 return None
 
         capture = None
         try:
             capture = collect("capture", lambda: fixture(action, fixture="dimension"))
             if capture is not None:
+                if generated and capture.get("privateDiskCopyPath"):
+                    collect("privateDiskVolumeM3", lambda: measure(capture["privateDiskCopyPath"]), diagnostic=True)
                 if capture.get("after") is not None:
+                    if generated:
+                        collect("beforeLiveVolumeRead", lambda: fixture("sample", fixture="dimension"), diagnostic=True)
                     collect("liveVolumeM3", lambda: measure(capture["after"]["path"]))
+                    if generated:
+                        collect("afterLiveVolumeRead", lambda: fixture("sample", fixture="dimension"), diagnostic=True)
                 if capture.get("saved") and capture.get("saveErrors") == 0 and capture.get("copyExists"):
                     collect("copyVolumeM3", lambda: measure(capture["copyPath"]))
         finally:

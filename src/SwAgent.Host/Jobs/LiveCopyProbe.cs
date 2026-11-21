@@ -50,6 +50,7 @@ internal static class LiveCopyProbe
             if (!HasDepth(edited, 0.025) || edited["saveFlag"]?.GetValue<bool>() != true)
                 throw new InvalidOperationException($"The recording did not leave a dirty 25 mm fixture. Observed {edited}.");
             evidence["stage"] = "save-recorded-edit";
+            evidence["fileIdentityBeforeSave"] = original.Identity.ToString();
             UndoProbeJob.ActOnPrepared(app, path, model, () =>
             {
                 cancel.ThrowIfCancellationRequested();
@@ -63,7 +64,6 @@ internal static class LiveCopyProbe
                 return true;
             });
             evidence["stage"] = "verify-recorded-save-identity";
-            evidence["fileIdentityBeforeSave"] = original.Identity.ToString();
             var savedFile = FileFingerprint.Read(path);
             evidence["fileIdentityAfterSave"] = savedFile.Identity.ToString();
             if (savedFile.Identity != original.Identity)
