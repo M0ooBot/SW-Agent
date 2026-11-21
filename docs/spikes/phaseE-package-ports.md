@@ -71,6 +71,75 @@ requirements. The private-copy inspection left the CAD inventory empty.
 The recorded reasons are in
 `C:\SwAgentBuild\e2-open-upgrade-candidate\older-fixture-compatible.json`.
 
+### Opt-in open standalone part version upgrade
+
+The separate 2.2.0-e2.2 test package uses the same
+`upgrade-file-version` ID for both modes. Its exact SHA-256 ZIP pin is
+`CD8D085CE37656AAC7E85404362469051264AF5E63B163BCC876E3983C7E7475`.
+The installed manifest SHA-256 is
+`472036b689bcb699fc229cc57a73aca29aee5eb836c6494601640ce9ca013b64`.
+The script declaration and source SHA-256 is
+`d386cef882dce02f40aed3abca40de66e270d38b190be9200432555c558da3a6`.
+The worker requires `-p:EnableOpenPartVersionUpgradeCandidate=true`.
+The existing shipped package pin is separate from this candidate.
+
+The open mode admits one independently owned, already active saved part
+in its single `Default` configuration on SOLIDWORKS 2026 SP0. An older
+target must be clean and fully rebuilt. Before the in-place Save3, the
+worker compares an independent native reopen of the old saved file with
+the captured live content and solid. It retains separate live and saved
+archives and checks the exact current path and file identity before
+writing. Native verification checks the saved writer version, an
+independent reopened copy, unchanged live content and physical file
+identity. A separate confirmed restore can replace the archived bytes
+and reopen just the approved target. Already-current parts skip even
+when they have unsaved changes.
+
+The bounded native tutorial probe qualified a private exact copy of
+`tutorial/lesson1/tutor1a.sldprt` from the installed 2025 sample set.
+It measured native file version 18000 and an independently reopened
+volume of 432,000 mm³. The original sample's bytes and identity
+matched before and after copying. The first ordinary upgrade
+`c_01M7YZ8QR3A4Z83NDTSQA59Q3M` verified in the worker, but duplicate
+package fields prevented the Bridge from persisting its success.
+Restart finalized the historical record as partial with both exact
+archive paths. A subsequent independent native read found version
+19000 on the original scratch file identity. The fix merges matching
+provenance idempotently and finalizes malformed live receipts as
+partial with their retained archive paths.
+
+On a fresh copy, installed dry run `c_01M7YZQ70TD4FEEPC0FX7EAP1D`
+planned 18000 → 19000 and preserved the exact older file identity,
+hash, active window, clean flag and solid. A raw snippet using the
+same Kit body refused at preflight
+`c_01M7YZQ9VYFCVWQXNWDSZYE687`.
+Ordinary **Upgrade part** `c_01M7YZQA97HZR47TYM4YY2032S` preserved
+the same physical file and native viewport while producing verified
+version 19000 and SHA-256
+`B039A1EB18D20442AEDE32A3768B1773000D3E786183C343C54527079C40BC51`.
+The saved copy reopened at 432,000 mm³. Ordinary **Restore part**
+`c_01M7YZSF3RBXNV6J8GR0VC9CG3` restored version 18000, original
+SHA-256 `3D67B0437AE549FE23390C958DF6EBE574FCAE306ED0F948AFA37EBF33F115AE`,
+and the clean reopened model. The confirmed inverse
+`c_01M7YZV2235CTGGNCC79WNR336` restored the exact 19000 bytes and
+same clean volume.
+
+An ordinary native plane rename changed the live metadata while the
+update stamp stayed at 115. The same packaged write request
+`c_01M7YZY077PPFWYF3WPH9BH20H` skipped version 19000 without an
+approval or undo grant. It preserved the unsaved rename, dirty flag,
+viewport, geometry and saved hash. A separate disposable part also
+verified that both the dry and normal requests skip a current dirty
+target without changing its file identity or saved hash. After closing
+only the test part, a separate native read independently reopened the
+saved solid at the same volume. The same-ID closed no-op
+`c_01M7YZZMMGYVM4JDH3EXWNWR7R` skipped version 19000 and left the
+session empty. The traces are
+`C:\SwAgentBuild\e2-open-upgrade-candidate\native-open-upgrade-proof.json`,
+`C:\SwAgentBuild\e2-open-upgrade-candidate\open-upgrade-restart-partial.json`,
+`C:\SwAgentBuild\e2-open-upgrade-candidate\open-version-dirty-current.json`,
+and `C:\SwAgentBuild\e2-open-upgrade-candidate\open-upgrade-final-closed.json`.
+
 ## Configuration split staging
 
 The first isolated split control generated a private master with two

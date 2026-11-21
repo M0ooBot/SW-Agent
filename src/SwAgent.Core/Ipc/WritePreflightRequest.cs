@@ -91,7 +91,9 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         if (!declaration.Parameters.SetEquals(fields.Keys) || !fields.Remove(roles.Targets, out var targets))
             throw new ArgumentException($"{tool}: Supply exactly the declared scoped file parameters.");
         if (declaration.Signature == "upgrade" && (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1))
-            throw new ArgumentException($"{tool}: The reviewed upgrade candidate requires exactly one closed standalone part.");
+            throw new ArgumentException(package.Code == OpenPartVersionUpgrade.Code
+                ? $"{tool}: The reviewed upgrade candidate requires exactly one standalone part."
+                : $"{tool}: The reviewed upgrade candidate requires exactly one closed standalone part.");
         var targetValue = roles.SingleTarget ? targets :
             targets.ValueKind == JsonValueKind.Array && targets.GetArrayLength() == 1 ? targets[0] : default;
         var target = AsWindows(SnippetRequest.Text(targetValue, roles.Targets, 32_767, tool), caller, roles.Targets);

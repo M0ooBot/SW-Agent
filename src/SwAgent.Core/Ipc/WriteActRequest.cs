@@ -65,7 +65,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             throw new ArgumentException("Only the guarded built-in STEP export supports an approved open source.");
         if (NativeEdit?.UpgradeVersion == true
             ? Version is not { Saved: > 0 } version || version.Saved >= version.Latest || NativeBatch is not null || NativeClosure is not null ||
-                Package?.Id != PackagedFileProvenance.UpgradePartScriptId || Code != PackagedFileProvenance.UpgradePartSourceCode
+                Package?.Id != PackagedFileProvenance.UpgradePartScriptId ||
+                Code is not (PackagedFileProvenance.UpgradePartSourceCode or OpenPartVersionUpgrade.Code)
             : Version is not null)
             throw new ArgumentException("The file-version details must bind the exact reviewed closed upgrade.");
         ScriptRoles?.Validate(NativeEdit is not null, NativeBatch is not null, "dimension", "metres",

@@ -27,18 +27,22 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     {
         var initial = ReadModelState.Capture(model, full: true, cancel);
         var pendingRebuild = RequireStandalone(model, initial.Configuration, allowCleanPendingRebuild && !initial.Dirty);
-        var value = LivePartDimension.Read(model, dimension);
-        var qualified = model.Parameter(dimension);
-        string name;
-        try
+        var value = 0d;
+        var name = string.Empty;
+        if (dimension.Length != 0)
         {
-            if (qualified is not Dimension parameter || string.IsNullOrEmpty(parameter.FullName))
-                throw new IOException($"Could not bind the fully qualified dimension '{dimension}'.");
-            name = parameter.FullName;
+            value = LivePartDimension.Read(model, dimension);
+            var qualified = model.Parameter(dimension);
+            try
+            {
+                if (qualified is not Dimension parameter || string.IsNullOrEmpty(parameter.FullName))
+                    throw new IOException($"Could not bind the fully qualified dimension '{dimension}'.");
+                name = parameter.FullName;
+            }
+            finally { ComObjects.Release(qualified); }
+            if (!initial.Content!.Dimensions.Any(row => row.Name == name && LivePartDimension.SameValue(row.Value, value)))
+                throw new IOException($"Dimension '{dimension}' is missing from the complete live dimension inventory.");
         }
-        finally { ComObjects.Release(qualified); }
-        if (!initial.Content!.Dimensions.Any(row => row.Name == name && LivePartDimension.SameValue(row.Value, value)))
-            throw new IOException($"Dimension '{dimension}' is missing from the complete live dimension inventory.");
         var structure = LivePartStructure.Capture(model, cancel, compareRelations: compareStrict);
         var metadata = compareStrict ? ReadDocumentMetadata((PartDoc)model, model) : string.Empty;
         var solid = pendingRebuild ? null : LiveStepGeometry.Capture((PartDoc)model);
@@ -131,6 +135,9 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     {
         // SolidWorks includes the document title as the last FullName segment. The private native
         // copies have distinct titles to avoid its open-document collision behavior.
+        if (target.Length == 0)
+            return content.Dimensions.Select(row => row with { Name = WithoutDocument(row.Name) })
+                .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value);
         var last = target.LastIndexOf('@');
         if (last <= target.IndexOf('@'))
             throw new IOException("SolidWorks did not return a fully qualified part dimension name.");
@@ -141,6 +148,13 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
                 ? row with { Name = row.Name[..^suffix.Length] }
                 : throw new IOException("A dimension name is outside the standalone part."))
             .OrderBy(row => row.Name, StringComparer.Ordinal).ThenBy(row => row.Value);
+
+        static string WithoutDocument(string name)
+        {
+            var separator = name.LastIndexOf('@');
+            return separator > name.IndexOf('@') ? name[..separator] :
+                throw new IOException("SolidWorks returned a dimension without a stable owning feature and document.");
+        }
     }
 
     private static bool RequireStandalone(ModelDoc2 model, string? configuration, bool allowPendingRebuild)

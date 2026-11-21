@@ -109,6 +109,9 @@ internal static class Program
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
                     WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource,
+#if OPEN_PART_VERSION_UPGRADE_CANDIDATE
+                    OpenPartVersionUpgrade.Capability,
+#endif
 #if LIVE_PART_WRITE_CANDIDATE
                     LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
 #elif LIVE_PART_WRITE_RELEASE
@@ -138,8 +141,10 @@ internal static class Program
 #if FIRST_SAVE_OVERWRITE_CANDIDATE
                     FirstSaveWriteScope.OverwriteCapability,
 #endif
-#if CLOSED_RECIPE_PORT_CANDIDATE
+#if CLOSED_RECIPE_PORT_CANDIDATE || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     WriteCapabilities.PackagedNativeUpgrade,
+#endif
+#if CLOSED_RECIPE_PORT_CANDIDATE
                     ConfigurationSplitInspection.WriteCapability,
 #endif
                 ] : [],

@@ -49,8 +49,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         RunSubmissionAsync(session, new PackageSubmission(original, binding, timeoutMinutes), inlineWindow, clientCancel);
 
     public Task<ToolResult> RunPackagedFileWriteAsync(AgentSession session, ResolvedPackagedFileWrite package, JsonElement original,
-        TimeSpan inlineWindow, CancellationToken clientCancel) =>
-        RunSubmissionAsync(session, new ExportSubmission(original, package.Scope, package), inlineWindow, clientCancel);
+        TimeSpan inlineWindow, CancellationToken clientCancel, bool openUpgrade = false) =>
+        RunSubmissionAsync(session, openUpgrade ? new OpenUpgradeSubmission(original, package) :
+            new ExportSubmission(original, package.Scope, package), inlineWindow, clientCancel);
 
     public Task<ToolResult> RunConfigurationSplitAsync(AgentSession session, ResolvedConfigurationSplit split, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
@@ -511,7 +512,17 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ConfigurationSplitRecovery? splitIncomplete = null;
                 string preflightTool, publicTool, summary;
                 JsonElement preflight;
-                if (request is ExportSubmission snippet)
+                if (request is OpenUpgradeSubmission open)
+                {
+                    if (!open.Package.AllowOpenUpgrade || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, OpenPartVersionUpgrade.Capability))
+                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot upgrade an open native part."));
+                    var packageIdentity = open.Package.Provenance;
+                    livePart = new(instance, new(open.Package.Scope.Targets.Single(), "", 0, true),
+                        OpenUpgrade: new(packageIdentity.PackageVersion, packageIdentity.ManifestSha256, packageIdentity.ScriptSha256, open.Package.DryRun));
+                    preflight = livePart.ToPayload();
+                    (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, VerifiedScriptRequest.PackageTool, "Inspect open part version upgrade");
+                }
+                else if (request is ExportSubmission snippet)
                 {
                     packagedExport = snippet.Package;
                     provenance = packagedExport?.Provenance;
@@ -670,7 +681,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
                                 "The original loaded parent and worker capability are required for this child restore."));
                         livePart = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, manifestHash,
-                            approved.Plan.LoadedParent?.Path);
+                            approved.Plan.LoadedParent?.Path, approved.Plan.Scope.OpenUpgrade);
                         preflight = livePart.ToPayload();
                         (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, UndoTool, "Inspect live part backup restore");
                     }
@@ -730,7 +741,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
                 { LivePart = livePart, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
-                    SplitRestore = splitRestore, SplitIncomplete = splitIncomplete };
+                    SplitRestore = splitRestore, SplitIncomplete = splitIncomplete,
+                    OpenUpgradeTimeoutMinutes = (request as OpenUpgradeSubmission)?.Package.TimeoutMinutes };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -780,6 +792,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             try
             {
                 var observed = check.ToJson();
+                if (running.LivePart is { OpenUpgrade: { } openUpgrade, PriorChangeId: null } openPart &&
+                    observed.ContainsKey("openTarget"))
+                {
+                    if (!VerifiedOpenVersionInspection(observed, openPart.Edit.Target, openUpgrade.DryRun))
+                        throw new ArgumentException("The open-part version inspection did not match the package request.");
+                    return Finish(running, ChangeStage.Preflight, WithOpenUpgradePackage(check, openUpgrade));
+                }
                 if (running.PackagedExport is { Scope.NativeEdit.UpgradeVersion: true } upgrade &&
                     observed["closedStepInputs"] is { } upgradeEvidence && ClosedStepInputs.Read(upgradeEvidence) is { Version: { } version } upgradeInputs &&
                     PathIdentity.Comparer.Equals(upgradeInputs.Source, upgrade.Scope.Targets.Single()) &&
@@ -844,13 +863,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.LoadedAssembly is not null || running.SplitRestore is not null ? 10 :
+                    var minutes = running.OpenUpgradeTimeoutMinutes ?? (running.LoadedAssembly is not null || running.SplitRestore is not null ? 10 :
                         running.LivePart is not null || running.CreatedPart is not null || running.FirstSave is not null
                         ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId ?? running.FirstSave?.PriorChangeId) is null &&
                             running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
                             ? timeoutMinutes.GetInt32()
                             : 10
-                        : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
+                        : running.Split?.TimeoutMinutes ?? running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes);
                     var deadlines = minutes is { } timeout
                         ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;
@@ -866,7 +885,16 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     prepared.Nonce, prepared.PlanHash);
                 running.Job = actJob;
             }
-            return FinishAct(running, await JobResultAsync(actJob).ConfigureAwait(false));
+            var acted = await JobResultAsync(actJob).ConfigureAwait(false);
+            try { return FinishAct(running, acted); }
+            catch (Exception error) when (running.LivePart is not null && error is ArgumentException or JsonException)
+            {
+                if (changes.Find(running.Id) is not { Stage: ChangeStage.Acting or ChangeStage.Verifying } interrupted)
+                    throw;
+                return FinishInterruptedLive(running.Id, interrupted.Stage,
+                    ToolResult.Failure(ErrorCode.VerifyIncomplete, "The live part receipt could not be recorded. The retained archives require inspection.")
+                        .WithField("observation", acted.ToJson()));
+            }
 
             bool HasCurrentCapability()
             {
@@ -874,6 +902,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
                     (running.LoadedAssembly is null || HasCapability(state, running.Instance, running.WorkerGeneration,
                         WriteCapabilities.LoadedAssemblyRestore)) &&
+                    (running.LivePart?.OpenUpgrade is null || HasCapability(state, running.Instance, running.WorkerGeneration, OpenPartVersionUpgrade.Capability)) &&
                     (running.LivePart?.Edit.SaveToCurrentPath != true || HasCapability(state, running.Instance,
                         running.WorkerGeneration, LivePartWriteScope.SaveCapability)) &&
                     (running.LoadedChildParent is null || HasCapability(state, running.Instance,
@@ -1026,6 +1055,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         if (observed[LivePartWriteRequest.ApprovalField] is not { } evidence ||
             LivePartWritePlan.Read(evidence) is not { } plan || plan.Scope != scope)
             throw new ArgumentException("The observed live target differs from the requested scope.");
+        if (scope.OpenUpgrade is not null)
+            running.OpenUpgradePlan = plan;
         var nonce = Guid.NewGuid();
         var intent = new LivePartWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = intent.ToPayload();
@@ -1052,7 +1083,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         if (scope.PriorChangeId is not { } previous)
         {
-            var save = scope.Edit.SaveToCurrentPath ? Approval(running, "modifies-models",
+            var save = scope.OpenUpgrade is not null ? Approval(running, "upgrade native file version",
+                $"Upgrade the saved version from {plan.DiskVersion!.Value.Saved} to {plan.DiskVersion.Value.Latest}, keeping the exact part open.",
+                "Upgrade", scope.Edit.Target, OpenPartVersionUpgrade.Code,
+                [new("Save the open part in place", scope.Edit.Target, plan.Disk.Sha256),
+                 new("Separate saved and live archives", Path.Combine(backupsDirectory, running.Id), null)],
+                Path.GetDirectoryName(scope.Edit.Target)!, intent.PlanHash, 1) : scope.Edit.SaveToCurrentPath ? Approval(running, "modifies-models",
                 $"Save the current in-memory part to its existing path. The approved driving length is {DescribeRestoreLength(plan.LiveMetres)}.",
                 "Save", scope.Edit.Target, LivePartDimensionEdit.SaveCode,
                 [new("Save this open part in place", scope.Edit.Target, plan.Disk.Sha256),
@@ -1067,7 +1103,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var restoreLive = Path.Combine(history, "live-baseline.SLDPRT");
         var restoreDisk = plan.RestoreLive == plan.RestoreDisk ? restoreLive : Path.Combine(history, "backup.SLDPRT");
         var restoreLength = DescribeRestoreLength(plan.RestoreMetres!.Value);
-        var purpose = plan.LiveMetres == plan.RestoreMetres
+        var purpose = scope.OpenUpgrade is not null
+            ? $"Close and reopen the exact part and restore saved version {plan.RestoreSavedVersion} from the verified archive."
+            : plan.LiveMetres == plan.RestoreMetres
             ? $"Close and reopen the part at its current path and replace its saved file with the archived version. " +
               $"The visible part will show {scope.Edit.Dimension} at {restoreLength}" +
               (plan.RestoreDirty ? " with unsaved changes." : ".")
@@ -1524,6 +1562,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ReceiptText(receipt, "changeId") != running.Id ||
                 !IsSha256(ReceiptText(receipt, "manifestSha256")) ||
                 !PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), part.Edit.Target) ||
+                (part.OpenUpgrade is { } upgrade && !VerifiedOpenUpgrade(receipt, upgrade, running.OpenUpgradePlan)) ||
                 running.LoadedChildParent is { } parent &&
                 (!PathIdentity.Comparer.Equals(ReceiptText(receipt, "parent"), parent.Path) ||
                  !PathIdentity.Comparer.Equals(ReceiptText(receipt, "sibling"), parent.SiblingPath) ||
@@ -1536,8 +1575,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     : result);
             var canUndo = receipt["automaticUndo"] is null ||
                 receipt["automaticUndo"] is JsonValue available && available.TryGetValue<bool>(out var allowed) && allowed;
+            var verifiedReport = part.OpenUpgrade is { } package ? WithOpenUpgradePackage(result, package) : result;
             return changes.Finish(running.Id, stage, part.PriorChangeId is null ? "ok" : "restored",
-                canUndo, canUndo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id)).ToResult();
+                canUndo, canUndo ? WithUndoRoute(verifiedReport, running.Id) : WithBackupDirectory(verifiedReport, running.Id)).ToResult();
         }
         if (running.Package is { Binding: { DryRun: true } binding })
             return FinishDryRun(running, stage, result, binding);
@@ -1763,9 +1803,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishInterruptedLive(string id, ChangeStage stage, ToolResult result)
     {
         var lost = result.Error == ErrorCode.SwLost;
-        var report = WithBackupDirectory(result, id)
-            .WithField("liveBackup", JsonValue.Create(Path.Combine(backupsDirectory, id, "live-baseline.SLDPRT"))!)
-            .WithField("diskBackup", JsonValue.Create(Path.Combine(backupsDirectory, id, "backup.SLDPRT"))!);
+        var body = result.ToJson();
+        body["backupDir"] = Path.Combine(backupsDirectory, id);
+        body["liveBackup"] = Path.Combine(backupsDirectory, id, "live-baseline.SLDPRT");
+        body["diskBackup"] = Path.Combine(backupsDirectory, id, "backup.SLDPRT");
+        var report = ToolResult.FromPersisted(body, result.Error);
         return changes.Finish(id, stage, lost ? "sw_lost" : "partial", undoAvailable: false, report).ToResult();
     }
 
@@ -1855,6 +1897,36 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult Finish(RunningWrite running, ChangeStage stage, ToolResult report) =>
         changes.Finish(running.Id, stage, report.Error?.ToWire() ?? "ok", undoAvailable: false, WithPackage(report, running.Provenance)).ToResult();
 
+    internal static ToolResult WithOpenUpgradePackage(ToolResult result, OpenPartVersionUpgrade package)
+    {
+        var body = result.ToJson();
+        body["scriptId"] = UpgradeTargetInspection.ScriptId;
+        body["packageVersion"] = package.PackageVersion;
+        body["packageManifestSha256"] = package.ManifestSha256;
+        body["packageScriptSha256"] = package.ScriptSha256;
+        return ToolResult.FromPersisted(body, result.Error);
+    }
+
+    private static bool VerifiedOpenVersionInspection(JsonObject observed, string target, bool dryRun) =>
+        observed["openTarget"] is JsonValue open && open.TryGetValue<bool>(out var isOpen) && isOpen &&
+        PathIdentity.Comparer.Equals(ReceiptText(observed, "target"), target) &&
+        observed["dryRun"] is JsonValue dry && dry.TryGetValue<bool>(out var planned) && planned == dryRun &&
+        observed["skipped"] is JsonValue skip && skip.TryGetValue<bool>(out var skipped) && (dryRun || skipped) &&
+        observed["savedVersion"] is JsonValue saved && saved.TryGetValue<int>(out var savedVersion) && savedVersion > 0 &&
+        observed["writerVersion"] is JsonValue writer && writer.TryGetValue<int>(out var writerVersion) &&
+        savedVersion <= writerVersion && skipped == (savedVersion == writerVersion) &&
+        IsSha256(ReceiptText(observed, "savedSha256"));
+
+    internal static bool VerifiedOpenUpgrade(JsonObject receipt, OpenPartVersionUpgrade package, LivePartWritePlan? plan) =>
+        plan?.DiskVersion is { } before &&
+        receipt["beforeSavedVersion"] is JsonValue prior && prior.TryGetValue<int>(out var oldVersion) && oldVersion == before.Saved &&
+        receipt["savedVersion"] is JsonValue saved && saved.TryGetValue<int>(out var savedVersion) &&
+        savedVersion == (plan.RestoreSavedVersion ?? before.Latest) &&
+        receipt["writerVersion"] is JsonValue writer && writer.TryGetValue<int>(out var writerVersion) && writerVersion == before.Latest &&
+        ReceiptText(receipt, "packageVersion") == package.PackageVersion &&
+        ReceiptText(receipt, "packageManifestSha256") == package.ManifestSha256 &&
+        ReceiptText(receipt, "packageScriptSha256") == package.ScriptSha256;
+
     private static ToolResult WithPackage(ToolResult result, PackagedFileProvenance? package)
     {
         if (package is null)
@@ -1919,6 +1991,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private sealed record ApprovedStepOutput(WriteRecoveryRequest Request, PackagedFileProvenance? Package);
 
     private abstract record Submission(JsonElement Original);
+    private sealed record OpenUpgradeSubmission(JsonElement Original, ResolvedPackagedFileWrite Package) : Submission(Original);
     private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedFileWrite? Package = null) : Submission(Original);
     private sealed record DocumentSubmission(JsonElement Original, DocumentWriteInspection Scope, LivePartDimensionEdit? Edit,
         UntitledPartFirstSave? FirstSave) : Submission(Original);
@@ -1949,6 +2022,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WriteNativeClosure? NativeClosure { get; set; }
         public WriteLoadedAssembly? LoadedAssembly { get; set; }
         public LivePartWriteScope? LivePart { get; init; }
+        public LivePartWritePlan? OpenUpgradePlan { get; set; }
+        public int? OpenUpgradeTimeoutMinutes { get; init; }
         public LivePartLoadedParent? LoadedChildParent { get; set; }
         public CreatedPartWriteScope? CreatedPart { get; init; }
         public FirstSaveWriteScope? FirstSave { get; init; }

@@ -50,10 +50,12 @@ internal sealed record JobRunnerServices(
     internal bool LoadedChildWrites { get; init; }
     internal bool LoadedAssemblyRestores { get; init; }
     internal bool LivePartSaves { get; init; }
+    internal bool OpenPartVersionUpgrades { get; init; }
     internal bool CreatedPartWrites { get; init; }
     internal bool CreatedDocumentTypeWrites { get; init; }
     internal bool QualifiedAssemblyWrites { get; init; }
     internal bool ClosedRecipePorts { get; init; }
+    internal bool ClosedPartUpgrades { get; init; }
     internal bool FirstSaveWrites { get; init; }
     internal bool FirstSaveOverwrites { get; init; }
 
@@ -113,7 +115,7 @@ internal sealed class JobRunner(JobRunnerServices services)
 #endif
             JobKind.Test => await RunOnStaAsync(run, total, () => ExecuteTest(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WritePreflightRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
-            JobKind.Tool when run.Tool is UpgradeTargetInspection.Tool or DocumentWriteInspection.Tool or ConfigurationSplitInspection.Tool => await RunOnStaAsync(run, total,
+            JobKind.Tool when run.Tool is UpgradeTargetInspection.Tool or DocumentWriteInspection.Tool or ConfigurationSplitInspection.Tool or OpenPartVersionUpgrade.RouteTool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunPreflightRequest.Tool => await RunOnStaAsync(run, total,
                 () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
@@ -356,7 +358,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
-        if ((request.Plan.NativeEdit?.UpgradeVersion == true && !services.ClosedRecipePorts) ||
+        if ((request.Plan.NativeEdit?.UpgradeVersion == true && !services.ClosedPartUpgrades) ||
             services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The controlled STEP executor is unavailable."),
                 new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
@@ -469,6 +471,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
         if (!services.LivePartWrites || request.Plan.Scope.Edit.SaveToCurrentPath && !services.LivePartSaves ||
             request.Plan.LoadedParent is not null && !services.LoadedChildWrites ||
+            request.Plan.Scope.OpenUpgrade is not null && !services.OpenPartVersionUpgrades ||
             services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), JobTiming.Zero);
 
@@ -477,8 +480,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
             using var compiled = restoring ? null : await Task.Run(
-                () => queries.GetOrCompileScript(request.Plan.Scope.Edit.SaveToCurrentPath
-                    ? LivePartDimensionEdit.SaveCode : LivePartDimensionEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+                () => queries.GetOrCompileScript(request.Plan.Scope.OpenUpgrade is not null ? OpenPartVersionUpgrade.Code :
+                    request.Plan.Scope.Edit.SaveToCurrentPath ? LivePartDimensionEdit.SaveCode : LivePartDimensionEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
             if (compiled is { Succeeded: false })
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
             return await RunOnStaAsync(run, total, () =>
@@ -864,7 +867,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (!services.LivePartWrites)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), clock.ElapsedMilliseconds);
                 var scope = LivePartWriteScope.Parse(run.Payload);
-                if (scope.Edit.SaveToCurrentPath && !services.LivePartSaves)
+                if ((scope.Edit.SaveToCurrentPath && !services.LivePartSaves) ||
+                    (scope.OpenUpgrade is not null && !services.OpenPartVersionUpgrades))
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The explicit open-part save is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
                 if (scope.Instance != new InstanceRef(instance.Pid, instance.Started))
@@ -888,6 +892,13 @@ internal sealed class JobRunner(JobRunnerServices services)
                     refusal ?? inspection.ClosedProfileError ?? "The request is outside the supported document write profile."),
                     clock.ElapsedMilliseconds);
             }
+            if (run.Tool == OpenPartVersionUpgrade.RouteTool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                var target = UpgradeTargetInspection.Parse(run.Payload).Single();
+                return new Outcome(OpenPartVersionRead.Route(target, instance, cancel), null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Tool == UpgradeTargetInspection.Tool)
             {
                 if (instance is null)
@@ -905,7 +916,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     clock.ElapsedMilliseconds, 0, null);
             }
             var request = WritePreflightRequest.Parse(run.Payload);
-            if (request.NativeEdit?.UpgradeVersion == true && !services.ClosedRecipePorts)
+            if (request.NativeEdit?.UpgradeVersion == true && !services.ClosedPartUpgrades)
                 return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed recipe port is unavailable."), clock.ElapsedMilliseconds);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);

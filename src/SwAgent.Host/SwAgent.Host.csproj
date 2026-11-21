@@ -21,6 +21,9 @@
   </PropertyGroup>
 
   <!-- Opt-in E2 hold-off probe. The test harness is excluded from ordinary builds. -->
+  <PropertyGroup Condition="'$(EnableOpenPartVersionUpgradeCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);OPEN_PART_VERSION_UPGRADE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
     <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
   </PropertyGroup>

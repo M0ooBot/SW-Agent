@@ -47,6 +47,15 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
         if (WritePreflight.Contains(data.Root, path))
             throw new IOException("A live write cannot target the private SW-Agent data root.");
         var disk = ReadFile(path);
+        var upgrade = scope.OpenUpgrade;
+        var version = upgrade is null ? (NativePartVersion?)null : WritePreflight.ReadVersion(app, path, cancel);
+        if (scope.PriorChangeId is null && version is { IsCurrent: true } currentVersion)
+        {
+            OpenPartVersionRead.RequireActive(app, path);
+            if (ReadFile(path) != disk)
+                throw new IOException("The already-current saved part changed during inspection.");
+            return OpenPartVersionRead.Report(path, disk, currentVersion, upgrade!.DryRun);
+        }
         var scopeUi = new UiDocumentScope();
         LivePartState? before = null;
         LivePartBystander? other = null;
@@ -66,13 +75,15 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
                 RequireInventory(app, scopeUi, selected.Document, other);
                 before = LivePartState.Capture(model, scope.Edit.Dimension, cancel,
                     allowCleanPendingRebuild: !StableRelease && scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath,
-                    compareStrict: StableRelease);
+                    compareStrict: StableRelease || upgrade is not null);
+                if (upgrade is not null && before.Dirty)
+                    throw new IOException("The older open version target must have a clean, fully rebuilt live model.");
                 RequireObservedDirty(scope, model, before, disk);
                 RequireInventory(app, scopeUi, selected.Document, other);
                 return selected;
             });
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
-            if (StableRelease)
+            if (StableRelease || upgrade is not null)
             {
                 if (archive is null && !scope.Edit.SaveToCurrentPath && before!.Dirty)
                     throw new IOException("The standalone edit requires a clean fully rebuilt baseline and leaves the saved part unchanged.");
@@ -83,7 +94,7 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             var bytes = archive is null ? checked(disk.Length * (scope.Edit.SaveToCurrentPath ? 5 : 3)) :
                 checked(disk.Length * 5 + archive.Live.Length + archive.RestoreDisk.Length * 2);
             WritePreflight.RequireBackupCapability(data, ClosedStepAct.Identity(disk.Identity), bytes);
-            if (archive is null)
+            if (archive is null && upgrade is null)
             {
                 var requestedLength = LivePartDimension.SameValue(before!.Metres, scope.Edit.Metres);
                 if (scope.Edit.SaveToCurrentPath && (!requestedLength || !before.Dirty))
@@ -93,8 +104,15 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             }
             if (ReadFile(path) != disk)
                 throw new IOException("The saved part changed during preflight.");
+            if (upgrade?.DryRun == true)
+            {
+                before!.Dispose();
+                scopeUi.Dispose();
+                return OpenPartVersionRead.Report(path, disk, version!.Value, dryRun: true);
+            }
             var observed = new LivePartWritePlan(scope, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
-                disk, before!.Metres, before.Dirty, archive?.RestoreDisk, archive?.Live, archive?.Metres, archive?.RestoreDirty ?? false);
+                disk, before!.Metres, before.Dirty, archive?.RestoreDisk, archive?.Live, archive?.Metres, archive?.RestoreDirty ?? false,
+                DiskVersion: version, RestoreSavedVersion: archive?.DiskSavedVersion);
             pending?.Dispose();
             pending = new(observed, scopeUi, current.Document, current, before, other);
             _ = ExpireAsync(sta, observed.Token);
@@ -131,7 +149,7 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
     {
         RequireCurrent(app, model);
         using var current = LivePartState.Capture(model, plan.Scope.Edit.Dimension, cancel,
-            allowCleanPendingRebuild: baseline.RequiresPrivateRebuild, compareStrict: StableRelease);
+            allowCleanPendingRebuild: baseline.RequiresPrivateRebuild, compareStrict: StableRelease || plan.Scope.OpenUpgrade is not null);
         if (!baseline.SameLiveState(current, (PartDoc)model) || ReadFile(plan.Scope.Edit.Target) != plan.Disk)
             throw new IOException("The live or saved baseline changed since preflight.");
         RequireObservedDirty(plan.Scope, model, current, plan.Disk);

@@ -12,6 +12,7 @@ namespace SwAgent.Host.Jobs;
 internal sealed record LivePartBackup(string ChangeId, string PlanHash, string Target, string Dimension,
     WriteFileIdentity Directory, WriteFileState Disk, WriteFileState Live, double Metres, bool Dirty, bool Pair, DateTime DiskModifiedUtc,
     string? ExpectedResultSha256 = null, bool? ExpectedResultDirty = null, string? ExpectedResultDiskSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? DiskSavedVersion = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LivePartLoadedParent? ExpectedLoadedParent = null)
 {
     internal const string DiskLeaf = "backup.SLDPRT";
@@ -40,6 +41,8 @@ internal sealed record LivePartBackup(string ChangeId, string PlanHash, string T
         if (manifest is null || manifest.ChangeId != scope.PriorChangeId || manifest.PlanHash != scope.PriorPlanHash ||
             !PathIdentity.Comparer.Equals(manifest.Target, scope.Edit.Target) || manifest.Dimension != scope.Edit.Dimension ||
             !double.IsFinite(manifest.Metres) ||
+            (scope.OpenUpgrade is null ? manifest.DiskSavedVersion is not null :
+                manifest.DiskSavedVersion is not > 0 || !manifest.Pair || manifest.Dirty) ||
             (scope.PriorLoadedParent is null ? manifest.ExpectedLoadedParent is not null :
                 !PathIdentity.Comparer.Equals(scope.PriorLoadedParent, manifest.ExpectedLoadedParent?.Path)))
             throw new IOException("The retained live part manifest does not match this change and target.");

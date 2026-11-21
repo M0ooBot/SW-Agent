@@ -144,7 +144,7 @@ internal sealed class LivePartKitRuntime(ISldWorks app, ModelDoc2 model, LivePar
 }
 
 internal sealed class LivePartKitSaveRuntime(ISldWorks app, CallerContext caller, string target, Action save,
-    CancellationToken cancel) : ILivePartSaveRuntime
+    CancellationToken cancel, bool upgrade = false) : ILivePartSaveRuntime, IOpenPartUpgradeRuntime
 {
     private bool _attempted;
     internal bool Saved { get; private set; }
@@ -152,10 +152,14 @@ internal sealed class LivePartKitSaveRuntime(ISldWorks app, CallerContext caller
     public CallerContext Caller => caller;
     public CancellationToken Cancel => cancel;
 
-    public void SaveOpenPart(SwPath source)
+    public void SaveOpenPart(SwPath source) => Save(source, versionUpgrade: false);
+
+    public void UpgradeOpenPartVersion(SwPath source) => Save(source, versionUpgrade: true);
+
+    private void Save(SwPath source, bool versionUpgrade)
     {
         cancel.ThrowIfCancellationRequested();
-        if (_attempted || !PathIdentity.Comparer.Equals(source.WindowsPath, target))
+        if (versionUpgrade != upgrade || _attempted || !PathIdentity.Comparer.Equals(source.WindowsPath, target))
             throw new IOException("The save call does not match the single approved open part.");
         _attempted = true;
         save();

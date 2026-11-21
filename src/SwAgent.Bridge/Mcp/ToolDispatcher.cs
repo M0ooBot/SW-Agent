@@ -208,8 +208,21 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 {
                     if (services.Writes is not { } packageWrites)
                         return new(ToolResult.Failure(ErrorCode.BridgeUnavailable, "The packaged write gate is unavailable."));
+                    var openUpgrade = false;
+                    if (packagedExport.AllowOpenUpgrade)
+                    {
+                        var route = await RunJobAsync(services.Slots.User, session, OpenPartVersionUpgrade.RouteTool, JobKind.Tool,
+                            UpgradeTargetInspection.Bind(args.ObjectValue("params"), session.Caller), ReadToolDeadlines, progress,
+                            cancellationToken, packagedExport.Scope.Targets).ConfigureAwait(false);
+                        if (!route.Final)
+                            return new(ToolResult.Failure(ErrorCode.SwBusy, "The upgrade target is still being inspected. No write was started."));
+                        if (!route.Result.Ok)
+                            return route;
+                        if (route.Result.ToJson()["openTarget"] is not JsonValue targetMode || !targetMode.TryGetValue(out openUpgrade))
+                            return new(ToolResult.Failure(ErrorCode.PreflightFailed, "The worker did not establish ownership of the upgrade target."));
+                    }
                     var report = await packageWrites.RunPackagedFileWriteAsync(session, packagedExport,
-                        args.ToPayload(), services.Options.InlineWindow, cancellationToken).ConfigureAwait(false);
+                        args.ToPayload(), services.Options.InlineWindow, cancellationToken, openUpgrade).ConfigureAwait(false);
                     return new(services.Cut.Apply(report, report.ToJson()["changeId"]?.GetValue<string>() ?? JobId.New().Value, session.Caller));
                 }
                 if (packaged.Write is { } binding)

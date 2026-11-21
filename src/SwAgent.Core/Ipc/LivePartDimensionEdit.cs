@@ -40,12 +40,20 @@ public sealed record LivePartDimensionEdit(string Target, string Dimension, doub
     }
 
     /// <summary>Validates the bound parameters on both sides of the worker boundary.</summary>
-    public void Validate()
+    public void Validate() => Validate(versionUpgrade: false);
+
+    internal void Validate(bool versionUpgrade)
     {
         if (!PathTranslator.TryToWindows(Target, CallerInfo.Windows, out var normalized, out _) ||
             !PathIdentity.Comparer.Equals(normalized, Target) ||
             !string.Equals(Path.GetExtension(Target), ".sldprt", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("This edit requires one saved open part.");
-        new ClosedPartEdit(Dimension, Metres).Validate();
+        if (versionUpgrade)
+        {
+            if (!SaveToCurrentPath || Dimension != string.Empty || Metres != 0)
+                throw new ArgumentException("A version upgrade cannot authorize a dimension change.");
+        }
+        else
+            new ClosedPartEdit(Dimension, Metres).Validate();
     }
 }

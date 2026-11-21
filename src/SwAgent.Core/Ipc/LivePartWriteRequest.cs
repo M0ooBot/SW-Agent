@@ -9,7 +9,8 @@ namespace SwAgent.Core.Ipc;
 /// <summary>The live target and optionally the previous change whose backed up state should be restored.</summary>
 public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionEdit Edit, string? PriorChangeId = null,
     string? PriorPlanHash = null, string? PriorManifestHash = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorLoadedParent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PriorLoadedParent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OpenPartVersionUpgrade? OpenUpgrade = null)
 {
     /// <summary>The internal STA preflight job.</summary>
     public const string Tool = "live_part_write_preflight";
@@ -42,7 +43,10 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
             (PriorChangeId is null) != (PriorPlanHash is null) || (PriorChangeId is null) != (PriorManifestHash is null) ||
             PriorChangeId is not null && (!WriteActRequest.IsChangeId(PriorChangeId) || !IsHash(PriorPlanHash) || !IsHash(PriorManifestHash)))
             throw new ArgumentException("The live part scope is invalid.");
-        Edit.Validate();
+        Edit.Validate(versionUpgrade: OpenUpgrade is not null);
+        OpenUpgrade?.Validate();
+        if (OpenUpgrade?.DryRun == true && PriorChangeId is not null)
+            throw new ArgumentException("An open version inspection cannot restore a live part.");
         if (PriorLoadedParent is not null && (PriorChangeId is null || Edit.SaveToCurrentPath ||
             !LivePartLoadedParent.IsNativePath(PriorLoadedParent, ".sldasm")))
             throw new ArgumentException("The retained loaded-child scope is invalid.");
@@ -78,7 +82,9 @@ public sealed record LivePartLoadedParent(string Path, WriteFileState Disk, stri
 /// <summary>Evidence presented and bound before the worker starts its durable backups.</summary>
 public sealed record LivePartWritePlan(LivePartWriteScope Scope, string Token, WriteFileState Disk, double LiveMetres, bool Dirty,
     WriteFileState? RestoreDisk = null, WriteFileState? RestoreLive = null, double? RestoreMetres = null, bool RestoreDirty = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LivePartLoadedParent? LoadedParent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LivePartLoadedParent? LoadedParent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? DiskVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? RestoreSavedVersion = null)
 {
     /// <summary>Hashes the exact approved evidence for the durable boundary.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -112,6 +118,16 @@ public sealed record LivePartWritePlan(LivePartWriteScope Scope, string Token, W
                   RestoreMetres is not { } value || !double.IsFinite(value)))
             throw new ArgumentException("The observed live part plan is invalid.");
         Scope.Validate();
+        if (Scope.OpenUpgrade is null)
+        {
+            if (DiskVersion is not null || RestoreSavedVersion is not null)
+                throw new ArgumentException("Version observations require the exact open upgrade scope.");
+        }
+        else if (Dirty || RestoreDirty || LiveMetres != 0 ||
+            DiskVersion is not { Saved: > 0, Latest: > 0 } version || version.Saved > version.Latest ||
+            (Scope.PriorChangeId is null ? version.IsCurrent || RestoreSavedVersion is not null :
+                RestoreSavedVersion is not { } restored || restored <= 0 || restored > version.Latest || restored == version.Saved))
+            throw new ArgumentException("The approved open version transition is invalid.");
     }
 }
 
@@ -134,7 +150,7 @@ public sealed record LivePartWriteRequest(string ChangeId, string OwnerSessionId
         if (SnippetRequest.Fields(payload, Tool).Count != 5)
             throw new ArgumentException("Unexpected live part approval fields.");
         var request = payload.Deserialize(IpcJsonContext.Default.LivePartWriteRequest);
-        if (request?.Plan is null || !WriteActRequest.IsChangeId(request.ChangeId) ||
+        if (request?.Plan is null || request.Plan.Scope?.OpenUpgrade?.DryRun == true || !WriteActRequest.IsChangeId(request.ChangeId) ||
             request.ChangeId == request.Plan.Scope?.PriorChangeId || string.IsNullOrWhiteSpace(request.OwnerSessionId) ||
             !Guid.TryParseExact(request.Nonce, "N", out var nonce) || nonce == Guid.Empty ||
             !string.Equals(request.PlanHash, request.Plan.ComputeHash(), StringComparison.Ordinal))

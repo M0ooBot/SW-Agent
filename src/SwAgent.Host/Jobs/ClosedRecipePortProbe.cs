@@ -1,4 +1,5 @@
 #if HOLD_OFF_PROBE && CLOSED_RECIPE_PORT_CANDIDATE
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
@@ -25,6 +26,8 @@ internal static class ClosedRecipePortProbe
         return args.GetProperty("action").GetString() switch
         {
             "prepareUpgrade" => PrepareUpgrade(app, cancel),
+            "qualifyOpenUpgrade" => QualifyOpenUpgrade(app, hidden, cancel),
+            "qualifyTutorialOpenUpgrade" => QualifyOpenUpgrade(app, hidden, cancel, tutorials: true),
             "measureUpgrade" => Measure(app, args, cancel),
             "prepareSplit" => PrepareSplit(app, args, writableHidden, cancel),
             "measureSplit" => SplitState(app, RequireSplit(args), cancel),
@@ -299,6 +302,60 @@ internal static class ClosedRecipePortProbe
             version != WritePreflight.ReadVersion(app, fixture, cancel) || app.GetDocumentCount() != 0)
             throw new IOException("The independent previous-version fixture failed verification.");
         return State(app, fixture, cancel);
+    }
+
+    private static JsonObject QualifyOpenUpgrade(ISldWorks app, HiddenDoc<ModelDoc2> hidden, CancellationToken cancel,
+        bool tutorials = false)
+    {
+        var library = tutorials
+            ? @"C:\Users\Public\Documents\SOLIDWORKS\SOLIDWORKS 2025\samples"
+            : @"C:\ProgramData\SolidWorks\SOLIDWORKS 2025\design library\parts";
+        string[] directories = tutorials
+            ? [Path.Combine("tutorial", "lesson1"), "introsw", Path.Combine("tutorial", "introtosw")]
+            : ["hardware", "inserts", "knobs", Path.Combine("sheetmetal", "lofted bends")];
+        using var root = OutputDirectory.Pin(Root, FileObjectIdentity.ReadDirectory(Root));
+        var refused = new JsonArray();
+        foreach (var source in directories.Select(directory => Path.Combine(library, directory))
+                     .Where(Directory.Exists).SelectMany(directory =>
+                         Directory.EnumerateFiles(directory, "*.sldprt").Order(StringComparer.OrdinalIgnoreCase)).Take(24))
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                var version = WritePreflight.ReadVersion(app, source, cancel);
+                if (version.IsCurrent || (!tutorials && version.Saved != 18000) || version.Latest != 19000 ||
+                    ComObjects.AsStrings(app.GetConfigurationNames(source)) is not ["Default"])
+                    throw new IOException("The sample is not in the required older format and one Default configuration.");
+                var original = FileFingerprint.Read(source);
+                using var folder = root.CreateChild("phaseE-recipe-" + Guid.NewGuid().ToString("N"));
+                var fixture = Path.Combine(folder.Path, "upgrade.SLDPRT");
+                ClosedPartSnapshot.Copy(source, fixture);
+                var copied = FileFingerprint.Read(fixture);
+                var content = hidden.With(fixture, model =>
+                {
+                    using var state = LivePartState.Capture(model, "", cancel, compareStrict: true);
+                    if (state.Dirty)
+                        throw new IOException("The older sample opened dirty.");
+                    return state.NativeContentSha256();
+                }, cancel);
+                if (copied.Identity == original.Identity || copied.Sha256 != original.Sha256 ||
+                    original != FileFingerprint.Read(source) || copied != FileFingerprint.Read(fixture) ||
+                    version != WritePreflight.ReadVersion(app, fixture, cancel))
+                    throw new IOException("The independent fixture did not retain the source format and bytes.");
+                var qualified = State(app, fixture, cancel);
+                qualified["source"] = source;
+                qualified["nativeContentSha256"] = content;
+                qualified["refused"] = refused;
+                return qualified;
+            }
+            catch (Exception error) when (error is IOException or ArgumentException or COMException)
+            {
+                if (app.GetDocumentCount() != 0)
+                    throw;
+                refused.Add(new JsonObject { ["sample"] = Path.GetFileName(source), ["reason"] = error.Message });
+            }
+        }
+        return new JsonObject { ["eligible"] = false, ["refused"] = refused, ["documentCount"] = 0 };
     }
 
     private static JsonObject Measure(ISldWorks app, JsonElement args, CancellationToken cancel)

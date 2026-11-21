@@ -4,9 +4,11 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -26,6 +28,9 @@ internal static class LivePartWriteAct
         var app = (ISldWorks)instance.App;
         var restoring = scope.PriorChangeId is not null;
         var saving = !restoring && edit.SaveToCurrentPath;
+        var upgrade = scope.OpenUpgrade is not null;
+        var diskVersion = plan.DiskVersion;
+        var expectedSavedVersion = restoring ? plan.RestoreSavedVersion : diskVersion?.Latest;
         var resultingDisk = plan.RestoreDisk ?? plan.Disk;
         string? verifiedSaveCopy = null;
         using var baseline = LivePartWritePreflight.Take(plan);
@@ -36,6 +41,8 @@ internal static class LivePartWriteAct
             snapshot.Baseline.Length != plan.Disk.Length || snapshot.Baseline.Sha256 != plan.Disk.Sha256 ||
             snapshot.BackupState.Length != plan.Disk.Length || snapshot.BackupState.Sha256 != plan.Disk.Sha256)
             throw new IOException("The saved part changed after approval.");
+        if (diskVersion is { } oldVersion && WritePreflight.ReadVersion(app, snapshot.Backup, cancel) != oldVersion)
+            throw new IOException("The exact archived native file does not have the approved saved version.");
         var currentLivePath = Path.Combine(directory.Path, LivePartBackup.LiveLeaf);
         using var rebuilt = baseline.Baseline.RequiresPrivateRebuild
             ? LivePartRebuildBackup.Capture(baseline, app, path, edit.Dimension, currentLivePath, directory, hidden, writableHidden, cancel)
@@ -45,7 +52,7 @@ internal static class LivePartWriteAct
             : rebuilt.Archive;
         var diskState = new WriteFileState(StepOutputInventory.Wire(snapshot.BackupState.Identity),
             snapshot.BackupState.Length, snapshot.BackupState.Sha256);
-        using var stableResult = LivePartWritePreflight.StableRelease
+        using var stableResult = LivePartWritePreflight.StableRelease || upgrade
             ? RehearseStableResult()
             : null;
         var expectedResult = stableResult?.NativeContentSha256();
@@ -53,7 +60,7 @@ internal static class LivePartWriteAct
             StepOutputInventory.Wire(directory.Identity), diskState, liveState, plan.LiveMetres, plan.Dirty,
             restoring || saving || LivePartWritePreflight.StableRelease, snapshot.ModifiedUtc,
             expectedResult, expectedResult is null ? null : restoring ? plan.RestoreDirty : !saving,
-            expectedResult is null || saving ? null : resultingDisk.Sha256);
+            expectedResult is null || saving ? null : resultingDisk.Sha256, DiskSavedVersion: diskVersion?.Saved);
         if (rebuilt is not null)
             ProveReplay(snapshot.Backup, current.Disk, rebuilt.State, dirty: true);
         var manifestDigest = current.Commit(directory);
@@ -108,6 +115,21 @@ internal static class LivePartWriteAct
             ["liveBackupRebuiltPrivately"] = rebuilt is not null,
             ["automaticUndo"] = undoAvailable,
         };
+        if (upgrade)
+        {
+            receipt["summary"] = restoring ? "Restored the approved native version and verified the reopened part." :
+                "Upgraded the native file version in place and independently verified the saved part.";
+            receipt.Remove("dimension");
+            receipt.Remove("beforeMetres");
+            receipt.Remove("afterMetres");
+            receipt["openTarget"] = true;
+            receipt["beforeSavedVersion"] = diskVersion?.Saved;
+            receipt["savedVersion"] = expectedSavedVersion;
+            receipt["writerVersion"] = diskVersion?.Latest;
+            receipt["packageVersion"] = scope.OpenUpgrade!.PackageVersion;
+            receipt["packageManifestSha256"] = scope.OpenUpgrade.ManifestSha256;
+            receipt["packageScriptSha256"] = scope.OpenUpgrade.ScriptSha256;
+        }
         if (verifiedSaveCopy is not null)
         {
             receipt["savedVerificationCopy"] = verifiedSaveCopy;
@@ -136,6 +158,14 @@ internal static class LivePartWriteAct
                 RequireOriginal(cancel);
                 if (!LivePartWritePreflight.StableReleaseSave && !isHolding())
                     throw new IOException("The exact open-part save requires an active input hold.");
+                using var exactUi = upgrade ? new UiDocumentScope() : null;
+                var upgradeIdentity = exactUi?.Identify(model);
+                using var upgradeNotices = upgrade ? new ReadSessionNotices(app) : null;
+                var executingOwnSave = false;
+                if (upgradeNotices is not null)
+                    upgradeNotices.Track(app, model, upgradeIdentity!, allModelItems: true, preparedSave: (kind, savedPath) =>
+                        Volatile.Read(ref executingOwnSave) && kind == (int)swFileSaveTypes_e.swFileSave &&
+                        PathIdentity.Comparer.Equals(savedPath, path));
                 acknowledge(ChangeBoundary.Acting);
                 var runtime = new LivePartKitSaveRuntime(app, caller, path, () =>
                 {
@@ -146,15 +176,30 @@ internal static class LivePartWriteAct
                         throw new WritePreflight.BusyException($"SolidWorks cannot save the part right now: {busy}");
                     if (!LivePartWritePreflight.StableReleaseSave && !isHolding())
                         throw new IOException("The open-part input hold ended before save.");
+                    if (diskVersion is { } version && WritePreflight.ReadVersion(app, path, cancel) != version)
+                        throw new IOException("The open part no longer has the approved older native version.");
+                    RequireUpgradeObservation();
                     snapshot.Dispose();
                     if (LivePartWritePreflight.StableReleaseSave)
                     {
                         if (LivePartWritePreflight.ReadFile(path) != plan.Disk)
                             throw new IOException("The pinned saved bytes changed before the native save.");
-                        LivePartReleaseWitness.SaveCurrentPath(model, path, SaveExactPart);
+                        if (upgrade)
+                            SaveVersion();
+                        else
+                            LivePartReleaseWitness.SaveCurrentPath(model, path, SaveExactPart);
                     }
+                    else if (upgrade)
+                        SaveVersion();
                     else
                         SaveExactPart();
+
+                    void SaveVersion()
+                    {
+                        Volatile.Write(ref executingOwnSave, true);
+                        try { SaveExactPart(); }
+                        finally { Volatile.Write(ref executingOwnSave, false); }
+                    }
 
                     void SaveExactPart()
                     {
@@ -164,7 +209,7 @@ internal static class LivePartWriteAct
                             errors != 0 || warnings != 0)
                             throw new IOException($"SOLIDWORKS reported an in-place save failure (errors {errors}, warnings {warnings}).");
                     }
-                }, cancel);
+                }, cancel, upgrade);
                 execute(runtime, new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["targets"] = Array.AsReadOnly(new[] { path }),
@@ -185,6 +230,8 @@ internal static class LivePartWriteAct
                 ClosedPartSnapshot.Copy(path, copy);
                 if (!SameBytes(resultingDisk, LivePartWritePreflight.ReadFile(copy)))
                     throw new IOException("The saved verification copy differs from the file at the approved path.");
+                if (expectedSavedVersion is { } expectedVersion && WritePreflight.ReadVersion(app, copy, cancel).Saved != expectedVersion)
+                    throw new IOException("The independent saved copy does not match the approved target native version.");
                 hidden.With(copy, persisted =>
                 {
                     using var onDisk = Capture(persisted, cancel);
@@ -197,7 +244,10 @@ internal static class LivePartWriteAct
                 if (after.Dirty || !baseline.Baseline.SameModel(after, (PartDoc)model) ||
                     observation.Verify(cancel).Count != 0 || LivePartWritePreflight.ReadFile(path) != resultingDisk)
                     throw new IOException("The saved bytes or visible part changed during independent save verification.");
-                if (LivePartWritePreflight.StableReleaseSave)
+                if (expectedSavedVersion is { } expectedDiskVersion && WritePreflight.ReadVersion(app, path, cancel).Saved != expectedDiskVersion)
+                    throw new IOException("The in-place save did not write the approved native version.");
+                RequireUpgradeObservation();
+                if (LivePartWritePreflight.StableReleaseSave && !upgrade)
                 {
                     LivePartReleaseWitness.RequireSavedResult(model);
                     try { LivePartReleaseWitness.Release(); }
@@ -208,6 +258,19 @@ internal static class LivePartWriteAct
                 }
                 verifiedSaveCopy = copy;
                 return 0;
+
+                void RequireUpgradeObservation()
+                {
+                    if (upgradeNotices is null)
+                        return;
+                    if (upgradeNotices.Observation.Overflowed)
+                        throw new IOException("Native observation lost coverage during the version save.");
+                    var unexpected = upgradeNotices.Notices.Where(notice => notice.Model == upgradeIdentity!.Identity)
+                        .Select(notice => $"{notice.Kind}{(notice.SaveKind is { } kind ? $" ({kind})" : "")}");
+                    var evidence = string.Join(", ", unexpected);
+                    if (evidence.Length != 0)
+                        throw new IOException($"Unexpected native notifications during the version save: {evidence}.");
+                }
             });
         }
 
@@ -255,12 +318,15 @@ internal static class LivePartWriteAct
         {
             var prior = LivePartBackup.Read(data, scope);
             if (prior.RestoreDisk != plan.RestoreDisk || prior.Live != plan.RestoreLive ||
-                prior.Metres != plan.RestoreMetres || prior.RestoreDirty != plan.RestoreDirty)
+                prior.Metres != plan.RestoreMetres || prior.RestoreDirty != plan.RestoreDirty ||
+                prior.DiskSavedVersion != plan.RestoreSavedVersion)
                 throw new IOException("The restore archive changed since preflight.");
             using var history = ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
             prior.RequireFiles(history);
             var archiveDisk = Path.Combine(history.Path, prior.Pair ? LivePartBackup.DiskLeaf : LivePartBackup.LiveLeaf);
             var archiveLive = Path.Combine(history.Path, LivePartBackup.LiveLeaf);
+            if (expectedSavedVersion is { } expectedVersion && WritePreflight.ReadVersion(app, archiveDisk, cancel).Saved != expectedVersion)
+                throw new IOException("The restore archive does not have the exact approved saved version.");
             using var desired = WithArchive(archiveLive, prior.Live, model => Capture(model, cancel));
             if (!LivePartDimension.SameValue(desired.Metres, prior.Metres))
                 throw new IOException("The archived live length does not match the original backup record.");
@@ -304,6 +370,8 @@ internal static class LivePartWriteAct
                 Publish(staged, published, prior.RestoreDisk, plan.Disk, displaced);
                 Reopen(published, desired, prior.RestoreDirty, document => reopenedByRestore = document,
                     () => acknowledge(ChangeBoundary.Verifying), cancel);
+                if (expectedSavedVersion is { } version && WritePreflight.ReadVersion(app, path, cancel).Saved != version)
+                    throw new IOException("The reopened part does not have the approved restored version.");
                 resultingDisk = published;
             }
             catch (Exception error) when (beganClose && IsOperationFailure(error))
@@ -504,7 +572,7 @@ internal static class LivePartWriteAct
             hidden.With(Stage(archive, expected, $"verify-{Guid.NewGuid():N}.SLDPRT"), inspect, cancel);
 
         LivePartState Capture(ModelDoc2 model, CancellationToken token) =>
-            LivePartState.Capture(model, edit.Dimension, token, compareStrict: LivePartWritePreflight.StableRelease);
+            LivePartState.Capture(model, edit.Dimension, token, compareStrict: LivePartWritePreflight.StableRelease || edit.Dimension.Length == 0);
 
         string Stage(string source, WriteFileState expected, string leaf)
         {
@@ -543,7 +611,7 @@ internal static class LivePartWriteAct
         var capturedFile = LivePartWritePreflight.ReadFile(privateCapture);
         hidden.With(privateCapture, model =>
         {
-            using var captured = LivePartState.Capture(model, dimension, cancel, compareStrict: LivePartWritePreflight.StableRelease);
+            using var captured = LivePartState.Capture(model, dimension, cancel, compareStrict: LivePartWritePreflight.StableRelease || dimension.Length == 0);
             if (captured.Dirty || !before.Baseline.SameModel(captured, (PartDoc)model))
                 throw new IOException("The reopened native live backup differs from the approved part.");
             return 0;

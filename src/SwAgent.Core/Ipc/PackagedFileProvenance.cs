@@ -116,7 +116,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
             VerifiedMajors is null || VerifiedMajors.Any(major => major <= 0) || VerifiedMajors.Distinct().Count() != VerifiedMajors.Count)
             throw Invalid();
 
-        if (!MatchesCode(code) || (Id == UpgradePartScriptId && code != UpgradePartSourceCode))
+        if (!MatchesCode(code) || (Id == UpgradePartScriptId && code is not (UpgradePartSourceCode or OpenPartVersionUpgrade.Code)))
             throw Invalid();
 
         return Id == ImportPartScriptId ? ReadImportDeclaration(code) : ReadDeclaration().Title;
@@ -132,9 +132,11 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         var effect = String(metadata, "effects");
         var native = effect == "modifies-models";
         var upgrade = id == UpgradePartScriptId;
+        var openUpgrade = upgrade && Code == OpenPartVersionUpgrade.Code;
         if (effect is not ("modifies-models" or "writes-new-files") ||
             status is not ("unverified" or "partly-verified" or "verified") ||
-            metadata.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
+            metadata.GetValueOrDefault("openTargets").ValueKind != (openUpgrade ? JsonValueKind.True : JsonValueKind.False) ||
+            (openUpgrade && metadata.GetValueOrDefault("supportsDryRun").ValueKind != JsonValueKind.True) ||
             metadata.GetValueOrDefault("supportsDryRun").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
             metadata.GetValueOrDefault("irreversible").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
             metadata.GetValueOrDefault("params") is not { ValueKind: JsonValueKind.Array } declarations ||
@@ -263,7 +265,8 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
 
     internal void ValidateArchived()
     {
-        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode, ImportPartSourceCode, UpgradePartSourceCode];
+        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode,
+            ImportPartSourceCode, UpgradePartSourceCode, OpenPartVersionUpgrade.Code];
         _ = Validate(Code ?? supported.FirstOrDefault(MatchesCode));
     }
 

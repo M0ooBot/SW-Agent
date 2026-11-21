@@ -11,7 +11,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Knowledge;
 
 internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, PackagedFileProvenance Provenance,
-    string Code, string Title, int TimeoutMinutes, bool DryRun = false);
+    string Code, string Title, int TimeoutMinutes, bool DryRun = false, bool AllowOpenUpgrade = false);
 internal sealed record ResolvedConfigurationSplit(ConfigurationSplitInspection Scope, PackagedFileProvenance Package, int TimeoutMinutes);
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
@@ -32,7 +32,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         var inspectUpgrade = script.Id == UpgradeTargetInspection.ScriptId &&
             script.Effects == "modifies-models" && script.Irreversible && !script.OpenTargets &&
             script.Sha256 == UpgradeTargetInspection.ScriptSha256;
-        if (write && !inspectUpgrade && (script.Effects is not ("writes-new-files" or "modifies-models") || script.OpenTargets))
+        if (write && !inspectUpgrade && (script.Effects is not ("writes-new-files" or "modifies-models") || (script.OpenTargets && script.Id != UpgradeTargetInspection.ScriptId)))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
             return Failed(ErrorCode.PreflightFailed, $"Package {package.Version} has no verified installation manifest.");
@@ -89,7 +89,8 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     if ((scope.NativeEdit is null ? "writes-new-files" : "modifies-models") != script.Effects ||
                         provenance.Irreversible != script.Irreversible)
                         return Failed(ErrorCode.PreflightFailed, "The installed script declaration does not match its manifest.");
-                    return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout, dryRun));
+                    return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout, dryRun,
+                        AllowOpenUpgrade: script.OpenTargets && code == OpenPartVersionUpgrade.Code));
                 }
                 if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)
                     return Failed(ErrorCode.PreflightFailed, $"The installed package does not match the supported convert-step script.");

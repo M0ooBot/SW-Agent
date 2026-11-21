@@ -144,6 +144,20 @@ public static partial class Kit
             upgrade.UpgradeClosedPart(source);
         }
 
+        /// <summary>Upgrades one approved standalone part in the assigned closed or open write route.</summary>
+        public static void UpgradePartVersion(SwPath source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is IOpenPartUpgradeRuntime open)
+                open.UpgradeOpenPartVersion(source);
+            else if (runtime is IClosedPartUpgradeRuntime closed)
+                closed.UpgradeClosedPart(source);
+            else
+                throw new InvalidOperationException("This job has no native part version upgrade grant.");
+        }
+
         /// <summary>Stages one new native part for each configuration of the approved closed master.</summary>
         public static void SplitClosedPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat)
         {
