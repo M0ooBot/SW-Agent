@@ -101,6 +101,10 @@ internal static partial class CreatedPartWrite
         HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
     {
         var fixture = CreatedDocumentType.Read(args.GetProperty("newDocumentType").GetString());
+        if (fixture.Kind == "part" && (!args.TryGetProperty("qualifyTemplate", out var partQualification) ||
+            partQualification.ValueKind != JsonValueKind.True || args.TryGetProperty("nativeRecovery", out _) ||
+            args.TryGetProperty("retainedCleanCreation", out _) || args.TryGetProperty("cleanRetained", out _)))
+            throw new IOException("The part fixture mode only measures a clean default template.");
         if (args.TryGetProperty("cleanRetained", out var retained))
             return CleanRetainedTypeFixture(app, fixture, retained, isHolding, cancel);
         var template = DefaultTemplate(app, fixture.Type, fixture.Kind);

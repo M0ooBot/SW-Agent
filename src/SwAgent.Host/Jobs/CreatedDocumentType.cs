@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
 
@@ -11,14 +12,19 @@ internal static partial class CreatedPartWrite
     {
         internal static CreatedDocumentType Read(string? kind) => kind switch
         {
+            "part" => new(kind, (int)swDocumentTypes_e.swDocPART, ".PRTDOT", ".SLDPRT"),
             "assembly" => new(kind, (int)swDocumentTypes_e.swDocASSEMBLY, ".ASMDOT", ".SLDASM"),
             "drawing" => new(kind, (int)swDocumentTypes_e.swDocDRAWING, ".DRWDOT", ".SLDDRW"),
-            _ => throw new ArgumentException("Choose an assembly or drawing document type."),
+            _ => throw new ArgumentException("Choose a part, assembly or drawing document type."),
         };
     }
 
-    private static string SampleCreatedType(ModelDoc2 model, CancellationToken cancel)
+    private static string SampleCreatedType(ModelDoc2 model, CancellationToken cancel) =>
+        SampleCreatedType(model, cancel, out _);
+
+    private static string SampleCreatedType(ModelDoc2 model, CancellationToken cancel, out DrawingTemplateFields? drawingFields)
     {
+        drawingFields = null;
         var standard = ReadModelState.Capture(model, true, cancel);
         var ext = model.Extension;
         try
@@ -43,7 +49,9 @@ internal static partial class CreatedPartWrite
             var format = sheet.GetTemplateName();
             var formatState = !string.IsNullOrEmpty(format) && Path.IsPathFullyQualified(format)
                 ? LivePartWritePreflight.ReadFile(format) : null;
-            return Hash(new { standard.Content, Sheet = sheetName, Format = format, FormatState = formatState, Properties = sheet.GetProperties2() });
+            var properties = sheet.GetProperties2();
+            drawingFields = new(Hash(standard.Content), sheetName, format, formatState, properties);
+            return Hash(new { standard.Content, Sheet = sheetName, Format = format, FormatState = formatState, Properties = properties });
         }
         finally
         {
@@ -52,4 +60,7 @@ internal static partial class CreatedPartWrite
             ComObjects.Release(sheet);
         }
     }
+
+    private sealed record DrawingTemplateFields(string ModelContentSha256, string Sheet, string? Format,
+        WriteFileState? FormatState, object? SheetProperties);
 }

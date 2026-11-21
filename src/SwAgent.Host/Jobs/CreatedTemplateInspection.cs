@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
@@ -81,7 +82,9 @@ internal static partial class CreatedPartWrite
             try { hasAnnotations = annotation is not null; }
             finally { ComObjects.Release(annotation); }
         }
-        return new(SampleCreatedType(model, cancel), features.ToArray(), hasAnnotations, formatPath, formatState);
+        DrawingTemplateFields? drawingFields = null;
+        var content = model is PartDoc ? Sample(model, cancel).Content : SampleCreatedType(model, cancel, out drawingFields);
+        return new(content, features.ToArray(), hasAnnotations, formatPath, formatState, drawingFields);
 
         void Walk(object? current, int depth)
         {
@@ -160,7 +163,8 @@ internal static partial class CreatedPartWrite
     private sealed record TemplateFeature(int Depth, string Name, string Kind);
 
     private sealed record TemplateInspection(string Content, TemplateFeature[] Features, bool HasAnnotations,
-        string? FormatPath, WriteFileState? FormatState)
+        string? FormatPath, WriteFileState? FormatState,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DrawingTemplateFields? DrawingFields)
     {
         internal bool Matches(TemplateInspection other) => Content == other.Content && HasAnnotations == other.HasAnnotations &&
             FormatPath == other.FormatPath && FormatState == other.FormatState &&

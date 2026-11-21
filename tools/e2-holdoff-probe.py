@@ -255,6 +255,8 @@ if __name__ == "__main__":
                         help="Expected additional private first-save diagnostic windows")
     parser.add_argument("--retained-type-fixtures", action="store_true",
                         help="Expect only the two retained clean native type witness windows")
+    parser.add_argument("--qualify-default-templates", choices=("part", "assembly", "drawing"), nargs="+",
+                        help="Measure exact configured templates in the empty disposable session")
     args = parser.parse_args()
     args.known_bystander = (
         rf"C:\SwAgentSpikes\fixtures\phaseD-undo-{args.known_bystander_fixture}\dimension.SLDPRT"
@@ -269,6 +271,19 @@ if __name__ == "__main__":
     except (Exception, KeyboardInterrupt):
         stack.close()
         raise
+
+    if args.qualify_default_templates:
+        try:
+            for kind in args.qualify_default_templates:
+                result = tool("test_job", what="createdPartProbe",
+                              args={"newDocumentType": kind, "qualifyTemplate": True}, timeoutSeconds=65)
+                print(json.dumps({"kind": kind, "qualification": result}, ensure_ascii=False), flush=True)
+                inventory = tool("sw_query", code="OpenDocuments()")
+                if not result.get("ok") or inventory.get("value") != []:
+                    raise RuntimeError(f"The {kind} qualification did not complete with an empty session: {inventory}")
+        finally:
+            stack.close()
+        raise SystemExit(0)
 
     def fixture(action, **fields):
         if action == "prepare":

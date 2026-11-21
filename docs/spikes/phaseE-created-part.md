@@ -351,3 +351,22 @@ disabled. The trace is
 The isolated transport runs the ordinary Release Host with a private
 diagnostic data root. Its executable separately rejected the Debug
 instance switch when launched directly.
+
+## Configured part and drawing template fields
+
+The configured `MMGS 8 Decimals.prtdot` stock part independently
+opened hidden and matched the visible clean new part. Both had the
+same 23 stock feature rows, no annotations, and content SHA-256
+`6662833B2542CDB5EE74C468C6D7DE93A553D3E94105890C2977F6432352C98B`.
+
+For the stock drawing, both observations had the same model-content
+hash, the same feature rows, one sheet named `Sheet1`, no annotations
+or model views, and the native `*.drt` format sentinel. The independent
+template read reported paper enum 2, 431.8 × 279.4 mm. The ordinary
+visible creation reported paper enum 0, 279.4 × 215.9 mm. The scale and
+other observed sheet properties matched. The drawing admission remains
+withheld until creation and recovery preserve the measured sheet size.
+
+Each guarded native probe closed its exact clean fixture and a separate
+public inventory read showed zero remaining documents. The log is
+`C:\SwAgentBuild\e2-first-save-resume-final\template-parts-drawing.log`.
