@@ -482,3 +482,50 @@ fixture. Final registered inventory was empty. Evidence is
 `public-paired-standalone-01.json` and
 `paired-standalone-retained-diagnosis-01.json` under
 `C:\SwAgentBuild\e2-open-upgrade-candidate`.
+
+The replacement verifier seals two additional native files, one
+independent expected result per member. It compares the original
+native body name, solid and sheet inventory, face/edge/vertex counts
+and a coincident body with identity transform. It separately compares
+strict native content, including the part's feature and sketch
+structure, dimensions, material, units and appearance. A restore
+checks its current geometry against the predecessor's sealed result,
+independently rehearses the desired previous state, and checks the
+actual clean reload against the exact saved body before any dirty
+dimension replay. Compensation only reloads a member whose current
+result is recognized, including its native body.
+
+On the registered Windows client, ordinary approval
+`c_01M7Z7WDGKRQVZBTS68GG3QBXV` verified dirty 22 mm and 23 mm
+results. Confirmed restore `c_01M7Z83RA89M2WZV7ED71WP891` recovered
+20 mm in both original clean windows. Against that diverged native
+pair, a stale attempt to restore the first change
+`c_01M7Z8BX0KDM3W9DB9H9QJJDGE` refused at preflight and left both
+whole rows unchanged. The valid inverse
+`c_01M7Z8CGPD9A3TZ4VR11HCW58F` reproduced both original dirty rows
+at 22 mm and 23 mm. A second confirmed inverse
+`c_01M7Z8MW3KSCQHRM6WHTGW6C8P` restored the exact clean baseline.
+The separate fixture samples compared both paths, viewports, active
+member, update stamps, dirty flags, native content and saved file
+identities and hashes. Two early LF submissions left the clean pair
+unchanged because the guarded snippet literal required CRLF. The
+paired binder now accepts these two line endings while continuing to
+require the exact two reviewed batches.
+
+A separate fresh, guard-registered pair admitted the same LF snippet
+through the ordinary dialog in `c_01M7Z91056RMBT23GZF3V8D6DX`. The
+worker interrupted after independently verifying exactly the first
+member, then reloaded that member in place. The actual receipt was
+`compensated` with outcome `restored`, attested both oriented bodies
+and retained the six sealed native copies. It offered no automatic
+undo. The independently sampled original rows matched exactly. The
+untouched second member retained its original window, stamp, shape
+and saved file. Both disposable windows closed cleanly. The final
+registered open-document query returned an empty list and the
+isolated worker and bridge exited normally.
+
+See `public-paired-standalone-04.json` and
+`public-paired-standalone-fault-01.json` under
+`C:\SwAgentBuild\e2-open-upgrade-candidate`. The injected live
+compensation was measured in the original worker. Hard process loss
+and recovery after restart require separate native evidence.
