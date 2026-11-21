@@ -76,13 +76,16 @@ public sealed class WriteUndoTests
         }
     }
 
-    [Fact]
-    public async Task Untitled_creation_then_close_and_recovery_use_durable_exact_receipts()
+    [Theory]
+    [InlineData("part", "--fake-created-part-write", "displaced.SLDPRT")]
+    [InlineData("assembly", "--fake-created-document-types-write", "displaced.SLDASM")]
+    [InlineData("drawing", "--fake-created-document-types-write", "displaced.SLDDRW")]
+    public async Task Untitled_creation_then_close_and_recovery_use_durable_exact_receipts(string kind, string workerFlag, string archiveLeaf)
     {
         var presenter = new Presenter();
         await using var bridge = await Ready(new BridgeSetup
         {
-            WorkerArgs = ["--fake-attached", "4242", "--fake-created-part-write"],
+            WorkerArgs = ["--fake-attached", "4242", workerFlag],
             InlineWindow = TimeSpan.FromMilliseconds(100),
             WriteApprovalPresenter = presenter,
         });
@@ -90,13 +93,14 @@ public sealed class WriteUndoTests
         var (reply, _) = await client.CallAsync("sw_run_snippet", new
         {
             code = CreatedPartWriteScope.Code,
-            purpose = "Create the visible part",
+            purpose = $"Create the visible {kind}",
             effects = "edits-open-document",
-            newDocument = "part",
+            newDocument = kind,
         });
         var created = reply["pending"] is null ? reply : await Final(client, reply["id"]!.GetValue<string>());
         Assert.True(created["outcome"]!.GetValue<string>() == "ok", created.ToJsonString());
         Assert.Equal("backup", created["undo"]!.GetValue<string>());
+        Assert.Equal(kind, created["documentKind"]!.GetValue<string>());
         var originalLease = Guid.Parse(created["lease"]!.GetValue<string>());
         var closed = await Undo(created["changeId"]!.GetValue<string>(), "Close", originalLease, null);
         Assert.Equal(new string('E', 64), closed["manifestSha256"]!.GetValue<string>());
@@ -111,10 +115,12 @@ public sealed class WriteUndoTests
             var id = pending["id"]!.GetValue<string>();
             Assert.Equal(action, review.Action);
             Assert.Equal("Part-renamed", review.Destination);
+            Assert.Contains(review.Paths, evidence => Path.GetFileName(evidence.Path) == archiveLeaf);
             var approval = CreatedPartWriteRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
             Assert.Equal(prior, approval.Plan.Scope.PriorChangeId);
             Assert.Equal(lease, approval.Plan.Scope.PriorLease);
             Assert.Equal(seal, approval.Plan.Scope.PriorManifestHash);
+            Assert.Equal(kind, approval.Plan.Scope.DocumentKind);
             accept.SetResult(true);
             var result = await Final(client, id);
             Assert.Equal("restored", result["outcome"]!.GetValue<string>());

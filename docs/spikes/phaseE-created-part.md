@@ -246,3 +246,40 @@ Evidence in `C:\SwAgentBuild\e2-public-first-save-candidate` includes
 The native controls exercised clean template windows. Dirty edits,
 component dependencies, drawing model views and arbitrary sheet-format
 changes remain outside this measured scope.
+
+### Public assembly and drawing candidate
+
+`EnableCreatedDocumentTypeWriteCandidate=true` adds a separate capability
+in Debug builds. The exact targetless `edits-open-document` body is
+`ctx.SetResult(ctx.Document is not null);`. The worker passes the new
+visible document to the body. A confirmed close uses the exact retained
+COM identity and a verified native file and rehearsal template. A
+confirmed recovery recreates the clean archived state in a different
+visible untitled window with a new title and lease. Both operations
+require the same worker generation. The candidate is limited to empty
+assemblies and one-sheet drawings without model views or unresolved
+external references. It refuses changed stamps and dirty windows at
+preflight. Only standalone visible parts may be present as bystanders.
+
+On the pinned SOLIDWORKS 2026 SP0 process, the public round trip measured:
+
+| Kind | Created | Confirmed close | Confirmed recovery | Recovered content |
+| --- | --- | --- | --- | --- |
+| Assembly | `Assem16`, `c_01M7YKZP8EBAJQYFCX8WCBTR4E` | `c_01M7YKZS4Y2RSCP35YKY6DB7P6` | `Assem18`, `c_01M7YM02P6GBNSY2GX52X9JMJH` | Matching content hash, `Default`, zero components |
+| Drawing | `Draw4 - Sheet1`, `c_01M7YM0A3X5Q5WCJDTKDVDHP99` | `c_01M7YM0BBBBRFS5X8G5D1KPWS9` | `Draw6 - Sheet1`, `c_01M7YM0H8F1BCS9EYPR1QSCTV1` | Matching content hash, one `Sheet1`, zero model views |
+
+The isolated Debug test command approved the ordinary visible window
+after arming. It bound the exact action, title, kind, change, nonce and
+plan to the immediately preceding lease or archive seal. Each intentional
+wrong predecessor proof failed while the exact review remained pending.
+A synthetic save flag on each recovered model caused a public undo
+refusal before confirmation and preserved the same window and content.
+This controlled flag test made no geometry change. The independent
+20 mm part sample, file identity and SHA-256 matched after both cycles.
+Exact test-fixture cleanup left the selected process empty.
+
+The trial used `tools/e2-created-document-types.py` with a byte-for-byte
+Windows-side copy of `approve-dev-write.ps1`. Windows PowerShell refused
+the unsigned script on the WSL UNC path in the earlier runs, before any
+close was approved. The verified trace is
+`C:\SwAgentBuild\e2-public-first-save-candidate\public-created-types-attested.json`.

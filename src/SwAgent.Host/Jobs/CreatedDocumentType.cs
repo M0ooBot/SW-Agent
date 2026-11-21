@@ -1,0 +1,55 @@
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Host.Verification;
+using SwAgent.Internal;
+
+namespace SwAgent.Host.Jobs;
+
+internal static partial class CreatedPartWrite
+{
+    private sealed record CreatedDocumentType(string Kind, int Type, string TemplateExtension, string NativeExtension)
+    {
+        internal static CreatedDocumentType Read(string? kind) => kind switch
+        {
+            "assembly" => new(kind, (int)swDocumentTypes_e.swDocASSEMBLY, ".ASMDOT", ".SLDASM"),
+            "drawing" => new(kind, (int)swDocumentTypes_e.swDocDRAWING, ".DRWDOT", ".SLDDRW"),
+            _ => throw new ArgumentException("Choose an assembly or drawing document type."),
+        };
+    }
+
+    private static string SampleCreatedType(ModelDoc2 model, CancellationToken cancel)
+    {
+        var standard = ReadModelState.Capture(model, true, cancel);
+        var ext = model.Extension;
+        try
+        {
+            if (ext.ListExternalFileReferencesCount() != 0 ||
+                ComObjects.AsStrings(ext.GetDependencies(false, false, false, true, false)).Length != 0)
+                throw new IOException("The fixture has external references.");
+        }
+        finally { ComObjects.Release(ext); }
+
+        if (model is AssemblyDoc assembly && assembly.GetComponentCount(false) == 0)
+            return Hash(new { standard.Configuration, standard.Content, Configurations = ComObjects.AsStrings(model.GetConfigurationNames()) });
+        if (model is not DrawingDoc drawing || ComObjects.AsStrings(drawing.GetSheetNames()) is not [var sheetName])
+            throw new IOException("Use an empty assembly or a drawing with one sheet.");
+        var sheet = drawing.GetCurrentSheet() as Sheet;
+        var sheetView = drawing.GetFirstView() as View;
+        object? next = null;
+        try
+        {
+            if (sheet is null || sheetView is null || (next = sheetView.GetNextView()) is not null)
+                throw new IOException("Drawing recovery rehearsal requires a single sheet without model views.");
+            var format = sheet.GetTemplateName();
+            var formatState = !string.IsNullOrEmpty(format) && Path.IsPathFullyQualified(format)
+                ? LivePartWritePreflight.ReadFile(format) : null;
+            return Hash(new { standard.Content, Sheet = sheetName, Format = format, FormatState = formatState, Properties = sheet.GetProperties2() });
+        }
+        finally
+        {
+            ComObjects.Release(next);
+            ComObjects.Release(sheetView);
+            ComObjects.Release(sheet);
+        }
+    }
+}

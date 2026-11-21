@@ -9,8 +9,13 @@ internal sealed record WriteApproval(string ChangeId, string Owner, string Calle
 {
 #if DEBUG
     internal (Guid Nonce, SwAgent.Core.Ipc.InstanceRef Instance)? TestBinding { get; init; }
+    internal TestCreatedDocumentApproval? TestCreatedDocument { get; init; }
 #endif
 }
+
+#if DEBUG
+internal sealed record TestCreatedDocumentApproval(string Kind, string PriorChangeId, string PriorProof);
+#endif
 
 internal sealed record WriteApprovalPath(string Role, string Path, string? BeforeSha256);
 

@@ -446,12 +446,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         preflight = firstSave.ToPayload();
                         (preflightTool, publicTool, summary) = (FirstSaveWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled first save");
                     }
-                    else if (CreatedPartWriteScope.Accepts(document.Original, document.Scope) &&
-                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.Capability))
+                    else if (CreatedPartWriteScope.Accepts(document.Original, document.Scope, allowOtherTypes: true) &&
+                        HasCapability(supervisor, instance, supervisor.WorkerGeneration,
+                            document.Scope.NewDocument == "part" ? CreatedPartWriteScope.Capability : CreatedPartWriteScope.OtherTypesCapability))
                     {
-                        createdPart = new(instance);
+                        createdPart = new(instance, Kind: document.Scope.NewDocument == "part" ? null : document.Scope.NewDocument);
                         preflight = createdPart.ToPayload();
-                        (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled part creation");
+                        (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, SnippetRequest.Tool,
+                            $"Inspect untitled {createdPart.DocumentKind} creation");
                     }
                     else if (document.Edit is { } edit &&
                         HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability) &&
@@ -506,18 +508,18 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     }
                     else if (HasCreatedPartApproval(prior))
                     {
-                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, CreatedPartWriteScope.Capability))
-                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled part restore is unavailable."));
                         var approved = CreatedPartWriteRequest.Parse(prior.Approval.Value);
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, approved.Plan.Scope.RequiredCapability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, $"A confirmed untitled {approved.Plan.Scope.DocumentKind} restore is unavailable."));
                         if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
                             approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt)
                             throw new ArgumentException("The retained untitled part approval does not match the attached generation.");
                         var lease = Guid.TryParse(ReceiptText(receipt, "lease"), out var token) && token != Guid.Empty ? token : (Guid?)null;
                         var seal = ReceiptText(receipt, "manifestSha256");
-                        createdPart = new(instance, prior.Id, lease, seal);
+                        createdPart = new(instance, prior.Id, lease, seal, approved.Plan.Scope.Kind);
                         _ = CreatedPartWriteScope.Parse(createdPart.ToPayload());
                         preflight = createdPart.ToPayload();
-                        (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, UndoTool, "Inspect untitled part restore");
+                        (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, UndoTool, $"Inspect untitled {createdPart.DocumentKind} restore");
                     }
                     else if (HasLiveApproval(prior))
                     {
@@ -619,7 +621,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
             var capability = running.FirstSave is not null ? FirstSaveWriteScope.Capability :
-                running.CreatedPart is not null ? CreatedPartWriteScope.Capability :
+                running.CreatedPart is { } createdCapability ? createdCapability.RequiredCapability :
                 running.LivePart is not null ? LivePartWriteScope.Capability :
                 running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
@@ -659,7 +661,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     expected = ChangeStage.Confirming;
                 }
 #if DEBUG
-                display = display with { TestBinding = (prepared.Nonce, running.Instance) };
+                display = display with
+                {
+                    TestBinding = (prepared.Nonce, running.Instance),
+                    TestCreatedDocument = running.CreatedPart is { Kind: { } type, PriorChangeId: { } prior } createdScope
+                        ? new(type, prior, createdScope.PriorLease?.ToString("D") ?? createdScope.PriorManifestHash!) : null,
+                };
 #endif
                 if (await RequestApprovalAsync(running, display).ConfigureAwait(false) is { } dismissed)
                     return Finish(running, expected, dismissed);
@@ -896,12 +903,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, null);
         var folder = Path.Combine(backupsDirectory, scope.PriorLease is null ? scope.PriorChangeId : running.Id);
         var closing = scope.PriorLease is not null;
+        var kind = scope.DocumentKind;
         var purpose = closing
-            ? "Close the exact untitled part. Capture and verify its current content first so the close can be undone."
-            : "Recover the captured content into a new visible untitled part. SOLIDWORKS will assign its title.";
-        var review = Approval(running, "restore untitled part from backup", purpose, closing ? "Close" : "Recover",
-            plan.Title, null, [new(closing ? "Part to close" : "Previously closed part", plan.Title, null),
-                new("Private native capture", Path.Combine(folder, "displaced.SLDPRT"), null)], folder, intent.PlanHash, 1);
+            ? $"Close the exact untitled {kind}. Capture and verify its current content first so the close can be undone."
+            : $"Recover the captured content into a new visible untitled {kind}. SOLIDWORKS will assign its title.";
+        var review = Approval(running, $"restore untitled {kind} from backup", purpose, closing ? "Close" : "Recover",
+            plan.Title, null, [new(closing ? $"{char.ToUpperInvariant(kind[0])}{kind[1..]} to close" : $"Previously closed {kind}", plan.Title, null),
+                new("Private native capture", Path.Combine(folder, scope.NativeLeaf), null)], folder, intent.PlanHash, 1);
         return new(CreatedPartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 
@@ -1150,6 +1158,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var receipt = result.ToJson();
             if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
                 ReceiptText(receipt, "changeId") != running.Id || ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
+                (created.Kind is not null && ReceiptText(receipt, "documentKind") != created.Kind) ||
                 string.IsNullOrWhiteSpace(ReceiptText(receipt, "title")) ||
                 (created.PriorLease is null
                     ? !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty

@@ -14,7 +14,7 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
     internal InstanceRef? TestApprovalTarget { get; set; }
 
     internal Task<string?> ApproveForTestAsync(string changeId, Guid nonce, string planHash, string action, string destination,
-        CancellationToken cancellationToken) => dispatcher.InvokeAsync<string?>(() =>
+        TestCreatedDocumentApproval? expectedCreated, CancellationToken cancellationToken) => dispatcher.InvokeAsync<string?>(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_pending is not { } pending || pending.Closed.IsCompleted || pending.Cancellation.IsCancellationRequested)
@@ -22,11 +22,20 @@ internal sealed class WriteApprovalPresenter(Dispatcher dispatcher) : IWriteAppr
             var approval = pending.Approval;
             if (approval.TestBinding is not { } binding || binding.Instance != TestApprovalTarget || binding.Nonce != nonce ||
                 approval.ChangeId != changeId || approval.PlanSha256 != planHash || approval.Action != action ||
-                !string.Equals(approval.Destination, destination, StringComparison.OrdinalIgnoreCase) ||
-                !approval.Destination.StartsWith(@"C:\SwAgentSpikes\", StringComparison.OrdinalIgnoreCase))
+                !MatchesDestination(approval, destination, expectedCreated))
                 return "The pending review does not match the requested change, plan, action and destination.";
             return pending.Window.TryApprove() ? null : "The exact write confirmation is not armed.";
         }, DispatcherPriority.Normal, cancellationToken).Task;
+
+    private static bool MatchesDestination(WriteApproval approval, string destination, TestCreatedDocumentApproval? expectedCreated)
+    {
+        if (expectedCreated is null)
+            return approval.TestCreatedDocument is null &&
+                string.Equals(approval.Destination, destination, StringComparison.OrdinalIgnoreCase) &&
+                approval.Destination.StartsWith(@"C:\SwAgentSpikes\", StringComparison.OrdinalIgnoreCase);
+        return approval.TestCreatedDocument == expectedCreated && approval.Destination == destination &&
+            approval.Action is "Close" or "Recover";
+    }
 #endif
 
     public Task<bool> PresentAsync(WriteApproval approval, CancellationToken cancellationToken) =>

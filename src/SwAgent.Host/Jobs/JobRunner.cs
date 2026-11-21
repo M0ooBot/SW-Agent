@@ -49,6 +49,7 @@ internal sealed record JobRunnerServices(
     internal bool LivePartWrites { get; init; }
     internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
+    internal bool CreatedDocumentTypeWrites { get; init; }
     internal bool FirstSaveWrites { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
@@ -426,8 +427,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
         }
-        if (!services.CreatedPartWrites || services.Queries is not { } queries)
-            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), JobTiming.Zero);
+        if (!CanCreate(request.Plan.Scope) || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, $"The untitled {request.Plan.Scope.DocumentKind} executor is unavailable."), JobTiming.Zero);
         services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
         try
         {
@@ -460,16 +461,19 @@ internal sealed class JobRunner(JobRunnerServices services)
                             value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
                         compiled!.Query!.ExecuteScript(new PackageDryRunRuntime(app, caller, cancel), context);
                         if (!context.TryGetResult(out var result) || result?.GetValue<bool>() != true)
-                            throw new IOException("The checked snippet did not receive the created part.");
+                            throw new IOException("The checked snippet did not receive the created document.");
                     }
                 }, findings, cancel);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            return Failed(run, new JobError(ErrorCode.Cancelled, "The untitled part operation was cancelled."), JobTiming.Zero);
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The untitled creation or restore was cancelled."), JobTiming.Zero);
         }
     }
+
+    private bool CanCreate(CreatedPartWriteScope scope) => scope.Kind is null
+        ? services.CreatedPartWrites : services.CreatedDocumentTypeWrites;
 
     private async Task<ResultMessage> RunFirstSaveWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
         CancellationToken cancel)
@@ -648,10 +652,10 @@ internal sealed class JobRunner(JobRunnerServices services)
             {
                 if (instance is null)
                     return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
-                if (!services.CreatedPartWrites)
+                var scope = CreatedPartWriteScope.Parse(run.Payload);
+                if (!CanCreate(scope))
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The untitled part executor is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-                var scope = CreatedPartWriteScope.Parse(run.Payload);
                 return new Outcome(CreatedPartWrite.Inspect(scope, instance, services.DataRoot, cancel), null,
                     clock.ElapsedMilliseconds, 0, null);
             }
@@ -863,6 +867,18 @@ internal sealed class JobRunner(JobRunnerServices services)
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {
 #if CREATED_PART_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("sampleCreatedType", out _))
+                {
+                    var args = run.Payload.GetProperty("args");
+                    var sampleType = args.TryGetProperty("fixtureAction", out _)
+                        ? LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled type fixture", run,
+                            TimeSpan.FromSeconds(25), services.Send, _ => { },
+                            hold => CreatedPartWrite.ReadCreatedTypeFixture(instance, services.DataRoot, args,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                            services.ReleaseInput, cancel)
+                        : CreatedPartWrite.ReadCreatedTypeFixture(instance, services.DataRoot, args, () => false, cancel);
+                    return new Outcome(sampleType, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (run.Payload.GetProperty("args").TryGetProperty("newDocumentType", out _))
                 {
                     var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled template fixture", run,

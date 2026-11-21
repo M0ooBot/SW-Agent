@@ -99,6 +99,7 @@ internal static class Program
     private static bool _livePartEdit;
     private static bool _livePartSave;
     private static bool _createdPartWrite;
+    private static bool _createdDocumentTypesWrite;
     private static bool _firstSaveWrite;
     private static bool _fakeLiveDirty;
     private static bool _packagedNativeClosedPart;
@@ -165,6 +166,7 @@ internal static class Program
                 case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
                 case "--fake-created-part-write": _createdPartWrite = true; break;
+                case "--fake-created-document-types-write": _createdDocumentTypesWrite = true; break;
                 case "--fake-first-save-write": _firstSaveWrite = true; break;
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
@@ -297,6 +299,8 @@ internal static class Program
                     capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
                     capabilities.Add(CreatedPartWriteScope.Capability);
+                if (_createdDocumentTypesWrite)
+                    capabilities.Add(CreatedPartWriteScope.OtherTypesCapability);
                 if (_firstSaveWrite)
                     capabilities.Add(FirstSaveWriteScope.Capability);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
@@ -641,15 +645,15 @@ internal static class Program
                     ? !liveAct.Plan.Scope.Edit.SaveToCurrentPath : liveAct.Plan.RestoreDirty;
                 return FakeWriteAct(run, liveAct.ChangeId, liveAct.OwnerSessionId, liveAct.Nonce, liveAct.PlanHash,
                     liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target);
-            case CreatedPartWriteScope.Tool when _createdPartWrite:
+            case CreatedPartWriteScope.Tool when _createdPartWrite || _createdDocumentTypesWrite:
                 var createdScope = CreatedPartWriteScope.Parse(run.Payload);
                 var createdPlan = createdScope.PriorLease is not null
-                    ? new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", true, new string('c', 64), 57)
+                    ? new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", createdScope.Kind is null, new string('c', 64), 57)
                     : new CreatedPartWritePlan(createdScope, Guid.NewGuid(), "Part-renamed", false,
                         TemplateFile: createdScope.PriorChangeId is null ? @"C:\Templates\Part.prtdot" : null,
                         TemplateState: createdScope.PriorChangeId is null ? new WriteFileState(new(1, 2, 4), 115, new string('A', 64)) : null);
                 return Value(run, new { summary = "Observed an eligible untitled part.", createdPartPlan = createdPlan.ToJson() });
-            case CreatedPartWriteRequest.Tool when _createdPartWrite:
+            case CreatedPartWriteRequest.Tool when _createdPartWrite || _createdDocumentTypesWrite:
                 var createdAct = CreatedPartWriteRequest.Parse(run.Payload);
                 return FakeWriteAct(run, createdAct.ChangeId, createdAct.OwnerSessionId, createdAct.Nonce, createdAct.PlanHash,
                     createdAct.Plan.Scope.Instance, "", null, cancel, createdPart: createdAct);
@@ -812,7 +816,8 @@ internal static class Program
             return Value(run, new { summary = "Verified the live part.", stage = "verified", planHash, changeId,
                 target = liveTarget, manifestSha256 = new string('D', 64) });
         if (createdPart is not null)
-            return Value(run, new { summary = "Verified the untitled part.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
+            return Value(run, new { summary = "Verified the untitled document.", stage = "verified", planHash, changeId, title = createdPart.Plan.Title,
+                documentKind = createdPart.Plan.Scope.DocumentKind,
                 lease = createdPart.Plan.Scope.PriorLease is null ? Guid.NewGuid() : (Guid?)null,
                 manifestSha256 = createdPart.Plan.Scope.PriorLease is null ? null : new string('E', 64) });
         if (firstSave is { Plan.Scope: var scope })

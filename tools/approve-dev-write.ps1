@@ -15,17 +15,31 @@ param(
     [Parameter(Mandatory)][ValidateScript({ $_ -cmatch '^c_[A-Z0-9]{26}$' })][string]$ChangeId,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z][A-Za-z ]{0,39}$')][string]$Action,
     [Parameter(Mandatory)][string]$Destination,
+    [ValidateSet('assembly', 'drawing')][string]$DocumentKind,
+    [string]$PriorChangeId,
+    [string]$PriorProof,
     [ValidateRange(1, 60)][int]$TimeoutSeconds = 15,
     [switch]$AsJson
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Destination -notmatch '^[A-Za-z]:\\' -or $Destination -match '[\r\n]') {
-    throw 'Supply the explicit Windows destination shown in the review.'
-}
-$Destination = [IO.Path]::GetFullPath($Destination)
-if (!$Destination.StartsWith('C:\SwAgentSpikes\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'This helper only approves disposable destinations under C:\SwAgentSpikes.'
+$createdDocument = $PSBoundParameters.ContainsKey('DocumentKind')
+if ($createdDocument) {
+    if ($Destination -match '[\x00-\x1f/\\:]' -or $Destination.Length -gt 512 -or
+        $PriorChangeId -cnotmatch '^c_[A-Z0-9]{26}$' -or
+        ($Action -ceq 'Close' -and $PriorProof -cnotmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') -or
+        ($Action -ceq 'Recover' -and $PriorProof -cnotmatch '^[0-9A-F]{64}$') -or
+        ($Action -cne 'Close' -and $Action -cne 'Recover')) {
+        throw 'Supply the exact disposable document title, prior change and corresponding lease or seal.'
+    }
+} else {
+    if ($Destination -notmatch '^[A-Za-z]:\\' -or $Destination -match '[\r\n]' -or $PriorChangeId -or $PriorProof) {
+        throw 'Supply the explicit Windows destination shown in the review.'
+    }
+    $Destination = [IO.Path]::GetFullPath($Destination)
+    if (!$Destination.StartsWith('C:\SwAgentSpikes\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'This helper only approves disposable destinations under C:\SwAgentSpikes.'
+    }
 }
 
 if (!('DevWritePipe' -as [type])) {
@@ -153,9 +167,24 @@ while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
             throw 'The exact change is not in confirmation for the requested SolidWorks generation.'
         }
 
+        $documentProof = ''
+        if ($createdDocument) {
+            $plan = $record.approval.createdPartPlan
+            $prior = Get-Content -LiteralPath (Join-Path $data "changes\$PriorChangeId.json") -Raw | ConvertFrom-Json
+            $proof = if ($Action -ceq 'Close') { $plan.scope.priorLease } else { $plan.scope.priorManifestHash }
+            $priorProofField = if ($Action -ceq 'Close') { $prior.report.lease } else { $prior.report.manifestSha256 }
+            if (!$plan -or $plan.scope.kind -cne $DocumentKind -or $plan.title -cne $Destination -or
+                $plan.scope.priorChangeId -cne $PriorChangeId -or $proof -cne $PriorProof -or
+                $prior.id -cne $PriorChangeId -or $prior.report.documentKind -cne $DocumentKind -or
+                $priorProofField -cne $PriorProof -or $prior.stages[-1].stage -cne 'done') {
+                throw 'The exact disposable document receipt does not match the pending review.'
+            }
+            $documentProof = " $DocumentKind $PriorChangeId $PriorProof"
+        }
+
         $foreground = Read-Foreground
         $cursor = [DevWritePipe]::ReadCursor()
-        Send-Line $pipe "approve-write $ChangeId $nonce $planHash $action64 $destination64"
+        Send-Line $pipe "approve-write $ChangeId $nonce $planHash $action64 $destination64$documentProof"
         $result = Receive-Reply $reader
         $after = Read-Foreground
         if ($result.ok) {

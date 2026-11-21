@@ -18,7 +18,6 @@ namespace SwAgent.Host.Jobs;
 internal static partial class CreatedPartWrite
 {
     private const int Part = (int)swDocumentTypes_e.swDocPART;
-    private const string NativeLeaf = "displaced.SLDPRT";
     private const string TemplateLeaf = "recovery.PRTDOT";
     private const string ManifestLeaf = "created-part-manifest.json";
     [ThreadStatic] private static Dictionary<Guid, Ownership>? _leases;
@@ -28,6 +27,8 @@ internal static partial class CreatedPartWrite
     internal static JsonObject Inspect(CreatedPartWriteScope scope, AttachedInstance instance, DataRoot data, CancellationToken cancel)
     {
         var app = CheckInstance(scope, instance);
+        var kind = scope.DocumentKind;
+        var type = scope.Kind is null ? Part : CreatedDocumentType.Read(scope.Kind).Type;
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
         cancel.ThrowIfCancellationRequested();
@@ -35,24 +36,34 @@ internal static partial class CreatedPartWrite
         if (scope.PriorLease is { } lease)
             plan = WithOwned(app, scope, lease, (ownership, doc) =>
             {
-                var snapshot = Sample(doc, cancel);
-                if (snapshot.BaseFeatures != ownership.BaseFeatures)
+                if (scope.Kind is not null)
+                    RequireStandaloneTypeBystanders(app, doc);
+                var snapshot = SampleDocument(doc, scope, cancel);
+                if (snapshot.BaseFeatures != ownership.BaseFeatures ||
+                    (scope.Kind is not null && snapshot.Stamp != ownership.InitialStamp))
                     throw new IOException("The part has changes outside the verified sketch recovery scope.");
                 return new CreatedPartWritePlan(scope, Guid.NewGuid(), doc.GetTitle(), snapshot.Dirty,
                     snapshot.Content, snapshot.Stamp);
             });
         else if (scope.PriorChangeId is not null)
+        {
+            if (scope.Kind is not null)
+                RequireStandaloneTypeBystanders(app, null);
             plan = new(scope, Guid.NewGuid(), ReadBackup(data, scope).Title, false);
+        }
         else
         {
-            var configured = DefaultTemplate(app);
+            if (scope.Kind is not null)
+                RequireStandaloneTypeBystanders(app, null);
+            var configured = DefaultTemplate(app, type, kind);
+            RequireTemplateKind(scope, configured);
             plan = new(scope, Guid.NewGuid(), Path.GetFileName(configured), false, TemplateFile: configured,
                 TemplateState: LivePartWritePreflight.ReadFile(configured));
         }
         _pending = plan;
         return new JsonObject
         {
-            ["summary"] = "Observed the approved standalone untitled part scope.",
+            ["summary"] = $"Observed the approved standalone untitled {kind} scope.",
             [CreatedPartWriteRequest.ApprovalField] = plan.ToJson(),
         };
     }
@@ -65,6 +76,9 @@ internal static partial class CreatedPartWrite
         _pending = null;
         var plan = request.Plan;
         var scope = plan.Scope;
+        var kind = scope.DocumentKind;
+        var type = scope.Kind is null ? Part : CreatedDocumentType.Read(scope.Kind).Type;
+        var recoveryLeaf = RecoveryLeaf(scope);
         var app = CheckInstance(scope, instance);
         using var context = new UiDocumentScope();
         RequireHolding();
@@ -73,10 +87,20 @@ internal static partial class CreatedPartWrite
         PurgeClosedLeases(app, scope.Instance);
         if (scope.PriorLease is { } lease)
             return WithOwned(app, scope, lease, (ownership, model) => CloseWithBackup(ownership, model));
+        if (scope.Kind is not null)
+            RequireStandaloneTypeBystanders(app, null);
 
         var backup = scope.PriorChangeId is not null ? ReadBackup(data, scope) : null;
-        var template = backup is null ? DefaultTemplate(app) :
-            Path.Combine(data.BackupsDir, scope.PriorChangeId!, TemplateLeaf);
+        var template = backup is null ? DefaultTemplate(app, type, kind) :
+            Path.Combine(data.BackupsDir, scope.PriorChangeId!, recoveryLeaf);
+        RequireTemplateKind(scope, template);
+        var templateFolder = Path.GetDirectoryName(template)!;
+        using var pinnedTemplateDir = backup is not null
+            ? ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!)
+            : scope.Kind is not null ? OutputDirectory.Pin(templateFolder, FileObjectIdentity.ReadDirectory(templateFolder)) : null;
+        using var pinnedTemplate = pinnedTemplateDir?.OpenForBackup(Path.GetFileName(template));
+        if (pinnedTemplate is not null && State(pinnedTemplate) != (backup?.Recovery ?? plan.TemplateState))
+            throw new IOException("The exact template changed after preflight.");
         if (backup is null && (!string.Equals(template, plan.TemplateFile, StringComparison.OrdinalIgnoreCase) ||
             LivePartWritePreflight.ReadFile(template) != plan.TemplateState))
             throw new IOException("The configured default part template changed after preflight.");
@@ -86,7 +110,7 @@ internal static partial class CreatedPartWrite
         // Once this act can open a model, a retry cannot create a second recovery copy.
         if (backup is not null)
             _recoverable!.Remove(scope.PriorChangeId!);
-        var opened = OpenNew(app, context, template, initial);
+        var opened = OpenNew(app, context, template, initial, type, kind);
         try
         {
             if (backup is null)
@@ -100,7 +124,7 @@ internal static partial class CreatedPartWrite
                 !SameWindowState(bystanders, ReadWindowState(app, context).Where(doc => doc.Document.Identity != expected.Identity)))
                 throw new IOException("The created part or another open window changed before verification.");
             acknowledge(ChangeBoundary.Verifying);
-            var sample = Sample(opened, cancel);
+            var sample = SampleDocument(opened, scope, cancel);
             if (backup is not null)
             {
                 if (sample.Content != backup.Content || sample.BaseFeatures != backup.BaseFeatures || sample.Dirty != backup.Dirty ||
@@ -110,37 +134,44 @@ internal static partial class CreatedPartWrite
             else if (LivePartWritePreflight.ReadFile(template) != plan.TemplateState)
                 throw new IOException("The configured template changed while SolidWorks created the part.");
             var key = Guid.NewGuid();
-            (_leases ??= []).Add(key, new(request.ChangeId, scope.Instance, Marshal.GetIUnknownForObject(opened), sample.BaseFeatures));
+            (_leases ??= []).Add(key, new(request.ChangeId, scope.Instance, Marshal.GetIUnknownForObject(opened), sample.BaseFeatures,
+                scope.Kind, sample.Stamp));
             return Receipt(request, expected.Title, key, null);
         }
         finally { ComObjects.Release(opened); }
 
         JsonObject CloseWithBackup(Ownership ownership, ModelDoc2 model)
         {
+            if (scope.Kind is not null)
+                RequireStandaloneTypeBystanders(app, model);
             var expected = context.Identify(model);
-            var baseline = Sample(model, cancel);
+            var baseline = SampleDocument(model, scope, cancel);
             var unchanged = bystanders.Where(doc => doc.Document.Identity != expected.Identity).ToArray();
             if (plan.Title != expected.Title || plan.Dirty != baseline.Dirty ||
                 plan.Content != baseline.Content || plan.Stamp != baseline.Stamp ||
-                baseline.BaseFeatures != ownership.BaseFeatures)
+                baseline.BaseFeatures != ownership.BaseFeatures ||
+                (scope.Kind is not null && baseline.Stamp != ownership.InitialStamp))
                 throw new IOException("The approved untitled part changed after preflight.");
             ResolveCloseTitle(initial, expected);
             using var directory = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
-            var native = Path.Combine(directory.Path, NativeLeaf);
-            var recovery = Path.Combine(directory.Path, TemplateLeaf);
+            var native = Path.Combine(directory.Path, scope.NativeLeaf);
+            var recovery = Path.Combine(directory.Path, recoveryLeaf);
             RequireHolding();
             SaveCopy(model, native);
-            if (context.Identify(model) != expected || Sample(model, cancel) != baseline)
+            if (context.Identify(model) != expected || SampleDocument(model, scope, cancel) != baseline)
                 throw new IOException("Capturing the native backup changed the untitled source.");
-            var nativeState = ReadFile(directory, NativeLeaf);
+            var nativeState = ReadFile(directory, scope.NativeLeaf);
+            using var nativePin = directory.OpenForBackup(scope.NativeLeaf);
+            if (State(nativePin) != nativeState)
+                throw new IOException("The native archive changed before reopening.");
             RequireHolding();
             int errors = 0, warnings = 0;
-            var privatePart = app.OpenDoc6(native, Part,
+            var privatePart = app.OpenDoc6(native, type,
                 (int)(swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly),
                 "", ref errors, ref warnings);
             try
             {
-                if (privatePart is not ModelDoc2 copy || !copy.Visible ||
+                if (privatePart is not ModelDoc2 copy || !copy.Visible || !copy.IsOpenedReadOnly() || copy.GetType() != type ||
                     !string.Equals(copy.GetPathName(), native, StringComparison.OrdinalIgnoreCase) ||
                     errors != 0 || warnings != 0)
                     throw new IOException($"The native capture did not independently reopen with the same content ({errors}/{warnings}).");
@@ -148,43 +179,58 @@ internal static partial class CreatedPartWrite
                 if (initial.Any(doc => doc.Identity == copyIdentity.Identity) ||
                     !SameInventory(initial.Append(copyIdentity), Inventory(app, context)))
                     throw new IOException("The native capture did not open a distinct private part.");
-                if (Sample(copy, cancel).Content != baseline.Content)
+                if (SampleDocument(copy, scope, cancel).Content != baseline.Content)
                     throw new IOException("The native capture reopened with different content.");
                 RequireHolding();
                 SaveCopy(copy, recovery);
+                var converted = context.Identify(copy);
+                if (converted.Identity != copyIdentity.Identity || converted.Path != copyIdentity.Path ||
+                    SampleDocument(copy, scope, cancel).Content != baseline.Content)
+                    throw new IOException("The private native copy changed beyond its title.");
                 ClosePrivate(copy, initial);
             }
             finally { ComObjects.Release(privatePart); }
-            var recoveryState = ReadFile(directory, TemplateLeaf);
+            var recoveryState = ReadFile(directory, recoveryLeaf);
+            using var recoveryPin = directory.OpenForBackup(recoveryLeaf);
+            if (State(recoveryPin) != recoveryState)
+                throw new IOException("The recovery template changed before rehearsal.");
             RequireHolding();
-            var rehearsal = OpenNew(app, context, recovery, initial);
+            var rehearsal = OpenNew(app, context, recovery, initial, type, kind);
             try
             {
-                if (Sample(rehearsal, cancel).Content != baseline.Content)
+                if (SampleDocument(rehearsal, scope, cancel).Content != baseline.Content)
                     throw new IOException("A new untitled part could not reproduce the displaced content.");
                 ClosePrivate(rehearsal, initial);
             }
             finally { ComObjects.Release(rehearsal); }
             var manifest = new Backup(request.ChangeId, request.PlanHash, expected.Title, baseline.Dirty,
-                baseline.Content, baseline.BaseFeatures, nativeState, recoveryState);
+                baseline.Content, baseline.BaseFeatures, nativeState, recoveryState, scope.Kind);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
             AtomicFile.Write(Path.Combine(directory.Path, ManifestLeaf), bytes, flushToDisk: true);
             var digest = Convert.ToHexString(SHA256.HashData(bytes));
-            RequireBackup(directory, manifest, digest);
+            RequireBackup(directory, manifest, digest, scope);
             cancel.ThrowIfCancellationRequested();
             acknowledge(ChangeBoundary.Acting);
-            if (!ownership.Matches(model) || context.Identify(model) != expected || Sample(model, cancel) != baseline ||
+            if (!ownership.Matches(model) || context.Identify(model) != expected || SampleDocument(model, scope, cancel) != baseline ||
                 !SameWindowState(bystanders, ReadWindowState(app, context)))
                 throw new IOException("The exact untitled part changed after its recovery was verified.");
-            RequireBackup(directory, manifest, digest);
+            RequireBackup(directory, manifest, digest, scope);
             RequireHolding();
-            CloseExact(app, context, expected, initial.Where(doc => doc.Identity != expected.Identity));
+            CloseExact(app, context, expected, initial.Where(doc => doc.Identity != expected.Identity), () =>
+            {
+                if (scope.Kind is not null)
+                    RequireStandaloneTypeBystanders(app, model);
+                if (!ownership.Matches(model) || context.Identify(model) != expected || model.GetSaveFlag() != baseline.Dirty ||
+                    model.GetUpdateStamp() != baseline.Stamp)
+                    throw new IOException("The exact untitled window changed immediately before close.");
+                RequireHolding();
+            });
             _leases!.Remove(scope.PriorLease!.Value);
             Marshal.Release(ownership.Pointer);
             acknowledge(ChangeBoundary.Verifying);
             if (!SameWindowState(unchanged, ReadWindowState(app, context)))
                 throw new IOException("Another window's observed model state changed during the close.");
-            RequireBackup(directory, manifest, digest);
+            RequireBackup(directory, manifest, digest, scope);
             (_recoverable ??= new(StringComparer.Ordinal)).Add(request.ChangeId, digest);
             return Receipt(request, expected.Title, null, digest);
         }
@@ -198,8 +244,14 @@ internal static partial class CreatedPartWrite
 
         void ClosePrivate(ModelDoc2 model, IEnumerable<UiDocument> expected)
         {
-            RequireHolding();
-            CloseExact(app, context, context.Identify(model), expected);
+            var identity = context.Identify(model);
+            var stamp = model.GetUpdateStamp();
+            CloseExact(app, context, identity, expected, () =>
+            {
+                if (context.Identify(model) != identity || model.GetSaveFlag() || model.GetUpdateStamp() != stamp)
+                    throw new IOException("The private rehearsal window changed. Keep it open for inspection.");
+                RequireHolding();
+            });
         }
     }
 
@@ -207,13 +259,14 @@ internal static partial class CreatedPartWrite
         Func<Ownership, ModelDoc2, T> action)
     {
         if (_leases is null || !_leases.TryGetValue(lease, out var ownership) ||
-            ownership.ChangeId != scope.PriorChangeId || ownership.Instance != scope.Instance)
+            ownership.ChangeId != scope.PriorChangeId || ownership.Instance != scope.Instance || ownership.Kind != scope.Kind)
             throw new IOException("The exact untitled part lease is unavailable in this worker. Keep the current windows open.");
         var models = ComObjects.AsArray(app.GetDocuments());
         try
         {
             var model = models.OfType<ModelDoc2>().SingleOrDefault(ownership.Matches);
-            if (model is null || model.GetType() != Part || !model.Visible || model.GetPathName().Length != 0)
+            var type = scope.Kind is null ? Part : CreatedDocumentType.Read(scope.Kind).Type;
+            if (model is null || model.GetType() != type || !model.Visible || model.GetPathName().Length != 0)
                 throw new IOException("The exact created part has closed, been saved, or is no longer visible.");
             return action(ownership, model);
         }
@@ -312,6 +365,61 @@ internal static partial class CreatedPartWrite
         if (!File.Exists(template))
             throw new IOException($"Configure a default SolidWorks {documentName} template first.");
         return template;
+    }
+
+    private static string RecoveryLeaf(CreatedPartWriteScope scope) => scope.Kind is null
+        ? TemplateLeaf : "recovery" + CreatedDocumentType.Read(scope.Kind).TemplateExtension;
+
+    private static void RequireTemplateKind(CreatedPartWriteScope scope, string template)
+    {
+        if (scope.Kind is not null && !string.Equals(Path.GetExtension(template),
+            CreatedDocumentType.Read(scope.Kind).TemplateExtension, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The configured template has the wrong native document type.");
+    }
+
+    private static Sampled SampleDocument(ModelDoc2 model, CreatedPartWriteScope scope, CancellationToken cancel)
+    {
+        if (scope.Kind is null)
+            return Sample(model, cancel);
+        var stamp = model.GetUpdateStamp();
+        if (model.GetSaveFlag())
+            throw new IOException($"This candidate cannot recover later edits to an untitled {scope.DocumentKind}. Keep the window open.");
+        var content = SampleCreatedType(model, cancel);
+        if (model.GetSaveFlag() || model.GetUpdateStamp() != stamp)
+            throw new IOException("The exact window changed while its content was measured.");
+        return new(stamp, false, content, content);
+    }
+
+    private static void RequireStandaloneTypeBystanders(ISldWorks app, ModelDoc2? target)
+    {
+        using var identity = new UiDocumentScope();
+        var allowed = target is null ? null : identity.Identify(target);
+        var models = ComObjects.AsArray(app.GetDocuments());
+        try
+        {
+            foreach (var value in models)
+            {
+                if (value is not ModelDoc2 model || !model.Visible)
+                    throw new IOException("The assembly and drawing candidate requires visible standalone windows.");
+                if (allowed is not null && identity.Identify(model) == allowed)
+                    continue;
+                if (model.GetType() != Part)
+                    throw new IOException("The candidate requires that no other assemblies or drawings are open.");
+                var ext = model.Extension;
+                try
+                {
+                    if (ext.ListExternalFileReferencesCount() != 0 ||
+                        ComObjects.AsStrings(ext.GetDependencies(false, false, false, true, false)).Length != 0)
+                        throw new IOException("The candidate requires other visible parts without external references.");
+                }
+                finally { ComObjects.Release(ext); }
+            }
+        }
+        finally
+        {
+            foreach (var value in models)
+                ComObjects.Release(value);
+        }
     }
 
     private static UiDocument[] Inventory(ISldWorks app, UiDocumentScope scope)
@@ -486,16 +594,16 @@ internal static partial class CreatedPartWrite
         using var directory = ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
         var bytes = ReadManifest(directory, scope.PriorManifestHash!);
         var backup = JsonSerializer.Deserialize<Backup>(bytes, JsonSerializerOptions.Web);
-        if (backup is null || backup.ChangeId != scope.PriorChangeId)
+        if (backup is null || backup.ChangeId != scope.PriorChangeId || backup.Kind != scope.Kind)
             throw new IOException("The recovery archive belongs to another change.");
-        RequireBackup(directory, backup, scope.PriorManifestHash!);
+        RequireBackup(directory, backup, scope.PriorManifestHash!, scope);
         return backup;
     }
 
-    private static void RequireBackup(OutputDirectory directory, Backup backup, string digest)
+    private static void RequireBackup(OutputDirectory directory, Backup backup, string digest, CreatedPartWriteScope scope)
     {
         _ = ReadManifest(directory, digest);
-        if (ReadFile(directory, NativeLeaf) != backup.Native || ReadFile(directory, TemplateLeaf) != backup.Recovery)
+        if (ReadFile(directory, scope.NativeLeaf) != backup.Native || ReadFile(directory, RecoveryLeaf(scope)) != backup.Recovery)
             throw new IOException("The untitled native archive or recovery template changed.");
     }
 
@@ -516,10 +624,11 @@ internal static partial class CreatedPartWrite
 
     private static JsonObject Receipt(CreatedPartWriteRequest request, string title, Guid? lease, string? digest) => new()
     {
-        ["summary"] = lease is null ? "Closed the exact untitled part and verified its independent recovery archive." :
-            "Verified a distinct visible untitled part.",
+        ["summary"] = lease is null ? $"Closed the exact untitled {request.Plan.Scope.DocumentKind} and verified its independent recovery archive." :
+            $"Verified a distinct visible untitled {request.Plan.Scope.DocumentKind}.",
         ["stage"] = "verified",
         ["title"] = title,
+        ["documentKind"] = request.Plan.Scope.DocumentKind,
         ["changeId"] = request.ChangeId,
         ["planHash"] = request.PlanHash,
         ["lease"] = lease,
@@ -527,10 +636,10 @@ internal static partial class CreatedPartWrite
     };
 
     private sealed record Backup(string ChangeId, string PlanHash, string Title, bool Dirty, string Content, string BaseFeatures,
-        WriteFileState Native, WriteFileState Recovery);
+        WriteFileState Native, WriteFileState Recovery, string? Kind = null);
     private sealed record Sampled(int Stamp, bool Dirty, string Content, string BaseFeatures);
     private sealed record WindowState(UiDocument Document, bool Dirty, int Stamp);
-    private sealed record Ownership(string ChangeId, InstanceRef Instance, nint Pointer, string BaseFeatures)
+    private sealed record Ownership(string ChangeId, InstanceRef Instance, nint Pointer, string BaseFeatures, string? Kind, int InitialStamp)
     {
         internal bool Matches(ModelDoc2 model)
         {

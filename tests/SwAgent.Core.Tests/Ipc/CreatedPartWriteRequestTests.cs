@@ -17,8 +17,24 @@ public sealed class CreatedPartWriteRequestTests
         var extra = Snippet(CreatedPartWriteScope.Code + " ctx.Document.Save3(0, ref e, ref w);", "part", []);
         Assert.True(CreatedPartWriteScope.Accepts(approved, Inspect(approved)));
         Assert.False(CreatedPartWriteScope.Accepts(assembly, Inspect(assembly)));
+        Assert.True(CreatedPartWriteScope.Accepts(assembly, Inspect(assembly), allowOtherTypes: true));
         Assert.False(CreatedPartWriteScope.Accepts(target, Inspect(target)));
         Assert.False(CreatedPartWriteScope.Accepts(extra, Inspect(extra)));
+    }
+
+    [Theory]
+    [InlineData("assembly", "drawing")]
+    [InlineData("drawing", "assembly")]
+    public void Typed_scope_is_bound_in_the_plan_and_receipt(string kind, string other)
+    {
+        var scope = new CreatedPartWriteScope(new(42, DateTimeOffset.UnixEpoch), Kind: kind);
+        Assert.Equal(CreatedPartWriteScope.OtherTypesCapability, scope.RequiredCapability);
+        Assert.Equal(scope, CreatedPartWriteScope.Parse(scope.ToPayload()));
+        var plan = new CreatedPartWritePlan(scope, Guid.NewGuid(), "template", false,
+            TemplateFile: @"C:\Templates\default", TemplateState: new(new(1, 2, 4), 24, new string('A', 64)));
+        var altered = plan with { Scope = scope with { Kind = other } };
+        Assert.NotEqual(plan.ComputeHash(), altered.ComputeHash());
+        Assert.Throws<ArgumentException>(() => CreatedPartWriteScope.Parse((scope with { Kind = "part" }).ToPayload()));
     }
 
     [Fact]

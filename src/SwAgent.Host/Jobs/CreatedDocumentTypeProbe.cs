@@ -4,6 +4,8 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
 using SwAgent.Internal;
@@ -13,20 +15,92 @@ namespace SwAgent.Host.Jobs;
 
 internal static partial class CreatedPartWrite
 {
-    private sealed record DocumentTypeFixture(string Kind, int Type, string TemplateExtension, string NativeExtension)
+    [ThreadStatic] private static HashSet<Guid>? _syntheticDirtyTypes;
+
+    internal static JsonObject ReadCreatedTypeFixture(AttachedInstance instance, DataRoot data, JsonElement args,
+        Func<bool> isHolding, CancellationToken cancel)
     {
-        internal static DocumentTypeFixture Read(string? kind) => kind switch
+        var kind = args.GetProperty("sampleCreatedType").GetString();
+        var type = CreatedDocumentType.Read(kind);
+        var lease = Guid.ParseExact(args.GetProperty("lease").GetString()!, "D");
+        var scope = new CreatedPartWriteScope(new(instance.Pid, instance.Started), args.GetProperty("changeId").GetString(), lease,
+            Kind: type.Kind);
+        _ = CreatedPartWriteScope.Parse(scope.ToPayload());
+        var app = CheckInstance(scope, instance);
+        return WithOwned(app, scope, lease, (ownership, model) =>
         {
-            "assembly" => new(kind, (int)swDocumentTypes_e.swDocASSEMBLY, ".ASMDOT", ".SLDASM"),
-            "drawing" => new(kind, (int)swDocumentTypes_e.swDocDRAWING, ".DRWDOT", ".SLDDRW"),
-            _ => throw new ArgumentException("Choose assembly or drawing for this fixture."),
-        };
+            var action = args.TryGetProperty("fixtureAction", out var requested) ? requested.GetString() : "sample";
+            if (action is not ("sample" or "markDirty" or "closeSyntheticDirty"))
+                throw new ArgumentException("Unknown created document fixture action.");
+            var stamp = model.GetUpdateStamp();
+            var content = SampleCreatedType(model, cancel);
+            var title = model.GetTitle();
+            var dirty = model.GetSaveFlag();
+            if (action == "markDirty")
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (dirty || stamp != ownership.InitialStamp || content != ownership.BaseFeatures || !isHolding())
+                    throw new IOException("The generated fixture changed before the dirty-flag control.");
+                model.SetSaveFlag();
+                if (!model.GetSaveFlag() || SampleCreatedType(model, cancel) != content || model.GetUpdateStamp() != stamp)
+                    throw new IOException("The synthetic dirty flag was not the only observed change.");
+                (_syntheticDirtyTypes ??= []).Add(lease);
+                dirty = true;
+            }
+            else if (action == "closeSyntheticDirty")
+            {
+                var archive = new CreatedPartWriteScope(scope.Instance, args.GetProperty("archiveChangeId").GetString(),
+                    PriorManifestHash: args.GetProperty("archiveSeal").GetString(), Kind: type.Kind);
+                _ = CreatedPartWriteScope.Parse(archive.ToPayload());
+                var verified = ReadBackup(data, archive, requireLease: false);
+                if (_syntheticDirtyTypes?.Contains(lease) != true || !dirty || stamp != ownership.InitialStamp ||
+                    content != ownership.BaseFeatures || verified.Content != content || verified.Dirty)
+                    throw new IOException("The exact synthetic flag control or its clean native archive changed.");
+                using var directory = ClosedFileSetRecovery.OpenGroup(data, archive.PriorChangeId!);
+                using var native = directory.OpenForBackup(archive.NativeLeaf);
+                using var recovery = directory.OpenForBackup(RecoveryLeaf(archive));
+                if (State(native) != verified.Native || State(recovery) != verified.Recovery)
+                    throw new IOException("The exact synthetic control's archive changed before cleanup.");
+                using var ui = new UiDocumentScope();
+                var expected = ui.Identify(model);
+                var other = ReadWindowState(app, ui).Where(item => item.Document != expected).ToArray();
+                CloseExact(app, ui, expected, other.Select(item => item.Document), () =>
+                {
+                    if (ui.Identify(model) != expected || model.GetUpdateStamp() != stamp || !model.GetSaveFlag() ||
+                        SampleCreatedType(model, cancel) != content || ReadBackup(data, archive, requireLease: false) != verified || !isHolding())
+                        throw new IOException("The exact fixture or its archived contents changed before cleanup.");
+                });
+                _syntheticDirtyTypes!.Remove(lease);
+                PurgeClosedLeases(app, scope.Instance);
+                return new JsonObject { ["closed"] = SameWindowState(other, ReadWindowState(app, ui)) };
+            }
+            var result = new JsonObject
+            {
+                ["kind"] = type.Kind,
+                ["title"] = title,
+                ["path"] = model.GetPathName(),
+                ["dirty"] = dirty,
+                ["stamp"] = stamp,
+                ["contentSha256"] = content,
+            };
+            if (model is DrawingDoc drawing)
+            {
+                result["sheets"] = JsonSerializer.SerializeToNode(ComObjects.AsStrings(drawing.GetSheetNames()));
+                result["modelViews"] = 0; // SampleCreatedType requires one sheet without model views.
+            }
+            else if (model is AssemblyDoc assembly)
+            {
+                result["components"] = assembly.GetComponentCount(false);
+                result["configuration"] = ReadModelState.Capture(model, false, cancel).Configuration;
+            }
+            return result;
+        });
     }
 
     internal static JsonObject ProbeDocumentType(ISldWorks app, DataRoot data, JsonElement args, Func<bool> isHolding,
         CancellationToken cancel)
     {
-        var fixture = DocumentTypeFixture.Read(args.GetProperty("newDocumentType").GetString());
+        var fixture = CreatedDocumentType.Read(args.GetProperty("newDocumentType").GetString());
         if (args.TryGetProperty("cleanRetained", out var retained))
             return CleanRetainedTypeFixture(app, fixture, retained, isHolding, cancel);
         var template = DefaultTemplate(app, fixture.Type, fixture.Kind);
@@ -38,10 +112,15 @@ internal static partial class CreatedPartWrite
         cancel.ThrowIfCancellationRequested();
         if (!isHolding())
             throw new IOException("The input hold ended before creating the disposable document.");
-        var model = OpenNew(app, scope, template, before.Select(window => window.Document).ToArray(), fixture.Type, fixture.Kind);
+        var cleanup = args.TryGetProperty("retainedCleanCreation", out var supplied) ? supplied : default;
+        var model = cleanup.ValueKind == JsonValueKind.Object
+            ? FindCleanGeneratedType(app, scope, fixture, cleanup, before, cancel)
+            : OpenNew(app, scope, template, before.Select(window => window.Document).ToArray(), fixture.Type, fixture.Kind);
         try
         {
             var created = scope.Identify(model);
+            if (cleanup.ValueKind == JsonValueKind.Object)
+                before = before.Where(window => window.Document != created).ToArray();
             var stamp = model.GetUpdateStamp();
             var dirty = model.GetSaveFlag();
             var evidence = new JsonObject
@@ -61,7 +140,8 @@ internal static partial class CreatedPartWrite
             else if (model is DrawingDoc drawing)
                 evidence["sheets"] = JsonSerializer.SerializeToNode(ComObjects.AsStrings(drawing.GetSheetNames()));
 
-            if (args.TryGetProperty("nativeRecovery", out var nativeRecovery) && nativeRecovery.ValueKind == JsonValueKind.True)
+            if (cleanup.ValueKind == JsonValueKind.Object ||
+                args.TryGetProperty("nativeRecovery", out var nativeRecovery) && nativeRecovery.ValueKind == JsonValueKind.True)
             {
                 try { VerifyRecovery(); }
                 catch (Exception error) when (error is IOException or InvalidOperationException or System.Runtime.InteropServices.COMException)
@@ -98,6 +178,26 @@ internal static partial class CreatedPartWrite
             }
             evidence["closed"] = true;
             evidence["verified"] = SameWindowState(before, ReadWindowState(app, scope));
+            if (cleanup.ValueKind == JsonValueKind.Object && cleanup.GetProperty("closeBystander").GetBoolean() &&
+                evidence["verified"]!.GetValue<bool>())
+            {
+                var bystander = before.Single();
+                var remaining = app.ActiveDoc;
+                try
+                {
+                    if (remaining is not ModelDoc2 part || part.GetType() != Part || scope.Identify(part) != bystander.Document)
+                        throw new IOException("The exact clean bystander is not active after the source close.");
+                    CloseExact(app, scope, bystander.Document, [], () =>
+                    {
+                        RequireCleanFixture(part, bystander.Document, bystander.Stamp);
+                        if (LivePartWritePreflight.ReadFile(bystander.Document.Path).Sha256 != cleanup.GetProperty("bystanderSha256").GetString())
+                            throw new IOException("The clean bystander's saved fingerprint changed.");
+                        RequireProbeHold();
+                    });
+                    evidence["closedCleanBystander"] = true;
+                }
+                finally { ComObjects.Release(remaining); }
+            }
             return evidence;
 
             void VerifyRecovery()
@@ -192,7 +292,38 @@ internal static partial class CreatedPartWrite
 
     private sealed class RetainCreatedTypeFixtureException : Exception;
 
-    private static JsonObject CleanRetainedTypeFixture(ISldWorks app, DocumentTypeFixture fixture, JsonElement retained,
+    private static ModelDoc2 FindCleanGeneratedType(ISldWorks app, UiDocumentScope scope, CreatedDocumentType fixture,
+        JsonElement cleanup, WindowState[] inventory, CancellationToken cancel)
+    {
+        var title = cleanup.GetProperty("title").GetString();
+        var stamp = cleanup.GetProperty("stamp").GetInt32();
+        var content = cleanup.GetProperty("contentSha256").GetString();
+        var otherPath = cleanup.GetProperty("bystanderPath").GetString();
+        var otherHash = cleanup.GetProperty("bystanderSha256").GetString();
+        var otherDirectory = Path.GetDirectoryName(otherPath);
+        var leaf = Path.GetFileName(otherDirectory);
+        const string prefix = "phaseD-undo-";
+        if (inventory.Length != 2 || inventory.Count(item => item.Document.Path.Length == 0) != 1 ||
+            otherDirectory is null || Path.GetDirectoryName(otherDirectory) != @"C:\SwAgentSpikes\fixtures" ||
+            leaf is null || !leaf.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(leaf[prefix.Length..], "N", out _) ||
+            Path.GetFileName(otherPath) != "dimension.SLDPRT" ||
+            !inventory.Any(item => item.Document.Path == otherPath && !item.Dirty) ||
+            LivePartWritePreflight.ReadFile(otherPath!).Sha256 != otherHash)
+            throw new IOException("Cleanup requires only the exact disposable created window and clean bystander.");
+        var active = app.ActiveDoc;
+        try
+        {
+            if (active is not ModelDoc2 model || model.GetType() != fixture.Type || !model.Visible ||
+                scope.Identify(model) is not { Path.Length: 0 } observed || observed.Title != title ||
+                model.GetSaveFlag() || model.GetUpdateStamp() != stamp || SampleCreatedType(model, cancel) != content)
+                throw new IOException("The exact clean generated fixture could not be verified after worker restart.");
+            active = null;
+            return model;
+        }
+        finally { ComObjects.Release(active); }
+    }
+
+    private static JsonObject CleanRetainedTypeFixture(ISldWorks app, CreatedDocumentType fixture, JsonElement retained,
         Func<bool> isHolding, CancellationToken cancel)
     {
         var profile = retained.GetProperty("profile").GetString() ?? string.Empty;
@@ -245,39 +376,6 @@ internal static partial class CreatedPartWrite
         {
             foreach (var model in all)
                 ComObjects.Release(model);
-        }
-    }
-
-    private static string SampleCreatedType(ModelDoc2 model, CancellationToken cancel)
-    {
-        var standard = ReadModelState.Capture(model, true, cancel);
-        var ext = model.Extension;
-        try
-        {
-            if (ext.ListExternalFileReferencesCount() != 0 ||
-                ComObjects.AsStrings(ext.GetDependencies(false, false, false, true, false)).Length != 0)
-                throw new IOException("The fixture has external references.");
-        }
-        finally { ComObjects.Release(ext); }
-
-        if (model is AssemblyDoc assembly && assembly.GetComponentCount(false) == 0)
-            return Hash(new { standard.Configuration, standard.Content, Configurations = ComObjects.AsStrings(model.GetConfigurationNames()) });
-        if (model is not DrawingDoc drawing || ComObjects.AsStrings(drawing.GetSheetNames()) is not [var sheetName])
-            throw new IOException("Use an empty assembly or a drawing with one sheet.");
-        var sheet = drawing.GetCurrentSheet() as Sheet;
-        var sheetView = drawing.GetFirstView() as View;
-        object? next = null;
-        try
-        {
-            if (sheet is null || sheetView is null || (next = sheetView.GetNextView()) is not null)
-                throw new IOException("Drawing recovery rehearsal requires a single sheet without model views.");
-            return Hash(new { standard.Content, Sheet = sheetName, Format = sheet.GetTemplateName(), Properties = sheet.GetProperties2() });
-        }
-        finally
-        {
-            ComObjects.Release(next);
-            ComObjects.Release(sheetView);
-            ComObjects.Release(sheet);
         }
     }
 }

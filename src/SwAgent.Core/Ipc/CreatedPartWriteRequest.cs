@@ -7,7 +7,7 @@ namespace SwAgent.Core.Ipc;
 
 /// <summary>One visible untitled part and the previous receipt authorizing its inverse, if any.</summary>
 public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorChangeId = null,
-    Guid? PriorLease = null, string? PriorManifestHash = null)
+    Guid? PriorLease = null, string? PriorManifestHash = null, string? Kind = null)
 {
     /// <summary>The only approved body for the initial creation candidate.</summary>
     public const string Code = "ctx.SetResult(ctx.Document is not null);";
@@ -15,13 +15,34 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
     /// <summary>The attached worker capability.</summary>
     public const string Capability = "create-visible-untitled-part-v1";
 
+    /// <summary>Separate opt-in capability for the clean assembly and drawing candidate.</summary>
+    public const string OtherTypesCapability = "create-visible-untitled-assembly-drawing-v1";
+
+    /// <summary>The native kind, with absent kind representing the legacy part route.</summary>
+    [JsonIgnore]
+    public string DocumentKind => Kind ?? "part";
+
+    /// <summary>The worker capability required for this exact document kind.</summary>
+    [JsonIgnore]
+    public string RequiredCapability => Kind is null ? Capability : OtherTypesCapability;
+
+    /// <summary>The private native filename for this kind.</summary>
+    [JsonIgnore]
+    public string NativeLeaf => Kind switch
+    {
+        "assembly" => "displaced.SLDASM",
+        "drawing" => "displaced.SLDDRW",
+        _ => "displaced.SLDPRT",
+    };
+
     /// <summary>The internal preflight tool.</summary>
     public const string Tool = "created_part_preflight";
 
     /// <summary>Recognizes the reviewed, targetless creation snippet.</summary>
-    public static bool Accepts(JsonElement payload, DocumentWriteInspection inspection)
+    public static bool Accepts(JsonElement payload, DocumentWriteInspection inspection, bool allowOtherTypes = false)
     {
-        if (inspection is not { Effect: "edits-open-document", NewDocument: "part", Targets.Length: 0 })
+        if (inspection is not { Effect: "edits-open-document", Targets.Length: 0 } ||
+            !(inspection.NewDocument == "part" || allowOtherTypes && inspection.NewDocument is "assembly" or "drawing"))
             return false;
         var fields = SnippetRequest.Fields(payload);
         var parameters = fields.GetValueOrDefault("params");
@@ -45,6 +66,7 @@ public sealed record CreatedPartWriteScope(InstanceRef Instance, string? PriorCh
     internal void Validate()
     {
         if (Instance is not { Pid: > 0, Start: var started } || started == default ||
+            Kind is not (null or "assembly" or "drawing") ||
             (PriorChangeId is null ? PriorLease is not null || PriorManifestHash is not null :
                 !WriteActRequest.IsChangeId(PriorChangeId) ||
                 (PriorLease is { } lease ? lease == Guid.Empty || PriorManifestHash is not null :
@@ -76,7 +98,7 @@ public sealed record CreatedPartWritePlan(CreatedPartWriteScope Scope, Guid Toke
     internal void Validate()
     {
         if (Scope is null || Token == Guid.Empty || string.IsNullOrWhiteSpace(Title) || Title.Length > 512 ||
-            Title.Any(char.IsControl) ||
+            Title.Any(char.IsControl) || (Scope.Kind is not null && Dirty) ||
             (Scope.PriorLease is not null ? !LivePartWriteScope.IsHash(Content) || Stamp is null ||
                 TemplateFile is not null || TemplateState is not null :
                 Content is not null || Stamp is not null ||
