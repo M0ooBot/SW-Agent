@@ -503,3 +503,25 @@ The repeat Stop (`c_01M7ZAVSSZ3NMEC07J9MV039EA`) reproduced the split and flushe
 A later registered scratch run used Stop now at the same native release (`c_01M7ZC2PVC410Z54AMA50W71V2`) and confirmed a separate recovery (`c_01M7ZC3X1D0CQBK37R0EJV9Y22`) on the fresh worker. Before replay, the worker independently reopened the stopped split (face and fixed mate entity Z = 70 mm, follower origin and mate entity Z = 62 mm), then rehearsed the solved 22 mm closure privately and reopened its final native archive with zero errors or warnings. The worker returned `recovered` with no inverse for reinstating the displaced split. An independent live read found a writable 22 mm child with unsaved changes and a clean, independently reopened saved 30 mm part. The face, follower and both native mate entities were at Z = 62 mm with zero diagnostics. The dirty parent stayed active with its unsaved plane rename and the same strict content, although its update stamp advanced from 114 to 116. The three exact saved files and the clean sibling stayed unchanged. Guarded cleanup retained the native recovery archive and left an empty inventory. A fresh retry of the original restore would still need to establish this changed parent stamp under its own approval. Evidence is in `C:/SwAgentBuild/e2-loaded-forward-native-dev/registered-loaded-child-fresh-compensation-01.json`. This is scratch evidence for the exact post-release state.
 
 The integrated Debug opt-in repeated the registered run with Kit 0.6. The approved forward was `c_01M7ZCY41EETMVCKA4X9XFE9X2`. Stop now left `c_01M7ZCZSWMG4BJWHJMZH2GGQEQ` partial, with a sealed recovery checkpoint and no direct undo. The independently confirmed recovery `c_01M7ZD10EWWPA9XJN2S4TRW1GS` put back the writable, dirty 22 mm child and solved Z = 62 mm on both sides. The clean 30 mm saved copy, the other part, and the original dirty parent content stayed exact. The recovery receipt recorded no inverse. The original forward record kept its verified parent stamp of 114. The live parent measured 116 after recovery, so requesting that original restore again (`c_01M7ZD362DH7BQSWH6RMXAETXA`) stopped during preflight and left the recovered state untouched. A separate plan based on the current stamp was outside this test. Independent cleanup found an empty SOLIDWORKS inventory. See `C:/SwAgentBuild/e2-release-loaded/registered-loaded-child-integrated-compensation-01.json`. Default Release Ready still advertised qualified two-child restore and omitted the single-loaded-child capability.
+
+#### Native mate insertion during the forward edit
+
+The clean-parent opt-in prototype at `4fd3297` ran a public forward edit on
+SOLIDWORKS 2026 SP0 with a one-shot, Debug-only fixture injection. After the
+approved 30 → 22 mm child edit and native solve, the fixture inserted
+`ProbeConcurrentMate` between the children’s Right planes. Both new mate
+entities measured X = 30 mm, and the follower moved from X = 180 mm to
+X = 30 mm. The original `ProbeDepthMate` still solved the fixed face and
+follower plane at Z = 62 mm. Both mates had zero native errors.
+
+Change `c_01M7ZD777621NR02MDT44WCB1Q` returned `verify_failed` with outcome
+`partial`, named the protected parent and retained the six prior native
+archives. It offered no automatic undo. A separate native read found both
+mates and the unsaved 22 mm child still live, the saved child independently
+reopened clean at 30 mm, the sibling clean and all three saved fingerprints
+exact. Guarded fixture cleanup retained copies of the modified parent and
+child, reversed the synthetic mate and child edits, and verified the final
+inventory was empty. This trial used the opt-in worker and development
+fixture code in `C:/SwAgentBuild/e2-forward-mate/source`. The public receipt
+and native readings are in `C:/SwAgentBuild/e2-forward-mate/forward-mate-01.json`
+and `C:/SwAgentBuild/e2-forward-mate/injected-forward-mate.json`.
