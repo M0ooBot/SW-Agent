@@ -43,6 +43,7 @@ internal static class LivePartWriteAct
             Restore();
         else
             Edit();
+        current.RequireReceipt(directory, manifestDigest);
         return new JsonObject
         {
             ["summary"] = restoring ? "Restored and verified the standalone part's live and disk state." :

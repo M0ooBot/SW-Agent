@@ -25,18 +25,15 @@ internal sealed record LivePartBackup(string ChangeId, string PlanHash, string T
         RequireFiles(directory);
         var body = JsonSerializer.SerializeToUtf8Bytes(this, Json);
         AtomicFile.Write(Path.Combine(directory.Path, ManifestLeaf), body, flushToDisk: true);
-        return Convert.ToHexString(SHA256.HashData(body));
+        var digest = Convert.ToHexString(SHA256.HashData(body));
+        RequireReceipt(directory, digest);
+        return digest;
     }
 
     internal static LivePartBackup Read(DataRoot data, LivePartWriteScope scope)
     {
         using var directory = ClosedFileSetRecovery.OpenGroup(data, scope.PriorChangeId!);
-        var manifestPath = Path.Combine(directory.Path, ManifestLeaf);
-        if (directory.Find(ManifestLeaf) is null || new FileInfo(manifestPath).Length > 32768)
-            throw new IOException("The retained live part manifest is unavailable.");
-        var body = File.ReadAllBytes(manifestPath);
-        if (!Convert.ToHexString(SHA256.HashData(body)).Equals(scope.PriorManifestHash, StringComparison.Ordinal))
-            throw new IOException("The archived live part manifest differs from the verified change receipt.");
+        var body = ReadManifest(directory, scope.PriorManifestHash!);
         var manifest = JsonSerializer.Deserialize<LivePartBackup>(body, Json);
         if (manifest is null || manifest.ChangeId != scope.PriorChangeId || manifest.PlanHash != scope.PriorPlanHash ||
             !PathIdentity.Comparer.Equals(manifest.Target, scope.Edit.Target) || manifest.Dimension != scope.Edit.Dimension ||
@@ -44,6 +41,23 @@ internal sealed record LivePartBackup(string ChangeId, string PlanHash, string T
             throw new IOException("The retained live part manifest does not match this change and target.");
         manifest.RequireFiles(directory);
         return manifest;
+    }
+
+    internal void RequireReceipt(OutputDirectory directory, string digest)
+    {
+        RequireFiles(directory);
+        _ = ReadManifest(directory, digest);
+    }
+
+    private static byte[] ReadManifest(OutputDirectory directory, string digest)
+    {
+        var manifestPath = Path.Combine(directory.Path, ManifestLeaf);
+        if (directory.Find(ManifestLeaf) is null || new FileInfo(manifestPath).Length > 32768)
+            throw new IOException("The retained live part manifest is unavailable.");
+        var body = File.ReadAllBytes(manifestPath);
+        if (!Convert.ToHexString(SHA256.HashData(body)).Equals(digest, StringComparison.Ordinal))
+            throw new IOException("The archived live part manifest differs from the verified change receipt.");
+        return body;
     }
 
     internal void RequireFiles(OutputDirectory directory)

@@ -71,10 +71,10 @@ on the created model, exercises duplicate-title handling and a rename, and
 takes a private native copy of the renamed dirty part. It independently
 reopens the copy and checks the reference list and sketch lengths. It
 builds a private template from a separate native reopen and rehearses
-recovery before closing the captured source. A same-title replacement then
-tests rejection of the retired
-identity. The final recovery creates a visible untitled model from the
-template and checks the recovered geometry and dirty flag.
+recovery before closing the captured source. A same-title replacement
+tests rejection of the retired identity. The final recovery creates a
+visible untitled model from the template and checks its geometry and
+dirty flag.
 
 The lease binds the live COM identity and SolidWorks process generation.
 The worker requires an exact inventory of its visible fixtures before

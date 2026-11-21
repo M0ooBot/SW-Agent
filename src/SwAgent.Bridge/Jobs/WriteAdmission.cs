@@ -960,23 +960,24 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private async Task<ToolResult?> RequestApprovalAsync(RunningWrite running, WriteApproval review)
     {
+        var operation = running.LivePart is null ? "STEP change" : "live part restore";
         using var expires = new CancellationTokenSource(approvalTimeout ?? TimeSpan.FromMinutes(10), time);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token);
         try
         {
             var accepted = await presenter!.PresentAsync(review, cancellation.Token).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
-            return accepted ? null : ToolResult.Failure(ErrorCode.NotConfirmed, "The STEP change was declined.");
+            return accepted ? null : ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation} was declined.");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             return running.Cancellation.IsCancellationRequested ? Cancelled() :
-                ToolResult.Failure(ErrorCode.NotConfirmed, "The STEP change confirmation expired.");
+                ToolResult.Failure(ErrorCode.NotConfirmed, $"The {operation} confirmation expired.");
         }
         catch (InvalidOperationException error)
         {
             log.Event("write.confirmationFailed", $"{running.Id}: {error.Message}");
-            return ToolResult.Failure(ErrorCode.BridgeUnavailable, "The STEP change confirmation could not be displayed.");
+            return ToolResult.Failure(ErrorCode.BridgeUnavailable, $"The {operation} confirmation could not be displayed.");
         }
     }
 
