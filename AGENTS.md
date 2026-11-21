@@ -18,7 +18,7 @@ Agent instructions live in this file, never in `CLAUDE.md`, which is only the li
 
 General Instructions
 - The coordinator delegates implementation to Sol subagents and keeps its own edits minor.
-  Run at most three Sol subagents at once. Have a Sol subagent other than the author review new code,
+  Run at most four Sol subagents at once. Have a Sol subagent other than the author review new code,
   then verify the review fixes before merging.
 - During development, the test runner may click SW-Agent's own confirmation dialogs headlessly
   for its disposable fixtures, including save and restore. Keep the approval driver in development
