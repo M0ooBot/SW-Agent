@@ -211,7 +211,7 @@ def connect(args, stack, *, instance=None, expected_documents=0):
     while monotonic() < deadline:
         status = tool("sw_status", deadline=deadline)
         sw = status.get("solidWorks", {})
-        if status.get("connection") == "attached" and sw.get("pid") == args.pid:
+        if status.get("state") == "ready" and status.get("connection") == "attached" and sw.get("pid") == args.pid:
             if not sw.get("revision", "").startswith("34."):
                 raise RuntimeError("Expected a pinned SolidWorks 2026 process.")
             break
@@ -225,9 +225,14 @@ def connect(args, stack, *, instance=None, expected_documents=0):
     bystander = getattr(args, "known_bystander", None)
     if bystander:
         initial = tool("sw_query", code="OpenDocuments()", deadline=deadline).get("value") or []
-        if (len(initial) != 1 or initial[0]["Path"].casefold() != bystander.casefold()
-                or not initial[0]["Visible"] or not initial[0]["Dirty"]):
+        cleanup = getattr(args, "first_save_cleanup_fixture", None)
+        existing = [item for item in initial if (item["Path"] or "").casefold() == bystander.casefold()]
+        if (len(initial) != (2 if cleanup else 1) or len(existing) != 1
+                or not existing[0]["Visible"] or not existing[0]["Dirty"]):
             raise RuntimeError("The disposable generation does not contain exactly the expected dirty bystander.")
+        if cleanup and not tool("test_job", what="createdPartProbe", args={"firstSaveCleanup": cleanup},
+                                timeoutSeconds=45, deadline=monotonic() + 60).get("value", {}).get("closedCleanFixture"):
+            raise RuntimeError("Scoped cleanup did not close the exact known first-save fixture.")
         if not tool("test_job", what="createdPartProbe", args={"knownBystander": bystander},
                     timeoutSeconds=30, deadline=deadline).get("ok"):
             raise RuntimeError("The expected dirty 22 mm bystander did not pass its read-only check.")
@@ -245,6 +250,8 @@ if __name__ == "__main__":
     parser.add_argument("--tray", action="store_true", help="Show the real tray and its Release input notification")
     parser.add_argument("--known-bystander-fixture", type=lambda value: UUID(value).hex,
                         help="Fixture ID for the single dirty 22 mm bystander in the public creation trial")
+    parser.add_argument("--first-save-cleanup-fixture", type=lambda value: UUID(value).hex,
+                        help="Approved clean first-save diagnostic folder to close before the trial")
     args = parser.parse_args()
     args.known_bystander = (
         rf"C:\SwAgentSpikes\fixtures\phaseD-undo-{args.known_bystander_fixture}\dimension.SLDPRT"
@@ -365,6 +372,18 @@ if __name__ == "__main__":
         if not args.known_bystander:
             raise RuntimeError("No pre-existing bystander was specified.")
         return tool("test_job", what="createdPartProbe", args={"knownBystander": args.known_bystander}, timeoutSeconds=30)
+
+    def first_save_gate_refusal(receipt, output_folder):
+        """Reproduce the current first-save refusal through the installed tool."""
+        return tool("sw_run_snippet", code='ctx.SetResult(ctx.Params.GetString("fileName"));',
+                    purpose="First save of the disposable untitled part", effects="writes-new-files",
+                    targets=["doc:" + receipt["title"]], outputFolder=output_folder,
+                    params={"fileName": "first-save.sldprt"})
+
+    def first_save_probe(receipt, mode="reserved"):
+        """Probe a private reservation or vacant output using only the exact newly created part."""
+        return tool("test_job", what="createdPartProbe", args=dict(
+            firstSave=mode, changeId=receipt["changeId"], lease=receipt["lease"]), timeoutSeconds=75)
 
     def restore_rebuilt_capture_control():
         """Run the standalone restore control from the last verified private rebuild."""

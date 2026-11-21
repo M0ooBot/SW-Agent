@@ -67,6 +67,48 @@ public sealed class WriteUndoTests
     }
 
     [Fact]
+    public async Task Explicit_open_save_body_requires_confirmation_before_dispatch()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-explicit-open-save"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (reply, error) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = LivePartDimensionEdit.SaveCode,
+            purpose = "Save the present open geometry",
+            effects = "modifies-models",
+            targets = Targets,
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+        });
+        Assert.False(error, reply.ToJsonString());
+        var (review, accept) = await presenter.Next();
+        Assert.Equal("Save", review.Action);
+        Assert.Equal(Source, review.Destination);
+        Assert.Equal("modifies-models", review.Effect);
+        var id = reply["id"]!.GetValue<string>();
+        var change = bridge.Host.Changes.Find(id)!;
+        Assert.Equal(ChangeStage.Confirming, change.Stage);
+        Assert.True(LivePartWriteRequest.Parse(change.Approval!.Value).Plan.Scope.Edit.SaveToCurrentPath);
+        accept.SetResult(true);
+        var saved = await Final(client, id);
+        Assert.Equal("ok", saved["outcome"]!.GetValue<string>());
+        Assert.Equal("backup", saved["undo"]!.GetValue<string>());
+
+        var (pending, restoreError) = await client.CallAsync("sw_undo_change", new { changeId = id });
+        Assert.False(restoreError, pending.ToJsonString());
+        var (restore, restoreDecision) = await presenter.Next();
+        Assert.Contains("replace its saved file with the archived version", restore.Purpose, StringComparison.Ordinal);
+        Assert.Contains("22 mm with unsaved changes", restore.Purpose, StringComparison.Ordinal);
+        restoreDecision.SetResult(true);
+        Assert.Equal("restored", (await Final(client, pending["id"]!.GetValue<string>()))["outcome"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Live_edit_and_two_explicit_restores_use_the_same_durable_gate()
     {
         var presenter = new Presenter();

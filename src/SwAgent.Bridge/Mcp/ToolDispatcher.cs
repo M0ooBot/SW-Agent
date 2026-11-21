@@ -150,7 +150,9 @@ internal sealed class ToolDispatcher(DispatcherServices services)
                 {
                     WritePreflightRequest? scope = null;
                     string? closedProfileError = null;
-                    if (args.String("effects") != "edits-open-document")
+                    var explicitOpenSave = args.String("effects") == "modifies-models" &&
+                        args.String("code")?.Trim() == LivePartDimensionEdit.SaveCode;
+                    if (args.String("effects") != "edits-open-document" && !explicitOpenSave)
                     {
                         try { scope = WritePreflightRequest.FromSnippet(payload, session.Caller); }
                         catch (ArgumentException ex) { closedProfileError = ex.Message; }

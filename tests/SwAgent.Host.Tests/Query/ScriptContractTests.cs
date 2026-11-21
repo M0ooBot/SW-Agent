@@ -103,11 +103,16 @@ public sealed class ScriptContractTests
         Assert.False(save.Succeeded);
         using var direct = cache.GetOrCompileScript("""Kit.Docs.EditOpenPart(@"C:\Work\part.sldprt", _ => { });""", cancel);
         Assert.True(direct.Succeeded, direct.Error?.Message);
+        using var explicitSave = cache.GetOrCompileScript("""Kit.Docs.SaveOpenPart(@"C:\Work\part.sldprt");""", cancel);
+        Assert.True(explicitSave.Succeeded, explicitSave.Error?.Message);
         await InSta(() =>
         {
             var error = Assert.Throws<InvalidOperationException>(() =>
                 direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
             Assert.Contains("no live-part edit grant", error.Message, StringComparison.Ordinal);
+            var refusedSave = Assert.Throws<InvalidOperationException>(() =>
+                explicitSave.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no explicit open-part save grant", refusedSave.Message, StringComparison.Ordinal);
         });
     }
 

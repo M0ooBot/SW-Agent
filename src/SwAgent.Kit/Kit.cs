@@ -110,6 +110,17 @@ public static partial class Kit
             LiveEditRuntime().EditOpenPart(source, edit);
         }
 
+        /// <summary>Saves an explicitly approved open part to its established path.</summary>
+        public static void SaveOpenPart(SwPath source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not ILivePartSaveRuntime save)
+                throw new InvalidOperationException("This job has no explicit open-part save grant.");
+            save.SaveOpenPart(source);
+        }
+
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>

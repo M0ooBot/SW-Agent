@@ -47,6 +47,7 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal bool LivePartWrites { get; init; }
+    internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
@@ -352,7 +353,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
         }
-        if (!services.LivePartWrites || services.Queries is not { } queries)
+        if (!services.LivePartWrites || request.Plan.Scope.Edit.SaveToCurrentPath && !services.LivePartSaves ||
+            services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), JobTiming.Zero);
 
         var restoring = request.Plan.Scope.PriorChangeId is not null;
@@ -360,7 +362,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         try
         {
             using var compiled = restoring ? null : await Task.Run(
-                () => queries.GetOrCompileScript(LivePartDimensionEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+                () => queries.GetOrCompileScript(request.Plan.Scope.Edit.SaveToCurrentPath
+                    ? LivePartDimensionEdit.SaveCode : LivePartDimensionEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
             if (compiled is { Succeeded: false })
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
             return await RunOnStaAsync(run, total, () =>
@@ -379,8 +382,9 @@ internal sealed class JobRunner(JobRunnerServices services)
                     services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
                     return LiveStepInputHold.Run(app, instance.Pid, scope.Edit.Target, run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
-                        () => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
-                            boundary, Execute, findings.Add, RestoreFailed, cancel), services.ReleaseInput, cancel);
+                        hold => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                            boundary, Execute, findings.Add, RestoreFailed,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel), services.ReleaseInput, cancel);
 
                     void RestoreFailed(string detail)
                     {
@@ -581,6 +585,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (!services.LivePartWrites)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), clock.ElapsedMilliseconds);
                 var scope = LivePartWriteScope.Parse(run.Payload);
+                if (scope.Edit.SaveToCurrentPath && !services.LivePartSaves)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The explicit open-part save is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
                 var observed = LivePartWritePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel);
                 return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);

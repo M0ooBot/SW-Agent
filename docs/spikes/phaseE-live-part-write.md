@@ -74,3 +74,26 @@ cover sketch geometry, including free construction segments, and reject
 suppressed or unmeasurable sketches. Constraint-only edits and metadata such
 as appearance are outside the replay comparison, so the candidate does not
 establish a general undo route for independently modified dirty parts.
+
+## Explicit save and restore
+
+The Debug worker also accepts the exact `Kit.Docs.SaveOpenPart` snippet with
+`modifies-models` and one existing standalone part path. The worker retains
+separate live and disk archives and rehearses replay privately before Save3.
+The same disposable SOLIDWORKS 2026 SP0 fixture started at 22 mm dirty in
+Default and 20 mm on disk. The operator confirmed both writes in the bridge.
+
+| Public change | Visible part in Default | Independently reopened disk |
+|---|---|---|
+| Save `c_01M7YFS7EVNK4RPC2MGMRESJ58` | 22 mm, clean, stamp 148 | 22 mm and 124,859.42 mm³. The SHA-256 changed and the file identity remained the same. |
+| Restore `c_01M7YFVAY473M85XJ622WPHTV7` | 22 mm, dirty, stamp 148 | 20 mm and 114,835.18 mm³. The SHA-256 exactly matched the pre-save bytes. |
+
+The fixture remained the sole visible document at the approved path.
+The observation covers the selected file before Save3 and after Save3 through
+native readback. This trial does not establish continuous coverage across
+Save3, an enforced in-place identity during Save3, or coverage of other files.
+Replay coverage remains limited to the standalone geometry and state described
+above. The previous worker refused the same save request during preflight.
+The evidence is in `C:\SwAgentBuild\e2-open-save\explicit-save-trial.json`.
+Run `tools/e2-live-part-save-candidate.py` on the verified disposable 22 mm
+fixture from the preceding round trip.

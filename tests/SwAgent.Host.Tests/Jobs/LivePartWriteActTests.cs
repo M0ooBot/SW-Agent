@@ -24,4 +24,11 @@ public sealed class LivePartWriteActTests
         var live = rebuilt with { Sketches = [.. rebuilt.Sketches, "line|True|0|0|0|0|1|0"] };
         Assert.False(rebuilt.SameAs(live));
     }
+
+    [Fact]
+    public void Dirty_save_refuses_a_pair_that_the_known_length_cannot_recreate()
+    {
+        Assert.Throws<IOException>(() => LivePartWriteAct.RequireReplayableDirtyDimension(0.022, 0.022));
+        LivePartWriteAct.RequireReplayableDirtyDimension(0.020, 0.022);
+    }
 }

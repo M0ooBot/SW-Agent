@@ -142,3 +142,26 @@ internal sealed class LivePartKitRuntime(ISldWorks app, ModelDoc2 model, LivePar
         return new IOException(reason);
     }
 }
+
+internal sealed class LivePartKitSaveRuntime(ISldWorks app, CallerContext caller, string target, Action save,
+    CancellationToken cancel) : ILivePartSaveRuntime
+{
+    private bool _attempted;
+    internal bool Saved { get; private set; }
+    public ISldWorks App => app;
+    public CallerContext Caller => caller;
+    public CancellationToken Cancel => cancel;
+
+    public void SaveOpenPart(SwPath source)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (_attempted || !PathIdentity.Comparer.Equals(source.WindowsPath, target))
+            throw new IOException("The save call does not match the single approved open part.");
+        _attempted = true;
+        save();
+        Saved = true;
+    }
+
+    public T WithHidden<T>(SwPath path, Func<ModelDoc2, T> read) =>
+        throw new IOException("The explicit save does not grant access to other documents.");
+}

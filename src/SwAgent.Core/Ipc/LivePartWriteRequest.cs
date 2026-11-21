@@ -15,6 +15,9 @@ public sealed record LivePartWriteScope(InstanceRef Instance, LivePartDimensionE
     /// <summary>The capability shared by preflight, act and restore.</summary>
     public const string Capability = "live-part-dimension-write-v1";
 
+    /// <summary>The experimental worker can save one approved open part in place.</summary>
+    public const string SaveCapability = "live-part-save-current-path-v1";
+
     /// <summary>Serializes the scope for preflight.</summary>
     public JsonElement ToPayload() => JsonSerializer.SerializeToElement(this, IpcJsonContext.Default.LivePartWriteScope);
 

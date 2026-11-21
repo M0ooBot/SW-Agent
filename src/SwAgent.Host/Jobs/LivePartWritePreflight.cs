@@ -47,11 +47,17 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
                 return selected;
             });
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
-            var bytes = archive is null ? checked(disk.Length * 3) :
+            var bytes = archive is null ? checked(disk.Length * (scope.Edit.SaveToCurrentPath ? 5 : 3)) :
                 checked(disk.Length * 5 + archive.Live.Length + archive.RestoreDisk.Length * 2);
             WritePreflight.RequireBackupCapability(data, ClosedStepAct.Identity(disk.Identity), bytes);
-            if (archive is null && LivePartDimension.SameValue(before!.Metres, scope.Edit.Metres))
-                throw new IOException($"Dimension '{scope.Edit.Dimension}' already has the requested value.");
+            if (archive is null)
+            {
+                var requestedLength = LivePartDimension.SameValue(before!.Metres, scope.Edit.Metres);
+                if (scope.Edit.SaveToCurrentPath && (!requestedLength || !before.Dirty))
+                    throw new IOException("The explicit save requires a dirty live part with the declared current driving length.");
+                if (!scope.Edit.SaveToCurrentPath && requestedLength)
+                    throw new IOException($"Dimension '{scope.Edit.Dimension}' already has the requested value.");
+            }
             if (ReadFile(path) != disk)
                 throw new IOException("The saved part changed during preflight.");
             var observed = new LivePartWritePlan(scope, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),

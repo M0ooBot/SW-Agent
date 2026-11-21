@@ -25,6 +25,20 @@ public sealed class LivePartWriteRequestTests
         Assert.Null(LivePartDimensionEdit.Bind(rawSave, inspection));
     }
 
+    [Fact]
+    public void Explicit_open_save_is_a_file_modification_and_never_uses_the_memory_grant()
+    {
+        var save = Snippet(LivePartDimensionEdit.SaveCode, [Part], "modifies-models");
+        var approval = DocumentWriteInspection.Bind(save, CallerInfo.Windows, null);
+        Assert.Equal(Edit with { SaveToCurrentPath = true }, LivePartDimensionEdit.Bind(save, approval));
+
+        var memory = Snippet(LivePartDimensionEdit.SaveCode, [Part]);
+        Assert.Null(LivePartDimensionEdit.Bind(memory, DocumentWriteInspection.Bind(memory, CallerInfo.Windows, null)));
+
+        var assembly = Snippet(LivePartDimensionEdit.SaveCode, [@"C:\models\assembly.SLDASM"], "modifies-models");
+        Assert.Null(LivePartDimensionEdit.Bind(assembly, DocumentWriteInspection.Bind(assembly, CallerInfo.Windows, null)));
+    }
+
     [Theory]
     [InlineData("doc:Part1")]
     [InlineData(@"C:\models\other.SLDASM")]
@@ -49,11 +63,11 @@ public sealed class LivePartWriteRequestTests
         Assert.Throws<ArgumentException>(() => LivePartWriteRequest.Parse(JsonSerializer.SerializeToElement(tampered)));
     }
 
-    private static JsonElement Snippet(string code, string[] targets) => JsonSerializer.SerializeToElement(new
+    private static JsonElement Snippet(string code, string[] targets, string effect = "edits-open-document") => JsonSerializer.SerializeToElement(new
     {
         code,
         purpose = "Change the live extrusion length",
-        effects = "edits-open-document",
+        effects = effect,
         targets,
         @params = new { dimension = Edit.Dimension, metres = Edit.Metres },
     });

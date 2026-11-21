@@ -43,8 +43,9 @@ internal static class UndoProbeJob
         if (action == "sampleRetainedLiveWritePair")
         {
             var change = args.RequiredString("changeId");
+            var outcome = args.OptionalChoice("outcome", "partial", "partial", "ok", "restored");
             args.RejectUnknown();
-            return SampleRetainedLiveWritePair(app, data, change, cancel);
+            return SampleRetainedLiveWritePair(app, data, change, outcome, cancel);
         }
         if (action == "holdOffModal")
         {
@@ -145,9 +146,10 @@ internal static class UndoProbeJob
         return ObserveLiveWritePair(app, path, directory.Item3, cancel);
     }
 
-    private static JsonObject SampleRetainedLiveWritePair(ISldWorks app, DataRoot data, string id, CancellationToken cancel)
+    private static JsonObject SampleRetainedLiveWritePair(ISldWorks app, DataRoot data, string id, string outcome,
+        CancellationToken cancel)
     {
-        var path = RetainedLiveWritePath(app, data, id, "partial");
+        var path = RetainedLiveWritePath(app, data, id, outcome);
         return ObserveLiveWritePair(app, path, FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(path)!), cancel);
     }
 
@@ -158,7 +160,8 @@ internal static class UndoProbeJob
         var record = Path.Combine(data.ChangesDir, id + ".json");
         using var json = JsonDocument.Parse(File.ReadAllBytes(record));
         var root = json.RootElement;
-        if (root.GetProperty("id").GetString() != id || root.GetProperty("tool").GetString() != "sw_undo_change" ||
+        var expectedTool = outcome == "ok" ? SnippetRequest.Tool : "sw_undo_change";
+        if (root.GetProperty("id").GetString() != id || root.GetProperty("tool").GetString() != expectedTool ||
             root.GetProperty("outcome").GetString() != outcome)
             throw new IOException($"The evidence action requires a live-part restore with outcome '{outcome}' in this profile.");
         var request = LivePartWriteRequest.Parse(root.GetProperty("approval"));

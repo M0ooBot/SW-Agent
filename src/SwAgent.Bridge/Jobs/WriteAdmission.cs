@@ -440,11 +440,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         (preflightTool, publicTool, summary) = (CreatedPartWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled part creation");
                     }
                     else if (document.Edit is { } edit &&
-                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability))
+                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability) &&
+                        (!edit.SaveToCurrentPath || HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.SaveCapability)))
                     {
                         livePart = new(instance, edit);
                         preflight = livePart.ToPayload();
-                        (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, SnippetRequest.Tool, "Inspect in-memory part edit");
+                        (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, SnippetRequest.Tool,
+                            edit.SaveToCurrentPath ? "Inspect explicit open-part save" : "Inspect in-memory part edit");
                     }
                     else
                     {
@@ -491,6 +493,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed live part restore is unavailable on the attached worker."));
                         var approved = LivePartWriteRequest.Parse(prior.Approval.Value);
+                        if (approved.Plan.Scope.Edit.SaveToCurrentPath &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.SaveCapability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The worker cannot restore an explicitly saved live part."));
                         if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
                             approved.Plan.Scope.Instance != new InstanceRef(prior.Instance.Pid, prior.Instance.Started) ||
                             prior.Report is not { } receipt || ReceiptText(receipt, "manifestSha256") is not { } manifestHash ||
@@ -662,6 +667,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 var state = slot.Supervisor.Snapshot();
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
+                    (running.LivePart?.Edit.SaveToCurrentPath != true || HasCapability(state, running.Instance,
+                        running.WorkerGeneration, LivePartWriteScope.SaveCapability)) &&
                     (running.NativeClosure is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.NativePartClosure)) &&
                     (running.Export?.ScriptRoles is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.ScopedFileScripts)) &&
                     (running.Provenance is not { } provenance || HasCapability(state, running.Instance, running.WorkerGeneration,
@@ -801,15 +808,28 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var payload = intent.ToPayload();
         _ = LivePartWriteRequest.Parse(payload);
         if (scope.PriorChangeId is not { } previous)
-            return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, null);
+        {
+            var save = scope.Edit.SaveToCurrentPath ? Approval(running, "modifies-models",
+                $"Save the current in-memory part to its existing path. The approved driving length is {DescribeRestoreLength(plan.LiveMetres)}.",
+                "Save", scope.Edit.Target, LivePartDimensionEdit.SaveCode,
+                [new("Save this open part in place", scope.Edit.Target, plan.Disk.Sha256),
+                 new("Separate saved and live archives", Path.Combine(backupsDirectory, running.Id), null)],
+                Path.GetDirectoryName(scope.Edit.Target)!, intent.PlanHash, 1) : null;
+            return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, save);
+        }
 
         var target = scope.Edit.Target;
         var history = Path.Combine(backupsDirectory, previous);
         var current = Path.Combine(backupsDirectory, running.Id);
         var restoreLive = Path.Combine(history, "live-baseline.SLDPRT");
         var restoreDisk = plan.RestoreLive == plan.RestoreDisk ? restoreLive : Path.Combine(history, "backup.SLDPRT");
-        var purpose = $"Close and reopen the part at its current path. Replace its saved file and restore {scope.Edit.Dimension} " +
-            $"from {DescribeRestoreLength(plan.LiveMetres)} to {DescribeRestoreLength(plan.RestoreMetres!.Value)}.";
+        var restoreLength = DescribeRestoreLength(plan.RestoreMetres!.Value);
+        var purpose = plan.LiveMetres == plan.RestoreMetres
+            ? $"Close and reopen the part at its current path and replace its saved file with the archived version. " +
+              $"The visible part will show {scope.Edit.Dimension} at {restoreLength}" +
+              (plan.RestoreDirty ? " with unsaved changes." : ".")
+            : $"Close and reopen the part at its current path. Replace its saved file and restore {scope.Edit.Dimension} " +
+              $"from {DescribeRestoreLength(plan.LiveMetres)} to {restoreLength}.";
         if (plan.Dirty)
             purpose += " Unsaved content in the current window will be displaced and backed up.";
         if (plan.RestoreDirty)

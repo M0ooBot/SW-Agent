@@ -82,6 +82,11 @@ internal interface ILivePartEditRuntime : IKitRuntime
     void SetDrivingDimension(LivePartEditor document, string name, double metres);
 }
 
+internal interface ILivePartSaveRuntime : IKitRuntime
+{
+    void SaveOpenPart(SwPath source);
+}
+
 /// <summary>Additional checked feature-tree operations for approved, privately owned closed parts.</summary>
 internal interface IClosedPartFeatureEditRuntime : IKitRuntime
 {

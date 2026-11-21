@@ -51,7 +51,7 @@ public sealed record ReadyMessage(string KitVersion, ConnectionState State, IRea
     {
         Wire.Require(!string.IsNullOrWhiteSpace(KitVersion), "ready: kitVersion is empty.");
         Wire.Defined(State, "ready.state");
-        Wire.Require(WriteCapabilities is null || WriteCapabilities.Count <= 16 &&
+        Wire.Require(WriteCapabilities is null || WriteCapabilities.Count <= 24 &&
             WriteCapabilities.All(capability => capability is { Length: > 0 and <= 64 }), "ready: invalid write capabilities.");
     }
 }

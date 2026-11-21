@@ -110,7 +110,7 @@ internal static class Program
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
                     WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource,
 #if LIVE_PART_WRITE_CANDIDATE
-                    LivePartWriteScope.Capability,
+                    LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
 #endif
 #if CREATED_PART_WRITE_CANDIDATE
                     CreatedPartWriteScope.Capability,

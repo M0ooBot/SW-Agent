@@ -97,6 +97,7 @@ internal static class Program
     private static bool _nativeClosedPart;
     private static string? _documentRefusal;
     private static bool _livePartEdit;
+    private static bool _livePartSave;
     private static bool _createdPartWrite;
     private static bool _fakeLiveDirty;
     private static bool _packagedNativeClosedPart;
@@ -161,6 +162,7 @@ internal static class Program
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
                 case "--fake-live-part-edit": _livePartEdit = true; break;
+                case "--fake-explicit-open-save": _livePartEdit = _livePartSave = _fakeLiveDirty = true; break;
                 case "--fake-created-part-write": _createdPartWrite = true; break;
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
@@ -289,6 +291,8 @@ internal static class Program
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
                 if (_livePartEdit)
                     capabilities.Add(LivePartWriteScope.Capability);
+                if (_livePartSave)
+                    capabilities.Add(LivePartWriteScope.SaveCapability);
                 if (_createdPartWrite)
                     capabilities.Add(CreatedPartWriteScope.Capability);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
@@ -621,7 +625,7 @@ internal static class Program
                 var liveScope = LivePartWriteScope.Parse(run.Payload);
                 var disk = new WriteFileState(new(1, 1, 1), 100, new string('a', 64));
                 var live = new WriteFileState(new(1, 2, 3), 110, new string('b', 64));
-                var currentMetres = _fakeLiveDirty ? 0.022 : 0.020;
+                var currentMetres = liveScope.Edit.SaveToCurrentPath || _fakeLiveDirty ? 0.022 : 0.020;
                 var livePlan = liveScope.PriorChangeId is null
                     ? new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty)
                     : new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty,
@@ -629,7 +633,8 @@ internal static class Program
                 return Value(run, new { summary = "Observed an eligible live part.", livePartPlan = livePlan.ToJson() });
             case LivePartWriteRequest.Tool when _livePartEdit:
                 var liveAct = LivePartWriteRequest.Parse(run.Payload);
-                _fakeLiveDirty = liveAct.Plan.Scope.PriorChangeId is null || liveAct.Plan.RestoreDirty;
+                _fakeLiveDirty = liveAct.Plan.Scope.PriorChangeId is null
+                    ? !liveAct.Plan.Scope.Edit.SaveToCurrentPath : liveAct.Plan.RestoreDirty;
                 return FakeWriteAct(run, liveAct.ChangeId, liveAct.OwnerSessionId, liveAct.Nonce, liveAct.PlanHash,
                     liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target);
             case CreatedPartWriteScope.Tool when _createdPartWrite:

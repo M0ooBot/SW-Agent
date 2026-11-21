@@ -15,6 +15,15 @@ public sealed class IpcMessageTests
     private static readonly JobId Job = JobId.Create(new DateTimeOffset(2026, 11, 18, 8, 0, 0, TimeSpan.Zero), new byte[10]);
     private static readonly DateTimeOffset When = new(2026, 11, 18, 9, 30, 15, 123, TimeSpan.FromHours(1));
 
+    [Fact]
+    public void Ready_accepts_combined_write_profiles_and_bounds_the_capability_list()
+    {
+        var capabilities = Enumerable.Range(0, 24).Select(index => $"write-capability-{index}").ToArray();
+        new ReadyMessage("0.5.0", ConnectionState.Attached, capabilities).Validate();
+        Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [.. capabilities, "extra"]).Validate());
+        Assert.Throws<IpcProtocolException>(() => new ReadyMessage("0.5.0", ConnectionState.Attached, [new string('a', 65)]).Validate());
+    }
+
     public static TheoryData<string, string> Messages => new()
     {
         { "ready", Json(new ReadyMessage("0.1.0", ConnectionState.Attached)) },
