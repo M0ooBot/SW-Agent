@@ -364,6 +364,15 @@ that remains visible and floating while idle is still open. Raw snapshots are
 `idle-panel-20261121-080236.json` and `idle-panel-20261121-080315.json` under
 `C:\SwAgentBuild\e2-keyboard-after-modal`.
 
+SOLIDWORKS documents **Keep Visible** as a way to pin a PropertyManager
+and to keep a command page open for another selection. The installed
+2026 SP0 records do not establish that a native page is still visible
+and floating after the command and selection both clear. Phase E2 did
+verify a committed edit through a floating command page under hold-off,
+the busy verdict while Dimension was open, and the clear verdict after
+the pane disappeared. Idle floating Task Pane, CommandManager and
+toolbar controls are separate positive cases. [PropertyManager Overview](https://help.solidworks.com/2024/English/solidworks/sldworks/r_pm_overview.htm) · [Simulation Setup PropertyManager](https://help.solidworks.com/2024/english/SolidWorks/motionstudies/hidd_dve_sim_fe_setup.htm?id=22.13.6)
+
 ### Registered client release and interruption
 
 On November 21, a separate Windows Codex profile used the registered SW-Agent plugin and

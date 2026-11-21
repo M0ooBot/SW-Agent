@@ -364,8 +364,8 @@ hash, the same feature rows, one sheet named `Sheet1`, no annotations
 or model views, and the native `*.drt` format sentinel. The independent
 template read reported paper enum 2, 431.8 × 279.4 mm. The ordinary
 visible creation reported paper enum 0, 279.4 × 215.9 mm. The scale and
-other observed sheet properties matched. The drawing admission remains
-withheld until creation and recovery preserve the measured sheet size.
+other observed sheet properties matched. This first probe withheld
+drawing admission because it had observed a change in sheet size.
 
 Each guarded native probe closed its exact clean fixture and a separate
 public inventory read showed zero remaining documents. The log is
@@ -448,3 +448,12 @@ affordances used normal approval, with no Release test override.
 The raw-value witness and public round-trip transcripts are
 `template-sized-drawing-property.log` and
 `ordinary-release-qualified-drawing.json` in that same scratch folder.
+
+The standard Release Host build subsequently emitted all three qualified
+empty-document capabilities in its actual Ready frame, including
+`create-visible-qualified-empty-part-v1` and
+`create-visible-qualified-empty-drawing-v1`. The isolated pipe test
+used the default build settings and excluded the running SOLIDWORKS
+processes from attachment. The worker kept state `NoSolidWorks` and shut
+down normally. The worker DLL SHA-256 was
+`8EF2508E205C68BD68817FE57A24CC471319F16D4C9A632C1E53AA2A02D8B68F`.
