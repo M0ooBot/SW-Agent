@@ -140,7 +140,7 @@ internal static class Program
 #if !DEBUG || FIRST_SAVE_WRITE_CANDIDATE
                     FirstSaveWriteScope.Capability,
 #endif
-#if FIRST_SAVE_OVERWRITE_CANDIDATE
+#if !DEBUG || FIRST_SAVE_OVERWRITE_CANDIDATE
                     FirstSaveWriteScope.OverwriteCapability,
                     FirstSaveWriteScope.ResumeCapability,
 #endif

@@ -45,7 +45,9 @@ def main():
     parser.add_argument("pid", type=int)
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("instance", help="Exact isolated name accepted by the Release Host transport")
-    parser.add_argument("--overwrite", action="store_true", help="Measure both inverses for an explicitly occupied Debug destination")
+    parser.add_argument("--overwrite", action="store_true", help="Measure both inverses for an explicitly occupied destination")
+    parser.add_argument("--ordinary-occupied", action="store_true",
+                        help="Switch from the Debug authoring worker to the Release actor once the exact occupied fixture is ready")
     parser.add_argument("--interrupt", choices=("reserved", "takeover", "after-save", "after-release"),
                         help="Measure a guarded interruption before or after a native transition")
     parser.add_argument("--resume", action="store_true", help="Confirm recovery and its inverse after the exact window release")
@@ -54,6 +56,8 @@ def main():
         parser.error("instance must contain 1–32 lowercase letters, digits or hyphens and begin with a letter or digit")
     if args.interrupt and not args.overwrite:
         parser.error("--interrupt requires the occupied Debug fixture")
+    if args.ordinary_occupied and (not args.overwrite or args.interrupt):
+        parser.error("--ordinary-occupied requires --overwrite and supports no test interruption")
     if args.resume and args.interrupt not in {"after-save", "after-release"}:
         parser.error("--resume requires a post-native interruption")
     history = local_history(args.instance)
@@ -224,6 +228,17 @@ def main():
         require(tool("sw_query", code="OpenDocuments()").get("value") == [], failure)
         return failure
 
+    def prepare_occupied(tool):
+        prior_fixture = report["priorFixture"] = create_fixture(tool, "edit")
+        seeded, saved_prior = first_save(tool, "priorSeed", prior_fixture)
+        visible(tool, "seedSaved", seeded["title"], path=destination, dirty=False)
+        close_clean_fixture(tool, "seedClosed", seeded)
+        prior_tree = saved_tree(tool, "seedNativeTree")
+        require(any(row[0] == "LaterSketch" for row in prior_tree), prior_tree)
+        source = report["fixture"] = create_fixture(tool, "decoy")
+        visible(tool, "occupiedFixture", source["title"])
+        return source, saved_prior, prior_tree
+
     try:
         folder.mkdir()
         leaf = "first-saved.SLDPRT"
@@ -233,17 +248,16 @@ def main():
                 tool = connect(debug, stack)
                 fixture = report["fixture"] = create_fixture(tool, "edit")
                 visible(tool, "fixtureInventory", fixture["title"])
+        seed = None
+        if args.ordinary_occupied:
+            with ExitStack() as stack:
+                tool = connect(debug, stack, instance=args.instance)
+                fixture, seed, original_tree = prepare_occupied(tool)
         with ExitStack() as stack:
-            tool = connect(release, stack, instance=args.instance, expected_documents=0 if args.overwrite else 1)
-            seed = None
+            tool = connect(release, stack, instance=args.instance, expected_documents=0 if args.overwrite and not args.ordinary_occupied else 1)
             if args.overwrite:
-                prior_fixture = report["priorFixture"] = create_fixture(tool, "edit")
-                seeded, seed = first_save(tool, "priorSeed", prior_fixture)
-                visible(tool, "seedSaved", seeded["title"], path=destination, dirty=False)
-                close_clean_fixture(tool, "seedClosed", seeded)
-                original_tree = saved_tree(tool, "seedNativeTree")
-                require(any(row[0] == "LaterSketch" for row in original_tree), original_tree)
-                fixture = report["fixture"] = create_fixture(tool, "decoy")
+                if not args.ordinary_occupied:
+                    fixture, seed, original_tree = prepare_occupied(tool)
                 refusal = report["occupiedWithoutApproval"] = tool("sw_run_snippet", **save_request(fixture))
                 require(not refusal.get("ok") and "occupied" in json.dumps(refusal).lower(), refusal)
             visible(tool, "initialRelease", fixture["title"])

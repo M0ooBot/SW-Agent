@@ -313,7 +313,7 @@ The local traces are
 and
 `C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-14ad975802f74398a37ef5df5be729c5.json`.
 These tests verify retained outputs and truthful partial reports.
-Ordinary Release continues to advertise the vacant profile.
+At that checkpoint ordinary Release advertised the vacant profile.
 
 ### Confirmed recovery of an interrupted occupied first save
 
@@ -360,3 +360,35 @@ inverse reinstalled the exact new saved object and escrowed the exact
 original again. Independent native reopen read 18 features and the
 final inventory was empty. The trace is
 `C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-39fd11e08ffa4532b970ffb5a010bfef.json`.
+
+### Ordinary Release occupied destination
+
+The ordinary request still fails if the selected path is occupied
+unless it expressly sets `overwrite: true`. The confirmed replacement
+is restricted to a closed, standalone, unreferenced destination.
+The exact occupied file is checked across SolidWorks sessions and
+separately archived before the source part's first save. The confirmed
+inverse returns the original physical file to the path and reopens
+the verified untitled content. The inverse of that restore exchanges
+the same two retained files and reopens the verified saved successor.
+
+An isolated Debug worker authored the exact disposable fixture and
+exited before the Release Host attached. The Release request without
+`overwrite` (`c_01M7Z43EYEWCNWVKN4YSS27C5N`) refused during preflight.
+Normal overwrite (`c_01M7Z43F49RZNK096N1YT95G6E`) saved the exact
+11 mm source in its original window. Normal **Restore untitled part**
+(`c_01M7Z44ZDBT9YBHEQVHKXD8JXX`) returned the original exact 20/35 mm
+native file and created a new dirty pathless successor. The follow-up
+**Restore saved part** (`c_01M7Z4670DFAKEA4DBBSR4AX7A`) reinstalled
+the exact later NTFS object with its saved contents and escrowed the
+original again. The independently reopened output had 18 features
+and the final public read found zero open documents.
+The trace is
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-15c5bb375d8042e68d71ccbf8fc3f622.json`.
+
+The earlier pre-act compensation, third-party takeover protection,
+and confirmed post-act recovery controls used a Debug injection point.
+The authorities for automatic and confirmed recovery remain bounded
+by current evidence and the same worker generation. After worker loss
+the retained archive remains available, and the route requires a fresh
+operation with independently observable ownership.
