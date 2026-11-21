@@ -16,6 +16,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
 {
     internal bool Dirty => state.Dirty;
     internal double Metres => metres;
+    internal string? BodyName => solid?.OriginalName;
     internal bool RequiresPrivateRebuild => solid is null;
     private ReadModelState State => state;
     private string QualifiedDimension => qualifiedDimension;
@@ -23,7 +24,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     private string DocumentMetadata => documentMetadata;
 
     internal static LivePartState Capture(ModelDoc2 model, string dimension, CancellationToken cancel,
-        bool allowCleanPendingRebuild = false, bool compareStrict = false)
+        bool allowCleanPendingRebuild = false, bool compareStrict = false, bool compareBodyName = false)
     {
         var initial = ReadModelState.Capture(model, full: true, cancel);
         var pendingRebuild = RequireStandalone(model, initial.Configuration, allowCleanPendingRebuild && !initial.Dirty);
@@ -45,7 +46,7 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
         }
         var structure = LivePartStructure.Capture(model, cancel, compareRelations: compareStrict);
         var metadata = compareStrict ? ReadDocumentMetadata((PartDoc)model, model) : string.Empty;
-        var solid = pendingRebuild ? null : LiveStepGeometry.Capture((PartDoc)model);
+        var solid = pendingRebuild ? null : LiveStepGeometry.Capture((PartDoc)model, compareBodyName);
         if (model.GetUpdateStamp() != initial.Stamp || model.GetSaveFlag() != initial.Dirty)
         {
             solid?.Dispose();
@@ -68,10 +69,10 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
     internal bool SameStructure(LivePartState other) =>
         structure.SameAs(other.Structure) && documentMetadata == other.DocumentMetadata;
 
-    internal string NativeContentSha256()
+    internal string NativeContentSha256(bool includeBodyName = false)
     {
         var content = state.Content!;
-        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        var contentHash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             state.Configuration,
             content.Features,
@@ -81,6 +82,10 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
             structure.Sketches,
             documentMetadata,
         })));
+        if (!includeBodyName)
+            return contentHash;
+        var bodyName = BodyName ?? throw new IOException("The exact solid body name was unavailable.");
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { contentHash, bodyName })));
     }
 
     internal static string ReadDocumentMetadata(PartDoc part, ModelDoc2 model)

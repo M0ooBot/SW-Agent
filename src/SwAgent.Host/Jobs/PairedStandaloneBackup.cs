@@ -49,7 +49,7 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
             if (saved.Length != source.Disk.Length || saved.Sha256 != source.Disk.Sha256 ||
                 saved.Identity == source.Disk.Identity || live.Identity == source.Disk.Identity || saved.Identity == live.Identity)
                 throw new IOException("The paired saved and live archives are not independent exact files.");
-            var savedModel = Inspect(savedPath, dimension, expectedLive: null);
+            var savedModel = Inspect(savedPath, dimension, source.Baseline.Dirty ? null : source.Baseline);
             RequireOriginals();
             var liveModel = Inspect(livePath, dimension, source.Baseline);
             RequireOriginals();
@@ -80,18 +80,23 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
                 if (model is not PartDoc part || model.Visible || !model.IsOpenedReadOnly() ||
                     !PathIdentity.Comparer.Equals(model.GetPathName(), path))
                     throw new IOException("A paired archive did not independently reopen read-only under its exact private path.");
-                using var measured = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
+                using var measured = LivePartState.Capture(model, dimension, cancel, compareStrict: true, compareBodyName: true);
                 if (measured.Dirty || expectedLive is not null && !expectedLive.SameModel(measured, part))
                     throw new IOException("An independently reopened paired archive did not verify its native live content.");
-                return PairedStandaloneModelState.Read(model, measured, cancel);
+                return PairedStandaloneModelState.Read(measured);
             }, cancel, allowedOpenWarnings: 0);
     }
 
-    internal PairedStandaloneBackup WithExpectedResults(IReadOnlyList<PairedStandaloneModelState> expected)
+    internal PairedStandaloneBackup WithExpectedResults(IReadOnlyList<PairedStandaloneModelState> expected,
+        IReadOnlyList<WriteFileState> witnesses)
     {
-        if (expected.Count != Parts.Count || expected.Any(result => !result.Valid))
+        if (expected.Count != Parts.Count || witnesses.Count != Parts.Count || expected.Any(result => !result.Valid))
             throw new IOException("The paired backup requires independently verified result states for both parts.");
-        return this with { Parts = Parts.Zip(expected, (archive, result) => archive with { ExpectedResult = result }).ToArray() };
+        return this with { Parts = Parts.Select((archive, index) => archive with
+        {
+            ExpectedResult = expected[index],
+            ExpectedNative = witnesses[index],
+        }).ToArray() };
     }
 
     internal string Commit(OutputDirectory directory)
@@ -126,7 +131,7 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
     private void RequireExpectedResults()
     {
         if (Parts.Any(archive => !archive.SavedModel.Valid || archive.SavedModel.Dirty || !archive.LiveModel.Valid ||
-            archive.ExpectedResult is not { Valid: true } expected ||
+            archive.ExpectedResult is not { Valid: true } expected || archive.ExpectedNative is null ||
             !expected.Dirty && expected != archive.SavedModel))
             throw new IOException("The exact paired archive lacks a verified native result.");
     }
@@ -139,12 +144,20 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
             new[] { a.Disk.Identity, a.Saved.Identity, a.Live.Identity, b.Disk.Identity, b.Saved.Identity, b.Live.Identity }
                 .Distinct().Count() != 6 || Parts.Any(part => part.Saved.Length != part.Disk.Length || part.Saved.Sha256 != part.Disk.Sha256))
             throw new IOException("The exact paired storage or independent native archive identities changed.");
+        var identities = new HashSet<WriteFileIdentity> { a.Disk.Identity, a.Saved.Identity, a.Live.Identity,
+            b.Disk.Identity, b.Saved.Identity, b.Live.Identity };
         for (var index = 0; index < Parts.Count; index++)
         {
             using var saved = directory.OpenForBackup(SavedLeaf(index));
             using var live = directory.OpenForBackup(LiveLeaf(index));
             if (State(saved) != Parts[index].Saved || State(live) != Parts[index].Live)
                 throw new IOException("An exact paired native archive no longer matches its approved receipt.");
+            if (Parts[index].ExpectedNative is { } expected)
+            {
+                using var witness = directory.OpenForBackup(ExpectedLeaf(index));
+                if (!identities.Add(expected.Identity) || State(witness) != expected)
+                    throw new IOException("A paired native result witness aliases a baseline or changed.");
+            }
         }
     }
 
@@ -156,6 +169,7 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
 
     internal static string SavedLeaf(int index) => $"part-{index + 1}-saved.SLDPRT";
     internal static string LiveLeaf(int index) => $"part-{index + 1}-live.SLDPRT";
+    internal static string ExpectedLeaf(int index) => $"part-{index + 1}-expected.SLDPRT";
 
     private static byte[] ReadManifest(OutputDirectory directory, string seal)
     {
@@ -178,18 +192,13 @@ internal sealed record PairedStandaloneBackup(string ChangeId, string PlanHash, 
 
 internal sealed record PairedStandaloneArchive(string Path, string Dimension, WriteFileState Disk,
     WriteFileState Saved, WriteFileState Live, PairedStandaloneModelState SavedModel, PairedStandaloneModelState LiveModel,
-    PairedStandaloneModelState? ExpectedResult = null);
+    PairedStandaloneModelState? ExpectedResult = null, WriteFileState? ExpectedNative = null);
 
 internal sealed record PairedStandaloneModelState(string ContentSha256, double Metres, bool Dirty)
 {
     internal bool Valid => ContentSha256 is { Length: 64 } && ContentSha256.All(char.IsAsciiHexDigit) &&
         double.IsFinite(Metres) && Metres > 0;
 
-    internal static PairedStandaloneModelState Read(ModelDoc2 model, LivePartState state, CancellationToken cancel)
-    {
-        var solid = ClosedPartEditAct.ReadSolidContentHash(model, cancel);
-        var content = state.NativeContentSha256();
-        return new(Convert.ToHexString(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(content + solid))),
-            state.Metres, state.Dirty);
-    }
+    internal static PairedStandaloneModelState Read(LivePartState state) =>
+        new(state.NativeContentSha256(includeBodyName: true), state.Metres, state.Dirty);
 }

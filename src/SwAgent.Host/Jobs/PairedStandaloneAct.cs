@@ -24,11 +24,12 @@ internal static class PairedStandaloneAct
         var inverse = scope.PriorChangeId is not null;
         if (inverse != (execute is null))
             throw new IOException("The paired actor does not have the exact approved operation.");
-        RequirePrepared();
+        if (!observation.Read(cancel).SequenceEqual(plan.Current))
+            throw new IOException("The exact two live models or their saved baselines changed after paired preflight.");
 
         using var directory = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
-        using var first = LivePartState.Capture(observation.Model(0), edits[0].Dimension, cancel, compareStrict: true);
-        using var second = LivePartState.Capture(observation.Model(1), edits[1].Dimension, cancel, compareStrict: true);
+        using var first = LivePartState.Capture(observation.Model(0), edits[0].Dimension, cancel, compareStrict: true, compareBodyName: true);
+        using var second = LivePartState.Capture(observation.Model(1), edits[1].Dimension, cancel, compareStrict: true, compareBodyName: true);
         var sources = new PairedStandaloneBackup.Source[]
         {
             new(edits[0], observation.Model(0), first, plan.Current[0].Disk),
@@ -44,35 +45,29 @@ internal static class PairedStandaloneAct
         var prior = priorDirectory is null ? null : PairedStandaloneBackup.Read(priorDirectory, scope.PriorChangeId!,
             scope.PriorPlanHash!, scope.PriorManifestHash!, scope.Instance, edits);
         var expected = new PairedStandaloneModelState[edits.Length];
-        if (prior is null)
-        {
-            for (var index = 0; index < edits.Length; index++)
-                expected[index] = PairedStandaloneRestore.RehearseEdit(directory, current.Parts[index], index,
-                    edits[index].Metres, privateRehearsal, RequirePrepared, cancel);
-        }
-        else
+        LivePartState[] originalShapes = [first, second];
+        using var firstSavedShape = CaptureSavedShape(0);
+        using var secondSavedShape = CaptureSavedShape(1);
+        LiveStepGeometry[] savedShapes = [firstSavedShape, secondSavedShape];
+        if (prior is not null)
         {
             var retained = prior.Parts.Select(part => new PairedStandaloneDesired(part.Saved, part.Live,
                 part.LiveModel.Metres, part.LiveModel.Dirty, part.LiveModel.ContentSha256));
             if (plan.Desired is null || !retained.SequenceEqual(plan.Desired) ||
                 !prior.Parts.Select(part => new PairedStandaloneRestore.Observed(part.Disk, part.ExpectedResult!)).SequenceEqual(original))
                 throw new IOException("The desired archive does not match this approved inverse and current pair.");
-            for (var index = 0; index < edits.Length; index++)
-            {
-                expected[index] = PairedStandaloneRestore.Rehearse(priorDirectory!, prior.Parts[index], index,
-                    prior.Parts[index].LiveModel, directory, privateRehearsal, RequirePrepared, cancel);
-                if (current.Parts[index].LiveModel.Dirty)
-                    _ = PairedStandaloneRestore.Rehearse(directory, current.Parts[index], index, current.Parts[index].LiveModel,
-                        directory, privateRehearsal, RequirePrepared, cancel);
-            }
         }
-        current = current.WithExpectedResults(expected);
+        using var firstWitness = PrepareWitness(0);
+        using var secondWitness = PrepareWitness(1);
+        PairedStandaloneBodyWitness[] witnesses = [firstWitness, secondWitness];
+        current = current.WithExpectedResults(expected, witnesses.Select(witness => witness.File).ToArray());
         var seal = current.Commit(directory);
         var desired = original.Select((part, index) => part with { Model = expected[index] }).ToArray();
         var savedCoverageLost = false;
         var verifyingAcknowledged = false;
         observation.RequireCurrentOwnership(scope, cancel);
         RequirePrepared();
+        RequirePair(original, cancel);
         RequireArchives();
 
         if (prior is not null)
@@ -91,11 +86,77 @@ internal static class PairedStandaloneAct
         }
         return Edit();
 
+        LiveStepGeometry CaptureSavedShape(int index)
+        {
+            LiveStepGeometry? shape = null;
+            try
+            {
+                var part = current.Parts[index];
+                PairedStandaloneBodyWitness.RequireArchive(directory, PairedStandaloneBackup.SavedLeaf(index),
+                    part.Saved, part.Dimension, part.SavedModel, archiveReads, Capture, cancel);
+                return shape ?? throw new IOException("The independent saved part has no oriented body witness.");
+            }
+            catch
+            {
+                shape?.Dispose();
+                throw;
+            }
+
+            bool Capture(PartDoc partDoc)
+            {
+                shape = LiveStepGeometry.Capture(partDoc, compareName: true);
+                return shape.Matches(partDoc);
+            }
+        }
+
+        PairedStandaloneBodyWitness PrepareWitness(int index)
+        {
+            var part = current.Parts[index];
+            PairedStandaloneBodyWitness? witness = null;
+            try
+            {
+                if (prior is null)
+                {
+                    expected[index] = PairedStandaloneRestore.RehearseEdit(directory, part, index,
+                        edits[index].Metres, privateRehearsal, RequirePrepared, Retain, cancel);
+                }
+                else
+                {
+                    var predecessor = prior.Parts[index];
+                    PairedStandaloneBodyWitness.RequireArchive(priorDirectory!, PairedStandaloneBackup.ExpectedLeaf(index),
+                        predecessor.ExpectedNative!, part.Dimension, predecessor.ExpectedResult!, archiveReads,
+                        MatchesOriginal, cancel);
+                    expected[index] = PairedStandaloneRestore.Rehearse(priorDirectory!, predecessor, index,
+                        predecessor.LiveModel, directory, privateRehearsal, RequirePrepared, Retain, cancel);
+                    PairedStandaloneBodyWitness.RequireArchive(priorDirectory!, PairedStandaloneBackup.LiveLeaf(index),
+                        predecessor.Live, part.Dimension, predecessor.LiveModel, archiveReads, witness!.Matches, cancel);
+                    if (part.LiveModel.Dirty)
+                        _ = PairedStandaloneRestore.Rehearse(directory, part, index, part.LiveModel,
+                            directory, privateRehearsal, RequirePrepared, model =>
+                            {
+                                if (!MatchesOriginal((PartDoc)model))
+                                    throw new IOException("The current dirty part could not be independently replayed with its original oriented body.");
+                            }, cancel);
+                }
+                PairedStandaloneBodyWitness.RequireArchive(directory, PairedStandaloneBackup.ExpectedLeaf(index),
+                    witness!.File, part.Dimension, expected[index], archiveReads, witness.Matches, cancel);
+                return witness;
+            }
+            catch
+            {
+                witness?.Dispose();
+                throw;
+            }
+
+            void Retain(ModelDoc2 model) => witness = PairedStandaloneBodyWitness.Capture(directory, index, model, cancel);
+            bool MatchesOriginal(PartDoc partDoc) => !originalShapes[index].GeometryChanged(partDoc);
+        }
+
         JsonObject Verify(Action? verifySaved = null)
         {
             AcknowledgeVerifying();
             var after = observation.Read(cancel);
-            if (!after.Select(AsObserved).SequenceEqual(desired))
+            if (!ObserveShapes(after, cancel).SequenceEqual(desired))
                 throw new IOException("The final standalone pair no longer matches the independently verified result.");
             RequireArchives();
             verifySaved?.Invoke();
@@ -113,6 +174,7 @@ internal static class PairedStandaloneAct
             {
                 observationOnDisk.CaptureBaseline(cancel);
                 RequirePrepared();
+                RequirePair(original, cancel);
                 RequireArchives();
                 acknowledge(ChangeBoundary.Acting);
                 enteredAct = true;
@@ -198,9 +260,12 @@ internal static class PairedStandaloneAct
                         if (Observe(token)[index] != source)
                             throw new IOException("The exact standalone part changed immediately before native reload.");
                     }, token);
-                    var reloaded = Observe(token)[index];
-                    if (reloaded != new PairedStandaloneRestore.Observed(part.Disk, part.SavedModel))
+                    var reloaded = observation.Read(token)[index];
+                    if (AsObserved(reloaded) != new PairedStandaloneRestore.Observed(part.Disk, part.SavedModel) ||
+                        !savedShapes[index].Matches((PartDoc)model) ||
+                        model.GetUpdateStamp() != reloaded.Stamp || model.GetSaveFlag() != reloaded.Dirty)
                         throw new IOException("The exact native reload did not reproduce the independent saved part in the same window.");
+                    observation.RequireBound(token);
                     PairedStandaloneRestore.ReplayDimension(model, part.Dimension, part.SavedModel, target, token);
                 }, token);
             }
@@ -236,8 +301,14 @@ internal static class PairedStandaloneAct
         void RequirePrepared()
         {
             observation.RequireBound(cancel);
-            if (!observation.Read(cancel).SequenceEqual(plan.Current))
-                throw new IOException("The exact two live models or their saved baselines changed after paired preflight.");
+            for (var index = 0; index < edits.Length; index++)
+            {
+                var model = observation.Model(index);
+                var approved = plan.Current[index];
+                if (model.GetUpdateStamp() != approved.Stamp || model.GetSaveFlag() != approved.Dirty)
+                    throw new IOException("An exact live model changed during paired preparation.");
+            }
+            observation.RequireBound(cancel);
         }
 
         void RequireArchives()
@@ -248,7 +319,25 @@ internal static class PairedStandaloneAct
         }
 
         IReadOnlyList<PairedStandaloneRestore.Observed> Observe(CancellationToken token) =>
-            observation.Read(token).Select(AsObserved).ToArray();
+            ObserveShapes(observation.Read(token), token);
+
+        PairedStandaloneRestore.Observed[] ObserveShapes(IReadOnlyList<PairedStandaloneCurrent> measured,
+            CancellationToken token)
+        {
+            var observed = measured.Select((part, index) =>
+            {
+                token.ThrowIfCancellationRequested();
+                var state = AsObserved(part);
+                var model = observation.Model(index);
+                var matches = state == original[index] ? !originalShapes[index].GeometryChanged((PartDoc)model) :
+                    state == desired[index] && witnesses[index].Matches((PartDoc)model);
+                if (model.GetUpdateStamp() != part.Stamp || model.GetSaveFlag() != part.Dirty)
+                    throw new IOException("A standalone part changed while its oriented body was compared.");
+                return state with { BodyVerified = matches };
+            }).ToArray();
+            observation.RequireBound(token);
+            return observed;
+        }
 
         void RequirePair(IReadOnlyList<PairedStandaloneRestore.Observed> state, CancellationToken token)
         {
@@ -302,9 +391,11 @@ internal static class PairedStandaloneAct
                     Path = edit.Target,
                     Disk = after?[index].Disk ?? partial?[index].After?.Disk,
                     Model = after is null ? partial?[index].After?.Model : AsObserved(after[index]).Model,
+                    OrientedBodyVerified = after is not null || partial?[index].After?.BodyVerified == true,
                     Stamp = after?[index].Stamp,
                     SavedBackup = Path.Combine(directory.Path, PairedStandaloneBackup.SavedLeaf(index)),
                     LiveBackup = Path.Combine(directory.Path, PairedStandaloneBackup.LiveLeaf(index)),
+                    ExpectedBackup = Path.Combine(directory.Path, PairedStandaloneBackup.ExpectedLeaf(index)),
                 }), JsonSerializerOptions.Web),
             };
     }

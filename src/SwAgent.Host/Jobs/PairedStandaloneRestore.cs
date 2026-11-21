@@ -11,40 +11,42 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Prepares and restores a known in-memory pair without publishing a saved file.</summary>
 internal static class PairedStandaloneRestore
 {
-    internal sealed record Observed(WriteFileState Disk, PairedStandaloneModelState Model);
+    internal sealed record Observed(WriteFileState Disk, PairedStandaloneModelState Model, bool BodyVerified = true);
     internal sealed record Result(bool Restored, bool Compensated, IReadOnlyList<Item> Items, string? Problem);
     internal sealed record Item(string Path, Observed? After, string? Problem);
 
     internal static PairedStandaloneModelState Rehearse(OutputDirectory archiveDirectory, PairedStandaloneArchive archive,
         int index, PairedStandaloneModelState desired, OutputDirectory rehearsalDirectory,
-        HiddenDoc<ModelDoc2> hidden, Action requirePair, CancellationToken cancel)
-    {
-        var measured = RehearseSaved(archiveDirectory, archive, index, rehearsalDirectory, hidden, requirePair,
+        HiddenDoc<ModelDoc2> hidden, Action requirePair, Action<ModelDoc2> verifyShape, CancellationToken cancel) =>
+        RehearseSaved(archiveDirectory, archive, index, rehearsalDirectory, hidden, requirePair,
             model =>
             {
                 ReplayDimension(model, archive.Dimension, archive.SavedModel, desired, cancel);
-                return Measure(model, archive.Dimension, cancel);
+                var measured = Measure(model, archive.Dimension, cancel);
+                if (measured != desired)
+                    throw new IOException("A paired prior live state could not be reconstructed from its unchanged saved file.");
+                verifyShape(model);
+                return measured;
             }, cancel);
-        return measured == desired ? measured :
-            throw new IOException("A paired prior live state could not be reconstructed from its unchanged saved file.");
-    }
 
     internal static PairedStandaloneModelState RehearseEdit(OutputDirectory archiveDirectory, PairedStandaloneArchive archive,
-        int index, double metres, HiddenDoc<ModelDoc2> hidden, Action requirePair, CancellationToken cancel) =>
+        int index, double metres, HiddenDoc<ModelDoc2> hidden, Action requirePair, Action<ModelDoc2> retainShape, CancellationToken cancel) =>
         RehearseSaved(archiveDirectory, archive, index, archiveDirectory, hidden, requirePair, model =>
         {
             if (model is not PartDoc part || model.IsOpenedReadOnly())
                 throw new IOException("The independent paired rehearsal is not a writable private part.");
-            using var baseline = LivePartState.Capture(model, archive.Dimension, cancel, compareStrict: true);
+            using var baseline = LivePartState.Capture(model, archive.Dimension, cancel, compareStrict: true, compareBodyName: true);
             if (LivePartDimension.SameValue(baseline.Metres, metres))
                 throw new IOException("The requested paired driving dimension already has that length.");
             LivePartDimension.Set(model, archive.Dimension, metres);
             LivePartDimension.Rebuild(model);
-            using var after = LivePartState.Capture(model, archive.Dimension, cancel, compareStrict: true);
+            using var after = LivePartState.Capture(model, archive.Dimension, cancel, compareStrict: true, compareBodyName: true);
             if (!after.Dirty || !LivePartDimension.SameValue(after.Metres, metres) ||
-                !baseline.SameContent(after, disregardDrivingDimension: true) || !baseline.GeometryChanged(part))
+                !baseline.SameContent(after, disregardDrivingDimension: true) || !baseline.SameStructure(after) ||
+                baseline.BodyName != after.BodyName || !baseline.GeometryChanged(part))
                 throw new IOException("The private paired edit did not change only the approved dimension and rebuilt solid.");
-            return PairedStandaloneModelState.Read(model, after, cancel);
+            retainShape(model);
+            return PairedStandaloneModelState.Read(after);
         }, cancel);
 
     private static PairedStandaloneModelState RehearseSaved(OutputDirectory archiveDirectory, PairedStandaloneArchive archive,
@@ -218,8 +220,8 @@ internal static class PairedStandaloneRestore
 
     internal static PairedStandaloneModelState Measure(ModelDoc2 model, string dimension, CancellationToken cancel)
     {
-        using var state = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
-        return PairedStandaloneModelState.Read(model, state, cancel);
+        using var state = LivePartState.Capture(model, dimension, cancel, compareStrict: true, compareBodyName: true);
+        return PairedStandaloneModelState.Read(state);
     }
 
     private static bool SameTarget(PairedStandaloneArchive current, PairedStandaloneArchive prior) =>

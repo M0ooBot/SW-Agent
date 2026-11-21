@@ -45,8 +45,8 @@ internal static class PairedStandaloneRetainedProbe
         RequirePair();
         return LivePartState.WithLive(app, first, model =>
         {
-            using var actual = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
-            if (PairedStandaloneModelState.Read(model, actual, cancel) != new PairedStandaloneModelState(actualDigest, .022, true))
+            using var actual = LivePartState.Capture(model, dimension, cancel, compareStrict: true, compareBodyName: true);
+            if (PairedStandaloneModelState.Read(actual) != new PairedStandaloneModelState(actualDigest, .022, true))
                 throw new IOException("The unexpected retained first part no longer matches its exact partial receipt.");
             var actualContent = Detail(model, actual);
             var originalStamp = model.GetUpdateStamp();
@@ -63,7 +63,7 @@ internal static class PairedStandaloneRetainedProbe
             using var retained = work.OpenForBackup(leaf);
             var savedEvidence = archive.With(target, reopened =>
             {
-                using var observed = LivePartState.Capture(reopened, dimension, cancel, compareStrict: true);
+                using var observed = LivePartState.Capture(reopened, dimension, cancel, compareStrict: true, compareBodyName: true);
                 if (reopened.Visible || !reopened.IsOpenedReadOnly() || observed.Dirty || !actual.SameModel(observed, (PartDoc)reopened))
                     throw new IOException("The independently reopened retained result differs from the exact live model.");
                 return Detail(reopened, observed);
@@ -82,7 +82,7 @@ internal static class PairedStandaloneRetainedProbe
                     throw new IOException("The private prospective part differs from the approved saved baseline.");
                 LivePartDimension.Set(privatePart, dimension, .022);
                 LivePartDimension.Rebuild(privatePart);
-                using var observed = LivePartState.Capture(privatePart, dimension, cancel, compareStrict: true);
+                using var observed = LivePartState.Capture(privatePart, dimension, cancel, compareStrict: true, compareBodyName: true);
                 return new JsonObject
                 {
                     ["matchesVisibleGeometry"] = !actual.GeometryChanged((PartDoc)privatePart),
@@ -115,7 +115,6 @@ internal static class PairedStandaloneRetainedProbe
             {
                 ["native"] = state.NativeContentSha256(),
                 ["solid"] = ClosedPartEditAct.ReadSolidContentHash(model, cancel),
-                ["combined"] = PairedStandaloneModelState.Read(model, state, cancel).ContentSha256,
                 ["metres"] = state.Metres, ["dirty"] = state.Dirty,
                 ["metadata"] = JsonNode.Parse(LivePartState.ReadDocumentMetadata((PartDoc)model, model)),
                 ["features"] = JsonSerializer.SerializeToNode(native.Content!.Features, JsonSerializerOptions.Web),

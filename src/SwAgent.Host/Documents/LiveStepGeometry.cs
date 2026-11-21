@@ -9,9 +9,15 @@ internal sealed class LiveStepGeometry : IDisposable
 {
     private readonly Body2 _body;
 
-    private LiveStepGeometry(Body2 body) => _body = body;
+    private LiveStepGeometry(Body2 body, string? originalName)
+    {
+        _body = body;
+        OriginalName = originalName;
+    }
 
-    internal static LiveStepGeometry Capture(PartDoc part)
+    internal string? OriginalName { get; }
+
+    internal static LiveStepGeometry Capture(PartDoc part, bool compareName = false)
     {
         object?[] bodies = [], visible = [], sheets = [];
         try
@@ -19,9 +25,14 @@ internal sealed class LiveStepGeometry : IDisposable
             bodies = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSolidBody, false));
             visible = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSolidBody, true));
             sheets = ComObjects.AsArray(part.GetBodies2((int)swBodyType_e.swSheetBody, false));
-            if (bodies is not [Body2 body] || visible.Length != 1 || sheets.Length != 0 || body.Copy() is not Body2 copy)
+            if (bodies is not [Body2 body] || visible.Length != 1 || sheets.Length != 0)
                 throw new IOException("Open STEP export requires exactly one visible solid and no sheet bodies.");
-            return new(copy);
+            var name = compareName ? body.Name : null;
+            if (compareName && string.IsNullOrWhiteSpace(name))
+                throw new IOException("The exact solid body name could not be captured.");
+            if (body.Copy() is not Body2 copy)
+                throw new IOException("The exact solid body could not be copied for native comparison.");
+            return new(copy, name);
         }
         finally
         {
@@ -36,8 +47,8 @@ internal sealed class LiveStepGeometry : IDisposable
 
     internal bool Matches(PartDoc part)
     {
-        using var current = Capture(part);
-        if (_body.GetFaceCount() != current._body.GetFaceCount() ||
+        using var current = Capture(part, compareName: OriginalName is not null);
+        if (OriginalName != current.OriginalName || _body.GetFaceCount() != current._body.GetFaceCount() ||
             _body.GetEdgeCount() != current._body.GetEdgeCount() ||
             _body.GetVertexCount() != current._body.GetVertexCount())
             return false;

@@ -51,6 +51,22 @@ public sealed class PairedStandaloneRecoveryTests
         Assert.Equal(initial, result.Items.Select(item => item.After));
     }
 
+    [Fact]
+    public void Does_not_reload_a_member_with_matching_semantics_but_an_unverified_body()
+    {
+        var backup = Fixture();
+        var divergent = Expected(backup.Parts[0]) with { BodyVerified = false };
+        var sibling = Original(backup.Parts[1]);
+        var result = PairedStandaloneRestore.Compensate(backup, 1, new IOException("body mismatch"),
+            _ => [divergent, sibling], (_, _, _, _) => throw new InvalidOperationException("Unexpected native reload."),
+            _ => { }, CancellationToken.None);
+
+        Assert.False(result.Compensated);
+        Assert.Equal(divergent, result.Items[0].After);
+        Assert.Contains("unrecognized", result.Items[0].Problem);
+        Assert.Equal(sibling, result.Items[1].After);
+    }
+
     private static PairedStandaloneBackup Fixture()
     {
         var first = State(.020, false, 'A');

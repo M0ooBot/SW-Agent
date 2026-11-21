@@ -1993,6 +1993,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var expectedDigest = compensated ? before.ContentSha256 : desired?.ContentSha256;
             if (items[index] is not JsonObject item || ReceiptText(item, "path") != approved.Target ||
                 item["disk"]?.Deserialize<WriteFileState>(JsonSerializerOptions.Web) != before.Disk ||
+                item["orientedBodyVerified"] is not JsonValue body || !body.TryGetValue<bool>(out var verified) || !verified ||
                 item["model"] is not JsonObject model || !IsSha256(ReceiptText(model, "contentSha256")) ||
                 (expectedDigest is not null && ReceiptText(model, "contentSha256") != expectedDigest) ||
                 model["dirty"] is not JsonValue dirty || !dirty.TryGetValue<bool>(out var savedFlag) || savedFlag != expectedDirty ||
