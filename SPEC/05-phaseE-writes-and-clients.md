@@ -93,7 +93,7 @@ memory and the original saved file unchanged. The first restore published the
 captured 20 mm baseline and reopened it clean. Undoing that restore recovered
 the exact pre-restore 20 mm saved bytes and reapplied 22 mm in the sole visible
 part in Default with its save flag set. Independent reads and private disk-copy
-reopens confirmed each pair. The release worker withholds the capability.
+reopens confirmed each pair. The later [Release standalone subset](../docs/spikes/phaseE-live-part-write.md#release-standalone-subset) covers clean parts whose saved and live baselines match.
 Clean-flag divergence after hand Undo, loaded dependencies and unrelated
 non-geometric dirty edits remain outside this control. [Attended round trip](../docs/spikes/phaseE-live-part-write.md#attended-round-trip-with-separate-deadlines)
 
