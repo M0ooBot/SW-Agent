@@ -283,3 +283,8 @@ Windows-side copy of `approve-dev-write.ps1`. Windows PowerShell refused
 the unsigned script on the WSL UNC path in the earlier runs, before any
 close was approved. The verified trace is
 `C:\SwAgentBuild\e2-public-first-save-candidate\public-created-types-attested.json`.
+
+An independent Windows build of `f9053cb` produced zero warnings and errors
+in both Release and the opt-in Debug configuration. Across the six test
+projects the Debug run passed 2,829 tests and skipped 26. The full log is
+`C:\SwAgentBuild\e2-created-types-suite-f9053cb\candidate-tests.log`.
