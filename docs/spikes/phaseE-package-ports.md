@@ -42,6 +42,18 @@ open documents. The trace is
 Assemblies, drawings, dependencies, multiple configurations,
 and open targets have no upgrade write capability in this candidate.
 
+### Open-target control against the released package
+
+The installed 2.1.0 package refused both a dry run and a write request
+while the exact older standalone test part was open in SOLIDWORKS 2026
+SP0. The visible active part was clean in `Default`. Its measured solid
+volume matched an independent reopen of the saved file at 53,061.32244
+mm³. The worker read saved native version 18000 and writer version 19000.
+After the refusal, the open inventory was unchanged. After closing only
+the test part, a native version read, file identity, and SHA-256 matched
+the baseline and the inventory was empty. The trace is
+`C:\SwAgentBuild\e2-open-upgrade-red\open-version-released-native.json`.
+
 ## Configuration split staging
 
 The first isolated split control generated a private master with two
