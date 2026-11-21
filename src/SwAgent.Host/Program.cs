@@ -112,6 +112,9 @@ internal static class Program
 #if LIVE_PART_WRITE_CANDIDATE
                     LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
 #endif
+#if !DEBUG || LIVE_PART_WRITE_CANDIDATE
+                    WriteCapabilities.LoadedAssemblyRestore,
+#endif
 #if CREATED_PART_WRITE_CANDIDATE
                     CreatedPartWriteScope.Capability,
 #endif

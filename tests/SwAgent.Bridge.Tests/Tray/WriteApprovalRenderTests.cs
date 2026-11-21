@@ -30,6 +30,26 @@ public sealed class WriteApprovalRenderTests
         });
     }
 
+    [Theory]
+    [InlineData(false, "Restore 2 closed parts?")]
+    [InlineData(true, "Restore 2 loaded parts?")]
+    public void Headline_identifies_the_reviewed_batch_state(bool loaded, string expected)
+    {
+        RunSta(() =>
+        {
+            var approval = new WriteApproval("c_01JD0000000000000000000000", "Codex", "Windows",
+                "restore from backup", "Restore the approved pair.", "Restore", @"C:\Work\first.sldprt", null,
+                [], @"C:\Work", @"C:\Backups", new string('a', 64), PartCount: 2) { LoadedParts = loaded };
+            var window = new WriteApprovalWindow(approval);
+            try
+            {
+                Assert.Equal(expected, Assert.IsType<TextBlock>(window.FindName("Heading")).Text);
+                Assert.Equal("Restore parts", Assert.IsType<Button>(window.FindName("ConfirmButton")).Content);
+            }
+            finally { window.Close(); }
+        });
+    }
+
     private static void InspectDetachedView(string? folder, int dpi)
     {
         const int width = 880;

@@ -18,7 +18,7 @@ internal partial class WriteApprovalWindow : Window
     {
         InitializeComponent();
         Heading.Text = approval.PartCount > 1
-            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} closed parts?")
+            ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts?")
             : approval.Action + " " + Path.GetFileName(approval.Destination) + "?";
         Heading.ToolTip = approval.Destination;
         AutomationProperties.SetName(Heading, Heading.Text + " " + approval.Destination);

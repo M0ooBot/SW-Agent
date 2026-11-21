@@ -47,6 +47,7 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal bool LivePartWrites { get; init; }
+    internal bool LoadedAssemblyRestores { get; init; }
     internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
     internal bool CreatedDocumentTypeWrites { get; init; }
@@ -564,8 +565,8 @@ internal sealed class JobRunner(JobRunnerServices services)
     private JsonObject ExecuteLoadedAssemblyRestore(RunMessage run, WriteRestoreRequest request, AttachedInstance instance,
         Action<ChangeBoundary> boundary, List<JobFinding> findings, CancellationToken cancel)
     {
-        if (!services.LivePartWrites)
-            throw new IOException("The opt-in loaded assembly restore executor is unavailable.");
+        if (!services.LoadedAssemblyRestores)
+            throw new IOException("The loaded assembly restore executor is unavailable.");
         var plan = request.Plan;
         var loaded = plan.LoadedAssembly!;
         using var approval = LoadedAssemblyRestoreEvidence.Take(plan);
@@ -626,7 +627,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The recovery process is no longer attached."), 0);
             if (!preview && request.LoadedPrior is not null)
                 throw new IOException("An interrupted loaded assembly restore requires a fresh approval.");
-            var loadedParent = preview && services.LivePartWrites && request.NativeBatch?.Files.Count == 2
+            var loadedParent = preview && services.LoadedAssemblyRestores && request.NativeBatch?.Files.Count == 2
                 ? ClosedFileSetRestore.LoadedParent(request, instance, cancel)
                 : null;
             if (loadedParent is not null)

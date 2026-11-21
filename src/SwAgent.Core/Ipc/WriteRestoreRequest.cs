@@ -94,7 +94,9 @@ public sealed record WriteLoadedAssemblyMember(double LiveMetres, string LiveCon
 
 /// <summary>The prior immutable approval binding of the two retained original components.</summary>
 public sealed record WriteLoadedBatchPrior(string Parent, WriteNativeRestoreFile First, WriteNativeRestoreFile Second,
-    bool Interrupted = false)
+    bool Interrupted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteFileState? ParentDisk = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentContentSha256 = null)
 {
     internal void Validate(WriteNativeFileSet? scopes)
     {
@@ -102,7 +104,10 @@ public sealed record WriteLoadedBatchPrior(string Parent, WriteNativeRestoreFile
             !PathTranslator.TryToWindows(Parent, CallerInfo.Windows, out var normalized, out _) ||
             !PathIdentity.Comparer.Equals(Parent, normalized) ||
             !ClosedStepPlan.IsFingerprint(First.Current) || !ClosedStepPlan.IsFingerprint(Second.Current) ||
-            !ClosedStepPlan.IsFingerprint(First.Archived) || !ClosedStepPlan.IsFingerprint(Second.Archived))
+            !ClosedStepPlan.IsFingerprint(First.Archived) || !ClosedStepPlan.IsFingerprint(Second.Archived) ||
+            (ParentDisk is null) != (ParentContentSha256 is null) ||
+            ParentDisk is not null && (!ClosedStepPlan.IsFingerprint(ParentDisk) ||
+                !LivePartWriteScope.IsHash(ParentContentSha256)))
             throw new ArgumentException("The in-place archive does not bind the two approved earlier components.");
     }
 }

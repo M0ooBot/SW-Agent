@@ -57,6 +57,9 @@ internal static class LoadedAssemblyRestoreEvidence
             var initial = ReadParent(parent, parentPath, cancel);
             if (!initial.Dirty)
                 throw new IOException($"The referencing parent '{parentPath}' has a clear save flag. Its live and saved states must be independently established before any child can be released.");
+            if (previous is { Interrupted: true } &&
+                (previous.ParentDisk != initial.Disk || previous.ParentContentSha256 != initial.ContentSha256))
+                throw new IOException($"The original protected parent '{parentPath}' changed after the interrupted restore.");
             var values = new[]
             {
                 InspectChild(firstModel, first, firstArchive, previous?.First),

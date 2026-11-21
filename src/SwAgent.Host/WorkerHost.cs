@@ -594,6 +594,7 @@ internal sealed class WorkerHost
         {
             Queries = _services.Queries,
             LivePartWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.Capability) == true,
+            LoadedAssemblyRestores = _services.WriteCapabilities?.Contains(WriteCapabilities.LoadedAssemblyRestore) == true,
             LivePartSaves = _services.WriteCapabilities?.Contains(LivePartWriteScope.SaveCapability) == true,
             CreatedPartWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.Capability) == true,
             CreatedDocumentTypeWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.OtherTypesCapability) == true,

@@ -369,10 +369,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     HasLoadedAssemblyApproval(group))
                 {
                     var plan = WriteRestoreRequest.Parse(group.Approval!.Value).Plan;
-                    var canRetry = plan.LoadedPrior?.Interrupted != true &&
-                        File.Exists(Path.Combine(backupsDirectory, group.Id, "in-place-intent.json"));
+                    var retained = File.Exists(Path.Combine(backupsDirectory, group.Id, "in-place-intent.json"));
+                    var canRetry = plan.LoadedPrior?.Interrupted != true && retained;
                     var report = WithBackupDirectory(ToolResult.Failure(ErrorCode.BridgeRestarted,
-                        "The loaded assembly restore was interrupted. The current files and windows need a fresh inspection and approval."), group.Id);
+                        "The loaded assembly restore was interrupted. The current files and windows need a fresh inspection and approval.")
+                        .WithField("parent", plan.LoadedAssembly!.Path)
+                        .WithField("items", UnobservedLoadedItems(group.Id, plan.NativeBatch!.Files.Select(file => file.Scope.Destination).ToArray(),
+                            retained)), group.Id);
                     changes.Finish(group.Id, group.Stage, "partial", canRetry,
                         canRetry ? WithUndoRoute(report, group.Id) : report);
                 }
@@ -562,6 +565,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                             return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
                         previous = target.Request;
                         provenance = target.Package;
+                        if (previous.LoadedPrior is not null &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.LoadedAssemblyRestore))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore the retained loaded assembly pair."));
+                        if (previous.LoadedPrior is { Interrupted: true } &&
+                            instance != new InstanceRef(prior.Instance.Pid, prior.Instance.Started))
+                            return (null, ToolResult.Failure(ErrorCode.StaleChange, "The interrupted loaded restore requires the original SolidWorks generation."));
                         if (previous.NativePart &&
                             !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
                             return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
@@ -731,6 +740,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             {
                 var state = slot.Supervisor.Snapshot();
                 return HasCapability(state, running.Instance, running.WorkerGeneration, capability) &&
+                    (running.LoadedAssembly is null || HasCapability(state, running.Instance, running.WorkerGeneration,
+                        WriteCapabilities.LoadedAssemblyRestore)) &&
                     (running.LivePart?.Edit.SaveToCurrentPath != true || HasCapability(state, running.Instance,
                         running.WorkerGeneration, LivePartWriteScope.SaveCapability)) &&
                     (running.NativeClosure is null || HasCapability(state, running.Instance, running.WorkerGeneration, WriteCapabilities.NativePartClosure)) &&
@@ -1018,7 +1029,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             plan.OutputFolder != previous.OutputFolder || plan.OutputIdentity != previous.OutputIdentity ||
             plan.FileName != previous.FileName || plan.NativePart != previous.NativePart ||
             plan.NativeOutput != previous.NativeOutput ||
-            !WriteNativeClosure.Matches(plan.NativeClosure, previous.NativeClosure))
+            !WriteNativeClosure.Matches(plan.NativeClosure, previous.NativeClosure) ||
+            plan.LoadedPrior != previous.LoadedPrior)
             throw new ArgumentException("The observed restore scope differs from the previous approved output.");
         if (previous.NativeBatch is { } earlier)
         {
@@ -1092,8 +1104,26 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         var review = Approval(running, "restore from backup", purpose,
             "Restore", files[0].Scope.Destination, null, paths, DescribeFolders(files.Select(file => file.Scope.OutputFolder)),
-            intent.PlanHash, files.Count);
+            intent.PlanHash, files.Count) with { LoadedParts = running.LoadedAssembly is not null };
         return new(WriteRestoreRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
+    private JsonArray UnobservedLoadedItems(string change, string[] paths, bool retained)
+    {
+        var result = new JsonArray();
+        for (var index = 0; index < paths.Length; index++)
+        {
+            var path = paths[index];
+            result.Add(new JsonObject
+            {
+                ["destination"] = path,
+                ["diskOutcome"] = "unobserved",
+                ["liveOutcome"] = "unobserved",
+                ["backup"] = retained ? Path.Combine(backupsDirectory, change, $"original-{index}{Path.GetExtension(path)}") : null,
+                ["detail"] = "The worker returned no verified disk or live state for this child.",
+            });
+        }
+        return result;
     }
 
     private static string DescribeFolders(IEnumerable<string> folders) => string.Join(Environment.NewLine, folders.Distinct(PathIdentity.Comparer));
@@ -1136,7 +1166,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         ? new(restore.PlanHash, batch.Files.Select(item => item.Scope).ToArray()) : null,
                     NativeClosure: restore.Plan.NativeClosure, NativeOutput: restore.Plan.NativeOutput,
                     LoadedPrior: restore.Plan.LoadedAssembly is { } assembly && restore.Plan.NativeBatch?.Files is [var first, var second]
-                        ? new(assembly.Path, first, second, previous.Outcome == "partial") : null), restore.Plan.Package);
+                        ? new(assembly.Path, first, second, previous.Outcome == "partial", assembly.Disk, assembly.LiveContentSha256) : null), restore.Plan.Package);
         }
         throw new ArgumentException("The retained approval does not match the published file change.");
     }
@@ -1153,6 +1183,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     {
         var operation = running.FirstSave is not null ? "first-save operation" :
             running.CreatedPart is not null ? "untitled part restore" :
+            running.LoadedAssembly is not null ? "loaded assembly restore" :
             running.LivePart is null ? "STEP change" : "live part restore";
         using var expires = new CancellationTokenSource(approvalTimeout ?? TimeSpan.FromMinutes(10), time);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(expires.Token, running.Cancellation.Token);
@@ -1200,7 +1231,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 MatchesItemPaths(receipt, running.Id, paths, "compensated");
             var report = WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
                 compensated ? "The loaded assembly restore failed and was compensated." :
-                    "The loaded assembly restore has an unresolved state. Review every retained item and confirm any retry.")
+                    "The loaded assembly restore has an unresolved state. Review the observed state and retained copies for each item.")
                 .WithField("observed", receipt), running.Id);
             var canRetry = !compensated && running.PreviousOutput.LoadedPrior?.Interrupted != true &&
                 result.Ok && ReceiptText(receipt, "stage") == "partial" && ReceiptText(receipt, "parent") == loaded.Path &&
@@ -1211,6 +1242,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             canRetry |= running.PreviousOutput.LoadedPrior?.Interrupted != true &&
                 result.Error is ErrorCode.Cancelled or ErrorCode.Timeout &&
                 File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
+            if (!result.Ok)
+                report = report.WithField("parent", loaded.Path)
+                    .WithField("items", UnobservedLoadedItems(running.Id, paths,
+                        retained: File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"))));
             return changes.Finish(running.Id, stage, compensated ? "failed" :
                 result.Error == ErrorCode.SwLost ? "sw_lost" : "partial", canRetry,
                 canRetry ? WithUndoRoute(report, running.Id) : report).ToResult();

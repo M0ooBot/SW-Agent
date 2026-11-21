@@ -14,6 +14,9 @@ public static class WriteCapabilities
     /// <summary>The worker understands one approved native write spanning independent files.</summary>
     public const string NativeClosedPartBatch = "native-closed-part-batch-v1";
 
+    /// <summary>The worker can restore two clean loaded native components under a protected in-place parent.</summary>
+    public const string LoadedAssemblyRestore = "loaded-assembly-restore-v1";
+
     /// <summary>The worker can archive, stage and restore an explicitly bound native dependency closure.</summary>
     public const string NativePartClosure = "native-part-closure-v1";
 
