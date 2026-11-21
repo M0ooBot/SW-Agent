@@ -90,10 +90,8 @@ failed control, leave unresolved documents available and inspect the
 reported private directory and its `saved-escrow` child before changing
 anything.
 
-These are Host STA controls. The public first-save route still needs
-confirmed transaction tests, including occupation of the destination
-between approval and act, title reuse, and refusal of later edits beyond
-the verified replay profile. The local consolidated evidence is
+These are Host STA controls. Later public trials below exercised
+confirmed first save and restore, destination occupation and title reuse. The local consolidated evidence is
 `C:\SwAgentBuild\e2-first-save-proof-v2\forward-and-roundtrip.json`.
 
 ## Public Debug candidate
@@ -392,3 +390,11 @@ The authorities for automatic and confirmed recovery remain bounded
 by current evidence and the same worker generation. After worker loss
 the retained archive remains available, and the route requires a fresh
 operation with independently observable ownership.
+
+## Registered first-save title reuse
+
+On SOLIDWORKS 2026 SP0, the registered Windows Codex client saved a dirty part with two 20 and 35 mm sketches. The original COM identity and viewport handle stayed the same when the part first acquired its path. The fixture then assigned its old title, `Part149-renamed`, to a different dirty untitled part with an 11 mm sketch. Native inspection established the bystander's distinct COM identity, viewport, stamp and content.
+
+The separately confirmed undo withdrew the destination and recovered the 20 and 35 mm sketches in a new dirty untitled `Part153` window. Its inverse republished the exact original saved file identity and SHA-256 and restored the target clean. The dirty bystander retained its reused title, unchanged COM identity, viewport, stamp and sketch content through both operations. The exact bystander close was separately confirmed and archived. The clean saved target was then closed by its bound lease and exact saved-file fingerprint. The final independently queried inventory was empty.
+
+This trial used one opted-in Debug worker and the standard confirmation flow. Run `tools/e2-first-save-title-collision.py` against a worker built with the hold-off, created-part and first-save candidate flags, an exact disposable generation and its registered Windows Codex profile. Evidence is in `C:/SwAgentBuild/e2-loaded-ordinary-release/first-save-title-collision-02.json`.

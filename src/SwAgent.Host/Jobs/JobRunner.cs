@@ -1405,6 +1405,15 @@ internal sealed class JobRunner(JobRunnerServices services)
                     return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
                 }
 #if FIRST_SAVE_WRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("firstSaveTitleCollision", out _))
+                {
+                    var evidence = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "First-save title collision fixture", run,
+                        TimeSpan.FromSeconds(35), services.Send, _ => { },
+                        hold => CreatedPartWrite.ReadFirstSaveTitleCollision(instance, services.DataRoot, run.Payload.GetProperty("args"),
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(evidence, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (run.Payload.GetProperty("args").TryGetProperty("firstSavePublicFixture", out _))
                 {
                     var fixture = CreatedPartWrite.FirstSavePublicFixture(instance, services.DataRoot, run.Payload.GetProperty("args"), cancel);
