@@ -215,3 +215,34 @@ The Host then created `Assem2` (type 2, zero components) from
 Independent public queries returned an empty inventory after each exact
 close. The measurement is in
 `C:\SwAgentBuild\e2-public-first-save-candidate\visible-document-types.json`.
+
+### Native recovery rehearsal
+
+`native_document_type_probe(kind)` adds the native copy and template
+rehearsal. The first assembly trial reopened the exact private native
+archive read-only with zero errors or warnings and matched its content.
+The subsequent copy to `.ASMDOT` changed the private window title to
+`recovery.ASMDOT` while retaining its original native path. The close
+guard stopped and retained both clean test windows. A separately
+approved disposable cleanup verified the exact process generation,
+native archive SHA-256, read-only private path, source title and stamp,
+and matching measured content before closing the two known windows. A
+mistyped digest first refused and left both windows open. This cleanup
+used externally established fixture ownership after worker restart.
+
+The revised control checks the private clone's COM identity, path,
+measured content and clean state before accepting a changed title, then
+closes using the freshly resolved title. `Assem8` and `Draw2 - Sheet1`
+both passed read-only native reopen with zero errors or warnings and
+recovered the same measured content in a distinct pathless rehearsal.
+The assembly had zero components. The drawing had one sheet and zero
+model views. Its measured state includes sheet name, format reference,
+sheet properties, model features and custom properties. Independent
+queries confirmed zero documents after each cleanup.
+
+Evidence in `C:\SwAgentBuild\e2-public-first-save-candidate` includes
+`native-assembly-template.json`, `native-type-cleanup.json`,
+`native-assembly-template-retry.json` and `native-drawing-template.json`.
+The native controls exercised clean template windows. Dirty edits,
+component dependencies, drawing model views and arbitrary sheet-format
+changes remain outside this measured scope.

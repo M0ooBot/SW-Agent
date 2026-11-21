@@ -253,6 +253,8 @@ if __name__ == "__main__":
                         help="Fixture ID for the single dirty 22 mm bystander in the public creation trial")
     parser.add_argument("--first-save-test-windows", type=lambda value: UUID(value).hex, nargs="*", default=(),
                         help="Expected additional private first-save diagnostic windows")
+    parser.add_argument("--retained-type-fixtures", action="store_true",
+                        help="Expect only the two retained clean native type witness windows")
     args = parser.parse_args()
     args.known_bystander = (
         rf"C:\SwAgentSpikes\fixtures\phaseD-undo-{args.known_bystander_fixture}\dimension.SLDPRT"
@@ -263,7 +265,7 @@ if __name__ == "__main__":
     stack = ExitStack()
     atexit.register(stack.close)
     try:
-        tool = connect(args, stack)
+        tool = connect(args, stack, expected_documents=2 if args.retained_type_fixtures else 0)
     except (Exception, KeyboardInterrupt):
         stack.close()
         raise
@@ -385,6 +387,13 @@ if __name__ == "__main__":
             raise RuntimeError("Public creation unexpectedly ran. Retain the window for inspection.")
         evidence = tool("test_job", what="createdPartProbe", args={"newDocumentType": kind}, timeoutSeconds=45)
         return {"public": public, "native": evidence}
+
+    def native_document_type_probe(kind):
+        """Measure native and recovery-template reopening in private storage."""
+        if kind not in {"assembly", "drawing"}:
+            raise ValueError("Choose assembly or drawing.")
+        return tool("test_job", what="createdPartProbe",
+                    args=dict(newDocumentType=kind, nativeRecovery=True), timeoutSeconds=65)
 
     def first_save_gate_refusal(receipt, output_folder):
         """Reproduce the current first-save refusal through the installed tool."""

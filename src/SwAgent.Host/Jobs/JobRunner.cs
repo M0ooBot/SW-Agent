@@ -866,8 +866,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (run.Payload.GetProperty("args").TryGetProperty("newDocumentType", out _))
                 {
                     var proof = LiveStepInputHold.Run((ISldWorks)instance.App, instance.Pid, "Untitled template fixture", run,
-                        TimeSpan.FromSeconds(30), services.Send, _ => { },
-                        hold => CreatedPartWrite.ProbeDocumentType((ISldWorks)instance.App, run.Payload.GetProperty("args"),
+                        TimeSpan.FromSeconds(55), services.Send, _ => { },
+                        hold => CreatedPartWrite.ProbeDocumentType((ISldWorks)instance.App, services.DataRoot, run.Payload.GetProperty("args"),
                             () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
                         services.ReleaseInput, cancel);
                     return new Outcome(proof, null, clock.ElapsedMilliseconds, 0, null);
