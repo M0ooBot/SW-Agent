@@ -65,6 +65,8 @@ def main():
                         help="Pause after first component release for the coordinator's tray Release input")
     exercises.add_argument("--exercise-native-metadata", action="store_true",
                            help="Refuse a loaded child with a native document appearance difference")
+    exercises.add_argument("--exercise-clean-metadata", action="store_true",
+                           help="Refuse actual native clear-flag metadata divergence in a loaded child")
     args = parser.parse_args()
     registered = any((args.instance, args.codex_exe, args.codex_home))
     if registered and (not args.instance or not args.codex_exe or not args.codex_exe.is_file() or
@@ -375,6 +377,35 @@ def main():
             if args.prepare_only:
                 evidence["passed"] = True
                 return
+            if args.exercise_clean_metadata:
+                try:
+                    changed = fixture("addClearPublicBatchChildProperty")
+                    evidence["clearMetadata"] = changed
+                    require(changed["nativeResult"] == 0 and changed["beforeStamp"] == changed["stamp"] and
+                            not changed["saveFlag"] and not changed["diskSaveFlag"] and
+                            changed["liveProperty"] and changed["diskProperty"] is None and changed["solidMatchesDisk"] and
+                            changed["liveStrictContent"] != changed["diskStrictContent"],
+                            "The exact COM property did not produce clear-flag metadata-only divergence.")
+                    refused = public("sw_undo_change", changeId=edit["changeId"], deadline=monotonic() + 90)
+                    evidence["clearMetadataRefusal"] = refused
+                    message = refused.get("error", {}).get("message", "")
+                    require(not refused.get("ok") and first in message and "does not match either exact approved native state" in message,
+                            "The public restore did not name the exact clear divergent child in preflight.")
+                    record = json.loads((root / "changes" / f"{refused['changeId']}.json").read_text(encoding="utf-8"))
+                    evidence["clearMetadataRefusalStages"] = [stage["stage"] for stage in record["stages"]]
+                    require(evidence["clearMetadataRefusalStages"] == ["queued", "preflight", "done"],
+                            "The refused metadata change crossed a mutation boundary.")
+                    after = fixture("observeClearPublicBatchChildProperty")
+                    evidence["clearMetadataAfterRefusal"] = after
+                    stable = ("liveProperty", "saveFlag", "stamp", "solidMatchesDisk", "liveStrictContent",
+                              "diskStrictContent", "parentDiskSha256", "childDiskSha256", "siblingDiskSha256", "mate")
+                    require(all(changed[key] == after[key] for key in stable),
+                            "The public refusal changed the exact observed native state.")
+                finally:
+                    evidence["clearMetadataRemoved"] = fixture("removeClearPublicBatchChildProperty")
+                removed = evidence["clearMetadataRemoved"]
+                require(removed["nativeResult"] == 0 and removed["liveProperty"] is None and
+                        removed["liveStrictContent"] == removed["diskStrictContent"], "The exact metadata control did not cleanly revert.")
             if args.exercise_native_metadata:
                 appearance = fixture("changePublicBatchChildAppearance")
                 evidence["changedAppearance"] = appearance

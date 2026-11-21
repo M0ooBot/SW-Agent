@@ -1093,6 +1093,24 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var rehearsalArgs = run.Payload.GetProperty("args");
                 var rehearsalAction = rehearsalArgs.TryGetProperty("action", out var rehearsalName) &&
                     rehearsalName.ValueKind == JsonValueKind.String ? rehearsalName.GetString() : null;
+                if (rehearsalAction is "addClearPublicBatchChildProperty" or "observeClearPublicBatchChildProperty" or
+                    "removeClearPublicBatchChildProperty")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    arguments.RejectUnknown();
+                    var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var app = (ISldWorks)instance.App;
+                    var observed = LiveStepInputHold.Run(app, instance.Pid, "Disposable clear-flag metadata fixture", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.MeasureClearChildProperty(instance, services.DataRoot,
+                            rehearsalAction, hidden, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (rehearsalAction == "rehearseCleanParentRestore")
                 {
                     var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
