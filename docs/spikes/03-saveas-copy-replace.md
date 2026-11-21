@@ -398,3 +398,11 @@ After the native 25 mm reopen and exact inventory and file checks, the worker
 closed only the disposable fixture. A separate query found zero documents.
 See `C:\SwAgentBuild\e2-parent-divergent\parent-refusal-03.json`,
 `parent-refusal-04-observed.json`, and `parent-refusal-04-cleanup.json`.
+
+## Public restore of two loaded clean components
+
+The opt-in Debug worker ran two confirmed public `sw_undo_change` operations against SOLIDWORKS 2026 SP0. The earlier closed two-file edit `c_01M7YMVTJPFZMKDMNDV7JVN0NC` put both children at 30 mm. The test then opened the saved parent, added an unsaved mate and renamed a reference plane. The parent stayed open and dirty while the action operated on the two clean resolved children.
+
+Restore `c_01M7YN02VY094PE7VYWA2WEBDC` returned the first component to 20 mm and the second to 10 mm, with matching native disk readbacks and a solved 60 mm mate position. The user-interface test selected **Release input** after the first component entered read-only state and before replacement. On the test date, the first release checkpoint was 08:54:40.687 UTC, the worker recorded `off release-input` at 08:54:58.763 UTC, and the first replacement checkpoint followed at 08:55:13.368 UTC. The restore finished successfully. Inverse `c_01M7YN3FFYDW8PN2HYP0YYMKB6` returned both children to 30 mm, same original disk fingerprints, and the solved 70 mm mate position. The parent's saved bytes and unsaved plane rename remained intact. Cleanup independently reopened a retained native parent copy, matched the parent content and mate, and verified an empty document inventory after closing the disposable fixture.
+
+Evidence is in `C:/SwAgentBuild/e2-public-loaded/public-loaded-04.json` and `C:/SwAgentBuild/e2-public-loaded-cleanup/public-loaded-04-cleanup.json`. The public run covers clean resolved children under the supported dirty parent profile. Public interruption and restart recovery remain to be measured.

@@ -552,9 +552,60 @@ internal sealed class JobRunner(JobRunnerServices services)
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
             request.Plan.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
         return ExecuteControlledWrite(run, identity, (instance, boundary) =>
-            request.Plan.NativeBatch is null
+            request.Plan.LoadedAssembly is not null
+                ? ExecuteLoadedAssemblyRestore(run, request, instance, boundary, findings, cancel)
+                : request.Plan.NativeBatch is null
                 ? StepRestoreAct.Run(request, instance, services.DataRoot, boundary, findings.Add, cancel)
                 : ClosedFileSetRestore.Run(request, instance, services.DataRoot, boundary, cancel), findings, cancel);
+    }
+
+    private JsonObject ExecuteLoadedAssemblyRestore(RunMessage run, WriteRestoreRequest request, AttachedInstance instance,
+        Action<ChangeBoundary> boundary, List<JobFinding> findings, CancellationToken cancel)
+    {
+        if (!services.LivePartWrites)
+            throw new IOException("The opt-in loaded assembly restore executor is unavailable.");
+        var plan = request.Plan;
+        var loaded = plan.LoadedAssembly!;
+        using var approval = LoadedAssemblyRestoreEvidence.Take(plan);
+        using var verification = ClosedStepAct.NewBackupDirectory(services.DataRoot, $"assembly-verify-{Guid.NewGuid():N}");
+        var prior = new WriteRecoveryRequest(plan.PriorChangeId, plan.Instance, plan.OutputFolder, plan.OutputIdentity,
+            plan.FileName, NativePart: true, NativeBatch: new(plan.NativeBatch!.PriorPlanHash,
+                plan.NativeBatch.Files.Select(file => file.Scope).ToArray()), LoadedPrior: plan.LoadedPrior);
+        var app = (ISldWorks)instance.App;
+        var state = services.StateFor(instance);
+        var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+        var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+            services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+        services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+        return LiveStepInputHold.Run(app, instance.Pid, loaded.Path, run,
+            TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs), services.Send, findings.Add,
+            _ =>
+            {
+                var observer = new LiveAssemblyWriteScope(loaded.Path, plan.NativeBatch.Files[0].Scope.Destination,
+                    plan.NativeBatch.Files[1].Scope.Destination, instance);
+                observer.WithOwnedAssembly((parent, _, _) => { approval.Require(app, parent); return 0; },
+                    cancel, allowReleased: plan.LoadedPrior?.Interrupted == true);
+                var report = ClosedFileSetRestore.Inspect(prior, instance, services.DataRoot, cancel,
+                    new(loaded.Path, verification, hidden, loaded.Token));
+                var actual = StepRestoreInputs.Read(report["stepRestoreInputs"]!).Plan;
+                if (actual.ComputeHash() != plan.ComputeHash() || report["nativeRestoreItems"] is not JsonArray items)
+                    throw new IOException("The open assembly, both children or their selected archives changed since approval.");
+                var archives = items.Select(item => item?["archive"]?.GetValue<string>() ??
+                    throw new IOException("The retained component archive path is unavailable.")).ToArray();
+                return LoadedAssemblyRestoreAct.Run(request, instance, services.DataRoot, archives,
+                    hidden, boundary,
+                    failure =>
+                    {
+                        services.Log.Event("loadedAssembly.restoreFailed", $"{request.ChangeId}: {failure}");
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                    }, point =>
+                    {
+                        services.Log.Event("loadedAssembly.checkpoint", $"{request.ChangeId}: {point}");
+                        if (services.TestDelayWork > TimeSpan.Zero &&
+                            cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)))
+                            cancel.ThrowIfCancellationRequested();
+                    }, approval, cancel);
+            }, services.ReleaseInput, cancel);
     }
 
     private Outcome ExecuteWriteRecovery(RunMessage run, CancellationToken cancel, bool preview = false)
@@ -566,6 +617,25 @@ internal sealed class JobRunner(JobRunnerServices services)
             var request = WriteRecoveryRequest.Parse(run.Payload);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The recovery process is no longer attached."), 0);
+            if (!preview && request.LoadedPrior is not null)
+                throw new IOException("An interrupted loaded assembly restore requires a fresh approval.");
+            var loadedParent = preview && services.LivePartWrites && request.NativeBatch?.Files.Count == 2
+                ? ClosedFileSetRestore.LoadedParent(request, instance, cancel)
+                : null;
+            if (loadedParent is not null)
+            {
+                var app = (ISldWorks)instance.App;
+                var state = services.StateFor(instance);
+                var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                    services.Log, services.Time);
+                using var directory = ClosedStepAct.NewBackupDirectory(services.DataRoot, $"assembly-preview-{Guid.NewGuid():N}");
+                var observed = ClosedFileSetRestore.Inspect(request, instance, services.DataRoot, cancel,
+                    new(loadedParent, directory, hidden, Guid.NewGuid()));
+                var plan = StepRestoreInputs.Read(observed["stepRestoreInputs"]!).Plan;
+                LoadedAssemblyRestoreEvidence.Remember(plan, instance, cancel);
+                return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+            }
             var report = request.NativeBatch is null
                 ? preview ? StepRestorePreflight.Inspect(request, instance, services.DataRoot, cancel)
                     : StepRestoreAct.Recover(request, instance, services.DataRoot, cancel)

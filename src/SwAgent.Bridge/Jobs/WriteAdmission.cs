@@ -365,6 +365,17 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     FinishInterruptedFirstSave(firstSave.Id, firstSave.Stage, scope, ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The bridge restarted before first-save verification. Retained artifacts and windows require inspection."));
                 }
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending } group &&
+                    HasLoadedAssemblyApproval(group))
+                {
+                    var plan = WriteRestoreRequest.Parse(group.Approval!.Value).Plan;
+                    var canRetry = plan.LoadedPrior?.Interrupted != true &&
+                        File.Exists(Path.Combine(backupsDirectory, group.Id, "in-place-intent.json"));
+                    var report = WithBackupDirectory(ToolResult.Failure(ErrorCode.BridgeRestarted,
+                        "The loaded assembly restore was interrupted. The current files and windows need a fresh inspection and approval."), group.Id);
+                    changes.Finish(group.Id, group.Stage, "partial", canRetry,
+                        canRetry ? WithUndoRoute(report, group.Id) : report);
+                }
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } dryRun && IsPackagedDryRun(dryRun))
                     changes.Finish(dryRun.Id, dryRun.Stage, "verify_incomplete", undoAvailable: false,
                         WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
@@ -684,7 +695,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.LivePart is not null || running.CreatedPart is not null || running.FirstSave is not null
+                    var minutes = running.LoadedAssembly is not null ? 10 :
+                        running.LivePart is not null || running.CreatedPart is not null || running.FirstSave is not null
                         ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId ?? running.FirstSave?.PriorChangeId) is null &&
                             running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
                             ? timeoutMinutes.GetInt32()
@@ -1062,7 +1074,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             else
                 throw new ArgumentException("The worker did not identify the retained archive.");
         }
-        var review = Approval(running, "restore from backup", $"Restore the closed parts from change {plan.PriorChangeId}.",
+        var purpose = $"Restore the closed parts from change {plan.PriorChangeId}.";
+        if (plan.LoadedAssembly is { } loaded)
+        {
+            running.LoadedAssembly = loaded;
+            paths.Add(new("Parent assembly stays open", loaded.Path, loaded.Disk.Sha256));
+            purpose = $"Restore both loaded parts in place from change {plan.PriorChangeId}. " +
+                $"The exact parent {Path.GetFileName(loaded.Path)} will stay open. The current native states will be retained first.";
+        }
+        var review = Approval(running, "restore from backup", purpose,
             "Restore", files[0].Scope.Destination, null, paths, DescribeFolders(files.Select(file => file.Scope.OutputFolder)),
             intent.PlanHash, files.Count);
         return new(WriteRestoreRequest.Tool, payload, nonce, intent.PlanHash, review);
@@ -1106,7 +1126,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return new(new(previous.Id, attached, restore.Plan.OutputFolder, restore.Plan.OutputIdentity, restore.Plan.FileName,
                     restore.Plan.NativePart, NativeBatch: restore.Plan.NativeBatch is { } batch
                         ? new(restore.PlanHash, batch.Files.Select(item => item.Scope).ToArray()) : null,
-                    NativeClosure: restore.Plan.NativeClosure, NativeOutput: restore.Plan.NativeOutput), restore.Plan.Package);
+                    NativeClosure: restore.Plan.NativeClosure, NativeOutput: restore.Plan.NativeOutput,
+                    LoadedPrior: restore.Plan.LoadedAssembly is { } assembly && restore.Plan.NativeBatch?.Files is [var first, var second]
+                        ? new(assembly.Path, first, second, previous.Outcome == "partial") : null), restore.Plan.Package);
         }
         throw new ArgumentException("The retained approval does not match the published file change.");
     }
@@ -1149,6 +1171,41 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
         if (running.FirstSave is { } firstSave)
             return FinishFirstSave(running, firstSave, stage, result);
+        if (running.LoadedAssembly is { } loaded)
+        {
+            if (stage == ChangeStage.Backup)
+                return Finish(running, stage, result.Ok
+                    ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The loaded assembly restore did not acknowledge the act boundary.")
+                    : result);
+            var receipt = result.ToJson();
+            var paths = running.PreviousOutput!.NativeBatch!.Files.Select(file => file.Destination).ToArray();
+            if (result.Ok && stage == ChangeStage.Verifying && ReceiptText(receipt, "stage") == "verified" &&
+                ReceiptText(receipt, "parent") == loaded.Path && ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
+                MatchesItemPaths(receipt, running.Id, paths, "verified"))
+            {
+                var canUndo = running.PreviousOutput.LoadedPrior?.Interrupted != true;
+                return changes.Finish(running.Id, stage, "restored", canUndo,
+                    canUndo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id)).ToResult();
+            }
+            var compensated = result.Ok && ReceiptText(receipt, "stage") == "compensated" &&
+                ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
+                MatchesItemPaths(receipt, running.Id, paths, "compensated");
+            var report = WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
+                compensated ? "The loaded assembly restore failed and was compensated." :
+                    "The loaded assembly restore has an unresolved state. Review every retained item and confirm any retry.")
+                .WithField("observed", receipt), running.Id);
+            var canRetry = !compensated && running.PreviousOutput.LoadedPrior?.Interrupted != true &&
+                result.Ok && ReceiptText(receipt, "stage") == "partial" && ReceiptText(receipt, "parent") == loaded.Path &&
+                ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
+                MatchesItemPaths(receipt, running.Id, paths, "partial") && receipt["items"] is JsonArray partialItems &&
+                partialItems.OfType<JsonObject>().All(item => ReceiptText(item, "diskOutcome") is "untouched" or "put_back" or "replaced");
+            canRetry |= running.PreviousOutput.LoadedPrior?.Interrupted != true &&
+                result.Error is ErrorCode.Cancelled or ErrorCode.Timeout &&
+                File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
+            return changes.Finish(running.Id, stage, compensated ? "failed" :
+                result.Error == ErrorCode.SwLost ? "sw_lost" : "partial", canRetry,
+                canRetry ? WithUndoRoute(report, running.Id) : report).ToResult();
+        }
         if (running.CreatedPart is { } created)
         {
             if (stage == ChangeStage.Backup)
@@ -1238,6 +1295,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private static bool HasFirstSaveApproval(ChangeRecord change) => change.Approval is { } approval &&
         approval.ValueKind == JsonValueKind.Object && approval.TryGetProperty(FirstSaveWriteRequest.ApprovalField, out _);
+
+    private static bool HasLoadedAssemblyApproval(ChangeRecord change) => change.Tool == UndoTool &&
+        change.Approval is { ValueKind: JsonValueKind.Object } approval &&
+        approval.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
+        plan.TryGetProperty("loadedAssembly", out var loaded) && loaded.ValueKind == JsonValueKind.Object;
 
     private ToolResult FinishFirstSave(RunningWrite running, FirstSaveWriteScope scope, ChangeStage stage, ToolResult result)
     {
@@ -1455,6 +1517,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public CancellationTokenSource Cancellation { get; } = new();
         public WriteBoundaryIdentity? Boundary { get; set; }
         public WriteNativeClosure? NativeClosure { get; set; }
+        public WriteLoadedAssembly? LoadedAssembly { get; set; }
         public LivePartWriteScope? LivePart { get; init; }
         public CreatedPartWriteScope? CreatedPart { get; init; }
         public FirstSaveWriteScope? FirstSave { get; init; }

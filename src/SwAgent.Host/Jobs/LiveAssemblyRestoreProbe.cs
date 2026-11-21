@@ -30,7 +30,10 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
     private JsonObject Run(string mode)
     {
         Require(app.GetDocumentCount() == 0, "Start in an empty disposable SolidWorks instance.");
-        var directory = Directory.CreateTempSubdirectory("swagent-component-restore-");
+        var publicBatch = mode == "public-batch-prepare";
+        var directory = publicBatch
+            ? Directory.CreateDirectory(Path.Combine(@"C:\SwAgentSpikes\fixtures", $"phaseE-assembly-{Guid.NewGuid():N}"))
+            : Directory.CreateTempSubdirectory("swagent-component-restore-");
         string folder = directory.FullName;
         var folderIdentity = FileObjectIdentity.ReadDirectory(folder);
         string PathFor(string role, string extension = "SLDPRT") =>
@@ -117,7 +120,7 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             Place(parentModel, a, TargetPose, fix: true, setup);
             Place(parentModel, b, [1, 0, 0, 0, 1, 0, 0, 0, 1, .18, .02, 0, 1, 0, 0, 0], fix: false, setup);
             Require(parentModel.EditRebuild3(), "Initial assembly rebuild failed.");
-            bool dirtyMode = mode == "dirty" || divergent || multi;
+            bool dirtyMode = mode == "dirty" || divergent || multi || publicBatch;
             if (!dirtyMode)
                 AddMate(parentModel, a, b, setup);
             Save(parentModel, parent, copy: false, setup);
@@ -130,6 +133,15 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             Close(parent, parentModel);
             CloseIfOpen(target);
             CloseIfOpen(follower);
+            if (publicBatch)
+            {
+                Require(app.GetDocumentCount() == 0, "The public native batch requires both targets and parent closed.");
+                _preparedPublicBatch = new(generation, folderIdentity, parent, parentFile,
+                    targetName, target, followerName, follower);
+                evidence["prepared"] = true;
+                evidence["remainingDocuments"] = 0;
+                return evidence;
+            }
             OpenParent();
             if (dirtyMode)
             {
@@ -702,10 +714,10 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
         Require(component.IsFixed() == fix && SameFrame(Pose(component, reads), pose), "A component did not retain its specified pose.");
     }
 
-    private static void AddMate(ModelDoc2 parent, Component2 a, Component2 b, ComReads reads)
+    private static void AddMate(ModelDoc2 parent, Component2 a, Component2 b, ComReads reads, double depth = Baseline)
     {
         var body = reads.Add(a.GetBody() as Body2) ?? throw new IOException("The target component has no resolved body.");
-        var face = FaceAt(body, Baseline, reads) ?? throw new IOException("Could not locate the target's 20 mm mate face.");
+        var face = FaceAt(body, depth, reads) ?? throw new IOException("Could not locate the target's expected mate face.");
         var selection = reads.Add((SelectionMgr)parent.SelectionManager)!;
         var data = reads.Add((SelectData)selection.CreateSelectData())!;
         data.Mark = 1;

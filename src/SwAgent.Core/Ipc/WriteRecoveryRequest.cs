@@ -9,7 +9,8 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativePart = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeFileSet? NativeBatch = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeOutput = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NativeOutput = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteLoadedBatchPrior? LoadedPrior = null)
 {
     /// <summary>Internal worker tool name, absent from MCP discovery.</summary>
     public const string Tool = "write_recover";
@@ -24,7 +25,7 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
     public static WriteRecoveryRequest Parse(JsonElement payload)
     {
         var fields = SnippetRequest.Fields(payload, Tool);
-        if (fields.Keys.Any(field => field is not ("changeId" or "instance" or "outputFolder" or "outputIdentity" or "fileName" or "nativePart" or "nativeBatch" or "nativeClosure" or "nativeOutput")))
+        if (fields.Keys.Any(field => field is not ("changeId" or "instance" or "outputFolder" or "outputIdentity" or "fileName" or "nativePart" or "nativeBatch" or "nativeClosure" or "nativeOutput" or "loadedPrior")))
             throw new ArgumentException("Unexpected write recovery fields.");
         var request = payload.Deserialize(IpcJsonContext.Default.WriteRecoveryRequest);
         if (request is null || !WriteActRequest.IsChangeId(request.ChangeId) ||
@@ -46,6 +47,7 @@ public sealed record WriteRecoveryRequest(string ChangeId, InstanceRef Instance,
                 throw new ArgumentException("The native dependency closure has an invalid recovery profile.");
             closure.ValidateLocator(Path.Combine(request.OutputFolder, request.FileName), request.OutputIdentity.Volume);
         }
+        request.LoadedPrior?.Validate(request.NativeBatch);
         return request;
     }
 }

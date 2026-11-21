@@ -1,0 +1,197 @@
+#if HOLD_OFF_PROBE
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core;
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Documents;
+using SwAgent.Win32.Files;
+
+namespace SwAgent.Host.Jobs;
+
+internal sealed partial class LiveAssemblyRestoreProbe
+{
+    [ThreadStatic] private static PublicBatchFixture? _preparedPublicBatch;
+
+    internal static JsonObject PublicBatchFixtureAction(ISldWorks app, DataRoot data, string action, string change,
+        CancellationToken cancel)
+    {
+        var generation = FixtureGeneration.Read(app);
+        if ((action == "openPublicBatch" || action == "samplePublicBatch" && change.Length != 0) && _preparedPublicBatch is null)
+            _preparedPublicBatch = RebindPublicBatch(app, data, change, generation);
+        if (_preparedPublicBatch is not { } fixture || fixture.Generation != generation)
+            throw new IOException("Prepare the exact disposable public batch fixture in this worker first.");
+        var folder = Path.GetDirectoryName(fixture.Parent)!;
+        using var directory = OutputDirectory.Pin(folder, fixture.Directory);
+        Require(FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk, "The saved fixture parent changed.");
+        using var scope = new UiDocumentScope();
+        using var reads = new ComReads();
+        var probe = new LiveAssemblyRestoreProbe(app, generation, cancel);
+        ModelDoc2 parent;
+        if (action == "openPublicBatch")
+        {
+            Require(change.Length == 28 && change.StartsWith("c_", StringComparison.Ordinal) &&
+                change.AsSpan(2).ToArray().All(char.IsAsciiLetterOrDigit), "The successful public native batch receipt is required.");
+            using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(data.ChangesDir, change + ".json")));
+            var receipt = record.RootElement;
+            var approved = WriteActRequest.Parse(receipt.GetProperty("approval"));
+            Require(receipt.GetProperty("outcome").GetString() == "ok" && approved.ChangeId == change &&
+                approved.Plan.Instance == new InstanceRef(generation.Pid, generation.Started) &&
+                approved.Plan.NativeBatch is [var first, var second] && Paths.Equals(first.Source, fixture.First) &&
+                Paths.Equals(second.Source, fixture.Second),
+                "The public receipt did not bind exactly the two closed disposable child paths.");
+            int errors = 0, warnings = 0;
+            var flags = swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_OverrideDefaultLoadLightweight;
+            parent = app.GetDocumentCount() == 0
+                ? reads.Add(app.OpenDoc6(fixture.Parent, (int)swDocumentTypes_e.swDocASSEMBLY, (int)flags, "Default", ref errors, ref warnings))!
+                : reads.Add(app.GetOpenDocumentByName(fixture.Parent) as ModelDoc2)!;
+            const int pending = (int)swFileLoadWarning_e.swFileLoadWarning_NeedsRegen;
+            Require(parent is AssemblyDoc && errors == 0 && (warnings & ~pending) == 0 && parent.Visible &&
+                !parent.GetSaveFlag() && scope.Active(app) == scope.Identify(parent) &&
+                scope.Inventory(app).Select(item => item.Path).ToHashSet(Paths).SetEquals([fixture.Parent, fixture.First, fixture.Second]) &&
+                Paths.Equals(parent.GetPathName(), fixture.Parent), $"The disposable saved parent did not open resolved ({errors}/{warnings}).");
+            var target = Component((AssemblyDoc)parent, fixture.FirstName, fixture.First, reads);
+            var follower = Component((AssemblyDoc)parent, fixture.SecondName, fixture.Second, reads);
+            var nativeTarget = reads.Add(target.GetModelDoc2() as ModelDoc2) ?? throw new IOException("The target part is unavailable.");
+            AddMate(parent, target, follower, reads, ReadPart(nativeTarget).Depth);
+            var plane = reads.Add(((AssemblyDoc)parent).FeatureByName("Right Plane") as Feature)
+                ?? throw new IOException("The unrelated parent reference plane is unavailable.");
+            plane.Name = ParentEdit;
+            parent.SetSaveFlag();
+        }
+        else
+        {
+            parent = reads.Add(app.GetOpenDocumentByName(fixture.Parent) as ModelDoc2)!;
+            Require(parent is AssemblyDoc && parent.Visible, "The exact prepared parent is no longer visible.");
+        }
+        var identity = scope.Identify(parent);
+        var current = scope.Inventory(app);
+        Require(scope.Active(app) == identity && current.Length == 3 &&
+            current.Select(doc => doc.Path).ToHashSet(Paths).SetEquals([fixture.Parent, fixture.First, fixture.Second]),
+            "The disposable loaded parent or child inventory changed.");
+        var sample = probe.Read(parent, fixture.FirstName, fixture.First, fixture.SecondName, fixture.Second);
+        var firstLive = reads.Add(Component((AssemblyDoc)parent, fixture.FirstName, fixture.First, reads).GetModelDoc2() as ModelDoc2)!;
+        var secondLive = reads.Add(Component((AssemblyDoc)parent, fixture.SecondName, fixture.Second, reads).GetModelDoc2() as ModelDoc2)!;
+        Require(firstLive is PartDoc && secondLive is PartDoc && !firstLive.Visible && !secondLive.Visible &&
+            FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk && sample.ParentDirty && sample.UnrelatedParentEdit,
+            "The paired native state or the exact dirty parent is unavailable.");
+        if (action == "closePublicBatch")
+        {
+            Require(change.Length == 28 && change.StartsWith("c_", StringComparison.Ordinal) &&
+                change.AsSpan(2).ToArray().All(char.IsAsciiLetterOrDigit), "The verified final restore receipt is required for cleanup.");
+            using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(data.ChangesDir, change + ".json")));
+            var approved = WriteRestoreRequest.Parse(record.RootElement.GetProperty("approval"));
+            var loaded = approved.Plan.LoadedAssembly;
+            var pair = approved.Plan.NativeBatch?.Files;
+            Require(record.RootElement.GetProperty("outcome").GetString() == "restored" && approved.ChangeId == change &&
+                approved.Plan.Instance == new InstanceRef(generation.Pid, generation.Started) && loaded is not null &&
+                Paths.Equals(loaded.Path, fixture.Parent) && pair is [var left, var right] &&
+                Paths.Equals(left.Scope.Destination, fixture.First) && Paths.Equals(right.Scope.Destination, fixture.Second),
+                "Cleanup requires the final verified restore of this exact disposable pair.");
+            var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel);
+            var firstDisk = LivePartWritePreflight.ReadFile(fixture.First);
+            var secondDisk = LivePartWritePreflight.ReadFile(fixture.Second);
+            Require(parentState.Disk == loaded!.Disk && parentState.ContentSha256 == loaded.LiveContentSha256 && parentState.Dirty &&
+                !firstLive.GetSaveFlag() && !secondLive.GetSaveFlag() &&
+                firstDisk == pair![0].Archived! with { Identity = pair[0].Current!.Identity } &&
+                secondDisk == pair[1].Archived! with { Identity = pair[1].Current!.Identity },
+                "The exact approved fixture changed before archiving its dirty parent.");
+            var retainedParent = Path.Combine(folder, $"retained-parent-{Guid.NewGuid():N}{Path.GetExtension(fixture.Parent)}");
+            LiveStepSource.SaveNativeCopy(parent, retainedParent);
+            var preserved = FileFingerprint.Read(retainedParent);
+            using var retainedPin = directory.OpenForBackup(Path.GetFileName(retainedParent));
+            Require(retainedPin.State.Identity == preserved.Identity && retainedPin.State.Sha256 == preserved.Sha256,
+                "The disposable parent archive changed before the independent native open.");
+            var appHost = new SldWorksHiddenDocHost(app, generation.Pid, generation.Started);
+            const int nativeType = (int)swDocumentTypes_e.swDocASSEMBLY;
+            var wasVisible = appHost.GetDocumentVisible(nativeType);
+            int nativeErrors = 0, nativeWarnings = 0;
+            ModelDoc2? retained;
+            try
+            {
+                appHost.SetDocumentVisible(false, nativeType);
+                retained = reads.Add(app.OpenDoc6(retainedParent, nativeType, (int)(swOpenDocOptions_e.swOpenDocOptions_Silent |
+                    swOpenDocOptions_e.swOpenDocOptions_ReadOnly), "Default", ref nativeErrors, ref nativeWarnings));
+            }
+            finally { appHost.SetDocumentVisible(wasVisible, nativeType); }
+            Require(retained is AssemblyDoc && !retained.Visible && retained.IsOpenedReadOnly() &&
+                nativeErrors == 0 && nativeWarnings == 0 && Paths.Equals(retained.GetPathName(), retainedParent),
+                "The private parent artifact did not reopen independently.");
+            var copyId = scope.Identify(retained!);
+            var withCopy = scope.Inventory(app);
+            Require(withCopy.Length == current.Length + 1 && !current.Contains(copyId) && current.All(withCopy.Contains) &&
+                LoadedAssemblyRestoreEvidence.ReadParent(retained!, retainedParent, cancel).ContentSha256 == parentState.ContentSha256 &&
+                LoadedAssemblyRestoreEvidence.ReadMate(retained!, fixture.First, ReadPart(firstLive).Depth,
+                    fixture.Second, ReadPart(secondLive).Depth) == loaded.MateSha256 &&
+                FileFingerprint.Read(retainedParent) == preserved, "The private parent did not reproduce the approved edit and mate.");
+            var reopened = reads.Add(app.GetOpenDocumentByName(retainedParent) as ModelDoc2);
+            Require(reopened is not null && scope.Identify(reopened) == copyId && !reopened.GetSaveFlag() && !reopened.Visible,
+                "The exact clean private archive could not be closed.");
+            app.QuitDoc(retainedParent);
+            cancel.ThrowIfCancellationRequested();
+            Require(scope.Active(app) == identity && scope.Inventory(app).ToHashSet().SetEquals(current) &&
+                LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel) == parentState &&
+                LivePartWritePreflight.ReadFile(fixture.First) == firstDisk && LivePartWritePreflight.ReadFile(fixture.Second) == secondDisk &&
+                ClosedPartReferenceGraph.ReadDirect(app, retainedParent).ToHashSet(Paths).SetEquals([fixture.First, fixture.Second]) &&
+                FileFingerprint.Read(retainedParent) == preserved,
+                "The exact fixture parent or its independent native copy changed before close.");
+            app.QuitDoc(fixture.Parent);
+            foreach (var path in new[] { fixture.First, fixture.Second })
+            {
+                var remaining = reads.Add(app.GetOpenDocumentByName(path) as ModelDoc2);
+                if (remaining is null)
+                    continue;
+                Require(current.Contains(scope.Identify(remaining)) && !remaining.GetSaveFlag() && !remaining.Visible,
+                    "A remaining fixture component changed and was preserved.");
+                Require(LivePartWritePreflight.ReadFile(path) == (Paths.Equals(path, fixture.First) ? firstDisk : secondDisk),
+                    "A remaining child disk file changed before fixture cleanup.");
+                app.QuitDoc(path);
+            }
+            Require(app.GetDocumentCount() == 0 && FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk &&
+                FileFingerprint.Read(retainedParent) == preserved && LivePartWritePreflight.ReadFile(fixture.First) == firstDisk &&
+                LivePartWritePreflight.ReadFile(fixture.Second) == secondDisk, "The disposable cleanup did not verify.");
+            return new JsonObject { ["closedOwnedFixtures"] = true, ["retainedParent"] = retainedParent };
+        }
+        return new JsonObject
+        {
+            ["assembly"] = JsonSerializer.SerializeToNode(sample),
+            ["firstLive"] = JsonSerializer.SerializeToNode(ReadPart(firstLive)),
+            ["secondLive"] = JsonSerializer.SerializeToNode(ReadPart(secondLive)),
+            ["firstDiskSha256"] = FileFingerprint.Read(fixture.First).Sha256,
+            ["secondDiskSha256"] = FileFingerprint.Read(fixture.Second).Sha256,
+            ["parentDiskSha256"] = fixture.ParentDisk.Sha256,
+        };
+    }
+
+    private static PublicBatchFixture RebindPublicBatch(ISldWorks app, DataRoot data, string change, FixtureGeneration generation)
+    {
+        Require(change.Length == 28 && change.StartsWith("c_", StringComparison.Ordinal) &&
+            change.AsSpan(2).ToArray().All(char.IsAsciiLetterOrDigit), "The exact completed test batch is required.");
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(data.ChangesDir, change + ".json")));
+        var approved = WriteActRequest.Parse(record.RootElement.GetProperty("approval"));
+        if (record.RootElement.GetProperty("outcome").GetString() != "ok" || approved.ChangeId != change ||
+            approved.Plan.Instance != new InstanceRef(generation.Pid, generation.Started) ||
+            approved.Plan.NativeBatch is not [var first, var second])
+            throw new IOException("The previous closed batch did not succeed on the pinned test generation.");
+        var folder = Path.GetDirectoryName(first.Source)!;
+        var name = Path.GetFileName(folder);
+        const string prefix = "phaseE-assembly-";
+        if (Path.GetDirectoryName(folder) != @"C:\SwAgentSpikes\fixtures" ||
+            !name.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(name[prefix.Length..], "N", out _) ||
+            Path.GetFileNameWithoutExtension(first.Source) != name + "-target" ||
+            Path.GetFileNameWithoutExtension(second.Source) != name + "-follower" ||
+            Path.GetDirectoryName(second.Source) != folder)
+            throw new IOException("The retained closed batch does not name the exact generated fixture.");
+        var parent = Path.Combine(folder, name + "-parent.SLDASM");
+        Require(ClosedPartReferenceGraph.ReadDirect(app, parent).ToHashSet(Paths).SetEquals([first.Source, second.Source]),
+            "The retained parent does not reference both exact disposable files.");
+        return new(generation, FileObjectIdentity.ReadDirectory(folder), parent, FileFingerprint.Read(parent),
+            Path.GetFileNameWithoutExtension(first.Source) + "-1", first.Source,
+            Path.GetFileNameWithoutExtension(second.Source) + "-1", second.Source);
+    }
+
+    private sealed record PublicBatchFixture(FixtureGeneration Generation, FileObjectIdentity Directory, string Parent,
+        FileFingerprint ParentDisk, string FirstName, string First, string SecondName, string Second);
+}
+#endif

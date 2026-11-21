@@ -163,7 +163,10 @@ internal sealed class Job
 
     private bool HasStagedDeadline => Request.Kind == JobKind.Snippet ||
         Request.Tool is LivePartWriteScope.Tool or LivePartWriteRequest.Tool or CreatedPartWriteScope.Tool or CreatedPartWriteRequest.Tool
-            or FirstSaveWriteScope.Tool or FirstSaveWriteRequest.Tool;
+            or FirstSaveWriteScope.Tool or FirstSaveWriteRequest.Tool ||
+        Request.Tool == WriteRestoreRequest.Tool && Request.Payload.ValueKind == JsonValueKind.Object &&
+        Request.Payload.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object &&
+        plan.TryGetProperty("loadedAssembly", out var loaded) && loaded.ValueKind == JsonValueKind.Object;
 
     public bool IsDone => Stage == JobStage.Done;
 

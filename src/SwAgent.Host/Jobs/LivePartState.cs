@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Paths;
@@ -56,6 +58,20 @@ internal sealed class LivePartState(ReadModelState state, string qualifiedDimens
 
     internal bool SameNativeContent(LivePartState other) =>
         SameContent(other, disregardDrivingDimension: false) && structure.SameAs(other.Structure);
+
+    internal string NativeContentSha256()
+    {
+        var content = state.Content!;
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            state.Configuration,
+            content.Features,
+            content.Properties,
+            Dimensions = Dimensions(content, qualifiedDimension, ignoreTarget: false).ToArray(),
+            NativeFeatures = structure.Features,
+            structure.Sketches,
+        })));
+    }
 
     internal bool SameContent(LivePartState other, bool disregardDrivingDimension)
     {

@@ -90,6 +90,13 @@ internal static class UndoProbeJob
         }
 
 #if HOLD_OFF_PROBE
+        if (action is "openPublicBatch" or "samplePublicBatch" or "closePublicBatch")
+        {
+            var change = args.OptionalString("changeId") ?? string.Empty;
+            args.RejectUnknown();
+            return LiveAssemblyRestoreProbe.PublicBatchFixtureAction(app, data, action, change, cancel);
+        }
+
         if (action == "retryAssemblyComponentRestore")
         {
             var pid = args.RequiredInt("pid", 1, int.MaxValue);
@@ -105,7 +112,8 @@ internal static class UndoProbeJob
         {
             var pid = args.RequiredInt("pid", 1, int.MaxValue);
             var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen", "divergent", "divergent-rebuilt",
-                "multi-success", "multi-release-failure", "multi-replace-failure", "multi-compensation-interrupted", "multi-refuse-parent-close");
+                "multi-success", "multi-release-failure", "multi-replace-failure", "multi-compensation-interrupted", "multi-refuse-parent-close",
+                "public-batch-prepare");
             args.RejectUnknown();
             var generation = FixtureGeneration.Read(app);
             if (generation.Pid != pid)

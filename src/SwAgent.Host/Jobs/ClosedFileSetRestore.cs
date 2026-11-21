@@ -3,6 +3,8 @@ using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
 using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
+using SwAgent.Host.Documents;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
@@ -10,53 +12,104 @@ namespace SwAgent.Host.Jobs;
 /// <summary>Uses the same single-file transaction for each member of an approved native batch restore.</summary>
 internal static class ClosedFileSetRestore
 {
-    internal static JsonObject Inspect(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data, CancellationToken cancel)
+    internal static JsonObject Inspect(WriteRecoveryRequest request, AttachedInstance instance, DataRoot data, CancellationToken cancel,
+        LoadedPreview? loaded = null)
     {
         var batch = request.NativeBatch!;
         using var previous = ClosedFileSetRecovery.OpenGroup(data, request.ChangeId);
-        var entries = ReadEntries(previous, request.ChangeId, batch.PlanHash, batch.Files);
-        var files = new List<WriteNativeRestoreFile>(entries.Count);
+        if (request.LoadedPrior is not null && loaded is null)
+            throw new IOException("The retained group requires a fresh approved loaded-assembly restore on its exact open parent.");
+        var entries = request.LoadedPrior is null ? ReadEntries(previous, request.ChangeId, batch.PlanHash, batch.Files) : null;
+        var files = new List<WriteNativeRestoreFile>(batch.Files.Count);
         var changes = new JsonArray();
         long bytes = 0;
-        for (var i = 0; i < entries.Count; i++)
+        for (var i = 0; i < batch.Files.Count; i++)
         {
-            var entry = entries[i];
-            var target = entry.Target;
-            CheckOwnership(target, request.Instance, instance, data, cancel);
+            var target = ClosedFileSetRecovery.FromWire(batch.Files[i]);
+            if (loaded is null)
+                CheckOwnership(target, request.Instance, instance, data, cancel);
             using var output = OutputDirectory.Pin(target.Parent, target.Identity);
-            using var history = ClosedFileSetRecovery.PinItem(previous, i, entry.BackupIdentity);
-            var prior = new StepOutputChange(output, history, target.Leaf).Read();
-            if (prior.ChangeId != request.ChangeId)
+            using var history = entries is null ? null : ClosedFileSetRecovery.PinItem(previous, i, entries[i].BackupIdentity);
+            var prior = history is null ? null : new StepOutputChange(output, history, target.Leaf).Read();
+            if (prior is not null && prior.ChangeId != request.ChangeId)
                 throw new IOException($"The backup for '{target.Path}' belongs to another change.");
-            using var archive = StepOutputChange.OpenArchive(prior, history, allowInterrupted: true);
+            using var archive = prior is null ? null : StepOutputChange.OpenArchive(prior, history!, allowInterrupted: true);
+            var archivePath = archive is not null
+                ? Path.Combine(history!.Path, StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.Leaf))
+                : null;
+            var archived = State(archive);
+            if (request.LoadedPrior is { } loadedPrior)
+            {
+                var priorFile = i == 0 ? loadedPrior.First : loadedPrior.Second;
+                archivePath = Path.Combine(previous.Path, $"original-{i}{Path.GetExtension(target.Path)}");
+                archived = LivePartWritePreflight.ReadFile(archivePath);
+                if (archived.Length != priorFile.Current!.Length || archived.Sha256 != priorFile.Current.Sha256)
+                    throw new IOException($"The retained original for '{target.Path}' differs from the earlier approved bytes.");
+            }
             var currentIdentity = output.Find(target.Leaf);
-            if (currentIdentity is not null)
+            if (loaded is null && currentIdentity is not null)
                 WritePreflight.RequireClosedIndependentPart((ISldWorks)instance.App, target.Path);
-            using var current = currentIdentity is null ? null : output.OpenForBackup(target.Leaf);
-            if (current?.State.Identity != currentIdentity)
+            using var current = loaded is not null || currentIdentity is null ? null : output.OpenForBackup(target.Leaf);
+            var state = loaded is null || currentIdentity is null ? State(current) : LivePartWritePreflight.ReadFile(target.Path);
+            if ((state is null ? (FileObjectIdentity?)null : ClosedStepAct.Identity(state.Identity)) != currentIdentity)
                 throw new IOException($"The current or archived bytes of '{target.Path}' could not be established.");
-            files.Add(new(batch.Files[i], State(current), State(archive)));
+            files.Add(new(batch.Files[i], state, archived));
             changes.Add(new JsonObject
             {
                 ["destination"] = target.Path,
-                ["hasLaterWrite"] = current?.State != prior.Staged,
-                ["archive"] = archive is null ? null : Path.Combine(history.Path,
-                    StepOutputChange.StorageLeaf(StepOutputChange.BackupLeaf, target.Leaf)),
+                ["hasLaterWrite"] = state != (prior?.Staged is { } staged
+                    ? new WriteFileState(StepOutputInventory.Wire(staged.Identity), staged.Length, staged.Sha256) : null),
+                ["archive"] = archivePath,
             });
-            bytes = checked(bytes + (current?.State.Length ?? 0) + (archive?.State.Length ?? 0));
+            bytes = checked(bytes + (state?.Length ?? 0) + (archived?.Length ?? 0));
         }
         var first = files[0];
         WritePreflight.RequireBackupCapability(data, ClosedStepAct.Identity(first.Scope.OutputIdentity), bytes);
         var plan = new StepRestorePlan(request.Instance, request.ChangeId, first.Scope.OutputFolder, first.Scope.OutputIdentity,
             first.Scope.FileName, first.Current, first.Archived, NativePart: true, NativeBatch: new(batch.PlanHash, files));
+        if (loaded is { } preview)
+        {
+            if (files is not [var one, var two] || changes[0]!["archive"]?.GetValue<string>() is not { } oneArchive ||
+                changes[1]!["archive"]?.GetValue<string>() is not { } twoArchive ||
+                request.LoadedPrior is { } priorLoaded && priorLoaded.Parent != preview.ParentPath)
+                throw new IOException("The in-place assembly route requires two independently archived existing parts.");
+            plan = plan with { LoadedAssembly = LoadedAssemblyRestoreEvidence.Capture(instance, preview.ParentPath,
+                one, two, oneArchive, twoArchive, preview.Verification, preview.Hidden, preview.Token, cancel, request.LoadedPrior),
+                LoadedPrior = request.LoadedPrior };
+        }
         var inputs = new StepRestoreInputs(plan, changes[0]!["archive"]?.GetValue<string>(),
             changes.Any(row => row!["hasLaterWrite"]!.GetValue<bool>()));
         return new JsonObject
         {
-            ["summary"] = "Inspected all closed parts and their retained backups.",
+            ["summary"] = loaded is null ? "Inspected all closed parts and their retained backups." :
+                "Observed the protected parent and verified both loaded parts against independent native copies.",
             ["stepRestoreInputs"] = inputs.ToJson(),
             ["nativeRestoreItems"] = changes,
         };
+    }
+
+    internal sealed record LoadedPreview(string ParentPath, OutputDirectory Verification, HiddenDoc<ModelDoc2> Hidden, Guid Token);
+
+    internal static string? LoadedParent(WriteRecoveryRequest request, AttachedInstance instance, CancellationToken cancel)
+    {
+        if (request.NativeBatch?.Files is not [var first, var second])
+            return null;
+        var app = (ISldWorks)instance.App;
+        var observed = WriteOwnership.Capture(instance, cancel);
+        var classified = DocumentWritePreflight.Classify([first.Destination, second.Destination],
+            instance.Pid, observed.Instances, observed.Problems);
+        if (classified.All(child => child.State == DocumentWritePreflight.State.Closed))
+            return null;
+        var session = observed.Instances.Single(item => item.Pid == instance.Pid);
+        var referring = DocumentWritePreflight.DescribeReferencingDocuments(classified, session);
+        var active = app.ActiveDoc;
+        try
+        {
+            if (active is ModelDoc2 model && model is AssemblyDoc && model.Visible && model.GetPathName() is { Length: > 0 } path)
+                return path;
+        }
+        finally { ComObjects.Release(active); }
+        throw new IOException($"No verified in-place restore is available without the active owning assembly. Referencing parents kept open: {string.Join(", ", referring)}.");
     }
 
     internal static JsonObject Run(WriteRestoreRequest request, AttachedInstance instance, DataRoot data,
