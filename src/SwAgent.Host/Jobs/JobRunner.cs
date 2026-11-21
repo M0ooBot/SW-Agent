@@ -1093,6 +1093,25 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var rehearsalArgs = run.Payload.GetProperty("args");
                 var rehearsalAction = rehearsalArgs.TryGetProperty("action", out var rehearsalName) &&
                     rehearsalName.ValueKind == JsonValueKind.String ? rehearsalName.GetString() : null;
+                if (rehearsalAction == "rehearsePairedStandaloneReload")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var folder = Guid.ParseExact(arguments.RequiredString("folder"), "N");
+                    var stopAfterFirst = arguments.OptionalBool("stopAfterFirst", false);
+                    arguments.RejectUnknown();
+                    var app = (ISldWorks)instance.App;
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var result = LiveStepInputHold.Run(app, instance.Pid, "Disposable standalone pair", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => PairedStandaloneProbe.RehearseReload(app, folder, stopAfterFirst, hidden, state.Journal,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (rehearsalAction is "addClearPublicBatchChildProperty" or "observeClearPublicBatchChildProperty" or
                     "removeClearPublicBatchChildProperty")
                 {

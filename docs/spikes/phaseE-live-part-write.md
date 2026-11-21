@@ -384,3 +384,19 @@ stamps, dirty flags, saved file identities and hashes stayed the same.
 The two disposable parts closed cleanly and the final registered query
 returned zero documents. The trace is
 `C:\SwAgentBuild\e2-open-upgrade-candidate\paired-standalone-release-red.json`.
+
+The held-input native rehearsal sealed independent saved backups for
+the exact pair and verified each backup in a hidden read-only reopen.
+One trial edited only the inactive first part from 20 mm to 22 mm and
+reloaded that part at its unchanged original path. The untouched active
+part's entire measured row stayed identical. A second trial ran a
+separate Kit batch in each part, leaving the two live depths at 22 mm and
+23 mm without saving. Native reloads returned success for the active
+and inactive parts in reverse order. Both original 20 mm shapes, clear
+save flags, viewport handles, update stamps, original active part and
+saved identities and hashes verified. The independently queried final
+inventory was empty. The earlier pinning trial stopped before any edit
+when sharing denied a strict pin on an already open original. The
+successful rehearsal copied the originals through the shared read path
+and pinned the independently reopened private copies. Evidence is
+`C:\SwAgentBuild\e2-open-upgrade-candidate\paired-standalone-reload-02.json`.
