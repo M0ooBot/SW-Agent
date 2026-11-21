@@ -1040,9 +1040,10 @@ internal sealed class JobRunner(JobRunnerServices services)
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
 #if HOLD_OFF_PROBE
-                if (run.Payload.GetProperty("args") is var rehearsalArgs &&
-                    rehearsalArgs.TryGetProperty("action", out var rehearsalAction) &&
-                    rehearsalAction.ValueKind == JsonValueKind.String && rehearsalAction.GetString() == "rehearseCleanParentRestore")
+                var rehearsalArgs = run.Payload.GetProperty("args");
+                var rehearsalAction = rehearsalArgs.TryGetProperty("action", out var rehearsalName) &&
+                    rehearsalName.ValueKind == JsonValueKind.String ? rehearsalName.GetString() : null;
+                if (rehearsalAction == "rehearseCleanParentRestore")
                 {
                     var host = new SldWorksHiddenDocHost((ISldWorks)instance.App, instance.Pid, instance.Started);
                     var state = services.StateFor(instance);
@@ -1050,6 +1051,23 @@ internal sealed class JobRunner(JobRunnerServices services)
                         services.Log, services.Time);
                     var observed = LiveAssemblyRestoreProbe.RehearseCleanParent(instance, services.DataRoot, rehearsalArgs, hidden, cancel);
                     return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "rehearseLoadedForward")
+                {
+                    var arguments = new Payload(rehearsalArgs, "rehearseLoadedForward");
+                    _ = arguments.RequiredString("action");
+                    arguments.RejectUnknown();
+                    var app = (ISldWorks)instance.App;
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var state = services.StateFor(instance);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time);
+                    var data = LiveStepInputHold.Run(app, instance.Pid, LiveAssemblyRestoreProbe.LoadedForwardParent(instance), run,
+                        TimeSpan.FromSeconds(90), services.Send, _ => { },
+                        hold => LiveAssemblyRestoreProbe.RehearseLoadedForward(instance, services.DataRoot, hidden, state.Journal,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        services.ReleaseInput, cancel);
+                    return new Outcome(data, null, clock.ElapsedMilliseconds, 0, null);
                 }
 #endif
 #if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE

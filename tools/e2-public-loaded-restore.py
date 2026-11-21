@@ -19,6 +19,8 @@ from uuid import uuid4
 BATCH_CODE = ('foreach (var target in ctx.Params.GetFiles("targets")) { Kit.Docs.EditClosedPart(target, '
               'part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, '
               'ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); }); }')
+LIVE_CODE = ('Kit.Docs.EditOpenPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) '
+             '{ Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } });')
 
 
 def require(condition, reason):
@@ -39,6 +41,8 @@ def main():
     parser.add_argument("--native-parent-rehearsal", choices=("success", "compensate"),
                         help="Test the in-place native sequence on a separate mated clean divergent fixture")
     exercises = parser.add_mutually_exclusive_group()
+    exercises.add_argument("--exercise-loaded-forward", action="store_true",
+                           help="Reproduce public forward refusal and privately measure the loaded child Batch")
     exercises.add_argument("--exercise-native-parent", action="store_true",
                            help="Wait for native assembly Modify, Save and Undo and verify public would-close refusal")
     exercises.add_argument("--prepare-only", action="store_true",
@@ -202,7 +206,7 @@ def main():
                         "The verified parent archive or independently verified empty cleanup is missing.")
 
             prepare_mode = "public-batch-prepare"
-            if args.native_parent_rehearsal:
+            if args.native_parent_rehearsal or args.exercise_loaded_forward:
                 prepare_mode = "public-native-mated-parent-prepare"
             elif args.exercise_native_parent:
                 prepare_mode = "public-native-parent-prepare"
@@ -214,6 +218,35 @@ def main():
                           purpose="Save both exact closed disposable parts at 30 mm", targets=[first, second],
                           params={"dimension": "D1@Boss-Extrude1", "metres": .030})
             require(edit.get("outcome") == "ok" and edit.get("undo") == "backup", "The public closed batch did not verify.")
+            if args.exercise_loaded_forward:
+                initial = fixture("openNativeParentUndo", changeId=edit["changeId"])
+                evidence["before"] = initial
+                refused = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
+                                 purpose="Check the exact loaded standalone child through the public guard",
+                                 targets=[first], params={"dimension": "D1@Boss-Extrude1", "metres": .022},
+                                 deadline=monotonic() + 30)
+                evidence["publicForwardRefusal"] = refused
+                require(not refused.get("ok") and refused.get("outcome") == "preflight_failed"
+                        and "independently owned" in refused.get("error", {}).get("message", ""),
+                        "The exact live edit did not reach the expected loaded-child ownership refusal.")
+                record = json.loads((root / "changes" / f"{refused['changeId']}.json").read_text(encoding="utf-8"))
+                evidence["forwardRefusalStages"] = [step["stage"] for step in record["stages"]]
+                require(evidence["forwardRefusalStages"] == ["queued", "preflight", "done"],
+                        "The public loaded-child refusal advanced beyond preflight.")
+                observed = tool("test_job", what="undoProbe", args={"action": "rehearseLoadedForward"},
+                                timeoutSeconds=90, deadline=monotonic() + 100)
+                result = observed.get("value") if observed.get("ok") else None
+                evidence["forwardRehearsal"] = result or observed
+                if not result or result.get("cleanupEligible") or not result.get("afterChildOnly"):
+                    cleanup = tool("test_job", what="undoProbe", args={"action": "closeNativeParentUndo"},
+                                   timeoutSeconds=90, deadline=monotonic() + 100)
+                    evidence["cleanup"] = cleanup
+                if evidence.get("cleanup", {}).get("ok"):
+                    evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                    require(evidence["inventory"].get("value") == [], "The exact loaded forward test fixture did not close.")
+                evidence["passed"] = bool(result and result.get("forwardVerified") and result.get("cleanupEligible")
+                                          and evidence.get("cleanup", {}).get("ok"))
+                return
             if args.exercise_native_parent:
                 initial = fixture("openNativeParentUndo", changeId=edit["changeId"])
                 evidence["before"] = initial
