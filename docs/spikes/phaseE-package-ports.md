@@ -54,6 +54,23 @@ the test part, a native version read, file identity, and SHA-256 matched
 the baseline and the inventory was empty. The trace is
 `C:\SwAgentBuild\e2-open-upgrade-red\open-version-released-native.json`.
 
+In the opt-in 2.2.0-e2.2 package, the same script ID planned the
+closed fixture at 18000 → 19000. After opening the exact fixture,
+change `c_01M7YX9D13NJVKVFHSMQYDQWRS` reached the stricter open-part
+profile and refused before confirmation because the native model
+reported render materials or named geometry that the live comparison
+does not cover. The clean part closed without a save. An independent
+registered query found an empty inventory, and the subsequent closed
+dry run `c_01M7YXAMFNE8A0R1M2X2Y0ENAQ` still reported 18000. The
+open refusal is in
+`C:\SwAgentBuild\e2-open-upgrade-candidate\native-open-upgrade-probe.json`.
+The same standalone checks found no eligible fixture among the 18
+bounded installed 2025 library samples. They refused on render materials
+or named geometry, equations, or the native-version and configuration
+requirements. The private-copy inspection left the CAD inventory empty.
+The recorded reasons are in
+`C:\SwAgentBuild\e2-open-upgrade-candidate\older-fixture-compatible.json`.
+
 ## Configuration split staging
 
 The first isolated split control generated a private master with two
