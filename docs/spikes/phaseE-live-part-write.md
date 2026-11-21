@@ -97,3 +97,16 @@ above. The previous worker refused the same save request during preflight.
 The evidence is in `C:\SwAgentBuild\e2-open-save\explicit-save-trial.json`.
 Run `tools/e2-live-part-save-candidate.py` on the verified disposable 22 mm
 fixture from the preceding round trip.
+
+At `0ac58f7`, the Windows Release build and the Debug build with all three
+E2 switches enabled finished with zero warnings and errors. All six test
+modules ran against that Debug build. There were 2,813 passes, 26 skips and
+zero failures. The seven real-bridge tests that had previously timed out on
+worker startup passed with the combined capability list.
+
+A separate developer install of that commit registered the Native AOT shim
+with a fresh Windows Codex profile. Through the registered plugin, `sw_status`
+reported a ready bridge, Kit 0.5.0 and knowledge package 2.1.0. The bridge
+was deliberately detached for the registration check. `sw_changes_list`
+reported the expected empty history. The receipt is
+`C:\SwAgentBuild\e2-registered-0ac58f7\registered-status.json`.
