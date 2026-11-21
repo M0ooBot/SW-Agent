@@ -47,6 +47,8 @@ def main():
                            help="Inject one native fixture mate after actual approval and first release")
     exercises.add_argument("--exercise-stop", action="store_true",
                            help="Force the real Stop now handler after the first exact replacement, then confirm recovery")
+    exercises.add_argument("--exercise-bridge-restart", action="store_true",
+                           help="End and restart the exact installed bridge after the first replacement, then confirm recovery")
     exercises.add_argument("--exercise-release", action="store_true",
                         help="Pause after first component release for the coordinator's tray Release input")
     args = parser.parse_args()
@@ -54,6 +56,8 @@ def main():
     if registered and (not args.instance or not args.codex_exe or not args.codex_exe.is_file() or
                        not args.codex_home or not args.codex_home.is_dir()):
         parser.error("Registered runs require the exact isolated instance, Windows Codex executable, and scratch Codex home.")
+    if args.exercise_bridge_restart and not registered:
+        parser.error("The full bridge restart control requires the guarded registered installation.")
     args.tray = True
     scripts = Path(__file__).resolve().parent
     connect = run_path(str(scripts / "e2-holdoff-probe.py"))["connect"]
@@ -103,10 +107,16 @@ def main():
                 copyfile(scripts / stop_copy.name, stop_copy)
                 stop_helper = run(["wslpath", "-w", str(stop_copy)], check=True,
                                   capture_output=True, text=True).stdout.strip()
-            if args.exercise_release or args.exercise_stop:
+            if args.exercise_bridge_restart:
+                fault_copy = local_tools / "invoke-dev-bridge-fault.ps1"
+                copyfile(scripts / fault_copy.name, fault_copy)
+                fault_helper = run(["wslpath", "-w", str(fault_copy)], check=True,
+                                   capture_output=True, text=True).stdout.strip()
+            if args.exercise_release or args.exercise_stop or args.exercise_bridge_restart:
                 bridge_options += ("--test-delay-work", "1")
             expected_documents = (4 if args.exercise_native_parent else 3) if earlier else 0
-            tool = connect(args, stack, instance=instance, bridge_options=bridge_options, expected_documents=expected_documents)
+            bridge_stack = stack.enter_context(ExitStack())
+            tool = connect(args, bridge_stack, instance=instance, bridge_options=bridge_options, expected_documents=expected_documents)
 
             public = public_tool if registered else tool
 
@@ -117,8 +127,10 @@ def main():
                 return result["value"]
 
             def action(label, verb, name, **fields):
+                nonlocal tool, bridge_stack
                 with ThreadPoolExecutor(max_workers=1) as executor:
-                    result = executor.submit(public, name, deadline=monotonic() + 300, **fields)
+                    budget = 120 if args.exercise_bridge_restart and label == "restore" else 300
+                    result = executor.submit(public, name, deadline=monotonic() + budget, **fields)
                     change = pending(root / "changes", result, name, args.pid)
                     status = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", helper,
                                   "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
@@ -127,8 +139,8 @@ def main():
                                  capture_output=True, text=True, timeout=45)
                     require(status.returncode == 0, f"The scoped {verb} review was refused: {status.stderr}")
                     evidence[label + "Approval"] = json.loads(status.stdout)
-                    if label == "restore" and (args.exercise_release or args.exercise_stop):
-                        point = "first-replacement" if args.exercise_stop else "first-release"
+                    if label == "restore" and (args.exercise_release or args.exercise_stop or args.exercise_bridge_restart):
+                        point = "first-release" if args.exercise_release else "first-replacement"
                         limit = monotonic() + 75
                         while monotonic() < limit and not result.done():
                             if any(f"{change}: {point}" in log.read_text(encoding="utf-8", errors="replace")
@@ -137,7 +149,24 @@ def main():
                             sleep(.15)
                         else:
                             raise RuntimeError(f"Stopped waiting for the exact {point} checkpoint.")
-                        if args.exercise_stop:
+                        if args.exercise_bridge_restart:
+                            status = json.loads((root / "status.json").read_text(encoding="utf-8-sig"))
+                            stopped = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", fault_helper,
+                                           "-Instance", instance, "-BridgePid", str(status["bridge"]["pid"]),
+                                           "-JobId", status["running"]["id"], "-ChangeId", change,
+                                           "-SolidWorksProcessId", str(args.pid), "-SolidWorksStartTicks", str(args.utc_start_ticks)],
+                                          capture_output=True, text=True, timeout=24)
+                            require(stopped.returncode == 0, f"The guarded bridge interruption failed: {stopped.stderr}")
+                            evidence["bridgeFault"] = json.loads(stopped.stdout)
+                            bridge_stack.close()
+                            bridge_stack = stack.enter_context(ExitStack())
+                            tool = connect(args, bridge_stack, instance=instance,
+                                           bridge_options=("--test-commands", "--test-approve-writes"), expected_documents=3)
+                            restarted_status = json.loads((root / "status.json").read_text(encoding="utf-8-sig"))
+                            require(restarted_status["bridge"]["pid"] != evidence["bridgeFault"]["bridgePid"],
+                                    "The original bridge process still owns the isolated profile.")
+                            evidence["restartedBridge"] = restarted_status["bridge"]
+                        elif args.exercise_stop:
                             status = json.loads((root / "status.json").read_text(encoding="utf-8-sig"))
                             job = status["running"]["id"]
                             evidence["beforeStopStatus"] = {"bridge": status["bridge"], "worker": status.get("worker")}
@@ -150,7 +179,14 @@ def main():
                             evidence["stop"] = json.loads(stopped.stdout)
                         else:
                             print(f"First component released for {change}. Use the tray Release input now.", flush=True)
-                    report = result.result(timeout=240)
+                    if args.exercise_bridge_restart and label == "restore":
+                        try:
+                            evidence["interruptedClient"] = result.result()
+                        except (OSError, RuntimeError, TimeoutError) as error:
+                            evidence["interruptedClient"] = str(error)
+                        report = public("sw_change", id=change, waitSeconds=3, deadline=monotonic() + 25)
+                    else:
+                        report = result.result(timeout=240)
                 evidence[label] = report
                 require(report.get("changeId") == change, "The final report differs from the approved change.")
                 return report
@@ -265,14 +301,21 @@ def main():
                 close_fixture(restored["changeId"])
                 evidence["passed"] = True
                 return
-            if args.exercise_stop:
+            if args.exercise_stop or args.exercise_bridge_restart:
                 require(restored.get("outcome") == "partial" and restored.get("undo") == "backup",
                         "The interrupted change did not expose a guarded, separately confirmed retry.")
-                event_key = evidence["stop"]["jobId"]
-                evidence["stopEvents"] = [row for log in (root / "logs").glob("*.log")
-                                          for row in log.read_text(encoding="utf-8", errors="replace").splitlines()
-                                          if event_key in row and "worker.stopNow" in row]
-                require(evidence["stopEvents"], "The real worker Stop now event is missing.")
+                if args.exercise_stop:
+                    event_key = evidence["stop"]["jobId"]
+                    evidence["stopEvents"] = [row for log in (root / "logs").glob("*.log")
+                                              for row in log.read_text(encoding="utf-8", errors="replace").splitlines()
+                                              if event_key in row and "worker.stopNow" in row]
+                    require(evidence["stopEvents"], "The real worker Stop now event is missing.")
+                else:
+                    require(restored.get("error", {}).get("code") == "bridge_restarted"
+                            and [item["destination"] for item in restored["items"]] == [first, second]
+                            and all(item["diskOutcome"] == item["liveOutcome"] == "unobserved" and item["backup"]
+                                    for item in restored["items"]),
+                            "The bridge restart did not report named retained backups and honest unobserved child states.")
                 limit = monotonic() + 45
                 while monotonic() < limit:
                     status = tool("sw_status", deadline=limit)
