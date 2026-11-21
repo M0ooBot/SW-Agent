@@ -32,7 +32,12 @@ def main():
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--resume", type=Path, help="Resume a completed closed edit from the previous harness evidence")
-    parser.add_argument("--exercise-release", action="store_true",
+    exercises = parser.add_mutually_exclusive_group()
+    exercises.add_argument("--exercise-mate", action="store_true",
+                           help="Inject one native fixture mate after actual approval and first release")
+    exercises.add_argument("--exercise-stop", action="store_true",
+                           help="Force the real Stop now handler after the first exact replacement, then confirm recovery")
+    exercises.add_argument("--exercise-release", action="store_true",
                         help="Pause after first component release for the coordinator's tray Release input")
     args = parser.parse_args()
     args.tray = True
@@ -55,7 +60,12 @@ def main():
             helper = run(["wslpath", "-w", str(helper_copy)], check=True,
                          capture_output=True, text=True).stdout.strip()
             bridge_options = ("--test-commands", "--test-approve-writes")
-            if args.exercise_release:
+            if args.exercise_stop:
+                stop_copy = local_tools / "invoke-dev-input-control.ps1"
+                copyfile(scripts / stop_copy.name, stop_copy)
+                stop_helper = run(["wslpath", "-w", str(stop_copy)], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            if args.exercise_release or args.exercise_stop:
                 bridge_options += ("--test-delay-work", "1")
             tool = connect(args, stack, instance=instance, bridge_options=bridge_options, expected_documents=3 if earlier else 0)
 
@@ -76,18 +86,39 @@ def main():
                                  capture_output=True, text=True, timeout=45)
                     require(status.returncode == 0, f"The scoped {verb} review was refused: {status.stderr}")
                     evidence[label + "Approval"] = json.loads(status.stdout)
-                    if label == "restore" and args.exercise_release:
+                    if label == "restore" and (args.exercise_release or args.exercise_stop):
+                        point = "first-replacement" if args.exercise_stop else "first-release"
                         limit = monotonic() + 75
                         while monotonic() < limit and not result.done():
-                            if any(f"{change}: first-release" in log.read_text(encoding="utf-8", errors="replace")
+                            if any(f"{change}: {point}" in log.read_text(encoding="utf-8", errors="replace")
                                    for log in (root / "logs").glob("worker-*.log")):
-                                print(f"First component released for {change}. Use the tray Release input now.", flush=True)
                                 break
                             sleep(.15)
+                        else:
+                            raise RuntimeError(f"Stopped waiting for the exact {point} checkpoint.")
+                        if args.exercise_stop:
+                            status = json.loads((root / "status.json").read_text(encoding="utf-8-sig"))
+                            job = status["running"]["id"]
+                            evidence["beforeStopStatus"] = {"bridge": status["bridge"], "worker": status.get("worker")}
+                            stopped = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", stop_helper,
+                                           "-Action", "Stop", "-Instance", instance, "-BridgePid",
+                                           str(status["bridge"]["pid"]), "-JobId", job, "-ChangeId", change,
+                                           "-SolidWorksProcessId", str(args.pid), "-SolidWorksStartTicks",
+                                           str(args.utc_start_ticks)], capture_output=True, text=True, timeout=40)
+                            require(stopped.returncode == 0, f"The guarded Stop now control failed: {stopped.stderr}")
+                            evidence["stop"] = json.loads(stopped.stdout)
+                        else:
+                            print(f"First component released for {change}. Use the tray Release input now.", flush=True)
                     report = result.result(timeout=240)
                 evidence[label] = report
                 require(report.get("changeId") == change, "The final report differs from the approved change.")
                 return report
+
+            def close_fixture(change_id):
+                evidence["cleanup"] = fixture("closePublicBatch", changeId=change_id)
+                evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                require(evidence["cleanup"].get("closedOwnedFixtures") and evidence["inventory"].get("value") == [],
+                        "The verified parent archive or independently verified empty cleanup is missing.")
 
             prepared = earlier["prepared"] if earlier else fixture("restoreAssemblyComponent", mode="public-batch-prepare", pid=args.pid)
             evidence["prepared"] = prepared
@@ -100,7 +131,82 @@ def main():
             before = fixture("openPublicBatch", changeId=edit["changeId"])
             evidence["before"] = before
             check_pair(before, .030, .030)
+            if args.exercise_mate:
+                require(fixture("armPublicBatchMate").get("armed"), "The exact test-only mate trigger was not armed.")
             restored = action("restore", "Restore", "sw_undo_change", changeId=edit["changeId"])
+            if args.exercise_mate:
+                require(restored.get("outcome") == "partial" and restored.get("undo") != "backup",
+                        "The changed parent did not block the restore and immediate retry route.")
+                require(any(f"loadedAssembly.injectedMate {restored['changeId']}" in
+                            log.read_text(encoding="utf-8", errors="replace") for log in (root / "logs").glob("worker-*.log")),
+                        "No native synthetic mate insertion was recorded for the approved fixture.")
+                items = restored["observed"]["items"]
+                require([item["destination"] for item in items] == [first, second]
+                        and all(item["diskOutcome"] == "untouched" for item in items)
+                        and restored["observed"]["parentStillMatches"] is False
+                        and "parent" in restored["observed"]["failure"].lower(),
+                        "The exact disk outcomes or protected-parent reason was missing.")
+                final = fixture("samplePublicBatch", changeId=edit["changeId"])
+                evidence["afterInterference"] = final
+                check_pair(final, .030, .030)
+                require(final["injectedMateHealthy"] and final["firstReadOnly"] and not final["secondReadOnly"]
+                        and all(final[key] == before[key] for key in
+                                ("firstDiskSha256", "secondDiskSha256", "parentDiskSha256")),
+                        "The injected mate or exact stopped sibling states were not preserved.")
+                close_fixture(restored["changeId"])
+                evidence["passed"] = True
+                return
+            if args.exercise_stop:
+                require(restored.get("outcome") == "partial" and restored.get("undo") == "backup",
+                        "The interrupted change did not expose a guarded, separately confirmed retry.")
+                event_key = evidence["stop"]["jobId"]
+                evidence["stopEvents"] = [row for log in (root / "logs").glob("*.log")
+                                          for row in log.read_text(encoding="utf-8", errors="replace").splitlines()
+                                          if event_key in row and "worker.stopNow" in row]
+                require(evidence["stopEvents"], "The real worker Stop now event is missing.")
+                limit = monotonic() + 45
+                while monotonic() < limit:
+                    status = tool("sw_status", deadline=limit)
+                    if (status.get("state") == "ready" and status.get("connection") == "attached"
+                            and status.get("solidWorks", {}).get("pid") == args.pid):
+                        break
+                    sleep(.25)
+                else:
+                    raise RuntimeError("The pinned process did not reconnect after the real worker stop.")
+                evidence["afterStopStatus"] = status
+                stopped_record = json.loads((root / "changes" / f"{restored['changeId']}.json")
+                                            .read_text(encoding="utf-8-sig"))
+                approved_first, approved_second = stopped_record["approval"]["plan"]["nativeBatch"]["files"]
+                interrupted = fixture("samplePublicBatch", changeId=edit["changeId"])
+                evidence["interrupted"] = interrupted
+                check_pair(interrupted, .030, .030)
+                require(interrupted["firstReadOnly"] and interrupted["secondReadOnly"]
+                        and interrupted["firstDiskSha256"] == approved_first["archived"]["sha256"]
+                        and before["firstDiskSha256"] == approved_first["current"]["sha256"]
+                        and before["secondDiskSha256"] == approved_second["current"]["sha256"]
+                        and interrupted["secondDiskSha256"] == before["secondDiskSha256"]
+                        and interrupted["parentDiskSha256"] == before["parentDiskSha256"],
+                        "The stopped prefix was not exactly first replaced, second untouched, parent preserved.")
+                recovered = action("retry", "Restore", "sw_undo_change", changeId=restored["changeId"])
+                require(recovered.get("outcome") == "restored" and recovered.get("undo") != "backup"
+                        and recovered["changeId"] != restored["changeId"],
+                        "The fresh partial retry did not positively verify both children.")
+                first_result, second_result = recovered["items"]
+                require(first_result["destination"] == first and second_result["destination"] == second
+                        and first_result["currentSha256"] == before["firstDiskSha256"]
+                        and second_result["currentSha256"] == before["secondDiskSha256"]
+                        and first_result["diskOutcome"] == "put_back" and second_result["diskOutcome"] == "untouched",
+                        "The confirmed retry receipt does not distinguish the put-back and untouched disk bytes.")
+                final = fixture("samplePublicBatch", changeId=edit["changeId"])
+                evidence["afterRetry"] = final
+                check_pair(final, .030, .030)
+                require(not final["firstReadOnly"] and not final["secondReadOnly"]
+                        and all(final[key] == before[key] for key in
+                                ("firstDiskSha256", "secondDiskSha256", "parentDiskSha256")),
+                        "The retry did not recover exact starting disk bytes and writable clean native children.")
+                close_fixture(recovered["changeId"])
+                evidence["passed"] = True
+                return
             require(restored.get("outcome") == "restored" and restored.get("undo") == "backup",
                     "The public loaded assembly restore did not verify.")
             if args.exercise_release:

@@ -1205,6 +1205,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             var canRetry = !compensated && running.PreviousOutput.LoadedPrior?.Interrupted != true &&
                 result.Ok && ReceiptText(receipt, "stage") == "partial" && ReceiptText(receipt, "parent") == loaded.Path &&
                 ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
+                receipt["parentStillMatches"]?.GetValue<bool>() == true &&
                 MatchesItemPaths(receipt, running.Id, paths, "partial") && receipt["items"] is JsonArray partialItems &&
                 partialItems.OfType<JsonObject>().All(item => ReceiptText(item, "diskOutcome") is "untouched" or "put_back" or "replaced");
             canRetry |= running.PreviousOutput.LoadedPrior?.Interrupted != true &&

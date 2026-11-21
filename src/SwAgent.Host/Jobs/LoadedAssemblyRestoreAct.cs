@@ -63,8 +63,10 @@ internal static class LoadedAssemblyRestoreAct
                     foreach (var item in members)
                     {
                         cancel.ThrowIfCancellationRequested();
-                        var model = item.Index == 0 ? left : right;
                         stage = "release";
+                        RequireParent(parent, strictStamp: false, cancel);
+                        RequireBackup(item);
+                        var model = item.Index == 0 ? left : right;
                         RequireMember(model, item, desired: false, readOnly: item.Approval.Released, cancel);
                         if (!item.Approval.Released)
                         {
@@ -87,7 +89,13 @@ internal static class LoadedAssemblyRestoreAct
                         if (item.File.Current != item.ExpectedPublished)
                         {
                             Publish(item, item.File.Current!, item.DesiredCopy!, item.DesiredState!);
-                            trace.Add($"replaced {item.Path}");
+                            if (request.Plan.LoadedPrior?.Interrupted == true)
+                            {
+                                item.PutBack = true;
+                                trace.Add($"put back {item.Path} from interrupted restore");
+                            }
+                            else
+                                trace.Add($"replaced {item.Path}");
                             if (item.Index == 0)
                                 checkpoint("first-replacement");
                         }
@@ -280,19 +288,22 @@ internal static class LoadedAssemblyRestoreAct
                         var current = LivePartWritePreflight.ReadFile(item.Path);
                         row["currentSha256"] = current.Sha256;
                         row["diskOutcome"] = current == item.File.Current ? item.PutBack ? "put_back" : "untouched" :
-                            current == item.ExpectedPublished ? "replaced" : "unresolved";
+                            current == item.ExpectedPublished ? item.PutBack ? "put_back" : "replaced" : "unresolved";
                     }
                     catch (Exception error) when (Operational(error)) { row["observationError"] = error.Message; }
                     items.Add(row);
                 }
+                bool parentStillMatches = false;
                 try
                 {
-                    Visit((_, left, right) =>
+                    Visit((parent, left, right) =>
                     {
                         items[0]!["readOnly"] = left.IsOpenedReadOnly();
                         items[0]!["liveMetres"] = LivePartDimension.Read(left, LoadedAssemblyRestoreEvidence.Dimension);
                         items[1]!["readOnly"] = right.IsOpenedReadOnly();
                         items[1]!["liveMetres"] = LivePartDimension.Read(right, LoadedAssemblyRestoreEvidence.Dimension);
+                        RequireParent(parent, strictStamp: false, CancellationToken.None);
+                        parentStillMatches = true;
                     }, CancellationToken.None);
                 }
                 catch (Exception error) when (Operational(error)) { trace.Add(error.Message); }
@@ -302,7 +313,8 @@ internal static class LoadedAssemblyRestoreAct
                         result == "compensated" ? "The assembly restore failed and the original two-child state was recovered." :
                         "The assembly restore and compensation did not finish. Keep the current windows and retained copies.",
                     ["stage"] = result, ["changeId"] = request.ChangeId, ["planHash"] = request.PlanHash,
-                    ["items"] = items, ["parent"] = approved.Path, ["events"] = trace, ["backupDir"] = backup.Path,
+                    ["items"] = items, ["parent"] = approved.Path, ["parentStillMatches"] = parentStillMatches,
+                    ["events"] = trace, ["backupDir"] = backup.Path,
                     ["failureStage"] = failure is null ? null : stage, ["failure"] = failure, ["compensationFailure"] = recoveryFailure,
                 };
             }

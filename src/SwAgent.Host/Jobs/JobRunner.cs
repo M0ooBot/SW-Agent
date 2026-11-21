@@ -602,6 +602,10 @@ internal sealed class JobRunner(JobRunnerServices services)
                         services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
                     }, point =>
                     {
+#if HOLD_OFF_PROBE
+                        if (point == "first-release" && LiveAssemblyRestoreProbe.InjectArmedMate(app, request, cancel))
+                            services.Log.Event("loadedAssembly.injectedMate", request.ChangeId);
+#endif
                         services.Log.Event("loadedAssembly.checkpoint", $"{request.ChangeId}: {point}");
                         if (services.TestDelayWork > TimeSpan.Zero &&
                             cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)))

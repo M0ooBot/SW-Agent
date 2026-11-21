@@ -12,7 +12,81 @@ namespace SwAgent.Host.Jobs;
 
 internal sealed partial class LiveAssemblyRestoreProbe
 {
+    private const string InjectedMateName = "ProbeConcurrentMate";
     [ThreadStatic] private static PublicBatchFixture? _preparedPublicBatch;
+    [ThreadStatic] private static PublicBatchFixture? _armedMateFixture;
+    [ThreadStatic] private static (string Change, LoadedAssemblyRestoreEvidence.ParentEvidence State)? _injectedMate;
+
+    internal static bool InjectArmedMate(ISldWorks app, WriteRestoreRequest request, CancellationToken cancel)
+    {
+        if (_armedMateFixture is not { } fixture || request.Plan.LoadedAssembly is not { } approved ||
+            request.Plan.NativeBatch?.Files is not [var first, var second] ||
+            !Paths.Equals(approved.Path, fixture.Parent) || !Paths.Equals(first.Scope.Destination, fixture.First) ||
+            !Paths.Equals(second.Scope.Destination, fixture.Second))
+            return false;
+        _armedMateFixture = null;
+        cancel.ThrowIfCancellationRequested();
+        using var directory = OutputDirectory.Pin(Path.GetDirectoryName(fixture.Parent)!, fixture.Directory);
+        using var scope = new UiDocumentScope();
+        using var reads = new ComReads();
+        var parent = reads.Add(app.GetOpenDocumentByName(fixture.Parent) as ModelDoc2);
+        Require(FixtureGeneration.Read(app) == fixture.Generation && parent is AssemblyDoc &&
+            scope.Active(app) == scope.Identify(parent) && scope.Inventory(app).Length == 3 &&
+            scope.Inventory(app).Select(doc => doc.Path).ToHashSet(Paths).SetEquals([fixture.Parent, fixture.First, fixture.Second]) &&
+            FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk && parent.GetSaveFlag() &&
+            LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel).ContentSha256 == approved.LiveContentSha256,
+            "The exact disposable approved parent is unavailable for mate injection.");
+        var target = Component((AssemblyDoc)parent!, fixture.FirstName, fixture.First, reads);
+        var follower = Component((AssemblyDoc)parent!, fixture.SecondName, fixture.Second, reads);
+        var left = reads.Add(target.GetModelDoc2() as ModelDoc2)!;
+        var right = reads.Add(follower.GetModelDoc2() as ModelDoc2)!;
+        Require(left.IsOpenedReadOnly() && !right.IsOpenedReadOnly() && !left.GetSaveFlag() && !right.GetSaveFlag() &&
+            LivePartWritePreflight.ReadFile(fixture.First) == first.Current &&
+            LivePartWritePreflight.ReadFile(fixture.Second) == second.Current &&
+            FindMateFeature(parent!, expectedName: null, reads, excludedName: MateName) is null,
+            "The exact first-release fixture boundary is unavailable for mate injection.");
+        var oldMate = FindMateFeature(parent!, MateName, reads);
+        var leftPlane = reads.Add(target.FeatureByName("Right Plane"));
+        var rightPlane = reads.Add(follower.FeatureByName("Right Plane"));
+        Require(oldMate is not null && leftPlane is not null && rightPlane is not null, "The target and follower planes are unavailable.");
+        parent!.ClearSelection2(true);
+        try
+        {
+            Require(leftPlane!.Select2(false, 1) && rightPlane!.Select2(true, 1), "Could not select both exact plane references.");
+            var mate = reads.Add(((AssemblyDoc)parent).AddMate5((int)swMateType_e.swMateCOINCIDENT,
+                (int)swMateAlign_e.swMateAlignCLOSEST, false, 0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out int error));
+            Require(mate is not null && error == (int)swAddMateError_e.swAddMateError_NoError,
+                $"Synthetic native mate insertion failed ({error}).");
+            var newFeature = FindMateFeature(parent, expectedName: null, reads, excludedName: MateName);
+            Require(newFeature is not null && !Paths.Equals(newFeature.Name, MateName), "The new mate feature is unavailable.");
+            newFeature!.Name = InjectedMateName;
+            Require(parent.EditRebuild3() && ReadInjectedMate(parent, fixture.First, fixture.Second, reads) == true,
+                "The injected mate did not verify against both fixture components.");
+            _injectedMate = (request.ChangeId, LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel));
+            return true;
+        }
+        finally { parent.ClearSelection2(true); }
+    }
+
+    private static bool? ReadInjectedMate(ModelDoc2 parent, string first, string second, ComReads reads)
+    {
+        var feature = FindMateFeature(parent, InjectedMateName, reads);
+        if (feature is null)
+            return null;
+        var mate = reads.Add(feature.GetSpecificFeature2() as Mate2);
+        if (feature.GetErrorCode2(out bool warning) != 0 || warning || feature.IsSuppressed() ||
+            mate is null || mate.GetMateEntityCount() != 2)
+            return false;
+        var paths = new HashSet<string>(Paths);
+        for (var i = 0; i < 2; i++)
+        {
+            var entity = reads.Add(mate.MateEntity(i));
+            var component = reads.Add(entity?.ReferenceComponent);
+            if (component is not null)
+                paths.Add(component.GetPathName());
+        }
+        return paths.SetEquals([first, second]);
+    }
 
     internal static JsonObject PublicBatchFixtureAction(ISldWorks app, DataRoot data, string action, string change,
         CancellationToken cancel)
@@ -76,6 +150,15 @@ internal sealed partial class LiveAssemblyRestoreProbe
         Require(firstLive is PartDoc && secondLive is PartDoc && !firstLive.Visible && !secondLive.Visible &&
             FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk && sample.ParentDirty && sample.UnrelatedParentEdit,
             "The paired native state or the exact dirty parent is unavailable.");
+        if (action == "armPublicBatchMate")
+        {
+            Require(!firstLive.IsOpenedReadOnly() && !secondLive.IsOpenedReadOnly() &&
+                !firstLive.GetSaveFlag() && !secondLive.GetSaveFlag() &&
+                ReadInjectedMate(parent, fixture.First, fixture.Second, reads) is null,
+                "The disposable public fixture is not ready for the one-time mate injection.");
+            _armedMateFixture = fixture;
+            return new JsonObject { ["armed"] = true };
+        }
         if (action == "closePublicBatch")
         {
             Require(change.Length == 28 && change.StartsWith("c_", StringComparison.Ordinal) &&
@@ -84,18 +167,21 @@ internal sealed partial class LiveAssemblyRestoreProbe
             var approved = WriteRestoreRequest.Parse(record.RootElement.GetProperty("approval"));
             var loaded = approved.Plan.LoadedAssembly;
             var pair = approved.Plan.NativeBatch?.Files;
-            Require(record.RootElement.GetProperty("outcome").GetString() == "restored" && approved.ChangeId == change &&
+            var outcome = record.RootElement.GetProperty("outcome").GetString();
+            var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel);
+            bool injected = _injectedMate is { } injection && injection.Change == change && injection.State == parentState &&
+                outcome == "partial" && ReadInjectedMate(parent, fixture.First, fixture.Second, reads) == true;
+            Require((outcome == "restored" || injected) && approved.ChangeId == change &&
                 approved.Plan.Instance == new InstanceRef(generation.Pid, generation.Started) && loaded is not null &&
                 Paths.Equals(loaded.Path, fixture.Parent) && pair is [var left, var right] &&
                 Paths.Equals(left.Scope.Destination, fixture.First) && Paths.Equals(right.Scope.Destination, fixture.Second),
-                "Cleanup requires the final verified restore of this exact disposable pair.");
-            var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel);
+                "Cleanup requires the final verified restore or exact injected test result for this disposable pair.");
             var firstDisk = LivePartWritePreflight.ReadFile(fixture.First);
             var secondDisk = LivePartWritePreflight.ReadFile(fixture.Second);
-            Require(parentState.Disk == loaded!.Disk && parentState.ContentSha256 == loaded.LiveContentSha256 && parentState.Dirty &&
+            Require(parentState.Disk == loaded!.Disk && (injected || parentState.ContentSha256 == loaded.LiveContentSha256) && parentState.Dirty &&
                 !firstLive.GetSaveFlag() && !secondLive.GetSaveFlag() &&
-                firstDisk == pair![0].Archived! with { Identity = pair[0].Current!.Identity } &&
-                secondDisk == pair[1].Archived! with { Identity = pair[1].Current!.Identity },
+                firstDisk == (injected ? pair![0].Current : pair![0].Archived! with { Identity = pair[0].Current!.Identity }) &&
+                secondDisk == (injected ? pair[1].Current : pair[1].Archived! with { Identity = pair[1].Current!.Identity }),
                 "The exact approved fixture changed before archiving its dirty parent.");
             var retainedParent = Path.Combine(folder, $"retained-parent-{Guid.NewGuid():N}{Path.GetExtension(fixture.Parent)}");
             LiveStepSource.SaveNativeCopy(parent, retainedParent);
@@ -120,10 +206,16 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 "The private parent artifact did not reopen independently.");
             var copyId = scope.Identify(retained!);
             var withCopy = scope.Inventory(app);
+            var copyMatches = injected
+                ? ReadInjectedMate(retained!, fixture.First, fixture.Second, reads) == true &&
+                    probe.Read(retained!, fixture.FirstName, fixture.First, fixture.SecondName, fixture.Second) is
+                        { MateHealthy: true, UnrelatedParentEdit: true } copied &&
+                    SameFrame(sample.TargetPose, copied.TargetPose) && SameFrame(sample.FollowerPose, copied.FollowerPose)
+                : LoadedAssemblyRestoreEvidence.ReadMate(retained!, fixture.First, ReadPart(firstLive).Depth,
+                    fixture.Second, ReadPart(secondLive).Depth) == loaded.MateSha256;
             Require(withCopy.Length == current.Length + 1 && !current.Contains(copyId) && current.All(withCopy.Contains) &&
                 LoadedAssemblyRestoreEvidence.ReadParent(retained!, retainedParent, cancel).ContentSha256 == parentState.ContentSha256 &&
-                LoadedAssemblyRestoreEvidence.ReadMate(retained!, fixture.First, ReadPart(firstLive).Depth,
-                    fixture.Second, ReadPart(secondLive).Depth) == loaded.MateSha256 &&
+                copyMatches &&
                 FileFingerprint.Read(retainedParent) == preserved, "The private parent did not reproduce the approved edit and mate.");
             var reopened = reads.Add(app.GetOpenDocumentByName(retainedParent) as ModelDoc2);
             Require(reopened is not null && scope.Identify(reopened) == copyId && !reopened.GetSaveFlag() && !reopened.Visible,
@@ -151,6 +243,8 @@ internal sealed partial class LiveAssemblyRestoreProbe
             Require(app.GetDocumentCount() == 0 && FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk &&
                 FileFingerprint.Read(retainedParent) == preserved && LivePartWritePreflight.ReadFile(fixture.First) == firstDisk &&
                 LivePartWritePreflight.ReadFile(fixture.Second) == secondDisk, "The disposable cleanup did not verify.");
+            if (injected)
+                _injectedMate = null;
             return new JsonObject { ["closedOwnedFixtures"] = true, ["retainedParent"] = retainedParent };
         }
         return new JsonObject
@@ -158,6 +252,9 @@ internal sealed partial class LiveAssemblyRestoreProbe
             ["assembly"] = JsonSerializer.SerializeToNode(sample),
             ["firstLive"] = JsonSerializer.SerializeToNode(ReadPart(firstLive)),
             ["secondLive"] = JsonSerializer.SerializeToNode(ReadPart(secondLive)),
+            ["injectedMateHealthy"] = ReadInjectedMate(parent, fixture.First, fixture.Second, reads),
+            ["firstReadOnly"] = firstLive.IsOpenedReadOnly(),
+            ["secondReadOnly"] = secondLive.IsOpenedReadOnly(),
             ["firstDiskSha256"] = FileFingerprint.Read(fixture.First).Sha256,
             ["secondDiskSha256"] = FileFingerprint.Read(fixture.Second).Sha256,
             ["parentDiskSha256"] = fixture.ParentDisk.Sha256,

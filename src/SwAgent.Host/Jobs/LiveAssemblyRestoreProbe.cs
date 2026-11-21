@@ -783,7 +783,7 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             reads.Add(asm.FeatureByName(ParentEdit)) is not null);
     }
 
-    private static Feature? FindMateFeature(ModelDoc2 parent, string? expectedName, ComReads reads)
+    private static Feature? FindMateFeature(ModelDoc2 parent, string? expectedName, ComReads reads, string? excludedName = null)
     {
         for (var feature = reads.Add(parent.FirstFeature() as Feature); feature is not null;
              feature = reads.Add(feature.GetNextFeature() as Feature))
@@ -793,7 +793,8 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             for (var child = reads.Add(feature.GetFirstSubFeature() as Feature); child is not null;
                  child = reads.Add(child.GetNextSubFeature() as Feature))
             {
-                if (child.GetTypeName2() == "MateCoincident" && (expectedName is null || child.Name == expectedName))
+                if (child.GetTypeName2() == "MateCoincident" && child.Name != excludedName &&
+                    (expectedName is null || child.Name == expectedName))
                     return child;
             }
         }
