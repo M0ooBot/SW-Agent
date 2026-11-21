@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using SwAgent.Bridge.Jobs;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Bridge.Worker;
+using SwAgent.Core.Ipc;
 using Xunit;
 
 namespace SwAgent.Bridge.Tests;
@@ -89,6 +90,35 @@ public sealed class WriteAdmissionTests
         Assert.DoesNotContain(change.Stages, step => step.Stage == ChangeStage.Acting);
         Assert.False(change.UndoAvailable);
         Assert.Null(bridge.Host.Changes.Active());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Raw_Save3_does_not_get_an_act_grant_from_the_live_edit_effect(bool appendToApprovedBody)
+    {
+        const string target = @"C:\models\active.sldprt";
+        const string rawSave = "var other = (ModelDoc2)ctx.Sw.ActiveDoc; int errors = 0, warnings = 0; other.Save3(0, ref errors, ref warnings);";
+        var setup = Setup();
+        await using var bridge = await Ready(setup with { WorkerArgs = [.. setup.WorkerArgs, "--fake-live-part-edit"] });
+        await using var client = await bridge.ConnectAsync();
+        var (answer, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = appendToApprovedBody ? LivePartDimensionEdit.Code + " " + rawSave : rawSave,
+            purpose = "Refuse an undeclared raw save in an in-memory edit",
+            effects = "edits-open-document",
+            targets = new[] { target },
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+        });
+        if (answer["pending"] is not null)
+            answer = await PollFinal(client, answer["id"]!.GetValue<string>());
+
+        Assert.Equal("preflight_failed", Code(answer));
+        Assert.Contains("Inspected edits-open-document targets", answer.ToJsonString(), StringComparison.Ordinal);
+        var change = bridge.Host.Changes.Find(answer["changeId"]!.GetValue<string>())!;
+        Assert.Equal([ChangeStage.Queued, ChangeStage.Preflight, ChangeStage.Done], change.Stages.Select(step => step.Stage));
+        Assert.Null(change.Approval);
+        Assert.False(change.UndoAvailable);
     }
 
     [Fact]
