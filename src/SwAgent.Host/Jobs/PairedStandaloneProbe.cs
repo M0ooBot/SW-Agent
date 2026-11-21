@@ -14,6 +14,7 @@ namespace SwAgent.Host.Jobs;
 internal static class PairedStandaloneProbe
 {
     private const string Dimension = "D1@Boss-Extrude1";
+    [ThreadStatic] private static string[]? armedPair;
 
     internal static JsonObject Inspect(ISldWorks app, Guid folderId, CancellationToken cancel)
     {
@@ -209,6 +210,33 @@ internal static class PairedStandaloneProbe
                     !baseline[member].SameStructure(state) || !baseline[member].GeometryChanged((PartDoc)model)))
                 throw new IOException("The standalone rehearsal cannot attribute the candidate state to the exact dimension.");
         }
+    }
+
+    internal static JsonObject ArmFirstMemberFailure(ISldWorks app, Guid folderId, CancellationToken cancel)
+    {
+        var parts = Inspect(app, folderId, cancel)["parts"]!.AsArray();
+        if (armedPair is not null || parts.Any(row => row!["dirty"]!.GetValue<bool>() ||
+                !LivePartDimension.SameValue(row["metres"]!.GetValue<double>(), .020)))
+            throw new IOException("The exact clean disposable pair could not arm the first-member fault.");
+        var paths = parts.Select(row => row!["path"]!.GetValue<string>()).ToArray();
+        foreach (var path in paths)
+            UndoProbeJob.RequirePreparedPath(app, path);
+        armedPair = paths;
+        return new JsonObject { ["armed"] = true };
+    }
+
+    internal static void FailAfterFirstMember(ISldWorks app, PairedStandaloneWriteRequest request, int member)
+    {
+        if (member != 0 || request.Plan.Scope.PriorChangeId is not null || armedPair is not [var first, var second] ||
+            request.Plan.Scope.Edit.First.Target != first || request.Plan.Scope.Edit.Second.Target != second)
+            return;
+        armedPair = null;
+        UndoProbeJob.RequirePreparedPath(app, first);
+        UndoProbeJob.RequirePreparedPath(app, second);
+        if (LivePartWritePreflight.ReadFile(first) != request.Plan.Current[0].Disk ||
+            LivePartWritePreflight.ReadFile(second) != request.Plan.Current[1].Disk)
+            throw new IOException("The exact test-owned saved pair changed before the scoped fault.");
+        throw new IOException("Injected disposable paired edit interruption after exactly one verified member.");
     }
 
     private static string FixtureDirectory(Guid folderId) =>

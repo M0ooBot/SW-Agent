@@ -18,7 +18,8 @@ internal partial class WriteApprovalWindow : Window
     {
         InitializeComponent();
         var configurations = approval.Action is "Split configurations" or "Withdraw configurations" or "Restore configurations";
-        Heading.Text = configurations
+        var pairedParts = approval.Action is "Edit open parts" or "Restore open parts";
+        Heading.Text = pairedParts ? $"{approval.Action}?" : configurations
             ? FormattableString.Invariant($"{approval.Action} ({approval.PartCount} part files)?")
             : approval.PartCount > 1
             ? FormattableString.Invariant($"{approval.Action} {approval.PartCount} {(approval.LoadedParts ? "loaded" : "closed")} parts?")
@@ -30,7 +31,7 @@ internal partial class WriteApprovalWindow : Window
         else
             CodePanel.Visibility = Visibility.Collapsed;
         Scope.Text = Describe(approval);
-        ConfirmButton.Content = configurations ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
+        ConfirmButton.Content = configurations || pairedParts ? approval.Action : approval.Action + (approval.UntitledDocumentKind is { } kind
             ? $" {kind}"
             : approval.PartCount > 1
             ? " parts"
@@ -102,9 +103,10 @@ internal partial class WriteApprovalWindow : Window
             text.AppendLine(path.Role + " · " + path.Path);
         text.AppendLine().AppendLine("Purpose · " + approval.Purpose.Replace("\n", "\n  ", StringComparison.Ordinal))
             .AppendLine("Requested by " + approval.Owner + " (" + approval.Caller + ")")
-            .AppendLine("Effect · " + approval.Effect)
-            .AppendLine("Output folder · " + approval.OutputFolder)
-            .AppendLine("Backup · " + approval.BackupDirectory)
+            .AppendLine("Effect · " + approval.Effect);
+        if (!string.Equals(approval.OutputFolder, approval.BackupDirectory, StringComparison.OrdinalIgnoreCase))
+            text.AppendLine("Output folder · " + approval.OutputFolder);
+        text.AppendLine("Backup · " + approval.BackupDirectory)
             .AppendLine("Change " + approval.ChangeId)
             .AppendLine();
         var evidence = new HashSet<(string Path, string Digest)>();

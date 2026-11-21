@@ -1,0 +1,74 @@
+using SwAgent.Core.Ipc;
+using SwAgent.Host.Jobs;
+using Xunit;
+
+namespace SwAgent.Host.Tests.Jobs;
+
+public sealed class PairedStandaloneRecoveryTests
+{
+    [Fact]
+    public void Compensates_an_applied_member_and_preserves_a_newer_sibling()
+    {
+        var backup = Fixture();
+        var original = backup.Parts.Select(Original).ToArray();
+        var actual = backup.Parts.Select(Expected).ToArray();
+        var newer = actual[1] with { Model = State(.028, dirty: true, 'F') };
+        actual[1] = newer;
+        var changed = new List<int>();
+        var phases = new List<string>();
+        var result = PairedStandaloneRestore.Compensate(backup, 2, new IOException("the second leg was interrupted"),
+            _ => actual.ToArray(), (index, before, target, _) =>
+            {
+                Assert.Equal(before, actual[index]);
+                changed.Add(index);
+                actual[index] = before with { Model = target };
+            }, phases.Add, CancellationToken.None);
+
+        Assert.False(result.Compensated);
+        Assert.Equal([0], changed);
+        Assert.Equal(["the second leg was interrupted"], phases);
+        Assert.Equal(original[0], result.Items[0].After);
+        Assert.Equal(newer, result.Items[1].After);
+        Assert.Contains("unrecognized", result.Items[1].Problem);
+    }
+
+    [Fact]
+    public void Reports_complete_compensation_only_when_both_originals_verify()
+    {
+        var backup = Fixture();
+        var initial = backup.Parts.Select(Original).ToArray();
+        var actual = new[] { Expected(backup.Parts[0]), initial[1] };
+        var result = PairedStandaloneRestore.Compensate(backup, 1, new IOException("injected after the first leg"),
+            _ => actual.ToArray(), (index, before, target, _) =>
+            {
+                Assert.Equal(0, index);
+                Assert.Equal(before, actual[index]);
+                Assert.Equal(initial[index].Model, target);
+                actual[index] = before with { Model = target };
+            }, _ => { }, CancellationToken.None);
+
+        Assert.True(result.Compensated);
+        Assert.Equal(initial, result.Items.Select(item => item.After));
+    }
+
+    private static PairedStandaloneBackup Fixture()
+    {
+        var first = State(.020, false, 'A');
+        var second = State(.020, false, 'B');
+        return new("c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", new string('A', 64), new(42, DateTimeOffset.UnixEpoch),
+            new(1, 10, 0),
+            [
+                new("first", "D1@Boss-Extrude1", FileState(1), FileState(2), FileState(3), first, first, State(.022, true, 'C')),
+                new("second", "D1@Boss-Extrude1", FileState(4), FileState(5), FileState(6), second, second, State(.023, true, 'D')),
+            ]);
+    }
+
+    private static WriteFileState FileState(ulong id) => new(new(1, id, 0), 100, new string('A', 64));
+
+    private static PairedStandaloneModelState State(double metres, bool dirty, char fill) =>
+        new(new string(fill, 64), metres, dirty);
+
+    private static PairedStandaloneRestore.Observed Original(PairedStandaloneArchive part) => new(part.Disk, part.LiveModel);
+
+    private static PairedStandaloneRestore.Observed Expected(PairedStandaloneArchive part) => new(part.Disk, part.ExpectedResult!);
+}

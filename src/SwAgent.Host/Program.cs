@@ -112,6 +112,9 @@ internal static class Program
 #if OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     OpenPartVersionUpgrade.Capability,
 #endif
+#if PAIRED_STANDALONE_CANDIDATE
+                    PairedStandaloneScope.Capability,
+#endif
 #if LIVE_PART_WRITE_CANDIDATE
                     LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
 #elif LIVE_PART_WRITE_RELEASE

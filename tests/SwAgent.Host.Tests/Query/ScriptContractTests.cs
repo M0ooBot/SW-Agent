@@ -17,8 +17,9 @@ public sealed class ScriptContractTests
     [InlineData(ClosedPartEdit.UpgradeCode, """Kit.Docs.UpgradeClosedPart(@"C:\Work\part.SLDPRT");""", "version upgrade grant")]
     [InlineData(ConfigurationSplitInspection.SourceCode, """Kit.Docs.SplitClosedPartConfigurations(@"C:\Work\part.SLDPRT", @"C:\Work\output", "{config}");""", "configuration split grant")]
     [InlineData(ConfigurationSplitInspection.OpenSourceCode, """Kit.Docs.SplitPartConfigurations(@"C:\Work\part.SLDPRT", @"C:\Work\output", "{config}");""", "configuration split grant")]
+    [InlineData(PairedStandaloneEdit.Code, """Kit.Docs.EditOpenPart(@"C:\Work\part.SLDPRT", part => { });""", "live-part edit grant")]
     [InlineData(OpenPartVersionUpgrade.Code, """Kit.Docs.UpgradePartVersion(@"C:\Work\part.SLDPRT");""", "native part version upgrade grant")]
-    public async Task The_packaged_recipe_bodies_compile_and_require_an_exact_worker_grant(string body, string directBody, string grant)
+    public async Task The_reviewed_write_bodies_compile_and_require_an_exact_worker_grant(string body, string directBody, string grant)
     {
         using var cache = new QueryCache(Queries.Compiler);
         var cancel = TestContext.Current.CancellationToken;

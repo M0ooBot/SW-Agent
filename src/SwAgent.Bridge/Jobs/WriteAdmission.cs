@@ -440,6 +440,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     live && HasLiveApproval(live))
                     FinishInterruptedLive(live.Id, live.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The bridge restarted before the live part operation could be verified."));
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending }
+                    paired && HasPairedApproval(paired))
+                    FinishInterruptedPaired(paired.Id, paired.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
+                        "The bridge restarted before the paired live edit could be verified. Inspect the exact open parts and both retained archives."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } created && HasCreatedPartApproval(created))
                     FinishInterruptedCreatedPart(created.Id, created.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The worker can no longer prove the untitled part's live identity. Open windows were preserved."));
@@ -502,6 +506,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 WritePreflightRequest? export = null;
                 WriteRecoveryRequest? previous = null;
                 LivePartWriteScope? livePart = null;
+                PairedStandaloneScope? paired = null;
                 CreatedPartWriteScope? createdPart = null;
                 FirstSaveWriteScope? firstSave = null;
                 PackageSubmission? package = null;
@@ -586,6 +591,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         preflight = livePart.ToPayload();
                         (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, SnippetRequest.Tool,
                             edit.SaveToCurrentPath ? "Inspect explicit open-part save" : "Inspect in-memory part edit");
+                    }
+                    else if (HasCapability(supervisor, instance, supervisor.WorkerGeneration, PairedStandaloneScope.Capability) &&
+                        PairedStandaloneEdit.Bind(document.Original, document.Scope) is { } pair)
+                    {
+                        paired = new(instance, pair);
+                        preflight = paired.ToPayload();
+                        (preflightTool, publicTool, summary) = (PairedStandaloneScope.Tool, SnippetRequest.Tool, "Inspect two in-memory part edits");
                     }
                     else
                     {
@@ -696,6 +708,20 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         preflight = livePart.ToPayload();
                         (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, UndoTool, "Inspect live part backup restore");
                     }
+                    else if (HasPairedApproval(prior))
+                    {
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PairedStandaloneScope.Capability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed paired standalone restore is unavailable."));
+                        var approved = PairedStandaloneWriteRequest.Parse(prior.Approval.Value);
+                        if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
+                            approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt ||
+                            ReceiptText(receipt, "manifestSha256") is not { } seal || !IsSha256(seal) ||
+                            !VerifiedPairedReceipt(prior.Id, approved.PlanHash, approved.Plan, receipt))
+                            throw new ArgumentException("The retained paired restore does not match the exact approval and verified two-part state.");
+                        paired = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, seal);
+                        preflight = paired.ToPayload();
+                        (preflightTool, publicTool, summary) = (PairedStandaloneScope.Tool, UndoTool, "Inspect paired open part restore");
+                    }
                     else
                     {
                         if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore))
@@ -747,11 +773,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     return (null, Busy(HeldWrite.From(admitted)));
                 admittedId = admitted.Id;
                 changes.Advance(admitted.Id, ChangeStage.Queued, ChangeStage.Preflight);
+                var preflightDeadlines = paired is null ? ToolDispatcher.ReadToolDeadlines :
+                    new JobDeadlines(60_000, ToolDispatcher.ReadToolDeadlines.OpenMs);
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
-                    preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
+                    preflight, session.Caller, preflightDeadlines));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
                     packagedExport, provenance, request.Original, supervisor.WorkerGeneration)
-                { LivePart = livePart, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
+                { LivePart = livePart, Paired = paired, CreatedPart = createdPart, FirstSave = firstSave, Split = split,
                     SplitRestore = splitRestore, SplitIncomplete = splitIncomplete,
                     OpenUpgradeTimeoutMinutes = (request as OpenUpgradeSubmission)?.Package.TimeoutMinutes };
                 _running = running;
@@ -792,6 +820,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 running.FirstSave is { } firstSaveCapability ? firstSaveCapability.RequiredCapability :
                 running.CreatedPart is { } createdCapability ? createdCapability.RequiredCapability :
                 running.LivePart is not null ? LivePartWriteScope.Capability :
+                running.Paired is not null ? PairedStandaloneScope.Capability :
                 running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
                 running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true ? WriteCapabilities.NativeClosedPart :
@@ -829,6 +858,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     running.FirstSave is { } firstSave ? PrepareFirstSave(running, firstSave, observed) :
                     running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
                     running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
+                    running.Paired is { } pair ? PreparePairedStandalone(running, pair, observed) :
                     running.Package is { } package ? PreparePackage(running, package, observed) :
                     running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
             }
@@ -875,7 +905,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.OpenUpgradeTimeoutMinutes ?? (running.LoadedAssembly is not null || running.SplitRestore is not null ? 10 :
+                    var minutes = running.OpenUpgradeTimeoutMinutes ?? (running.LoadedAssembly is not null || running.SplitRestore is not null ||
+                        running.Paired is not null ? 10 :
                         running.LivePart is not null || running.CreatedPart is not null || running.FirstSave is not null
                         ? (running.LivePart?.PriorChangeId ?? running.CreatedPart?.PriorChangeId ?? running.FirstSave?.PriorChangeId) is null &&
                             running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
@@ -905,6 +936,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     throw;
                 return FinishInterruptedLive(running.Id, interrupted.Stage,
                     ToolResult.Failure(ErrorCode.VerifyIncomplete, "The live part receipt could not be recorded. The retained archives require inspection.")
+                        .WithField("observation", acted.ToJson()));
+            }
+            catch (Exception error) when (running.Paired is not null && error is ArgumentException or JsonException)
+            {
+                if (changes.Find(running.Id) is not { Stage: ChangeStage.Acting or ChangeStage.Verifying } interrupted)
+                    throw;
+                return FinishInterruptedPaired(running.Id, interrupted.Stage,
+                    ToolResult.Failure(ErrorCode.VerifyIncomplete, "The paired receipt could not be verified. Both archives were retained.")
                         .WithField("observation", acted.ToJson()));
             }
 
@@ -1258,6 +1297,35 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return new(PackageDryRunActRequest.Tool, request.ToPayload(), nonce, request.PlanHash, Display: null);
     }
 
+    private PreparedWrite PreparePairedStandalone(RunningWrite running, PairedStandaloneScope scope, JsonObject observed)
+    {
+        if (observed[PairedStandaloneWriteRequest.ApprovalField] is not { } evidence ||
+            PairedStandaloneWritePlan.Read(evidence) is not { } plan || plan.Scope != scope)
+            throw new ArgumentException("The worker observation does not match the exact requested standalone pair.");
+        running.PairedPlan = plan;
+        var nonce = Guid.NewGuid();
+        var request = new PairedStandaloneWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var payload = request.ToPayload();
+        _ = PairedStandaloneWriteRequest.Parse(payload);
+        var restoring = scope.PriorChangeId is not null;
+        var action = restoring ? "Restore open parts" : "Edit open parts";
+        LivePartDimensionEdit[] edits = [scope.Edit.First, scope.Edit.Second];
+        var paths = edits.Select((edit, index) =>
+        {
+            var before = plan.Current[index];
+            var after = plan.Desired?[index].Metres ?? edit.Metres;
+            return new WriteApprovalPath(FormattableString.Invariant($"{before.Metres * 1000:G12} mm → {after * 1000:G12} mm"),
+                edit.Target, before.Disk.Sha256);
+        }).ToArray();
+        var purpose = restoring
+            ? $"Restore the two approved live models from change {scope.PriorChangeId}. Keep both windows open and both saved files unchanged."
+            : "Edit the two approved driving dimensions in memory. Keep both windows open and both saved files unchanged. Retain independent native backups.";
+        var review = Approval(running, restoring ? "backup restore" : "edits-open-document", purpose, action,
+            scope.Edit.First.Target, restoring ? null : PairedStandaloneEdit.Code, paths,
+            Path.Combine(backupsDirectory, running.Id), request.PlanHash, paths.Length);
+        return new(PairedStandaloneWriteRequest.Tool, payload, nonce, request.PlanHash, review);
+    }
+
     private PreparedWrite PrepareConfigurationSplit(RunningWrite running, ResolvedConfigurationSplit split, JsonObject observed)
     {
         if (observed["writeEvidence"] is not JsonObject evidence ||
@@ -1513,6 +1581,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var stage = durableChange.Stage;
         if (running.Split is not null || running.SplitRestore is not null)
             return FinishSplit(running, stage, result);
+        if (running.PairedPlan is { } pair)
+            return FinishPairedStandalone(running, pair, stage, result);
         if (running.FirstSave is { } firstSave)
             return FinishFirstSave(running, firstSave, stage, result);
         if (running.LoadedAssembly is { } loaded)
@@ -1869,6 +1939,69 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         changes.Finish(id, stage, result.Error == ErrorCode.SwLost ? "sw_lost" : "partial",
             undoAvailable: false, WithBackupDirectory(result, id)).ToResult();
 
+    private ToolResult FinishPairedStandalone(RunningWrite running, PairedStandaloneWritePlan plan,
+        ChangeStage stage, ToolResult result)
+    {
+        if (stage == ChangeStage.Backup)
+            return Finish(running, stage, result.Ok
+                ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The paired executor did not acknowledge the act boundary.")
+                : result);
+        var receipt = result.ToJson();
+        if (result.Ok && stage == ChangeStage.Verifying && running.Boundary?.PlanSha256 is { } planned &&
+            VerifiedPairedReceipt(running.Id, planned, plan, receipt))
+        {
+            var undo = receipt["automaticUndo"] is JsonValue undoFlag && undoFlag.TryGetValue<bool>(out var allowed) && allowed;
+            return changes.Finish(running.Id, stage, running.Paired?.PriorChangeId is null ? "ok" : "restored",
+                undo, undo ? WithUndoRoute(result, running.Id) : WithBackupDirectory(result, running.Id)).ToResult();
+        }
+        if (stage == ChangeStage.Verifying && ReceiptText(receipt, "stage") == "compensated" &&
+            ReceiptText(receipt, "changeId") == running.Id && ReceiptText(receipt, "planHash") == running.Boundary?.PlanSha256 &&
+            MatchesPairedItems(plan, receipt, compensated: true))
+            return changes.Finish(running.Id, stage, "restored", undoAvailable: false,
+                WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyFailed, "The paired operation stopped and its applied changes were restored.")
+                    .WithField("observation", receipt), running.Id)).ToResult();
+        return FinishInterruptedPaired(running.Id, stage, result.Ok
+            ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The paired operation did not verify both exact parts. Both archives were retained.")
+                .WithField("observation", receipt)
+            : result);
+    }
+
+    private static bool VerifiedPairedReceipt(string id, string planHash, PairedStandaloneWritePlan plan, JsonObject receipt) =>
+        ReceiptText(receipt, "stage") == "verified" && ReceiptText(receipt, "changeId") == id &&
+        ReceiptText(receipt, "planHash") == planHash && IsSha256(ReceiptText(receipt, "manifestSha256")) &&
+        MatchesPairedItems(plan, receipt, compensated: false);
+
+    private static bool MatchesPairedItems(PairedStandaloneWritePlan plan, JsonObject receipt, bool compensated)
+    {
+        if (receipt["items"] is not JsonArray { Count: 2 } items)
+            return false;
+        for (var index = 0; index < items.Count; index++)
+        {
+            var approved = index == 0 ? plan.Scope.Edit.First : plan.Scope.Edit.Second;
+            var before = plan.Current[index];
+            var desired = plan.Desired?[index];
+            var expectedLength = compensated ? before.Metres : desired?.Metres ?? approved.Metres;
+            var expectedDirty = compensated ? before.Dirty : desired?.Dirty ?? true;
+            var expectedDigest = compensated ? before.ContentSha256 : desired?.ContentSha256;
+            if (items[index] is not JsonObject item || ReceiptText(item, "path") != approved.Target ||
+                item["disk"]?.Deserialize<WriteFileState>(JsonSerializerOptions.Web) != before.Disk ||
+                item["model"] is not JsonObject model || !IsSha256(ReceiptText(model, "contentSha256")) ||
+                (expectedDigest is not null && ReceiptText(model, "contentSha256") != expectedDigest) ||
+                model["dirty"] is not JsonValue dirty || !dirty.TryGetValue<bool>(out var savedFlag) || savedFlag != expectedDirty ||
+                model["metres"] is not JsonValue length || !length.TryGetValue<double>(out var value) ||
+                !double.IsFinite(value) || Math.Abs(value - expectedLength) > 1e-10)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool HasPairedApproval(ChangeRecord change) => change.Approval is { ValueKind: JsonValueKind.Object } approval &&
+        approval.TryGetProperty(PairedStandaloneWriteRequest.ApprovalField, out _);
+
+    private ToolResult FinishInterruptedPaired(string id, ChangeStage stage, ToolResult result) =>
+        changes.Finish(id, stage, result.Error == ErrorCode.SwLost ? "sw_lost" : "partial",
+            undoAvailable: false, WithBackupDirectory(result, id)).ToResult();
+
     private ToolResult FinishInterruptedLive(string id, ChangeStage stage, ToolResult result)
     {
         var lost = result.Error == ErrorCode.SwLost;
@@ -2105,6 +2238,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public WriteNativeClosure? NativeClosure { get; set; }
         public WriteLoadedAssembly? LoadedAssembly { get; set; }
         public LivePartWriteScope? LivePart { get; init; }
+        public PairedStandaloneScope? Paired { get; init; }
+        public PairedStandaloneWritePlan? PairedPlan { get; set; }
         public LivePartWritePlan? OpenUpgradePlan { get; set; }
         public int? OpenUpgradeTimeoutMinutes { get; init; }
         public LivePartLoadedParent? LoadedChildParent { get; set; }

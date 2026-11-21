@@ -47,6 +47,7 @@ internal sealed record JobRunnerServices(
     public QueryCache? Queries { get; init; }
 
     internal bool LivePartWrites { get; init; }
+    internal bool PairedStandaloneWrites { get; init; }
     internal bool LoadedChildWrites { get; init; }
     internal bool LoadedAssemblyRestores { get; init; }
     internal bool LivePartSaves { get; init; }
@@ -134,6 +135,9 @@ internal sealed class JobRunner(JobRunnerServices services)
             JobKind.Tool when run.Tool == LivePartWriteScope.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == LivePartWriteRequest.Tool => await RunLivePartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == PairedStandaloneScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == PairedStandaloneWriteRequest.Tool => await RunPairedStandaloneAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == CreatedPartWriteScope.Tool => await RunOnStaAsync(run, total,
                 () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == CreatedPartWriteRequest.Tool => await RunCreatedPartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
@@ -553,6 +557,109 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
+    private async Task<ResultMessage> RunPairedStandaloneAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        PairedStandaloneWriteRequest request;
+        try { request = PairedStandaloneWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!services.PairedStandaloneWrites || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The paired standalone executor is unavailable."), JobTiming.Zero);
+        var restoring = request.Plan.Scope.PriorChangeId is not null;
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = restoring ? null : await Task.Run(
+                () => queries.GetOrCompileScript(PairedStandaloneEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    request.Plan.Scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    var readHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var writeHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                    var hidden = new HiddenDoc<ModelDoc2>(readHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var rehearsal = new HiddenDoc<ModelDoc2>(writeHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    using var compensation = new CancellationTokenSource();
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
+                    return LiveStepInputHold.Run(app, instance.Pid, request.Plan.ActiveTarget, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        Apply, services.ReleaseInput, cancel);
+
+                    JsonObject Apply()
+                    {
+                        PairedStandaloneObservation.RequireOwnership(request.Plan.Scope, instance, cancel);
+                        var observation = PairedStandaloneObservation.Take(request.Plan, cancel);
+                        JsonObject? result = null;
+                        try
+                        {
+                            result = PairedStandaloneAct.Run(request, observation, services.DataRoot, caller, hidden,
+                                rehearsal, state.Journal, boundary, restoring ? null : Execute, findings.Add,
+                                AfterMember, StartCompensation, cancel, compensation.Token);
+                            if (result["stage"]?.GetValue<string>() == "verified")
+                            {
+                                try { observation.Remember(request.ChangeId, cancel); }
+                                catch (Exception error) when (PairedStandaloneRestore.IsObservedFailure(error))
+                                {
+                                    result["automaticUndo"] = false;
+                                    findings.Add(new JobFinding("coverageLost", request.Plan.ActiveTarget,
+                                        "The paired live results verified, but the worker could not retain uninterrupted undo observation."));
+                                }
+                            }
+                            return result;
+                        }
+                        finally
+                        {
+                            try { observation.DisposeUnlessRetained(); }
+                            catch (Exception error) when (result is not null && PairedStandaloneRestore.IsObservedFailure(error))
+                            {
+                                result["automaticUndo"] = false;
+                                findings.Add(new JobFinding("coverageLost", request.Plan.ActiveTarget,
+                                    "The worker could not fully release the paired model observation."));
+                            }
+                        }
+                    }
+
+                    void StartCompensation(string detail)
+                    {
+                        services.Log.Event("pairedStandalone.compensation", $"{request.ChangeId}: {detail}");
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                        compensation.CancelAfter(TimeSpan.FromMinutes(2));
+                    }
+
+                    void AfterMember(int member)
+                    {
+#if HOLD_OFF_PROBE
+                        PairedStandaloneProbe.FailAfterFirstMember(app, request, member);
+#endif
+                    }
+
+                    void Execute(IKitRuntime runtime, ScriptParams parameters)
+                    {
+                        var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(runtime, context);
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The paired standalone operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
     private async Task<ResultMessage> RunCreatedPartWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
         CancellationToken cancel)
     {
@@ -854,6 +961,15 @@ internal sealed class JobRunner(JobRunnerServices services)
         var instance = services.Connection.Instance;
         try
         {
+            if (run.Tool == PairedStandaloneScope.Tool)
+            {
+                if (instance is null || !services.PairedStandaloneWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The paired standalone executor is unavailable."), clock.ElapsedMilliseconds);
+                var scope = PairedStandaloneScope.Parse(run.Payload);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
+                return new Outcome(PairedStandalonePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel), null,
+                    clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Tool == FirstSaveWriteScope.Tool)
             {
                 if (instance is null)
@@ -1093,6 +1209,29 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var rehearsalArgs = run.Payload.GetProperty("args");
                 var rehearsalAction = rehearsalArgs.TryGetProperty("action", out var rehearsalName) &&
                     rehearsalName.ValueKind == JsonValueKind.String ? rehearsalName.GetString() : null;
+                if (rehearsalAction == "archiveRetainedPairedFailure")
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var archiveHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var privateHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
+                    var archive = new HiddenDoc<ModelDoc2>(archiveHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var writable = new HiddenDoc<ModelDoc2>(privateHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
+                    var retained = LiveStepInputHold.Run(app, instance.Pid, "Retain the exact disposable partial pair", run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
+                        hold => PairedStandaloneRetainedProbe.Run(instance, services.DataRoot, rehearsalArgs, archive, writable,
+                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel), services.ReleaseInput, cancel);
+                    return new Outcome(retained, null, clock.ElapsedMilliseconds, 0, null);
+                }
+                if (rehearsalAction == "armPairedStandaloneAfterFirst")
+                {
+                    var arguments = new Payload(rehearsalArgs, rehearsalAction);
+                    _ = arguments.RequiredString("action");
+                    var folder = Guid.ParseExact(arguments.RequiredString("folder"), "N");
+                    arguments.RejectUnknown();
+                    var armed = PairedStandaloneProbe.ArmFirstMemberFailure((ISldWorks)instance.App, folder, cancel);
+                    return new Outcome(armed, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (rehearsalAction == "rehearsePairedStandaloneReload")
                 {
                     var arguments = new Payload(rehearsalArgs, rehearsalAction);

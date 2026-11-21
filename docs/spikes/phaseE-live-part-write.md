@@ -400,3 +400,28 @@ when sharing denied a strict pin on an already open original. The
 successful rehearsal copied the originals through the shared read path
 and pinned the independently reopened private copies. Evidence is
 `C:\SwAgentBuild\e2-open-upgrade-candidate\paired-standalone-reload-02.json`.
+
+The first registered candidate write `c_01M7Z5RFTG977QVHJ9QXX1EPGV`
+used the ordinary two-part approval and independently reopened all four
+native baseline archives. It changed the first part to a dirty 22 mm
+result, then stopped at endpoint verification. The untouched second
+part remained clean at 20 mm. Both saved files retained their exact
+identities and hashes. The worker recorded a partial receipt with no
+automatic undo and kept all four archives and the pre-act seal. It
+preserved the live first part when its calculated geometry hash differed
+from its private rehearsal.
+
+An independent native diagnostic captured and reopened the exact dirty
+first result, retaining SHA-256
+`F0E9DC1E49FC6E225BA6B4D88BA135D4279E1E354D615DEFEE3EFD6C7F7AE3F6`.
+The visible first part and private rehearsal had identical feature
+names, material, units, appearance and full native structure
+measurements. Their native solids had coincident topology and
+orientation. The raw mass-property hashes differed between the
+visible result and the independently rebuilt copies, and across the
+two rehearsals. The retained copy of the actual result matched its visible source. The
+diagnostic retained the actual live result before closing either
+fixture. Final registered inventory was empty. Evidence is
+`public-paired-standalone-01.json` and
+`paired-standalone-retained-diagnosis-01.json` under
+`C:\SwAgentBuild\e2-open-upgrade-candidate`.
