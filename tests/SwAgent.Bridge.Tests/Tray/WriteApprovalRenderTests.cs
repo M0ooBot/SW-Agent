@@ -47,7 +47,8 @@ public sealed class WriteApprovalRenderTests
             Assert.Equal("Replace Milling fixture.step?", heading.Text);
             Assert.False(window.ShowActivated);
             Assert.True(window.Topmost);
-            Assert.False(window.ShowInTaskbar);
+            Assert.True(window.ShowInTaskbar);
+            Assert.Null(window.Owner);
             Assert.False(confirm.IsDefault);
             Assert.False(confirm.Focusable);
             Assert.True(WriteApprovalWindow.BlocksApprovalKey(Key.Enter));
