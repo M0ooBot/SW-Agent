@@ -35,8 +35,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         RunSubmissionAsync(session, new ExportSubmission(original, request), inlineWindow, clientCancel);
 
     public Task<ToolResult> InspectDocumentWriteAsync(AgentSession session, DocumentWriteInspection request, JsonElement original,
-        TimeSpan inlineWindow, CancellationToken clientCancel) =>
-        RunSubmissionAsync(session, new DocumentSubmission(original, request), inlineWindow, clientCancel);
+        TimeSpan inlineWindow, CancellationToken clientCancel, LivePartDimensionEdit? edit = null) =>
+        RunSubmissionAsync(session, new DocumentSubmission(original, request, edit), inlineWindow, clientCancel);
 
     public Task<ToolResult> UndoAsync(AgentSession session, string id, JsonElement original,
         TimeSpan inlineWindow, CancellationToken clientCancel) =>
@@ -351,6 +351,10 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 if (active is { Stage: ChangeStage.Queued or ChangeStage.Preflight or ChangeStage.Confirming or ChangeStage.Backup } change)
                     changes.Finish(change.Id, change.Stage, "cancelled", undoAvailable: false,
                         ToolResult.Failure(ErrorCode.Cancelled, "The bridge restarted before any write was dispatched."));
+                else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying or ChangeStage.NeedsRecovery or ChangeStage.RestorePending }
+                    live && HasLiveApproval(live))
+                    FinishInterruptedLive(live.Id, live.Stage, ToolResult.Failure(ErrorCode.BridgeRestarted,
+                        "The bridge restarted before the live part operation could be verified."));
                 else if (active is { Stage: ChangeStage.Acting or ChangeStage.Verifying } dryRun && IsPackagedDryRun(dryRun))
                     changes.Finish(dryRun.Id, dryRun.Stage, "verify_incomplete", undoAvailable: false,
                         WithBackupDirectory(ToolResult.Failure(ErrorCode.VerifyIncomplete,
@@ -387,6 +391,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
                 WritePreflightRequest? export = null;
                 WriteRecoveryRequest? previous = null;
+                LivePartWriteScope? livePart = null;
                 PackageSubmission? package = null;
                 ResolvedPackagedFileWrite? packagedExport = null;
                 PackagedFileProvenance? provenance = null;
@@ -422,11 +427,21 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 }
                 else if (request is DocumentSubmission document)
                 {
-                    if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "Update the attached worker to inspect live document writes."));
-                    preflight = (document.Scope with { Instance = instance }).ToPayload();
-                    (preflightTool, publicTool, summary) = (DocumentWriteInspection.Tool, SnippetRequest.Tool,
-                        "Inspect live document write scope");
+                    if (document.Edit is { } edit &&
+                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability))
+                    {
+                        livePart = new(instance, edit);
+                        preflight = livePart.ToPayload();
+                        (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, SnippetRequest.Tool, "Inspect in-memory part edit");
+                    }
+                    else
+                    {
+                        if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.DocumentWriteInspection))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "Update the attached worker to inspect live document writes."));
+                        preflight = (document.Scope with { Instance = instance }).ToPayload();
+                        (preflightTool, publicTool, summary) = (DocumentWriteInspection.Tool, SnippetRequest.Tool,
+                            "Inspect live document write scope");
+                    }
                 }
                 else if (request is PackageSubmission script)
                 {
@@ -440,38 +455,55 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 else
                 {
                     var restore = (RestoreSubmission)request;
-                    if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed file restore is unavailable on the attached worker."));
                     if (changes.Find(restore.PriorChangeId) is not { } prior)
                         return (null, ToolResult.Failure(ErrorCode.NotFound, $"No durable change has the id {restore.PriorChangeId}."));
                     if (prior.Stage != ChangeStage.Done || !prior.UndoAvailable || prior.Approval is null)
                         return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    var target = ApprovedOutput(prior, instance);
-                    var verified = prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) &&
-                        prior.Outcome is "ok" or "restored" or "verify_failed" or "verify_incomplete";
-                    var partialBatch = target.Request.NativeBatch is not null && prior.Outcome == "partial" &&
-                        prior.Stages.Any(step => step.Stage == ChangeStage.Acting);
-                    if (!verified && !partialBatch)
-                        return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
-                    previous = target.Request;
-                    provenance = target.Package;
-                    if (previous.NativePart &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
-                    if (previous.NativeBatch is not null &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPartBatch))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a batch of closed native parts."));
-                    if (previous.NativeClosure is not null &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativePartClosure))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a linked native part."));
-                    if (previous.NativeOutput &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepImport))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a created native part."));
-                    if (provenance is not null &&
-                        !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(provenance)))
-                        return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore this packaged file write."));
-                    preflight = previous.ToPayload();
-                    (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect backup restore scope");
+                    if (HasLiveApproval(prior))
+                    {
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, LivePartWriteScope.Capability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed live part restore is unavailable on the attached worker."));
+                        var approved = LivePartWriteRequest.Parse(prior.Approval.Value);
+                        if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
+                            approved.Plan.Scope.Instance != new InstanceRef(prior.Instance.Pid, prior.Instance.Started) ||
+                            prior.Report is not { } receipt || ReceiptText(receipt, "manifestSha256") is not { } manifestHash ||
+                            !IsSha256(manifestHash))
+                            throw new ArgumentException("The retained approval does not identify the original live part change.");
+                        livePart = new(instance, approved.Plan.Scope.Edit, prior.Id, approved.PlanHash, manifestHash);
+                        preflight = livePart.ToPayload();
+                        (preflightTool, publicTool, summary) = (LivePartWriteScope.Tool, UndoTool, "Inspect live part backup restore");
+                    }
+                    else
+                    {
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.ClosedStepRestore))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed file restore is unavailable on the attached worker."));
+                        var target = ApprovedOutput(prior, instance);
+                        var verified = prior.Stages.Any(step => step.Stage == ChangeStage.Verifying) &&
+                            prior.Outcome is "ok" or "restored" or "verify_failed" or "verify_incomplete";
+                        var partialBatch = target.Request.NativeBatch is not null && prior.Outcome == "partial" &&
+                            prior.Stages.Any(step => step.Stage == ChangeStage.Acting);
+                        if (!verified && !partialBatch)
+                            return (null, ToolResult.Failure(ErrorCode.StaleChange, "This change does not identify an eligible retained backup."));
+                        previous = target.Request;
+                        provenance = target.Package;
+                        if (previous.NativePart &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPart))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a closed native part."));
+                        if (previous.NativeBatch is not null &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativeClosedPartBatch))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a batch of closed native parts."));
+                        if (previous.NativeClosure is not null &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.NativePartClosure))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a linked native part."));
+                        if (previous.NativeOutput &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, WriteCapabilities.PackagedStepImport))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore a created native part."));
+                        if (provenance is not null &&
+                            !HasCapability(supervisor, instance, supervisor.WorkerGeneration, PackagedCapability(provenance)))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The attached worker cannot restore this packaged file write."));
+                        preflight = previous.ToPayload();
+                        (preflightTool, publicTool, summary) = (WriteRecoveryRequest.RestorePreviewTool, UndoTool, "Inspect backup restore scope");
+                    }
                 }
                 var owner = new ChangeOwner(session.SessionId, session.DisplayClient);
                 var frozen = JsonSerializer.SerializeToElement(new
@@ -489,7 +521,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 var job = slot.Scheduler.Submit(new JobRequest(session.SessionId, preflightTool, JobKind.Tool,
                     preflight, session.Caller, ToolDispatcher.ReadToolDeadlines));
                 var running = new RunningWrite(admitted.Id, job, session, instance, export, previous, package,
-                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration);
+                    packagedExport, provenance, request.Original, supervisor.WorkerGeneration) { LivePart = livePart };
                 _running = running;
                 running.Completion = CompleteAsync(running);
                 return (running, null);
@@ -522,19 +554,21 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (running.Job.Request.Tool == DocumentWriteInspection.Tool)
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
-            var capability = running.Package is not null ? WriteCapabilities.PackageStepDryRun :
+            var capability = running.LivePart is not null ? LivePartWriteScope.Capability :
+                running.Package is not null ? WriteCapabilities.PackageStepDryRun :
                 running.Export?.NativeBatch == true || running.PreviousOutput?.NativeBatch is not null ? WriteCapabilities.NativeClosedPartBatch :
                 running.Export?.NativeEdit is not null || running.PreviousOutput?.NativePart == true ? WriteCapabilities.NativeClosedPart :
                 running.PreviousOutput is null ? WriteCapabilities.ClosedStep : WriteCapabilities.ClosedStepRestore;
             if (!HasCurrentCapability())
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.BridgeUnavailable,
-                    "The closed export checks completed. A confirmed write executor is unavailable; no snippet was executed.")
+                    "Preflight finished, but the guarded write executor is unavailable.")
                     .WithField("preflight", check.ToJson()));
             PreparedWrite prepared;
             try
             {
                 var observed = check.ToJson();
-                prepared = running.Package is { } package ? PreparePackage(running, package, observed) :
+                prepared = running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
+                    running.Package is { } package ? PreparePackage(running, package, observed) :
                     running.PreviousOutput is { } previous ? PrepareRestore(running, previous, observed) : PrepareExport(running, observed);
             }
             catch (Exception error) when (error is ArgumentException or JsonException)
@@ -548,7 +582,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (prepared.Display is { } display)
             {
                 if (presenter is null)
-                    return Finish(running, expected, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The required file change approval could not be displayed."));
+                    return Finish(running, expected, ToolResult.Failure(ErrorCode.BridgeUnavailable, "The required write approval could not be displayed."));
                 lock (_gate)
                 {
                     if (running.Cancellation.IsCancellationRequested)
@@ -721,6 +755,40 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             plan.ExistingOutput is null ? "Create" : "Replace", destination, code, paths, plan.OutputFolder, intent.PlanHash)
             with { LiveSourceToken = plan.LiveSourceToken };
         return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
+    private PreparedWrite PrepareLivePart(RunningWrite running, LivePartWriteScope scope, JsonObject observed)
+    {
+        if (observed[LivePartWriteRequest.ApprovalField] is not { } evidence ||
+            LivePartWritePlan.Read(evidence) is not { } plan || plan.Scope != scope)
+            throw new ArgumentException("The observed live target differs from the requested scope.");
+        var nonce = Guid.NewGuid();
+        var intent = new LivePartWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
+        var payload = intent.ToPayload();
+        _ = LivePartWriteRequest.Parse(payload);
+        if (scope.PriorChangeId is not { } previous)
+            return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, null);
+
+        var target = scope.Edit.Target;
+        var history = Path.Combine(backupsDirectory, previous);
+        var current = Path.Combine(backupsDirectory, running.Id);
+        var restoreLive = Path.Combine(history, "live-baseline.SLDPRT");
+        var restoreDisk = plan.RestoreLive == plan.RestoreDisk ? restoreLive : Path.Combine(history, "backup.SLDPRT");
+        var purpose = FormattableString.Invariant(
+            $"Close and reopen the part at its current path. Replace its saved file and restore {scope.Edit.Dimension} from {plan.LiveMetres:G17} m to {plan.RestoreMetres:G17} m.");
+        if (plan.Dirty)
+            purpose += " Unsaved content in the current window will be displaced and backed up.";
+        if (plan.RestoreDirty)
+            purpose += " Reapply the archived dimension in memory after reopening the saved file.";
+        var review = Approval(running, "restore live part from backup", purpose, "Restore", target, null,
+        [
+            new("Close and reopen", target, plan.Disk.Sha256),
+            new("Saved file to publish", restoreDisk, plan.RestoreDisk!.Sha256),
+            new("Live state to restore", restoreLive, plan.RestoreLive!.Sha256),
+            new("Recoverable saved file before restore", Path.Combine(current, "backup.SLDPRT"), plan.Disk.Sha256),
+            new("Recoverable live copy before restore", Path.Combine(current, "live-baseline.SLDPRT"), null),
+        ], Path.GetDirectoryName(target)!, intent.PlanHash, 1);
+        return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
     }
 
     private PreparedWrite PrepareNativeBatch(RunningWrite running, JsonObject observed)
@@ -915,6 +983,24 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     private ToolResult FinishAct(RunningWrite running, ToolResult result)
     {
         var stage = changes.Find(running.Id)?.Stage ?? throw new IOException("The approved change record disappeared.");
+        if (running.LivePart is { } part)
+        {
+            if (stage == ChangeStage.Backup)
+                return Finish(running, stage, result.Ok
+                    ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker did not acknowledge the live part act boundary.")
+                    : result);
+            var receipt = result.ToJson();
+            if (!result.Ok || stage != ChangeStage.Verifying || ReceiptText(receipt, "stage") != "verified" ||
+                ReceiptText(receipt, "planHash") != running.Boundary?.PlanSha256 ||
+                ReceiptText(receipt, "changeId") != running.Id ||
+                !IsSha256(ReceiptText(receipt, "manifestSha256")) ||
+                !PathIdentity.Comparer.Equals(ReceiptText(receipt, "target"), part.Edit.Target))
+                return FinishInterruptedLive(running.Id, stage, result.Ok
+                    ? ToolResult.Failure(ErrorCode.VerifyIncomplete, "The worker receipt does not verify the approved live part.")
+                    : result);
+            return changes.Finish(running.Id, stage, part.PriorChangeId is null ? "ok" : "restored",
+                undoAvailable: true, WithUndoRoute(result, running.Id)).ToResult();
+        }
         if (running.Package is { Binding: { DryRun: true } binding })
             return FinishDryRun(running, stage, result, binding);
         if (stage == ChangeStage.Acting)
@@ -957,6 +1043,20 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         }
         return Finish(running, stage, result);
     }
+
+    private static bool HasLiveApproval(ChangeRecord change) => change.Approval is { } approval &&
+        approval.ValueKind == JsonValueKind.Object && approval.TryGetProperty(LivePartWriteRequest.ApprovalField, out _);
+
+    private ToolResult FinishInterruptedLive(string id, ChangeStage stage, ToolResult result)
+    {
+        var lost = result.Error == ErrorCode.SwLost;
+        var report = WithBackupDirectory(result, id)
+            .WithField("liveBackup", JsonValue.Create(Path.Combine(backupsDirectory, id, "live-baseline.SLDPRT"))!)
+            .WithField("diskBackup", JsonValue.Create(Path.Combine(backupsDirectory, id, "backup.SLDPRT"))!);
+        return changes.Finish(id, stage, lost ? "sw_lost" : "partial", undoAvailable: false, report).ToResult();
+    }
+
+    private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
 
     private ToolResult FinishDryRun(RunningWrite running, ChangeStage stage, ToolResult result, PackageWriteBinding binding)
     {
@@ -1098,7 +1198,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
 
     private abstract record Submission(JsonElement Original);
     private sealed record ExportSubmission(JsonElement Original, WritePreflightRequest Scope, ResolvedPackagedFileWrite? Package = null) : Submission(Original);
-    private sealed record DocumentSubmission(JsonElement Original, DocumentWriteInspection Scope) : Submission(Original);
+    private sealed record DocumentSubmission(JsonElement Original, DocumentWriteInspection Scope, LivePartDimensionEdit? Edit) : Submission(Original);
     private sealed record RestoreSubmission(JsonElement Original, string PriorChangeId) : Submission(Original);
     private sealed record PackageSubmission(JsonElement Original, PackageWriteBinding Binding, int TimeoutMinutes) : Submission(Original);
 
@@ -1123,6 +1223,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         public CancellationTokenSource Cancellation { get; } = new();
         public WriteBoundaryIdentity? Boundary { get; set; }
         public WriteNativeClosure? NativeClosure { get; set; }
+        public LivePartWriteScope? LivePart { get; init; }
         public Task<ToolResult> Completion { get; set; } = null!;
     }
 }

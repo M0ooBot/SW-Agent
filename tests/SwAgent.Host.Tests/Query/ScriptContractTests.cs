@@ -77,6 +77,25 @@ public sealed class ScriptContractTests
     }
 
     [Fact]
+    public async Task The_live_part_facade_compiles_without_exposing_save_or_a_read_context_grant()
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(LivePartDimensionEdit.Code, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var save = cache.GetOrCompileScript("""Kit.Docs.EditOpenPart(@"C:\Work\part.sldprt", part => Kit.Docs.Save(part));""", cancel);
+        Assert.False(save.Succeeded);
+        using var direct = cache.GetOrCompileScript("""Kit.Docs.EditOpenPart(@"C:\Work\part.sldprt", _ => { });""", cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains("no live-part edit grant", error.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void Cache_keeps_full_api_scripts_out_of_the_query_contract()
     {
         using var compiler = new QueryCompiler();

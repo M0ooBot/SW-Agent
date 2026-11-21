@@ -108,7 +108,11 @@ internal static class Program
                     WriteCapabilities.PackagedNativeFeature,
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
-                    WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource] : [],
+                    WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource,
+#if LIVE_PART_WRITE_CANDIDATE
+                    LivePartWriteScope.Capability,
+#endif
+                ] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,
             RecoveringInstance = options.RecoveringInstance,

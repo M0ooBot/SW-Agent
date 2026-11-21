@@ -66,12 +66,16 @@ public sealed class KitReferenceAssemblyTests
     [InlineData(typeof(Kit.Docs), nameof(Kit.Docs.Save), "curves-08-rebuild-once")]
     [InlineData(typeof(Kit.Docs), nameof(Kit.Docs.Export), "files-04-export-a-body-to-step")]
     [InlineData(typeof(Kit.Docs), nameof(Kit.Docs.ImportStepPart), "files-01-batch-convert-step")]
-    [InlineData(typeof(Kit.Features), nameof(Kit.Features.SetDrivingDimension), "features-04-read-a-features-dimensions")]
+    [InlineData(typeof(Kit.Features), nameof(Kit.Features.SetDrivingDimension), "features-04-read-a-features-dimensions", typeof(ClosedPartEditor))]
     [InlineData(typeof(Kit.Select), nameof(Kit.Select.WithFeature), "reading-04-read-the-selection")]
-    public void Kit_members_link_to_the_recipe_that_exercises_their_granted_operation(Type type, string method, string entry)
+    public void Kit_members_link_to_the_recipe_that_exercises_their_granted_operation(Type type, string method, string entry,
+        Type? firstParameter = null)
     {
-        Assert.Equal(entry, type.GetMethod(method)!.GetCustomAttribute<EntryAttribute>()?.Id);
-        var member = "M:" + type.FullName!.Replace('+', '.') + "." + method + "(";
+        var reflected = type.GetMethods().Single(candidate => candidate.Name == method &&
+            (firstParameter is null || candidate.GetParameters().FirstOrDefault()?.ParameterType == firstParameter));
+        Assert.Equal(entry, reflected.GetCustomAttribute<EntryAttribute>()?.Id);
+        var member = "M:" + type.FullName!.Replace('+', '.') + "." + method + "(" +
+            (firstParameter is null ? "" : firstParameter.FullName + ",");
         Assert.Equal(entry, LinkedEntry(KitReferenceMembers().Single(element =>
             ((string?)element.Attribute("name"))?.StartsWith(member, StringComparison.Ordinal) == true)));
     }

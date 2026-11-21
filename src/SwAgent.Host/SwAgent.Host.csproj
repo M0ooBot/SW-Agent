@@ -24,6 +24,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true'">
     <DefineConstants>$(DefineConstants);HOLD_OFF_PROBE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.swcommands">

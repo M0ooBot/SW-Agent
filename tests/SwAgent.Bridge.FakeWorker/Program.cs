@@ -96,6 +96,8 @@ internal static class Program
     private static bool _closedStepPreferences;
     private static bool _nativeClosedPart;
     private static string? _documentRefusal;
+    private static bool _livePartEdit;
+    private static bool _fakeLiveDirty;
     private static bool _packagedNativeClosedPart;
     private static bool _packagedNativeFeature;
     private static bool _wrongPackagedReceipt;
@@ -157,6 +159,7 @@ internal static class Program
                 case "--fake-recovery": recovery = args[++i]; break;
                 case "--fake-attached": attached = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--fake-document-refusal": _documentRefusal = args[++i]; break;
+                case "--fake-live-part-edit": _livePartEdit = true; break;
                 case "--fake-attach-later":
                     attachLater = (int.Parse(args[++i], CultureInfo.InvariantCulture), int.Parse(args[++i], CultureInfo.InvariantCulture));
                     break;
@@ -282,6 +285,8 @@ internal static class Program
                 if (_packagedStepExport || _packagedNativeClosedPart || _packagedNativeFeature)
                     capabilities.Add(WriteCapabilities.ScopedFileScripts);
                 capabilities.Add(WriteCapabilities.DocumentWriteInspection);
+                if (_livePartEdit)
+                    capabilities.Add(LivePartWriteScope.Capability);
                 Send(new ReadyMessage("0.1.0", _attached is null ? ConnectionState.NoSolidWorks : ConnectionState.Attached,
                     capabilities.Count == 0 ? null : capabilities));
                 if (_attached is not null)
@@ -608,6 +613,21 @@ internal static class Program
                 var document = DocumentWriteInspection.Parse(run.Payload);
                 return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.PreflightFailed,
                     _documentRefusal ?? $"Inspected {document.Effect} targets: {string.Join(", ", document.Targets)}."), JobTiming.Zero);
+            case LivePartWriteScope.Tool when _livePartEdit:
+                var liveScope = LivePartWriteScope.Parse(run.Payload);
+                var disk = new WriteFileState(new(1, 1, 1), 100, new string('a', 64));
+                var live = new WriteFileState(new(1, 2, 3), 110, new string('b', 64));
+                var currentMetres = _fakeLiveDirty ? 0.022 : 0.020;
+                var livePlan = liveScope.PriorChangeId is null
+                    ? new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty)
+                    : new LivePartWritePlan(liveScope, new string('c', 64), disk, currentMetres, _fakeLiveDirty,
+                        _fakeLiveDirty ? live : disk, live, _fakeLiveDirty ? 0.020 : 0.022, RestoreDirty: !_fakeLiveDirty);
+                return Value(run, new { summary = "Observed an eligible live part.", livePartPlan = livePlan.ToJson() });
+            case LivePartWriteRequest.Tool when _livePartEdit:
+                var liveAct = LivePartWriteRequest.Parse(run.Payload);
+                _fakeLiveDirty = liveAct.Plan.Scope.PriorChangeId is null || liveAct.Plan.RestoreDirty;
+                return FakeWriteAct(run, liveAct.ChangeId, liveAct.OwnerSessionId, liveAct.Nonce, liveAct.PlanHash,
+                    liveAct.Plan.Scope.Instance, "", null, cancel, liveTarget: liveAct.Plan.Scope.Edit.Target);
             case WritePreflightRequest.Tool:
                 var scope = WritePreflightRequest.Parse(run.Payload);
                 if (scope.OutputFolder.EndsWith("output-slow", StringComparison.Ordinal))
@@ -734,7 +754,7 @@ internal static class Program
         }.OrderBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray();
 
     private static ResultMessage FakeWriteAct(RunMessage run, string changeId, string owner, string nonce, string planHash,
-        InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel)
+        InstanceRef instance, string fileName, PackagedFileProvenance? package, CancellationToken cancel, string? liveTarget = null)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, changeId, owner, instance,
             Guid.ParseExact(nonce, "N"), _wrongApproval ? new string('c', 64) : planHash);
@@ -751,6 +771,9 @@ internal static class Program
             return ResultMessage.Failure(run.JobId, new JobError(ErrorCode.VerifyFailed, "Measured a bad output."), JobTiming.Zero);
         if (_verifyCrash)
             Environment.Exit(3);
+        if (liveTarget is not null)
+            return Value(run, new { summary = "Verified the live part.", stage = "verified", planHash, changeId,
+                target = liveTarget, manifestSha256 = new string('D', 64) });
         if (package is null)
             return Value(run, new { stage = "verified", planHash, fileName });
         return Value(run, new

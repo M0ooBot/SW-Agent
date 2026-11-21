@@ -102,6 +102,14 @@ public static partial class Kit
             EditRuntime().EditClosedPart(source, edit);
         }
 
+        /// <summary>Edits the approved open part in memory.</summary>
+        public static void EditOpenPart(SwPath source, Action<LivePartEditor> edit)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(edit);
+            LiveEditRuntime().EditOpenPart(source, edit);
+        }
+
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>
@@ -216,6 +224,16 @@ public static partial class Kit
             EditRuntime().SetDrivingDimension(document, name, metres);
         }
 
+        /// <summary>Sets an approved driving length during an in-memory part batch.</summary>
+        public static void SetDrivingDimension(LivePartEditor document, string name, double metres)
+        {
+            ArgumentNullException.ThrowIfNull(document);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            if (!double.IsFinite(metres))
+                throw new ArgumentOutOfRangeException(nameof(metres), "A driving dimension value must be finite.");
+            LiveEditRuntime().SetDrivingDimension(document, name, metres);
+        }
+
         /// <summary>Finds a feature by exact, case-sensitive name, including sub-features in the bounded tree walk.</summary>
         /// <param name="document">A currently open model in the verified scope.</param>
         /// <param name="name">The feature's name as displayed by SolidWorks.</param>
@@ -240,6 +258,20 @@ public static partial class Kit
     {
         ArgumentNullException.ThrowIfNull(document);
         return EditRuntime().BeginBatch(document);
+    }
+
+    /// <summary>Starts an in-memory part batch whose disposal rebuilds the part once.</summary>
+    public static IDisposable Batch(LivePartEditor document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return LiveEditRuntime().BeginBatch(document);
+    }
+
+    private static ILivePartEditRuntime LiveEditRuntime()
+    {
+        var runtime = KitRuntime.Required;
+        runtime.Cancel.ThrowIfCancellationRequested();
+        return runtime as ILivePartEditRuntime ?? throw new InvalidOperationException("This job has no live-part edit grant.");
     }
 
     private static IClosedPartEditRuntime EditRuntime()

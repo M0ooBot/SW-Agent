@@ -1,0 +1,60 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
+using Xunit;
+
+namespace SwAgent.Core.Tests.Ipc;
+
+public sealed class LivePartWriteRequestTests
+{
+    private const string Part = @"C:\models\open-part.SLDPRT";
+    private const string Change = "c_01M7Y8RWXCNDF2ENQG4FWRFX7Y";
+    private static readonly InstanceRef Instance = new(42, DateTimeOffset.UnixEpoch);
+    private static readonly LivePartDimensionEdit Edit = new(Part, "D1@Boss-Extrude1", 0.022);
+    private static readonly WriteFileState Disk = new(new(1, 2, 3), 1100, new string('A', 64));
+
+    [Fact]
+    public void Only_the_reviewed_kit_body_binds()
+    {
+        var valid = Snippet(LivePartDimensionEdit.Code, [Part]);
+        var inspection = DocumentWriteInspection.Bind(valid, CallerInfo.Windows, null);
+        Assert.Equal(Edit, LivePartDimensionEdit.Bind(valid, inspection));
+
+        var rawSave = Snippet(LivePartDimensionEdit.Code + " ctx.App.ActiveDoc.Save3(0, ref e, ref w);", [Part]);
+        Assert.Null(LivePartDimensionEdit.Bind(rawSave, inspection));
+    }
+
+    [Theory]
+    [InlineData("doc:Part1")]
+    [InlineData(@"C:\models\other.SLDASM")]
+    public void Refuses_unsupported_target_identities_for_the_reviewed_body(string target)
+    {
+        var snippet = Snippet(LivePartDimensionEdit.Code, [target]);
+        var inspection = DocumentWriteInspection.Bind(snippet, CallerInfo.Windows, null);
+        Assert.Throws<ArgumentException>(() => LivePartDimensionEdit.Bind(snippet, inspection));
+    }
+
+    [Fact]
+    public void Restore_approval_hash_binds_both_observed_archives()
+    {
+        var live = new WriteFileState(new(1, 4, 5), 1200, new string('B', 64));
+        var scope = new LivePartWriteScope(Instance, Edit, "c_01M7Y8AA3Y6ASY1TV5N3MY9Y68", new string('C', 64), new string('E', 64));
+        var plan = new LivePartWritePlan(scope, new string('D', 64), Disk, 0.022, true, Disk, live, 0.020, false);
+        var request = new LivePartWriteRequest(Change, "session", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
+        Assert.Equal(request, LivePartWriteRequest.Parse(request.ToPayload()));
+
+        var tampered = JsonNode.Parse(request.ToPayload().GetRawText())!;
+        tampered[LivePartWriteRequest.ApprovalField]!["restoreMetres"] = 0.025;
+        Assert.Throws<ArgumentException>(() => LivePartWriteRequest.Parse(JsonSerializer.SerializeToElement(tampered)));
+    }
+
+    private static JsonElement Snippet(string code, string[] targets) => JsonSerializer.SerializeToElement(new
+    {
+        code,
+        purpose = "Change the live extrusion length",
+        effects = "edits-open-document",
+        targets,
+        @params = new { dimension = Edit.Dimension, metres = Edit.Metres },
+    });
+}

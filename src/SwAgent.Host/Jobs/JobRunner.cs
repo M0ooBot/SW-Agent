@@ -46,6 +46,8 @@ internal sealed record JobRunnerServices(
     /// <summary>The compiled-query cache <c>sw_query</c> compiles through; without one, queries are refused.</summary>
     public QueryCache? Queries { get; init; }
 
+    internal bool LivePartWrites { get; init; }
+
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
     public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
 
@@ -108,6 +110,9 @@ internal sealed class JobRunner(JobRunnerServices services)
                 () => ExecutePackageDryRunPreflight(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == PackageDryRunActRequest.Tool => await RunPackageDryRunAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteActRequest.Tool => await RunWriteActAsync(run, total, findings, cancel).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == LivePartWriteScope.Tool => await RunOnStaAsync(run, total,
+                () => ExecuteWritePreflight(run, cancel)).ConfigureAwait(false),
+            JobKind.Tool when run.Tool == LivePartWriteRequest.Tool => await RunLivePartWriteAsync(run, total, findings, cancel).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRestoreRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRestore(run, findings, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.Tool => await RunOnStaAsync(run, total, () => ExecuteWriteRecovery(run, cancel)).ConfigureAwait(false),
             JobKind.Tool when run.Tool == WriteRecoveryRequest.RestorePreviewTool => await RunOnStaAsync(run, total,
@@ -334,6 +339,62 @@ internal sealed class JobRunner(JobRunnerServices services)
         }, findings, cancel);
     }
 
+    private async Task<ResultMessage> RunLivePartWriteAsync(RunMessage run, Stopwatch total, List<JobFinding> findings,
+        CancellationToken cancel)
+    {
+        LivePartWriteRequest request;
+        try { request = LivePartWriteRequest.Parse(run.Payload); }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
+        }
+        if (!services.LivePartWrites || services.Queries is not { } queries)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), JobTiming.Zero);
+
+        var restoring = request.Plan.Scope.PriorChangeId is not null;
+        services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
+        try
+        {
+            using var compiled = restoring ? null : await Task.Run(
+                () => queries.GetOrCompileScript(LivePartDimensionEdit.Code, cancel), CancellationToken.None).ConfigureAwait(false);
+            if (compiled is { Succeeded: false })
+                return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message), JobTiming.Zero);
+            return await RunOnStaAsync(run, total, () =>
+            {
+                var scope = request.Plan.Scope;
+                var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
+                    scope.Instance, Guid.ParseExact(request.Nonce, "N"), request.PlanHash);
+                return ExecuteControlledWrite(run, identity, (instance, boundary) =>
+                {
+                    var app = (ISldWorks)instance.App;
+                    var state = services.StateFor(instance);
+                    var host = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started);
+                    var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
+                        services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
+                    var caller = CallerContext.FromCallerInfo(run.Caller);
+                    return LiveStepInputHold.Run(app, instance.Pid, scope.Edit.Target, run,
+                        TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                        () => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
+                            boundary, Execute, findings.Add, cancel), services.ReleaseInput, cancel);
+
+                    void Execute(IKitRuntime runtime, ScriptParams parameters)
+                    {
+                        WaitForTestDelay(cancel);
+                        var context = new ScriptContext(app, parameters, dryRun: false, document: null,
+                            new ScriptJobReporter(run.JobId, services.Log, services.Send,
+                                claim => findings.Add(new JobFinding(claim.Kind, claim.Identity, claim.Evidence))),
+                            value => QueryResultWalker.CaptureScriptResult(value, caller, cancel), cancel);
+                        compiled!.Query!.ExecuteScript(runtime, context);
+                    }
+                }, findings, cancel);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return Failed(run, new JobError(ErrorCode.Cancelled, "The live part operation was cancelled."), JobTiming.Zero);
+        }
+    }
+
     // The Debug acceptance switch can hold an acknowledged act before it executes the script.
     private void WaitForTestDelay(CancellationToken cancel)
     {
@@ -437,6 +498,16 @@ internal sealed class JobRunner(JobRunnerServices services)
         var instance = services.Connection.Instance;
         try
         {
+            if (run.Tool == LivePartWriteScope.Tool)
+            {
+                if (instance is null)
+                    return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
+                if (!services.LivePartWrites)
+                    return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), clock.ElapsedMilliseconds);
+                var scope = LivePartWriteScope.Parse(run.Payload);
+                var observed = LivePartWritePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel);
+                return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Tool == DocumentWriteInspection.Tool)
             {
                 if (instance is null)

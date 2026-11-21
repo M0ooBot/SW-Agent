@@ -50,6 +50,12 @@ internal sealed record ReadWriteOverlap(string ChangeId, string Stage, string Sc
         if (Property(request, "scope") is not { ValueKind: JsonValueKind.Object } scope)
             return false;
 
+        if (Text(Property(Property(scope, "edit"), "target")) is { } livePart)
+        {
+            files.Add(livePart);
+            return true;
+        }
+
         if (Property(scope, "targets") is { ValueKind: JsonValueKind.Array } targets)
         {
             foreach (var path in targets.EnumerateArray())

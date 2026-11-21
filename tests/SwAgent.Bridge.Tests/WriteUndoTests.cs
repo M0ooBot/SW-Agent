@@ -20,6 +20,85 @@ public sealed class WriteUndoTests
     private static readonly string[] Targets = [Source];
 
     [Fact]
+    public async Task Live_edit_and_two_explicit_restores_use_the_same_durable_gate()
+    {
+        var presenter = new Presenter();
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-live-part-edit"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+            WriteApprovalPresenter = presenter,
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (reply, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = LivePartDimensionEdit.Code,
+            purpose = "Change the live extrusion length",
+            effects = "edits-open-document",
+            targets = Targets,
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+        });
+        var edited = await Finish(reply);
+        var editId = edited["changeId"]!.GetValue<string>();
+        Assert.True(edited["outcome"]!.GetValue<string>() == "ok", edited.ToJsonString());
+        Assert.Equal("backup", edited["undo"]!.GetValue<string>());
+        Assert.DoesNotContain(bridge.Host.Changes.Find(editId)!.Stages, step => step.Stage == ChangeStage.Confirming);
+
+        var undoId = await Undo(editId, shouldReplay: false);
+        _ = await Undo(undoId, shouldReplay: true);
+
+        async Task<string> Undo(string previous, bool shouldReplay)
+        {
+            var (pending, error) = await client.CallAsync("sw_undo_change", new { changeId = previous });
+            Assert.False(error, pending.ToJsonString());
+            var (review, accept) = await presenter.Next();
+            var id = pending["id"]!.GetValue<string>();
+            Assert.Equal("Restore", review.Action);
+            Assert.Equal(Source, review.Destination);
+            Assert.Contains(review.Paths, path => path.Path.EndsWith("live-baseline.SLDPRT", StringComparison.Ordinal));
+            var approval = LivePartWriteRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
+            Assert.Equal(previous, approval.Plan.Scope.PriorChangeId);
+            Assert.Equal(new string('D', 64), approval.Plan.Scope.PriorManifestHash);
+            Assert.Equal(shouldReplay, approval.Plan.RestoreDirty);
+            accept.SetResult(true);
+            var restored = await Final(client, id);
+            Assert.Equal("restored", restored["outcome"]!.GetValue<string>());
+            Assert.Equal("backup", restored["undo"]!.GetValue<string>());
+            return id;
+        }
+
+        Task<JsonObject> Finish(JsonObject payload) => payload["pending"] is null
+            ? Task.FromResult(payload) : Final(client, payload["id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Interrupted_live_edit_keeps_both_archives_and_releases_the_write_slot()
+    {
+        await using var bridge = await Ready(new BridgeSetup
+        {
+            WorkerArgs = ["--fake-attached", "4242", "--fake-live-part-edit", "--fake-stop-after-acting"],
+            InlineWindow = TimeSpan.FromMilliseconds(100),
+        });
+        await using var client = await bridge.ConnectAsync();
+        var (reply, _) = await client.CallAsync("sw_run_snippet", new
+        {
+            code = LivePartDimensionEdit.Code,
+            purpose = "Change the live extrusion length",
+            effects = "edits-open-document",
+            targets = Targets,
+            @params = new { dimension = "D1@Boss-Extrude1", metres = 0.022 },
+        });
+        var result = reply["pending"] is null ? reply : await Final(client, reply["id"]!.GetValue<string>());
+        Assert.Equal("partial", result["outcome"]!.GetValue<string>());
+        Assert.EndsWith("live-baseline.SLDPRT", result["liveBackup"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.EndsWith("backup.SLDPRT", result["diskBackup"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(result["undo"]);
+        var change = bridge.Host.Changes.Find(result["changeId"]!.GetValue<string>())!;
+        Assert.DoesNotContain(change.Stages, step => step.Stage is ChangeStage.NeedsRecovery or ChangeStage.RestorePending);
+        Assert.Null(bridge.Host.Changes.SlotStatus);
+    }
+
+    [Fact]
     public async Task Explicit_undo_reviews_and_backs_up_known_later_contents_as_a_new_change()
     {
         var presenter = new Presenter();

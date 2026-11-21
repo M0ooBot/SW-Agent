@@ -28,6 +28,9 @@ internal static class UndoProbeJob
     private static RecordedCaptureCleanup? _recordedCleanup;
     private static RecordedCaptureRebuildProbe.VerifiedCopy? _restorableCapture;
 #endif
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+    private static (FixtureGeneration Generation, string Path, FileObjectIdentity Directory)? _liveWriteEvidence;
+#endif
 
     internal static JsonObject Run(ISldWorks app, JsonElement payload, RunMessage run, Action<IpcMessage> send,
         CancellationToken releaseInput, CancellationToken cancel)
@@ -65,6 +68,10 @@ internal static class UndoProbeJob
         if (_folder is null || fixture.Length == 0)
             throw new InvalidOperationException("Prepare the undo probe on this instance first and name its fixture.");
         var path = Path.Combine(_folder, fixture + ".SLDPRT");
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+        if (action == "sampleLiveWritePair" && fixture == "dimension")
+            return SampleLiveWritePair(app, path, cancel);
+#endif
 #if HOLD_OFF_PROBE
         if (action == "reopenRecordedCapture" && fixture == "dimension")
             return ReopenRecordedCapture(app, path, cleanupToken!);
@@ -103,6 +110,47 @@ internal static class UndoProbeJob
 
     private static PreparedFixtureAuthority Authority => _authority ??
         throw new InvalidOperationException("Prepare the complete fixture set before using it.");
+
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+    private static JsonObject SampleLiveWritePair(ISldWorks app, string path, CancellationToken cancel)
+    {
+        var generation = FixtureGeneration.Read(app);
+        var parent = Path.GetDirectoryName(path)!;
+        var directory = (generation, path, FileObjectIdentity.ReadDirectory(parent));
+        if (_liveWriteEvidence != directory)
+        {
+            RequirePreparedPath(app, path);
+            _liveWriteEvidence = directory;
+        }
+
+        using var folder = OutputDirectory.Pin(parent, directory.Item3);
+        using var scope = new UiDocumentScope();
+        var active = scope.Active(app);
+        if (active is null || !string.Equals(active.Path, path, StringComparison.OrdinalIgnoreCase) ||
+            scope.Inventory(app) is not [var only] || only != active)
+            throw new IOException("Evidence requires the prepared path in the only visible fixture window.");
+        var fingerprint = FileFingerprint.Read(path);
+        var copy = Path.Combine(folder.Path, $"live-write-disk-{Guid.NewGuid():N}.SLDPRT");
+        var before = LivePartState.WithLive(app, path, Read);
+        cancel.ThrowIfCancellationRequested();
+        folder.RequireCurrent();
+        ClosedPartSnapshot.Copy(path, copy);
+        var copied = FileFingerprint.Read(copy);
+        var after = LivePartState.WithLive(app, path, Read);
+        if (!JsonNode.DeepEquals(before, after) || scope.Active(app) != active ||
+            FileFingerprint.Read(path) != fingerprint || copied.Identity == fingerprint.Identity ||
+            copied.Length != fingerprint.Length || copied.Sha256 != fingerprint.Sha256)
+            throw new IOException("The live or disk evidence changed while copying the saved bytes.");
+        return new JsonObject
+        {
+            ["live"] = after,
+            ["savedSha256"] = fingerprint.Sha256,
+            ["savedIdentity"] = JsonSerializer.SerializeToNode(fingerprint.Identity, JsonSerializerOptions.Web),
+            ["privateDiskCopy"] = copy,
+            ["privateDiskCopySha256"] = copied.Sha256,
+        };
+    }
+#endif
 
 #if HOLD_OFF_PROBE
     private static JsonObject PrepareOpenStep(ISldWorks app, string path, CancellationToken cancel)

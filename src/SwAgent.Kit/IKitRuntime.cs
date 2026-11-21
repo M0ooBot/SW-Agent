@@ -74,6 +74,14 @@ internal interface IClosedPartEditRuntime : IKitRuntime
     void Save(ClosedPartEditor document);
 }
 
+/// <summary>The capability to edit one live part without publishing a file.</summary>
+internal interface ILivePartEditRuntime : IKitRuntime
+{
+    void EditOpenPart(SwPath source, Action<LivePartEditor> edit);
+    IDisposable BeginBatch(LivePartEditor document);
+    void SetDrivingDimension(LivePartEditor document, string name, double metres);
+}
+
 /// <summary>Additional checked feature-tree operations for approved, privately owned closed parts.</summary>
 internal interface IClosedPartFeatureEditRuntime : IKitRuntime
 {

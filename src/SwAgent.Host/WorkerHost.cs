@@ -593,6 +593,7 @@ internal sealed class WorkerHost
             _services.Sta, _services.Connection, _services.States.For, _services.Tools, _services.Log, _services.Time, _services.DataRoot, Post, _services.TestDelayOpen)
         {
             Queries = _services.Queries,
+            LivePartWrites = _services.WriteCapabilities?.Contains(LivePartWriteScope.Capability) == true,
             TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,
