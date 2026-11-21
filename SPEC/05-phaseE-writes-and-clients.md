@@ -93,6 +93,34 @@ Adding `AvoidRebuildOnSave` to the same hand-Undo fixture yielded a copy whose r
 
 The local Debug shim exercised the same live-edit preflight on an idle part, with its dimension Modify box open, and after the user dismissed it with Esc. Both idle calls reached the live-backup refusal. With Modify open the worker returned `user_busy` and named in-place text editing (`c_01M7XZRRTJMB1ZE5CZASZRN8CB`). The final inventory contained the same clean part in Default. In separate hold-off runs on disposable parts, the user confirmed rotation resumed after both tray actions. **Release input** let the job finish and **Stop now** cancelled it. [Tray results](../docs/spikes/06-input-holdoff.md#reproduce-the-probe)
 
+With the part's existing sketch open for editing and no drawing tool selected, the same preflight returned `user_busy` and named the active sketch (`c_01M7XZW6KGH6A0RNCKK6M9FECC`). After the user exited the sketch, preflight reached the live-backup refusal again (`c_01M7XZY6XDZBRDGWHHDD9WE0ZH`).
+
+Editing the existing extrusion returned `user_busy` and identified `Boss-Extrude1` and `swCommands_EditFeature` (623) in change `c_01M7Y004SDCV72NG66ZFFWR99N`. Cancelling the feature edit cleared the busy signal. The repeated request reached the live-backup refusal (`c_01M7Y01WRW6EFC5PMH8SR71J57`).
+
+With Measure open, preflight returned `user_busy` and named `Measure - dimension.SLDPRT` (`c_01M7Y03C75PWZ81MRPGCGW2EWA`). Closing Measure cleared the busy signal. The same request reached the live-backup refusal (`c_01M7Y04SQX4H71FVQB55525WT6`).
+
+The Mass Properties dialog produced `user_busy` with the reason `Mass Properties` (`c_01M7Y06S4CMZ8B4A45XKP89NJA`). Closing it returned the same request to the live-backup refusal (`c_01M7Y094MQ0R3ECYN1R62FG8G2`).
+
+Opening Tools → Options produced `user_busy` and named `System Options - General` (`c_01M7Y0B8ZFABZZ1C1VXR9D1852`). After Cancel, the same request reached the live-backup refusal (`c_01M7Y0CQ45N667AQ5SS5W5KEQM`).
+
+With the feature's right-click menu open, a timed preflight returned `user_busy` with the reason `mouse capture in SolidWorks` (`c_01M7Y0FCE0K3JJFY70M826V8X6`). After Esc dismissed the menu, the same request reached the live-backup refusal (`c_01M7Y0HH66M8CVMKA29D1N6RKZ`).
+
+Pressing F2 on `Boss-Extrude1` opened the in-place name editor. Preflight returned `user_busy` and identified in-place text editing (`c_01M7Y0M8DP6WDFJSQ61ZG3AP3F`). After Esc cancelled the rename, preflight reached the live-backup refusal (`c_01M7Y0MZM92SQJJE8NCW3P254V`).
+
+The idle fixture assembly reached the live-backup refusal before and after a Mate command. With the Mate panel open, preflight returned `user_busy` and identified `swCommands_Mate` (90) in `c_01M7Y0V0G5QJAY68MH6A9G7ABX`. The check after Cancel was `c_01M7Y0VXHQDBX4WXHQ2BF18YCJ`.
+
+While the user edited `part-1` in the assembly, preflight returned `user_busy` and identified `component 'part-1' edited in context` (`c_01M7Y0YBJYE9B0BHVVYR5TY17V`). Returning to assembly mode cleared the busy signal and the same request reached the live-backup refusal (`c_01M7Y0ZER6T8MSDV5EYCMWJE1V`).
+
+With the fixture drawing `assembly.SLDDRW` active and idle, preflight reached the live-backup refusal without reporting `user_busy` (`c_01M7Y111D53E4QTS0JK2FRMV50`).
+Starting Line without placing geometry returned `user_busy` and named `Insert Line (swCommands_Line, 43)` (`c_01M7Y12HVBWDAN680Z663VBFAJ`). After Esc, the same request returned to the idle drawing's live-backup refusal (`c_01M7Y13ENHWTK17J1SBYKA99KB`).
+
+The user floated the Task Pane over the idle drawing and then docked it again. Preflight reached the same live-backup refusal in both positions (floating `c_01M7Y159PQZ5WMJC2PK653JPZD`, docked `c_01M7Y16XJHV04AYYKANSWC0FFF`).
+
+With no command selected, the floating CommandManager also reached the idle drawing's live-backup refusal (`c_01M7Y18WFFG043F5K1Y4M03WM3`). Docking it again gave the same result (`c_01M7Y1DXVKSDWWNAXPV7S3DXG1`).
+The idle drawing reached the same refusal with the Standard Views toolbar floating (`c_01M7Y1WZ3113PQ16P2DTBTNPRW`) and docked (`c_01M7Y1Y44G8JR09EKVPB4DW5TZ`).
+
+The user floated the Insert Line PropertyManager in the drawing and pressed Esc without placing geometry. The floating panel disappeared. The subsequent request reached the idle drawing's live-backup refusal (`c_01M7Y24B24YZ2WMF8KT0ZX54P1`). This confirms recovery after exiting Line. A PropertyManager that stays visible and floating while idle remains unverified.
+
 An explicit restore names each file, each live copy it will materialize on disk, any newer user edits it will displace and each document it will reload, close or reopen. Back up both present states first. For a live-baseline restore, select the change's captured live state even when the save flag was clear or the target's disk bytes never changed during the edit. Identify the separately recoverable original disk state and the resulting disk/live state in the report. Preserve pre-restore copies of displaced unsaved state and give their paths in the tray and report. Use the proven component release/reload sequence from DESIGN §12.8, or close → replace → reopen a top-level document. A dirty or untitled non-target parent that would need closing refuses the restore.
 
 Preflight the whole restore set before the first release or close. On failure after that point, use this restore's own backups to put back replaced files and recover the prior session as specified in DESIGN §12.8. Verify all affected documents and report any displaced live content, including content reopened from disk. A failed compensation or interrupted document restore is `partial` with each file and document's observed state. Only a fresh confirmed restore can retry it. Keep an undo route for a successful restore. Confirm whether mates actually re-solved before claiming assembly restoration.
