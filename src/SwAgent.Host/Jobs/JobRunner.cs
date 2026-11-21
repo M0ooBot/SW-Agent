@@ -1206,6 +1206,11 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
                 var args = run.Payload.GetProperty("args");
                 var action = args.GetProperty("action").GetString();
+                if (action == "verifyRetainedSplitArchives")
+                {
+                    var retained = ClosedRecipePortProbe.VerifyRetainedSplitArchives(app, services.DataRoot, args, readOnly, cancel);
+                    return new Outcome(retained, null, clock.ElapsedMilliseconds, 0, null);
+                }
                 if (action is "probeOpenSplit" or "prepareSimpleSplit")
                 {
                     var result = LiveStepInputHold.Run(app, instance.Pid, "Disposable open configuration split", run,

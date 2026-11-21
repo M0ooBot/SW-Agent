@@ -310,6 +310,17 @@ Evidence is in `public-open-split-native-03.json` and
 `C:\SwAgentBuild\e2-open-upgrade-candidate`. The open route remains
 explicitly opt-in for the measured simple master profile.
 
+Confirmed interruption `c_01M7Z6DTJAFV4S36146D3J4XZ7` injected a failure
+immediately after moving the first native output. Recovery verified both
+output names absent and retained the first published file in escrow.
+The visible dirty master kept the same viewport, active Default,
+stamp, 24/37 mm live values, and exact original saved identity and
+hash. An independent native reopen of both retained archives measured
+20/32 mm in the saved archive and 24/37 mm in the live archive. The
+session was independently empty after closing the exact disposable
+part. See `public-open-split-interruption-01.json` in
+`C:\SwAgentBuild\e2-open-upgrade-candidate`.
+
 ## Kit 0.6 closed upgrade regression
 
 The installed `2.2.0-e2.floor1` candidate retained the public closed

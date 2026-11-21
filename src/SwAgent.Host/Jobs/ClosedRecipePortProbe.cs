@@ -50,7 +50,8 @@ internal static partial class ClosedRecipePortProbe
         return new JsonObject { ["armed"] = true };
     }
 
-    internal static void SplitPublished(ISldWorks app, ConfigurationSplitWriteRequest request, OutputDirectory output, int index)
+    internal static void SplitPublished(ISldWorks app, ConfigurationSplitWriteRequest request, OutputDirectory output, int index,
+        CancellationToken cancel)
     {
         if (index != 0 || _interruptSplit is not { } fixture ||
             request.Plan.Scope.Master != fixture.Master || request.Plan.Master != fixture.MasterDisk ||
@@ -58,7 +59,11 @@ internal static partial class ClosedRecipePortProbe
             output.Path != Path.Combine(fixture.Preview, Path.GetFileNameWithoutExtension(fixture.Master)))
             return;
         _interruptSplit = null;
-        if (app.GetDocumentCount() != 0 || output.Find(request.Plan.Outputs[0].Leaf) is null ||
+        if (request.Plan.OpenMaster is not null)
+            _ = MeasureOpenMaster(app, fixture.Master, cancel);
+        else if (app.GetDocumentCount() != 0)
+            throw new IOException("The scoped closed publication checkpoint found an unexpected document.");
+        if (output.Find(request.Plan.Outputs[0].Leaf) is null ||
             output.Find(request.Plan.Outputs[1].Leaf) is not null)
             throw new IOException("The scoped publication checkpoint could not be re-established.");
         throw new IOException("Injected disposable split interruption after exactly one native publication.");

@@ -30,6 +30,11 @@ def main():
     parser.add_argument("--instance", help="Previously registered disposable instance for the public open split")
     parser.add_argument("--registered-codex", type=Path)
     parser.add_argument("--registered-profile", type=Path)
+    open_control = parser.add_mutually_exclusive_group()
+    open_control.add_argument("--interrupt-open-split", action="store_true",
+                              help="Inject the scoped failure after the first native publication")
+    open_control.add_argument("--prepare-open-split", action="store_true",
+                              help="Prepare and measure the exact disposable master for a separate Release worker")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--only-split", action="store_true")
     mode.add_argument("--publish-split", action="store_true")
@@ -39,6 +44,8 @@ def main():
                       help="Exercise publication, withdrawal and inverse using the normal visible confirmation buttons")
     mode.add_argument("--restore-incomplete-split", type=Path)
     args = parser.parse_args()
+    if (args.interrupt_open_split or args.prepare_open_split) and not args.open_split_public:
+        parser.error("Open split controls require the registered public split mode.")
     if args.open_split_public and (not re.fullmatch(r"e2closedrecipe[0-9a-f]{12}", args.instance or "") or
                                    args.registered_codex is None or args.registered_profile is None):
         parser.error("The public open split needs a registered disposable instance and Windows Codex profile.")
@@ -104,7 +111,7 @@ def main():
                             print(f"Ordinary confirmation pending: {action} {change} {destination}", flush=True)
                             result = pending.result(timeout=100)
                             evidence[action] = {"result": result}
-                            require(result.get("ok") and result.get("changeId") == change, result)
+                            require(bool(result.get("ok")) == expect_success and result.get("changeId") == change, result)
                             return result
                         call = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", win_path(args.approval_helper),
                                     "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
@@ -156,11 +163,29 @@ def main():
                 evidence["splitAfterDryRun"] = fixture("measureSplit", token=baseline["token"])
                 require(evidence["splitAfterDryRun"] == baseline, "Planning changed the exact source or output directory.")
                 if args.open_split_public:
+                    if args.interrupt_open_split:
+                        require(fixture("armFirstSplitPublication", token=baseline["token"]).get("armed"),
+                                "The exact disposable split checkpoint did not arm.")
                     evidence["setup"] = fixture("probeOpenSplit", token=baseline["token"], timeout=60, leaveOpenForPublicSplit=True)
                     require("failure" not in evidence["setup"], evidence["setup"])
 
                     def sample():
                         return fixture("measurePublishedSplit", token=baseline["token"], expectOpenMaster=True)
+
+                    def close_open_master(expected):
+                        print(f"Close the exact archived disposable master without saving: {baseline['master']}", flush=True)
+                        close_deadline = monotonic() + 120
+                        while monotonic() < close_deadline:
+                            docs = tool("sw_query", code="OpenDocuments()")
+                            if docs.get("ok") and docs.get("value") == []:
+                                break
+                            sleep(2)
+                        else:
+                            raise TimeoutError("The independently verified disposable master was not closed.")
+                        evidence["afterClosed"] = fixture("measurePublishedSplit", token=baseline["token"])
+                        require(evidence["afterClosed"]["masterState"] == baseline["masterState"] and
+                                evidence["afterClosed"]["outputs"] == expected["outputs"] and
+                                evidence["afterClosed"]["documentCount"] == 0, evidence["afterClosed"])
 
                     initial = evidence["beforeOpenSplit"] = sample()
                     require(initial["outputs"] == {} and initial["liveMaster"]["defaultDepth"] == .024 and
@@ -169,6 +194,23 @@ def main():
                     require(planned.get("ok") and planned.get("masterOpen") and planned.get("dryRun") and
                             planned["masterSha256"] == baseline["masterState"]["sha256"] and sample() == initial, planned)
                     output = planned["outputFolder"]
+                    if args.prepare_open_split:
+                        print(f"Prepared the exact disposable master for an isolated Release worker: {baseline['master']}", flush=True)
+                        evidence["preparedForRelease"] = True
+                        return
+                    if args.interrupt_open_split:
+                        interrupted = approved("Split configurations", output, "sw_run_script", expect_success=False, **body)
+                        recovery = interrupted["recovery"]
+                        require(recovery["stage"] == "restored" and [item["stage"] for item in recovery["items"]] ==
+                                ["restored", "restored"] and recovery["items"][0]["staged"] and
+                                recovery["items"][1]["staged"] is None, recovery)
+                        evidence["afterInterruption"] = sample()
+                        require(evidence["afterInterruption"] == initial, evidence["afterInterruption"])
+                        evidence["afterInterruptionArchives"] = fixture("verifyRetainedSplitArchives", token=baseline["token"],
+                                                                        change=interrupted["changeId"])
+                        close_open_master(initial)
+                        evidence["passed"] = True
+                        return
                     published = approved("Split configurations", output, "sw_run_script", **body)
                     live = evidence["published"] = sample()
                     require(live["liveMaster"] == initial["liveMaster"] and
@@ -186,19 +228,7 @@ def main():
                     require(restored["liveMaster"] == initial["liveMaster"] and
                             {name: (state["depthMetres"], state["disk"]["sha256"]) for name, state in restored["outputs"].items()} ==
                             {name: (state["depthMetres"], state["disk"]["sha256"]) for name, state in live["outputs"].items()}, restored)
-                    print(f"Close the exact archived disposable master without saving: {baseline['master']}", flush=True)
-                    close_deadline = monotonic() + 120
-                    while monotonic() < close_deadline:
-                        docs = tool("sw_query", code="OpenDocuments()")
-                        if docs.get("ok") and docs.get("value") == []:
-                            break
-                        sleep(2)
-                    else:
-                        raise TimeoutError("The independently verified disposable master was not closed.")
-                    evidence["afterClosed"] = fixture("measurePublishedSplit", token=baseline["token"])
-                    require(evidence["afterClosed"]["masterState"] == baseline["masterState"] and
-                            evidence["afterClosed"]["outputs"] == restored["outputs"] and
-                            evidence["afterClosed"]["documentCount"] == 0, evidence["afterClosed"])
+                    close_open_master(restored)
                     evidence["passed"] = True
                     return
                 if args.open_split_proof:

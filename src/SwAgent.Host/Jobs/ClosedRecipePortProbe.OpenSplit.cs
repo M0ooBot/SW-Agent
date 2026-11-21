@@ -4,7 +4,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
@@ -116,6 +118,41 @@ internal static partial class ClosedRecipePortProbe
             };
         }
         finally { ComObjects.Release(candidate); }
+    }
+
+    internal static JsonObject VerifyRetainedSplitArchives(ISldWorks app, DataRoot data, JsonElement args,
+        HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
+    {
+        var fixture = RequireSplit(args);
+        var change = args.GetProperty("change").GetString();
+        if (change?.StartsWith("c_", StringComparison.Ordinal) != true || !JobId.TryParse("j_" + change[2..], out _))
+            throw new ArgumentException("The exact retained split change ID is required.");
+        var before = MeasureOpenMaster(app, fixture.Master, cancel);
+        using var group = ClosedFileSetRecovery.OpenGroup(data, change);
+        var saved = Read("backup.SLDPRT", .020, .032, fixture.MasterDisk.Sha256);
+        var live = Read("open-master-capture.SLDPRT", .024, .037, expectedHash: null);
+        if (!JsonNode.DeepEquals(before, MeasureOpenMaster(app, fixture.Master, cancel)) ||
+            LivePartWritePreflight.ReadFile(fixture.Master) != fixture.MasterDisk)
+            throw new IOException("The exact visible and saved master did not survive independent archive reopen.");
+        return new JsonObject { ["saved"] = saved, ["live"] = live };
+
+        JsonObject Read(string leaf, double expectedDefault, double expectedLong, string? expectedHash)
+        {
+            using var pinned = group.OpenForBackup(leaf);
+            if (expectedHash is not null && pinned.State.Sha256 != expectedHash)
+                throw new IOException("The retained saved archive differs from the original master disk.");
+            var depths = hidden.With(Path.Combine(group.Path, leaf), model =>
+            {
+                if (model.Visible || !model.IsOpenedReadOnly() || model.GetSaveFlag() ||
+                    !ComObjects.AsStrings(model.GetConfigurationNames()).Order(StringComparer.Ordinal).SequenceEqual(fixture.Names.Order(StringComparer.Ordinal)))
+                    throw new IOException("A retained split archive did not reopen as an independent clean read-only copy.");
+                return (Default: ReadNamedDepth(model, "Default"), Long: ReadNamedDepth(model, "Long"));
+            }, cancel, allowedOpenWarnings: 0);
+            if (pinned.ReadCurrentState() != pinned.State || !LivePartDimension.SameValue(depths.Default, expectedDefault) ||
+                !LivePartDimension.SameValue(depths.Long, expectedLong))
+                throw new IOException("A retained split archive changed or did not reproduce both expected depths.");
+            return new JsonObject { ["defaultDepth"] = depths.Default, ["longDepth"] = depths.Long, ["sha256"] = pinned.State.Sha256 };
+        }
     }
 
     internal static JsonObject ProbeOpenSplit(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> hidden,

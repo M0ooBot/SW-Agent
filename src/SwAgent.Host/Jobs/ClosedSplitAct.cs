@@ -64,7 +64,7 @@ internal static class ClosedSplitAct
         RecordDirectory(group, request.ChangeId, request.PlanHash, identity);
         Action<int>? afterPublished = null;
 #if HOLD_OFF_PROBE && CLOSED_RECIPE_PORT_CANDIDATE
-        afterPublished = index => ClosedRecipePortProbe.SplitPublished((ISldWorks)instance.App, request, output, index);
+        afterPublished = index => ClosedRecipePortProbe.SplitPublished((ISldWorks)instance.App, request, output, index, cancel);
 #endif
         var published = ClosedSplitFileSet.Publish(request.ChangeId, request.PlanHash, group, output, stage, outputs,
             scope.Master, snapshot.Baseline, snapshot.BackupState, snapshot.ModifiedUtc, CheckOutput, afterPublished, cancel);
