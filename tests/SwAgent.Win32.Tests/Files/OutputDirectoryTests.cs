@@ -104,10 +104,12 @@ public sealed class OutputDirectoryTests : IDisposable
         using (var occupied = outputPin.Open("destination"))
         {
             original = occupied.State;
+            Assert.Equal(original, occupied.ReadCurrentState());
             Assert.ThrowsAny<IOException>(() => File.WriteAllText(destination, "late writer"));
             Assert.ThrowsAny<IOException>(() => File.Move(destination, Path.Combine(output, "elsewhere")));
             occupied.MoveNoReplace(workPin, "original");
             Assert.Equal(original.Identity, workPin.Find("original"));
+            Assert.Equal(original, occupied.ReadCurrentState());
         }
         using (var staged = workPin.Open("staged"))
             staged.MoveNoReplace(outputPin, "destination");
@@ -119,6 +121,7 @@ public sealed class OutputDirectoryTests : IDisposable
         {
             Assert.Equal(original, backup.State);
             backup.MoveNoReplace(outputPin, "destination");
+            Assert.Equal(original, backup.ReadCurrentState());
         }
         Assert.Equal("original bytes", File.ReadAllText(destination));
         Assert.Equal("replacement bytes", File.ReadAllText(Path.Combine(work, "undo-backup")));

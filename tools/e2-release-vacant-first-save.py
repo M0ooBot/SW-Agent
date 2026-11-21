@@ -45,7 +45,10 @@ def main():
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("instance", help="Exact isolated name accepted by the Release Host transport")
     parser.add_argument("--overwrite", action="store_true", help="Measure both inverses for an explicitly occupied Debug destination")
+    parser.add_argument("--interrupt", choices=("reserved", "takeover"), help="Measure guarded interruption before native SaveAs")
     args = parser.parse_args()
+    if args.interrupt and not args.overwrite:
+        parser.error("--interrupt requires the occupied Debug fixture")
     history = local_history(args.instance)
     pinned = dict(pid=args.pid, utc_start_ticks=args.utc_start_ticks, tray=True)
     release = SimpleNamespace(app=args.release_app, **pinned)
@@ -61,7 +64,7 @@ def main():
         require(item.get("Title") == title and item.get("IsActive") and item.get("Visible") and
                 item.get("Dirty") is dirty and (item.get("Path") or None) == path, result)
 
-    def measure(tool, label, method, request, action, direction, title, *, previous=None, same_window):
+    def measure(tool, label, method, request, action, direction, title, *, previous=None, same_window, partial=False):
         with ThreadPoolExecutor(max_workers=1) as pool:
             outcome = pool.submit(tool, method, **request, deadline=monotonic() + 170)
             change = pending(history / "changes", outcome, method, args.pid)
@@ -80,6 +83,9 @@ def main():
             print(f"VISIBLE APPROVAL {action} exact change {change}, part {title}, "
                   f"destination {destination}, predecessor {predecessor}", flush=True)
             receipt = report[label] = outcome.result(timeout=150)
+        if partial:
+            require(not receipt.get("ok") and receipt["changeId"] == change and receipt.get("outcome") == "partial", receipt)
+            return receipt, None
         require(receipt.get("ok") and receipt["changeId"] == change and receipt["destination"] == destination and
                 receipt["planHash"] == approval["planHash"] and receipt["sameWindow"] is same_window, receipt)
         manifest = (history / "backups" / change / "first-save-manifest.json").read_bytes()
@@ -98,6 +104,7 @@ def main():
         state = result.get("value", result)
         expected = (0.020, 0.035) if action == "edit" else (0.011, None)
         require(state.get("dirty") and (state.get("firstSketchMetres"), state.get("laterSketchMetres")) == expected, result)
+        state["creationChangeId"] = created["changeId"]
         return state
 
     def save_request(fixture, *, overwrite=False):
@@ -109,9 +116,9 @@ def main():
             effects="writes-new-files", targets=["doc:" + fixture["title"]], outputFolder=windows(folder),
             params=params)
 
-    def first_save(tool, label, fixture, *, overwrite=False):
+    def first_save(tool, label, fixture, *, overwrite=False, partial=False):
         return measure(tool, label, "sw_run_snippet", save_request(fixture, overwrite=overwrite),
-                       "First save", 0, fixture["title"], same_window=True)
+                       "First save", 0, fixture["title"], same_window=True, partial=partial)
 
     def saved_tree(tool, label):
         tree = report[label] = tool("sw_feature_tree", file=destination)
@@ -128,6 +135,41 @@ def main():
                 return
             sleep(2)
         raise RuntimeError(f"The exact clean saved fixture stayed open: {report[label]}")
+
+    def close_owned_untitled(tool, fixture):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            outcome = pool.submit(tool, "sw_undo_change", changeId=fixture["creationChangeId"], deadline=monotonic() + 150)
+            change = pending(history / "changes", outcome, "sw_undo_change", args.pid)
+            plan = json.loads((history / "changes" / (change + ".json")).read_text(encoding="utf-8"))["approval"]["createdPartPlan"]
+            require(plan["title"] == fixture["title"] and plan["scope"]["priorChangeId"] == fixture["creationChangeId"], plan)
+            print(f"VISIBLE APPROVAL Close part exact change {change}, part {fixture['title']}, "
+                  f"predecessor {fixture['creationChangeId']}", flush=True)
+            receipt = report["closeAfterInterrupt"] = outcome.result(timeout=145)
+            require(receipt.get("ok") and receipt["changeId"] == change and receipt.get("manifestSha256"), receipt)
+        require(tool("sw_query", code="OpenDocuments()").get("value") == [], receipt)
+
+    def verify_interruption(tool, fixture, seed, original_tree):
+        armed = report["armed"] = tool("test_job", what="createdPartProbe", args=dict(
+            armFirstSaveFault=args.interrupt, targetTitle=fixture["title"], outputFolder=windows(folder),
+            priorSha256=seed["savedDisk"]["sha256"]), timeoutSeconds=40)
+        require(armed.get("ok") and armed.get("value", {}).get("armed") == args.interrupt, armed)
+        failure, _ = first_save(tool, "interrupted", fixture, overwrite=True, partial=True)
+        findings = {item["kind"]: item for item in failure["findings"]}
+        intent = json.loads((history / "backups" / failure["changeId"] / "first-save-intent.json").read_text(encoding="utf-8"))
+        require(intent["priorDestination"]["original"] == seed["savedDisk"], intent)
+        identity = seed["savedDisk"]["identity"]
+        original_id = f"native ID {identity['volume']}:{identity['low']}:{identity['high']}"
+        require("Injected overwrite fixture interruption" in findings["firstSaveInterrupted"]["detail"], failure)
+        require(saved_tree(tool, "afterInterruptNativeTree") == original_tree, failure)
+        visible(tool, "afterInterruptUntitled", fixture["title"])
+        observation = findings["firstSaveDestination"]["detail"]
+        require(seed["savedDisk"]["sha256"] in observation, failure)
+        if args.interrupt == "reserved":
+            require("firstSaveCompensated" in findings and original_id in observation, failure)
+        else:
+            require("firstSaveCompensationBlocked" in findings and original_id not in observation and
+                    original_id in findings["firstSavePriorEscrow"]["detail"], failure)
+        close_owned_untitled(tool, fixture)
 
     try:
         folder.mkdir()
@@ -152,6 +194,10 @@ def main():
                 refusal = report["occupiedWithoutApproval"] = tool("sw_run_snippet", **save_request(fixture))
                 require(not refusal.get("ok") and "occupied" in json.dumps(refusal).lower(), refusal)
             visible(tool, "initialRelease", fixture["title"])
+            if args.interrupt:
+                verify_interruption(tool, fixture, seed, original_tree)
+                report["passed"] = True
+                return
             saved, initial = first_save(tool, "saved", fixture, overwrite=args.overwrite)
             require(initial["originalContent"] == fixture["sketchStateSha256"] and initial["originalDirty"], initial)
             visible(tool, "afterSave", saved["title"], path=destination, dirty=False)

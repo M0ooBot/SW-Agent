@@ -1140,6 +1140,13 @@ internal sealed class JobRunner(JobRunnerServices services)
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {
 #if CREATED_PART_WRITE_CANDIDATE
+#if FIRST_SAVE_OVERWRITE_CANDIDATE
+                if (run.Payload.GetProperty("args").TryGetProperty("armFirstSaveFault", out _))
+                {
+                    var fault = CreatedPartWrite.ArmFirstSaveFault(instance, run.Payload.GetProperty("args"), cancel);
+                    return new Outcome(fault, null, clock.ElapsedMilliseconds, 0, null);
+                }
+#endif
                 if (run.Payload.GetProperty("args").TryGetProperty("sampleCreatedType", out _))
                 {
                     var args = run.Payload.GetProperty("args");

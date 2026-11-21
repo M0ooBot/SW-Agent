@@ -1729,7 +1729,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             report = report
                 .WithField("expectedPriorDestinationArchive", JsonValue.Create(Path.Combine(backupsDirectory, id, "prior-destination-backup.SLDPRT"))!)
                 .WithField("expectedPriorDestinationEscrow", JsonValue.Create(Path.Combine(backupsDirectory, group, "prior-destination-escrow.SLDPRT"))!)
-                .WithField("expectedFirstSaveIntent", JsonValue.Create(Path.Combine(backupsDirectory, id, "first-save-intent.json"))!);
+                .WithField("expectedFirstSaveIntent", JsonValue.Create(Path.Combine(backupsDirectory, id, "first-save-intent.json"))!)
+                .WithField("expectedParkedFirstSaveReservation", JsonValue.Create(Path.Combine(backupsDirectory, id, "uncommitted-first-save-reservation.SLDPRT"))!);
         }
         return FinishInterruptedCreatedPart(id, stage, report);
     }

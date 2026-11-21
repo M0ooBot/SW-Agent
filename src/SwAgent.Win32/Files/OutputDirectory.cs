@@ -163,12 +163,7 @@ public sealed class OutputDirectory : IDisposable
             _name = name;
             _handle = handle;
             _canRename = canRename;
-            var identity = OutputIdentity(handle);
-            var length = OutputSize(handle);
-            RequireSingleDataStream(handle);
-            using var borrowed = new SafeFileHandle(handle.DangerousGetHandle(), ownsHandle: false);
-            using var stream = new FileStream(borrowed, FileAccess.Read, 4096, isAsync: false);
-            State = new(identity, length, Convert.ToHexString(SHA256.HashData(stream)));
+            State = ReadCurrentState();
             LastWriteUtc = File.GetLastWriteTimeUtc(handle);
         }
 
@@ -177,6 +172,19 @@ public sealed class OutputDirectory : IDisposable
 
         /// <summary>The pinned object's observed last-write timestamp.</summary>
         public DateTime LastWriteUtc { get; }
+
+        /// <summary>Re-fingerprints this exact pinned native file object without reopening its path.</summary>
+        public OutputFileState ReadCurrentState()
+        {
+            ObjectDisposedException.ThrowIf(_handle.IsClosed, this);
+            var identity = OutputIdentity(_handle);
+            var length = OutputSize(_handle);
+            RequireSingleDataStream(_handle);
+            using var borrowed = new SafeFileHandle(_handle.DangerousGetHandle(), ownsHandle: false);
+            using var stream = new FileStream(borrowed, FileAccess.Read, 4096, isAsync: false);
+            stream.Position = 0;
+            return new(identity, length, Convert.ToHexString(SHA256.HashData(stream)));
+        }
 
         /// <summary>Writes an independent new backup from the same pinned object and flushes its contents.</summary>
         public void CopyBackup(string destination)

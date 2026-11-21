@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core;
@@ -24,6 +25,7 @@ internal static partial class CreatedPartWrite
     private const string FirstSavePriorCopy = "prior-destination-backup.SLDPRT";
     private const string FirstSavePriorEscrow = "prior-destination-escrow.SLDPRT";
     private const string FirstSaveIntent = "first-save-intent.json";
+    private const string FirstSaveParkedReservation = "uncommitted-first-save-reservation.SLDPRT";
     [ThreadStatic] private static FirstSavePending? _firstSavePending;
     [ThreadStatic] private static Dictionary<Guid, FirstSaveLease>? _firstSaveLeases;
 
@@ -95,9 +97,16 @@ internal static partial class CreatedPartWrite
             ReportOptional(() =>
             {
                 var current = output.Find(scope.Edit.FileName) is null ? "vacant" :
-                    "occupied with SHA-256 " + FingerprintFirstSaveOutput(output, scope.Edit.FileName).Sha256;
+                    "occupied with " + DescribeFirstSaveFile(FingerprintFirstSaveOutput(output, scope.Edit.FileName));
                 report(new("firstSaveDestination", scope.Edit.Destination, "Observed destination " + current + "."));
             });
+            if (scope.Edit.Overwrite)
+                ReportOptional(() =>
+                {
+                    var path = Path.Combine(backup.Path, FirstSavePriorEscrow);
+                    if (backup.Find(FirstSavePriorEscrow) is not null)
+                        report(new("firstSavePriorEscrow", path, DescribeFirstSaveFile(ReadFile(backup, FirstSavePriorEscrow))));
+                });
             ReportOptional(() =>
             {
                 var windows = Inventory(app, ui);
@@ -143,39 +152,57 @@ internal static partial class CreatedPartWrite
                 using var staged = backup.Open(stagedLeaf);
                 if (staged.State.Sha256 != original.Native.Sha256 || staged.State.Length != original.Native.Length)
                     throw new IOException("The private first-save seed differs from the verified native capture.");
-                var expectedFileId = staged.State.Identity;
-                if (previous is not null)
-                    RecordIntent(previous, original, reservation: State(staged));
+                var reservation = State(staged);
+                var intent = previous is null ? null : RecordIntent(previous, original, reservation: reservation);
                 stage = "reserving the approved first-save destination";
                 acknowledge(ChangeBoundary.Acting);
-                RequireSource();
-                if (prior is null)
-                    RequireDestination();
-                else
-                {
-                    stage = "escrowing the exact existing closed destination";
-                    RequireOtherOwnersClear();
-                    RequireSource();
-                    if (State(prior) != plan.CurrentDisk)
-                        throw new IOException("The pinned closed destination differs from the approved file.");
-                    prior.MoveNoReplace(backup, FirstSavePriorEscrow);
-                }
-                stage = "publishing the owned first-save reservation";
-                staged.MoveNoReplace(output, scope.Edit.FileName);
-                staged.Dispose();
-                using var pin = output.PinForInPlaceEdit(scope.Edit.FileName, expectedFileId);
-                var reservation = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
-                if (reservation.Identity != StepOutputInventory.Wire(expectedFileId) ||
-                    reservation.Sha256 != original.Native.Sha256 || reservation.Length != original.Native.Length)
-                    throw new IOException("The exact create-new first-save reservation changed before SaveAs.");
-                stage = "saving the exact existing untitled window";
-                execute(() =>
+                SafeFileHandle? targetPin = null;
+                bool nativeSaveEntered = false;
+                try
                 {
                     RequireSource();
+                    if (prior is null)
+                        RequireDestination();
+                    else
+                    {
+                        stage = "escrowing the exact existing closed destination";
+                        RequireOtherOwnersClear();
+                        RequireSource();
+                        if (State(prior) != plan.CurrentDisk || prior.ReadCurrentState() != prior.State)
+                            throw new IOException("The pinned closed destination differs from the approved file.");
+                        prior.MoveNoReplace(backup, FirstSavePriorEscrow);
+#if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
+                        HitFirstSaveFault("displaced", scope, plan, backup, output);
+#endif
+                    }
+                    stage = "publishing the owned first-save reservation";
+                    staged.MoveNoReplace(output, scope.Edit.FileName);
+                    staged.Dispose();
+#if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
+                    HitFirstSaveFault("reserved", scope, plan, backup, output);
+#endif
+                    targetPin = output.PinForInPlaceEdit(scope.Edit.FileName, ClosedStepAct.Identity(reservation.Identity));
                     if (FingerprintFirstSaveOutput(output, scope.Edit.FileName) != reservation)
-                        throw new IOException("The exact first-save reservation changed before the native write.");
-                    SaveFirstTime(model, scope.Edit.Destination);
-                });
+                        throw new IOException("The exact create-new first-save reservation changed before SaveAs.");
+                    stage = "saving the exact existing untitled window";
+                    execute(() =>
+                    {
+                        RequireSource();
+                        if (FingerprintFirstSaveOutput(output, scope.Edit.FileName) != reservation)
+                            throw new IOException("The exact first-save reservation changed before the native write.");
+                        nativeSaveEntered = true;
+                        SaveFirstTime(model, scope.Edit.Destination);
+                    });
+                }
+                catch (Exception failure)
+                {
+                    targetPin?.Dispose();
+                    staged.Dispose();
+                    if (prior is not null && intent is not null && !nativeSaveEntered && FirstSaveInspectionFailure(failure))
+                        CompensateUncommittedSave(prior, reservation, intent);
+                    throw;
+                }
+                using var pin = targetPin;
                 acknowledge(ChangeBoundary.Verifying);
                 stage = "independently verifying the live remap and published file";
                 var observed = ui.Identify(model);
@@ -259,7 +286,7 @@ internal static partial class CreatedPartWrite
                     stage = "returning the original closed destination from escrow";
                     RequireOtherOwnersClear(Path.Combine(history!.Path, FirstSavePriorEscrow));
                     RequireUnchangedBystanders();
-                    if (State(priorObject) != plan.RetainedDestination)
+                    if (State(priorObject) != plan.RetainedDestination || priorObject.ReadCurrentState() != priorObject.State)
                         throw new IOException("The pinned original destination differs from its approved escrow.");
                     priorObject.MoveNoReplace(output, scope.Edit.FileName);
                 }
@@ -386,12 +413,52 @@ internal static partial class CreatedPartWrite
                 finally { ComObjects.Release(opened); }
             }
 
-            void RequireSource()
+            void RequireSource(CancellationToken? work = null)
             {
-                cancel.ThrowIfCancellationRequested();
-                if (ui.Identify(model) != source || ui.Active(app) != source || ReadFirstSaveSample(model, cancel) != baseline ||
+                var token = work ?? cancel;
+                token.ThrowIfCancellationRequested();
+                if (ui.Identify(model) != source || ui.Active(app) != source || ReadFirstSaveSample(model, token) != baseline ||
                     !SameWindowState(initial, ObserveFirstSaveWindows(app, ui)))
                     throw new IOException("The exact source or a bystander changed before mutation.");
+            }
+
+            void CompensateUncommittedSave(OutputDirectory.OutputFile prior, WriteFileState reservation, string intent)
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try
+                {
+                    var original = State(prior);
+                    if (backup.Find(FirstSavePriorEscrow) != ClosedStepAct.Identity(original.Identity))
+                        return;
+                    using var retainedIntent = backup.OpenForBackup(FirstSaveIntent);
+                    if (retainedIntent.State.Sha256 != intent || original != plan.CurrentDisk || prior.ReadCurrentState() != prior.State)
+                        throw new IOException("The durable intent or exact escrowed original changed.");
+                    RequireOtherOwnersClear(Path.Combine(backup.Path, FirstSavePriorEscrow), budget.Token);
+                    RequireSource(budget.Token);
+                    if (output.Find(scope.Edit.FileName) == ClosedStepAct.Identity(reservation.Identity))
+                    {
+                        using var parked = output.Open(scope.Edit.FileName);
+                        if (State(parked) != reservation)
+                            throw new IOException("The reservation bytes changed and will be preserved.");
+                        parked.MoveNoReplace(backup, FirstSaveParkedReservation);
+                    }
+                    _ = RequireVacant(output, scope.Edit.FileName);
+                    RequireSource(budget.Token);
+                    if (prior.ReadCurrentState() != prior.State)
+                        throw new IOException("The escrowed original changed before compensation.");
+                    prior.MoveNoReplace(output, scope.Edit.FileName);
+                    if (output.Find(scope.Edit.FileName) != ClosedStepAct.Identity(original.Identity) ||
+                        prior.ReadCurrentState() != prior.State)
+                        throw new IOException("The exact original file could not be observed back at its prior path.");
+                    RequireSource(budget.Token);
+                    report(new("firstSaveCompensated", scope.Edit.Destination,
+                        "Returned the exact prior file without replacing a competing object. The original untitled window still matches."));
+                }
+                catch (Exception error) when (FirstSaveInspectionFailure(error))
+                {
+                    report(new("firstSaveCompensationBlocked", scope.Edit.Destination,
+                        $"The prior file is retained at its observed escrow unless reported otherwise. {error.Message}"));
+                }
             }
 
             void RequireBystanders(UiDocument changed)
@@ -415,15 +482,16 @@ internal static partial class CreatedPartWrite
                     throw new IOException("The exact first-save destination changed after approval.");
             }
 
-            void RequireOtherOwnersClear(string? escrow = null) =>
+            void RequireOtherOwnersClear(string? escrow = null, CancellationToken? work = null) =>
                 WritePreflight.RequireOtherSessionsClear(instance, escrow is null ? [scope.Edit.Destination] : [scope.Edit.Destination, escrow],
-                    scope.Edit.OutputFolder, cancel, inspectOutputFiles: false);
+                    scope.Edit.OutputFolder, work ?? cancel, inspectOutputFiles: false);
 
             void RequireRestoredDestination(FirstSavePreviousDestination? previous, OutputDirectory.OutputFile? file)
             {
                 if (previous is null)
                     _ = RequireVacant(output, scope.Edit.FileName);
                 else if (file is null || State(file) != previous.Original ||
+                    file.ReadCurrentState() != file.State ||
                     output.Find(scope.Edit.FileName) != ClosedStepAct.Identity(previous.Original.Identity))
                     throw new IOException("The original closed file is no longer at its approved path.");
             }
@@ -475,15 +543,20 @@ internal static partial class CreatedPartWrite
                 return file;
             }
 
-            void RecordIntent(FirstSavePreviousDestination previous, FirstSaveOriginal original,
+            string RecordIntent(FirstSavePreviousDestination previous, FirstSaveOriginal original,
                 WriteFileState? reservation = null, WriteFileState? displacedLive = null)
             {
                 backup.RequireCurrent();
-                AtomicFile.Write(Path.Combine(backup.Path, FirstSaveIntent), JsonSerializer.SerializeToUtf8Bytes(new
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     request.ChangeId, request.PlanHash, Plan = plan, PriorDestination = previous,
                     OriginalLive = original, Reservation = reservation, DisplacedLive = displacedLive,
-                }, JsonSerializerOptions.Web), flushToDisk: true);
+                }, JsonSerializerOptions.Web);
+                AtomicFile.Write(Path.Combine(backup.Path, FirstSaveIntent), bytes, flushToDisk: true);
+                var digest = Convert.ToHexString(SHA256.HashData(bytes));
+                if (ReadFile(backup, FirstSaveIntent).Sha256 != digest)
+                    throw new IOException("The flushed first-save intent could not be verified.");
+                return digest;
             }
 
             void VerifyPublication(WriteFileState expected, FileWriteObservation observer)
@@ -740,6 +813,68 @@ internal static partial class CreatedPartWrite
     private static bool FirstSaveInspectionFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or InvalidOperationException or
             COMException or System.ComponentModel.Win32Exception or OperationCanceledException;
+
+    private static string DescribeFirstSaveFile(WriteFileState state) =>
+        $"SHA-256 {state.Sha256}, native ID {state.Identity.Volume}:{state.Identity.Low}:{state.Identity.High}";
+
+#if HOLD_OFF_PROBE && FIRST_SAVE_OVERWRITE_CANDIDATE
+    [ThreadStatic] private static FirstSaveFault? _firstSaveFault;
+
+    internal static JsonObject ArmFirstSaveFault(AttachedInstance instance, JsonElement payload, CancellationToken cancel)
+    {
+        var args = new Payload(payload, "armFirstSaveFault");
+        var mode = args.OptionalChoice("armFirstSaveFault", "reserved", "reserved", "takeover");
+        var title = args.RequiredString("targetTitle");
+        var directory = args.RequiredString("outputFolder");
+        var digest = args.RequiredString("priorSha256");
+        args.RejectUnknown();
+        var name = Path.GetFileName(directory);
+        const string prefix = "disposable-output-";
+        if (!PathIdentity.Comparer.Equals(Path.GetDirectoryName(directory), @"C:\SwAgentBuild\e2-first-save-overwrite") ||
+            !name.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(name[prefix.Length..], "N", out _) ||
+            digest.Length != 64 || !digest.All(char.IsAsciiHexDigit))
+            throw new IOException("The exact disposable overwrite output folder and prior fingerprint are required.");
+        const string leaf = "first-saved.SLDPRT";
+        var edit = new UntitledPartFirstSave(title, directory, leaf, Overwrite: true);
+        var scope = new FirstSaveWriteScope(new(instance.Pid, instance.Started), edit, FirstSaveDirection.Save);
+        var app = CheckFirstSaveInstance(scope, instance);
+        using var output = OutputDirectory.Pin(directory, FileObjectIdentity.ReadDirectory(directory));
+        using var original = output.OpenForBackup(leaf);
+        using var ui = new UiDocumentScope();
+        if (original.State.Sha256 != digest || ObserveFirstSaveWindows(app, ui) is not [{ Document.Path.Length: 0 } sole] ||
+            sole.Document.Title != title || !sole.Dirty)
+            throw new IOException("The exact original output or sole disposable untitled fixture changed.");
+        return VisitFirstSaveTarget(app, scope, ui, binding: null, model =>
+        {
+            _ = ReadFirstSaveSample(model, cancel);
+            _firstSaveFault = new(scope, State(original), mode, System.Diagnostics.Stopwatch.GetTimestamp());
+            return new JsonObject { ["armed"] = mode, ["originalSha256"] = digest };
+        });
+    }
+
+    private static void HitFirstSaveFault(string checkpoint, FirstSaveWriteScope scope, FirstSaveWritePlan plan,
+        OutputDirectory backup, OutputDirectory output)
+    {
+        if (_firstSaveFault is not { } fault || fault.Scope != scope || fault.Original != plan.CurrentDisk ||
+            System.Diagnostics.Stopwatch.GetElapsedTime(fault.Armed) > TimeSpan.FromMinutes(3) ||
+            checkpoint != (fault.Mode == "takeover" ? "displaced" : "reserved"))
+            return;
+        _firstSaveFault = null;
+        if (fault.Mode == "takeover")
+        {
+            const string testLeaf = "simulated-competing-destination.SLDPRT";
+            using var known = backup.OpenForBackup(FirstSavePriorCopy);
+            known.CopyBackup(Path.Combine(backup.Path, testLeaf));
+            using var contender = backup.Open(testLeaf);
+            if (!FirstSaveSameBytes(State(contender), fault.Original) || State(contender).Identity == fault.Original.Identity)
+                throw new IOException("The controlled competing file could not be independently established.");
+            contender.MoveNoReplace(output, scope.Edit.FileName);
+        }
+        throw new IOException($"Injected overwrite fixture interruption after {checkpoint} ({fault.Mode}).");
+    }
+
+    private sealed record FirstSaveFault(FirstSaveWriteScope Scope, WriteFileState Original, string Mode, long Armed);
+#endif
 
 #if HOLD_OFF_PROBE && CREATED_PART_WRITE_CANDIDATE && FIRST_SAVE_WRITE_CANDIDATE
     [ThreadStatic] private static (Guid Token, WriteFileState File)? _firstSaveTakeover;

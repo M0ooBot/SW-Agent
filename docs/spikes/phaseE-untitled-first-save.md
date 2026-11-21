@@ -261,6 +261,34 @@ Open-document inventory returned to zero. The exact local evidence is
 `C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-5f437c744ffe4a6f844fcbae54970c08.json`.
 Run the same driver with `--overwrite` and supply the opt-in Debug
 application for both app arguments. This measurement used a clean
-saved successor. Competing file/path ownership, interruption after a
-destructive step and subsequent compensation still require controls
-before ordinary Release advertises the occupied profile.
+saved successor.
+
+### Occupied destination interruption before native save
+
+The opt-in driver adds `--interrupt reserved` or `--interrupt takeover`.
+Each mode confirmed the exact normal overwrite review. The worker did
+not enter `SaveAs3` in either case. These controls used independent
+disposable destination objects.
+
+- Reserved change `c_01M7YXDG4WV96FCXCX8C777SKP` interrupted after the
+  real publication of the owned reservation. Compensation verified the
+  durable intent and original held file, parked the exact reservation,
+  and returned the original NTFS object and SHA-256 at the original path.
+  An independent feature tree matched all 19 rows. The dirty untitled
+  `Part72` remained until the separately confirmed close.
+- Takeover change `c_01M7YXJTNBSP8R7XR8052CHH2Y` injected a competing
+  native file after the real displacement of the original. The
+  competitor had identical bytes and a distinct NTFS identity. The
+  worker preserved it at the intended destination, reported the original
+  object in private escrow, and left the exact source dirty and untitled
+  until its separately confirmed close.
+
+The local traces are
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-b8ffe859737a415994d43a454fc9e15d.json`
+and
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-959a7c3d4ed5485b9612dc4cafce4350.json`.
+Both controls measured zero final open documents. After the native
+save or a document close begins, the worker retains its independent
+archives and reports the observed state. Recovery after such a late
+interruption and cross-worker restart remain outside these measurements.
+Ordinary Release continues to advertise the vacant profile only.
