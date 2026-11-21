@@ -55,6 +55,7 @@ public sealed class WriteUndoTests
             var id = pending["id"]!.GetValue<string>();
             Assert.Equal("Restore", review.Action);
             Assert.Equal(Source, review.Destination);
+            Assert.Contains(shouldReplay ? "from 20 mm to 22 mm" : "from 22 mm to 20 mm", review.Purpose, StringComparison.Ordinal);
             Assert.Contains(review.Paths, path => path.Path.EndsWith("live-baseline.SLDPRT", StringComparison.Ordinal));
             var approval = LivePartWriteRequest.Parse(bridge.Host.Changes.Find(id)!.Approval!.Value);
             Assert.Equal(previous, approval.Plan.Scope.PriorChangeId);
@@ -70,6 +71,12 @@ public sealed class WriteUndoTests
         Task<JsonObject> Finish(JsonObject payload) => payload["pending"] is null
             ? Task.FromResult(payload) : Final(client, payload["id"]!.GetValue<string>());
     }
+
+    [Theory]
+    [InlineData(0.020123, "20.123 mm")]
+    [InlineData(1e-30, "1E-30 m")]
+    public void Restore_length_display_preserves_the_approved_value(double metres, string expected) =>
+        Assert.Equal(expected, WriteAdmission.DescribeRestoreLength(metres));
 
     [Fact]
     public async Task Interrupted_live_edit_keeps_both_archives_and_releases_the_write_slot()

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -774,8 +775,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var current = Path.Combine(backupsDirectory, running.Id);
         var restoreLive = Path.Combine(history, "live-baseline.SLDPRT");
         var restoreDisk = plan.RestoreLive == plan.RestoreDisk ? restoreLive : Path.Combine(history, "backup.SLDPRT");
-        var purpose = FormattableString.Invariant(
-            $"Close and reopen the part at its current path. Replace its saved file and restore {scope.Edit.Dimension} from {plan.LiveMetres:G17} m to {plan.RestoreMetres:G17} m.");
+        var purpose = $"Close and reopen the part at its current path. Replace its saved file and restore {scope.Edit.Dimension} " +
+            $"from {DescribeRestoreLength(plan.LiveMetres)} to {DescribeRestoreLength(plan.RestoreMetres!.Value)}.";
         if (plan.Dirty)
             purpose += " Unsaved content in the current window will be displaced and backed up.";
         if (plan.RestoreDirty)
@@ -789,6 +790,19 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             new("Recoverable live copy before restore", Path.Combine(current, "live-baseline.SLDPRT"), null),
         ], Path.GetDirectoryName(target)!, intent.PlanHash, 1);
         return new(LivePartWriteRequest.Tool, payload, nonce, intent.PlanHash, review);
+    }
+
+    internal static string DescribeRestoreLength(double metres)
+    {
+        const decimal millimetresPerMetre = 1000;
+        var culture = CultureInfo.InvariantCulture;
+        var exact = metres.ToString("R", culture);
+        // Shift the shortest round-tripping decimal without introducing a binary rounding artifact.
+        if (decimal.TryParse(exact, NumberStyles.Float, culture, out var decimalMetres) &&
+            Math.Abs(decimalMetres) <= decimal.MaxValue / millimetresPerMetre &&
+            double.Parse(decimalMetres.ToString(culture), culture) == metres)
+            return (decimalMetres * millimetresPerMetre).ToString("G29", culture) + " mm";
+        return exact + " m";
     }
 
     private PreparedWrite PrepareNativeBatch(RunningWrite running, JsonObject observed)

@@ -98,8 +98,9 @@ internal partial class WriteApprovalWindow : Window
             .AppendLine("Backup · " + approval.BackupDirectory)
             .AppendLine("Change " + approval.ChangeId)
             .AppendLine();
+        var evidence = new HashSet<(string Path, string Digest)>();
         foreach (var path in approval.Paths)
-            if (path.BeforeSha256 is { } hash)
+            if (path.BeforeSha256 is { } hash && evidence.Add((path.Path, hash)))
                 text.AppendLine(path.Path + " SHA-256 · " + hash);
         if (approval.LiveSourceToken is { } liveSourceToken)
             text.AppendLine("Open source approval ID · " + liveSourceToken);

@@ -35,16 +35,27 @@ public sealed class WriteApprovalRenderTests
         const int width = 880;
         const int height = 505;
         var hash = new string('a', 64);
+        var otherHash = new string('b', 64);
+        const string source = @"C:\Work\Fixtures\Milling fixture.SLDPRT";
+        const string destination = @"C:\Work\Exports\Milling fixture.step";
         var approval = new WriteApproval("c_01JD0000000000000000000000", "Codex", "Windows", "writes-new-files",
-            "Create the STEP handoff for the milling fixture review.", "Replace", @"C:\Work\Exports\Milling fixture.step", ClosedStepPlan.SupportedCode,
-            [new("Closed source", @"C:\Work\Fixtures\Milling fixture.SLDPRT", hash), new("Replace STEP", @"C:\Work\Exports\Milling fixture.step", hash)],
+            "Create the STEP handoff for the milling fixture review.", "Replace", destination, ClosedStepPlan.SupportedCode,
+            [new("Closed source", source, hash), new("Independent source role", source, hash),
+             new("Other source evidence", source, otherHash), new("Replace STEP", destination, hash)],
             @"C:\Work\Exports", @"C:\Users\Designer\AppData\Local\SwAgent\backups\c_01JD0000000000000000000000", hash);
         var window = new WriteApprovalWindow(approval);
         try
         {
             var confirm = Assert.IsType<Button>(window.FindName("ConfirmButton"));
             var heading = Assert.IsType<TextBlock>(window.FindName("Heading"));
+            var scope = Assert.IsType<TextBox>(window.FindName("Scope")).Text.Split('\n', StringSplitOptions.TrimEntries);
             Assert.Equal("Replace Milling fixture.step?", heading.Text);
+            Assert.Contains($"Closed source · {source}", scope);
+            Assert.Contains($"Independent source role · {source}", scope);
+            Assert.Contains($"Other source evidence · {source}", scope);
+            Assert.Single(scope, row => row == $"{source} SHA-256 · {hash}");
+            Assert.Contains($"{source} SHA-256 · {otherHash}", scope);
+            Assert.Contains($"{destination} SHA-256 · {hash}", scope);
             Assert.False(window.ShowActivated);
             Assert.True(window.Topmost);
             Assert.True(window.ShowInTaskbar);
