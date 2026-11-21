@@ -610,6 +610,12 @@ internal sealed class JobRunner(JobRunnerServices services)
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
 #if HOLD_OFF_PROBE
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var creation) &&
+                creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
+            {
+                var sample = CreatedPartProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
+            }
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var step) &&
                 step.ValueKind == JsonValueKind.String && step.GetString() == "closedStepProbe")
             {
