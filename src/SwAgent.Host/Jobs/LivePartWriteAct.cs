@@ -483,7 +483,10 @@ internal static class LivePartWriteAct
         {
             before.RequireUnchanged(app, live, cancel);
             directory.RequireCurrent();
-            LiveStepSource.SaveNativeCopy(live, privateCapture);
+            if (LivePartWritePreflight.StableRelease && before.Baseline.Dirty)
+                LivePartReleaseWitness.SavePrivateCopy(live, privateCapture);
+            else
+                LiveStepSource.SaveNativeCopy(live, privateCapture);
             before.RequireUnchanged(app, live, cancel);
             return 0;
         });

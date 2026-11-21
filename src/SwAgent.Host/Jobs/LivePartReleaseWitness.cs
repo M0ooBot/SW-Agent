@@ -1,51 +1,76 @@
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
+using SwAgent.Internal;
 
 namespace SwAgent.Host.Jobs;
 
 /// <summary>Proves a dirty window still belongs to the last verified standalone change in this worker.</summary>
 internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope scope, UiDocument identity,
-    ReadSessionNotices notices, int stamp) : IDisposable
+    ModelDoc2 retainedModel, ReadSessionNotices notices, int stamp) : IDisposable
 {
     [ThreadStatic]
     private static LivePartReleaseWitness? current;
+    private string? _privateCopy;
 
     internal static void Observe(ISldWorks app, string path, string dimension, string id,
         string expected, CancellationToken cancel)
     {
-        LivePartState.WithLive(app, path, model =>
+        var open = app.GetOpenDocumentByName(path);
+        UiDocumentScope? scope = new();
+        ReadSessionNotices? notices = null;
+        try
         {
-            var scope = new UiDocumentScope();
-            ReadSessionNotices? notices = null;
-            try
+            if (open is not ModelDoc2 model || model is not PartDoc || !model.Visible || model.IsOpenedReadOnly() ||
+                !PathIdentity.Comparer.Equals(model.GetPathName(), path))
+                throw new IOException("The dirty result no longer has its visible writable model.");
+            var identity = scope.Identify(model);
+            notices = new ReadSessionNotices(app);
+            var stamp = model.GetUpdateStamp();
+            var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp);
+            notices.Track(app, model, identity, allModelItems: true, preparedSave: witness.IsPrivateCopyNotice);
+            using var live = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
+            if (!live.Dirty || live.NativeContentSha256() != expected || !witness.Matches(model, id))
+                throw new IOException("The dirty result changed before its restore observation could be established.");
+            Release();
+            current = witness;
+            open = null;
+            scope = null;
+            notices = null;
+        }
+        finally
+        {
+            try { notices?.Dispose(); }
+            finally
             {
-                var identity = scope.Identify(model);
-                notices = new ReadSessionNotices(app);
-                notices.Track(app, model, identity, allModelItems: true);
-                var stamp = model.GetUpdateStamp();
-                using var live = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
-                var witness = new LivePartReleaseWitness(id, scope, identity, notices, stamp);
-                if (!live.Dirty || live.NativeContentSha256() != expected || !witness.Matches(model, id))
-                    throw new IOException("The dirty result changed before its restore observation could be established.");
-                Release();
-                current = witness;
+                try { scope?.Dispose(); }
+                finally { ComObjects.Release(open); }
             }
-            catch
-            {
-                try { notices?.Dispose(); }
-                finally { scope.Dispose(); }
-                throw;
-            }
-            return 0;
-        });
+        }
     }
 
     internal static void Require(ModelDoc2 model, string predecessor)
     {
-        if (current is not { } observation || !observation.Matches(model, predecessor))
-            throw new IOException("The dirty part cannot be safely replaced without uninterrupted observation of the selected change. Its recovery archives remain available.");
+        if (current is not { } observation)
+            throw new IOException("The dirty part no longer has uninterrupted observation of the selected change. Its recovery archives remain available.");
+        if (!observation.Matches(model, predecessor))
+            throw new IOException($"The dirty part no longer matches the observed result of the selected change. {observation.Diagnose(model)}");
     }
+
+    internal static void SavePrivateCopy(ModelDoc2 model, string path)
+    {
+        if (current is not { } observation || !observation.Matches(model, observation.ChangeId))
+            throw new IOException("The dirty part changed before its guarded private backup.");
+        Volatile.Write(ref observation._privateCopy, path);
+        try { LiveStepSource.SaveNativeCopy(model, path); }
+        finally { Volatile.Write(ref observation._privateCopy, null); }
+    }
+
+    private bool IsPrivateCopyNotice(int kind, string path) =>
+        kind == (int)swFileSaveTypes_e.swFileSaveAsCopy && Volatile.Read(ref _privateCopy) is { } own &&
+        PathIdentity.Comparer.Equals(own, path);
 
     internal static void Release(string? predecessor = null)
     {
@@ -62,9 +87,20 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
         !notices.Notices.Any(notice => notice.Model == identity.Identity) &&
         model.GetUpdateStamp() == stamp && scope.Identify(model) == identity;
 
+    private string Diagnose(ModelDoc2 model)
+    {
+        var recorded = notices.Notices.Where(notice => notice.Model == identity.Identity)
+            .Select(notice => $"{notice.Kind}{(notice.SaveKind is { } kind ? $" ({kind})" : "")} for '{notice.Identity}'");
+        return $"Update stamp {stamp} → {model.GetUpdateStamp()}. Notices: {string.Join(", ", recorded)}. Recovery archives remain available.";
+    }
+
     public void Dispose()
     {
         try { notices.Dispose(); }
-        finally { scope.Dispose(); }
+        finally
+        {
+            try { scope.Dispose(); }
+            finally { ComObjects.Release(retainedModel); }
+        }
     }
 }

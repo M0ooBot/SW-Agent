@@ -7,7 +7,7 @@ namespace SwAgent.Host.Verification;
 
 internal enum ReadNoticeKind { Modified, Content, Configuration, Save, Closed, Opened }
 
-internal sealed record ReadNotice(Guid? Model, string Identity, ReadNoticeKind Kind);
+internal sealed record ReadNotice(Guid? Model, string Identity, ReadNoticeKind Kind, int? SaveKind = null);
 
 /// <summary>Document content and inventory notices are sticky. Selection notices only
 /// invalidate an in-flight comparison. Snapshots remain required.</summary>
@@ -61,7 +61,8 @@ internal sealed class ReadSessionNotices : IDisposable
 
     internal PartUiObservation? PartObserver(Guid identity) => _parts.GetValueOrDefault(identity);
 
-    internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false)
+    internal void Track(ISldWorks app, ModelDoc2 model, UiDocument identity, bool allModelItems = false,
+        Func<int, string, bool>? preparedSave = null)
     {
         var key = string.IsNullOrEmpty(identity.Path) ? "doc:" + identity.Title : identity.Path;
         switch (model)
@@ -145,8 +146,8 @@ internal sealed class ReadSessionNotices : IDisposable
             _ => Changed(),
         };
         int Destroyed(int _) => Attributed(ReadNoticeKind.Closed);
-        int Saved(int _, string fileName) =>
-            Record(new(identity.Identity, string.IsNullOrEmpty(fileName) ? key : fileName, ReadNoticeKind.Save));
+        int Saved(int kind, string fileName) => preparedSave?.Invoke(kind, fileName) == true ? 0 :
+            Record(new(identity.Identity, string.IsNullOrEmpty(fileName) ? key : fileName, ReadNoticeKind.Save, kind));
     }
 
     private void Add(Action attach, Action detach)

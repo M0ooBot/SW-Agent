@@ -282,3 +282,37 @@ the original saved volume of 114,835.18 mm³ and the empty inventory
 after cleanup. See `C:\SwAgentBuild\e2-live-bystander` and
 `standalone-release-second.json`, `standalone-release-red-cleanup.json`
 and `standalone-release-red-final-inventory.json`.
+
+Moving teardown before close exposed a second failure at restore
+`c_01M7YRJPJPD9EABNYRKCMGWS63`. The worker refused the window
+displacement when detaching from a released model wrapper. The
+original target remained open at 22 mm dirty and its saved file still
+reopened at 114,835.18 mm³. The observation now owns the model
+acquisition until it detaches on the worker STA.
+
+The retained model observer then detected the worker's own native
+backup operation before the restore reached the visible window. The
+observer now exempts only the exact reserved `swFileSaveAsCopy` path
+during the synchronous native copy. It still checks the original disk,
+live content, stamp and notices after that copy, and independently
+reopens the backup before closing the live target.
+
+The registered Windows client repeated the full cycle on the same
+disposable fixture after reopening its saved baseline. Both restores
+used the ordinary visible confirmation button, with developer approval
+disabled. All three successful receipts retained automatic undo and
+the original saved SHA-256.
+
+| Public change | Independently sampled live state |
+|---|---|
+| Edit `c_01M7YS625B3N3S96VFMCX3WG71` | 22 mm, dirty, stamp 148 |
+| Restore `c_01M7YS7FRKZJ7419BT8SK7Y7B1` | 20 mm, clean, stamp 138 |
+| Undo of restore `c_01M7YSADZ4VNG5P7RZH0XF0S1D` | 22 mm, dirty, stamp 148 |
+
+A native rename of `Plane1` to `r` on the dirty result did not
+change its stamp or drive length. The subsequent restore request
+`c_01M7YSEVT0ZME53QHSVS4GAFB0` refused during preflight on the
+exact target's content notice. An independent native read confirmed
+both the feature name and the dirty 22 mm state. Explicit save and
+a direct edit of the dirty result each refused before act. The full
+receipt trace is `C:\SwAgentBuild\e2-live-bystander\standalone-release-fifth.json`.
