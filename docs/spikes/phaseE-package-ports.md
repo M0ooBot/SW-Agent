@@ -80,7 +80,7 @@ The installed manifest SHA-256 is
 `472036b689bcb699fc229cc57a73aca29aee5eb836c6494601640ce9ca013b64`.
 The script declaration and source SHA-256 is
 `d386cef882dce02f40aed3abca40de66e270d38b190be9200432555c558da3a6`.
-The worker requires `-p:EnableOpenPartVersionUpgradeCandidate=true`.
+The initial candidate worker required `-p:EnableOpenPartVersionUpgradeCandidate=true`.
 The existing shipped package pin is separate from this candidate.
 
 The open mode admits one independently owned, already active saved part
@@ -307,8 +307,8 @@ The final native measurements confirmed both outputs and an empty
 session after closing the archived disposable master without saving.
 Evidence is in `public-open-split-native-03.json` and
 `public-open-split-native-04.json` under
-`C:\SwAgentBuild\e2-open-upgrade-candidate`. The open route remains
-explicitly opt-in for the measured simple master profile.
+`C:\SwAgentBuild\e2-open-upgrade-candidate`. The first proof used the
+opt-in worker for the measured simple master profile.
 
 Confirmed interruption `c_01M7Z6DTJAFV4S36146D3J4XZ7` injected a failure
 immediately after moving the first native output. Recovery verified both
@@ -332,3 +332,59 @@ recovered version 18000 and the exact original SHA-256
 `3D67B0437AE549FE23390C958DF6EBE574FCAE306ED0F948AFA37EBF33F115AE`.
 The final registered query found zero documents. The trace is
 `C:\SwAgentBuild\e2-open-upgrade-candidate\closed-same-id-final.json`.
+
+## Ordinary Release qualification
+
+The registered Windows Codex client drove the Release Host on SOLIDWORKS
+2026 SP0 with a Debug bridge transport pinned to the exact disposable
+instance. Each write and restore used the normal WPF confirmation. The
+Release worker's test switches were unavailable.
+
+With the immutable `2.2.0-e2.3` ZIP, open split
+`c_01M7Z9WYPN8PJW2B7Z4ENHHXSY`, withdrawal
+`c_01M7Z9ZWGXAKB9HKJPRZ34HXFT` and inverse
+`c_01M7ZA0FTP9GAJ7DFWMV4KERZ5` preserved both 24/37 mm live dimensions,
+the active configuration, viewport and stamp. The saved master retained
+its exact identity and digest. Independent native reads verified one
+configuration per output and volumes of 19,200 and 29,600 mm³, with
+both output digests restored by the inverse. The verified saved and
+live archives were retained. Closing the archived disposable master
+without saving left zero documents.
+
+With the same ZIP, closed split `c_01M7ZA3PS2VQH2Q84V6JJ8V5FP`
+and its confirmed withdrawal and inverse verified 20/32 mm outputs
+with the same output digests before withdrawal and after replay.
+The historical reviewed closed-only Kit ZIP `2.2.0-e2.legacy2`
+also verified publication `c_01M7ZA68NZ6Z6J7VJACSKEY22C`, withdrawal
+and inverse with the same 20/32 mm measurements. The closed-only ZIP
+refused the open dirty master before confirmation and preserved its
+live measurements. The split traces are `ordinary-package-open-03.json`,
+`ordinary-package-closed-01.json`, `ordinary-package-legacy-closed-01.json`
+and `ordinary-package-legacy-open-red-03.json` under
+`C:\SwAgentBuild\e2-open-upgrade-candidate`.
+
+In the same Release Host, the legacy Kit upgrade
+`c_01M7ZA96DPHE9PRBSAH80JB4FF` upgraded the closed 2025 tutorial copy
+from native version 18000 to 19000 without changing its independently
+measured 432,000 mm³ volume. A repeat skipped the current file. Confirmed
+undo `c_01M7ZA9ZJ2WSFYHN2BFPBKWXX3` recovered native version 18000 and
+the exact original saved SHA-256. An independent fixture read then
+found zero documents. See `ordinary-package-legacy-upgrade-01.json`.
+
+The separate installed shipped `2.1.0` ZIP matched the production pin.
+Its raw upgrade script passed the closed-target ownership check and then
+reported that no supported write executor was available for both dry and
+write requests. Its raw split script failed the reviewed-body check.
+Neither response started a change. Native read still returned
+432,000 mm³ for the disposable older closed part, and the final public
+inventory was empty. See `ordinary-package-shipped-v21-01.json`.
+
+The open upgrade's script body SHA-256
+`071815B52DD71D845DB2053AC1A96203BB7F0D8683FE9DA60C409BD080416050`
+is identical to the body in the previous registered Release Host
+upgrade, restore and inverse trial. A separate symbol-free Release
+build transmitted real user-slot Ready with both open capabilities and
+both closed capabilities. It was pinned to a non-CAD process and exited
+normally after Ready. The guarded package installation, ownership,
+content and confirmation checks are unchanged. The product knowledge
+pin remains at the shipped `2.1.0` ZIP.

@@ -109,7 +109,7 @@ internal static class Program
                     WriteCapabilities.ClosedStepPreferences, WriteCapabilities.NativeClosedPart,
                     WriteCapabilities.NativeClosedPartBatch, WriteCapabilities.NativePartClosure, WriteCapabilities.ScopedFileScripts,
                     WriteCapabilities.DocumentWriteInspection, WriteCapabilities.OpenStepSource,
-#if OPEN_PART_VERSION_UPGRADE_CANDIDATE
+#if !DEBUG || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     OpenPartVersionUpgrade.Capability,
 #endif
 #if PAIRED_STANDALONE_CANDIDATE
@@ -147,13 +147,13 @@ internal static class Program
                     FirstSaveWriteScope.OverwriteCapability,
                     FirstSaveWriteScope.ResumeCapability,
 #endif
-#if CLOSED_RECIPE_PORT_CANDIDATE || OPEN_PART_VERSION_UPGRADE_CANDIDATE
+#if !DEBUG || CLOSED_RECIPE_PORT_CANDIDATE || OPEN_PART_VERSION_UPGRADE_CANDIDATE
                     WriteCapabilities.PackagedNativeUpgrade,
 #endif
-#if CLOSED_RECIPE_PORT_CANDIDATE || OPEN_CONFIGURATION_SPLIT_CANDIDATE
+#if !DEBUG || CLOSED_RECIPE_PORT_CANDIDATE || OPEN_CONFIGURATION_SPLIT_CANDIDATE
                     ConfigurationSplitInspection.WriteCapability,
 #endif
-#if OPEN_CONFIGURATION_SPLIT_CANDIDATE
+#if !DEBUG || OPEN_CONFIGURATION_SPLIT_CANDIDATE
                     ConfigurationSplitInspection.OpenWriteCapability,
 #endif
                 ] : [],
