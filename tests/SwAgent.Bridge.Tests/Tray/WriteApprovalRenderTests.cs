@@ -66,6 +66,7 @@ public sealed class WriteApprovalRenderTests
             Assert.True(WriteApprovalWindow.BlocksApprovalKey(Key.Space));
             Assert.False(WriteApprovalWindow.BlocksApprovalKey(Key.Tab));
             Assert.False(confirm.IsEnabled);
+            Assert.False(window.TryApprove());
             confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.False(window.Approved);
 

@@ -658,6 +658,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     changes.Advance(running.Id, expected, ChangeStage.Confirming, prepared.Payload);
                     expected = ChangeStage.Confirming;
                 }
+#if DEBUG
+                display = display with { TestBinding = (prepared.Nonce, running.Instance) };
+#endif
                 if (await RequestApprovalAsync(running, display).ConfigureAwait(false) is { } dismissed)
                     return Finish(running, expected, dismissed);
             }

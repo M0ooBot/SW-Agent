@@ -97,6 +97,17 @@ public sealed class SessionsAndCommandsTests
 
 #if DEBUG
     [Fact]
+    public async Task Write_approval_requires_its_own_opt_in_and_never_logs_the_nonce()
+    {
+        await using var bridge = await BridgeUnderTest.StartAsync(null, null, null, testCommands: true, beforeStart: null);
+        var nonce = Guid.NewGuid().ToString("N");
+        var answer = await CommandAsync(bridge, $"approve-write example {nonce} ignored ignored ignored");
+        Assert.False(answer.GetProperty("ok").GetBoolean());
+        Assert.Contains("unknown command 'approve-write'", answer.GetProperty("error").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(bridge.Log.Lines, row => row.Contains(nonce, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Quit_by_user_answers_then_writes_the_marker_and_quits_as_the_tray_does()
     {
         await using var bridge = await BridgeUnderTest.StartAsync(null, null, null, testCommands: true, beforeStart: null);

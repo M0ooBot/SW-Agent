@@ -61,6 +61,7 @@ internal sealed class TestCommands
         }
 
         var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var loggedCommand = words is ["approve-write", ..] ? "approve-write [arguments omitted]" : line;
         TestCommandOutcome outcome;
         if (words.Length == 0)
         {
@@ -72,7 +73,7 @@ internal sealed class TestCommands
         }
         else
         {
-            log.Event("test.command", line);
+            log.Event("test.command", loggedCommand);
             try
             {
                 outcome = await handler(words[1..], limit.Token).ConfigureAwait(false);
@@ -83,7 +84,7 @@ internal sealed class TestCommands
             }
         }
 
-        log.Event("test.answer", outcome.Error is null ? $"{line}: ok" : $"{line}: {outcome.Error}");
+        log.Event("test.answer", outcome.Error is null ? $"{loggedCommand}: ok" : $"{loggedCommand}: {outcome.Error}");
         await AnswerAsync(pipe, outcome, cancellationToken).ConfigureAwait(false);
         outcome.After?.Invoke();
     }

@@ -107,7 +107,7 @@ internal sealed class BridgeHost : IAsyncDisposable
         Sessions.Changed += _status.Changed;
         Knowledge.Changed += _status.Changed;
 #if DEBUG
-        TestCommands = config.TestCommands ? NewTestCommands() : null;
+        TestCommands = config.TestCommands ? NewTestCommands(config.WriteApprovalPresenter) : null;
         _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions) { TestCommands = TestCommands };
 #else
         _pipeServer = new AgentPipeServer(config.PipeName, mcp.ServeAsync, _log, Sessions); // no pipe commands in Release, whatever the config says
@@ -302,9 +302,11 @@ internal sealed class BridgeHost : IAsyncDisposable
 
 #if DEBUG
     // SPEC/02 §16: each command calls the handler the tray uses and answers when its action has finished.
-    private TestCommands NewTestCommands()
+    private TestCommands NewTestCommands(IWriteApprovalPresenter? presenter)
     {
         var commands = new TestCommands();
+        if (presenter is Tray.WriteApprovalPresenter { TestApprovalTarget: not null } approvals)
+            commands.Add("approve-write", (args, cancel) => DevWriteApprovalCommand.RunAsync(approvals, args, cancel));
         commands.Add("quit-by-user", (args, _) => Task.FromResult(args.Count == 0
             ? TestCommandOutcome.Ok(after: QuitByUser)
             : TestCommandOutcome.Fail("quit-by-user takes no arguments")));

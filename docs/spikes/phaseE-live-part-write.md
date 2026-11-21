@@ -106,12 +106,12 @@ Run `tools/e2-live-part-save-candidate.py` on the verified disposable 22 mm
 fixture from the preceding round trip.
 
 For automated confirmation on a disposable Debug instance, start the bridge with
-`--instance`, `--test-commands`, `--sw-pid`, and the exact matching
+`--instance`, `--test-commands`, `--test-approve-writes`, `--sw-pid`, and the exact matching
 `--test-allow PID@UTC_START_TICKS`. Submit the write normally and pass its pending
 change ID and the expected action and destination to `tools/approve-dev-write.ps1`
-using Windows PowerShell. The helper invokes the real armed confirmation button
-for that isolated bridge without moving the pointer. The Windows UI Automation
-invocation can briefly activate the confirmation window.
+using Windows PowerShell. The bridge's Debug test endpoint dispatches the real
+confirmation handler only after its review arms. The test command must match the
+pending review's generation, change ID, nonce, plan hash, action and destination.
 Poll `sw_change` for the final result. The helper requires a destination under
 `C:\SwAgentSpikes` and the bridge must accept the Debug-only test role.
 
@@ -121,7 +121,7 @@ confirmation. The optional Release bridge check verifies it rejects the Debug
 instance arguments. The successful commands must return matching plan hashes and
 independent samples of the resulting live and saved states.
 
-On November 21, the helper approved Save `c_01M7YJQM35HFPCX2RY25HDY022`
+An earlier Windows UI Automation prototype on November 21 approved Save `c_01M7YJQM35HFPCX2RY25HDY022`
 and Restore `c_01M7YJW8N6STRTXSTH1JFKP14T` without pointer input. The
 wrong-destination and completed-confirmation requests were refused. The saved
 copies independently measured 124,859.42 mm³ after Save and 114,835.18 mm³
@@ -133,6 +133,17 @@ foreground change. The instrumented Restore measurement saw foreground switch
 briefly to the exact confirmation window during its UI Automation invocation.
 Evidence is in `dev-approval-first.json` and `dev-approval-first-restore.json`
 under `C:\SwAgentBuild\e2-keyboard-after-modal`.
+
+The Debug dispatcher command then approved Save `c_01M7YKJY3BXSJ5T388C8KY6MXH`
+and Restore `c_01M7YKM3RR8BXA33NB8FNNQ2QX` on a fresh disposable fixture.
+Both requests waited for the actual window to arm. During each invocation,
+the same foreground HWND was sampled before and after, and the pointer stayed
+fixed. The mismatched destination, completed change, absent instance, and Release
+switch checks all refused. The command log redacted approval arguments. The
+independently opened disk copies measured 124,859.42 mm³ and 114,835.18 mm³.
+The restored file matched the baseline SHA-256, the visible part returned to
+22 mm dirty, and the cleanup left zero documents. See
+`C:\SwAgentBuild\e2-keyboard-after-modal\dev-approval-dispatcher.json`.
 
 At `0ac58f7`, the Windows Release build and the Debug build with all three
 E2 switches enabled finished with zero warnings and errors. All six test

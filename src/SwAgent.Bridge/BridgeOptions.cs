@@ -75,6 +75,9 @@ internal sealed record BridgeOptions(
 {
     /// <summary>The Debug acceptance delay before hidden model work, after releasing the visibility mutex.</summary>
     public TimeSpan TestDelayWork { get; init; }
+#if DEBUG
+    public bool TestApproveWrites { get; init; }
+#endif
 
     /// <summary>The most test slots a bridge takes.</summary>
     public const int MaxTestSlots = 8;
@@ -212,6 +215,11 @@ internal sealed record BridgeOptions(
                 case "--test-commands":
                     options = options with { TestCommands = true };
                     break;
+#if DEBUG
+                case "--test-approve-writes":
+                    options = options with { TestApproveWrites = true };
+                    break;
+#endif
                 case "--test-jobs":
                     options = options with { TestJobs = true };
                     break;
@@ -295,6 +303,11 @@ internal sealed record BridgeOptions(
             throw new ArgumentException("--test-allow and --test-allow-none are one allow list; give one.");
         // A bridge a test drives must not be able to reach any SolidWorks the test did not choose (SPEC/02 §2).
         var limited = options.SwPid is not null || options.AllowedOnly is not null;
+#if DEBUG
+        if (options.TestApproveWrites && (options.Instance is null || !options.TestCommands || options.TestHeadless ||
+            options.SwPid is not { } approvalPid || options.TestAllow is not [var approvalTarget] || approvalTarget.Pid != approvalPid))
+            throw new ArgumentException("--test-approve-writes requires a visible isolated Debug bridge with --test-commands, --sw-pid and one matching --test-allow generation.");
+#endif
         foreach (var (driven, what) in new[] { (options.TestCommands, "--test-commands"), (options.TestJobs, "--test-jobs"), (options.TestSlots > 0, "--test-slots") })
         {
             if (driven && !limited)

@@ -73,13 +73,13 @@ def main():
         evidence["wrongInstanceRejected"] = wrong_instance.returncode != 0
         check(evidence["wrongInstanceRejected"], "An absent test endpoint was accepted.")
         if args.release_bridge:
-            release = run([args.release_bridge, "--instance", instance, "--test-commands"],
+            release = run([args.release_bridge, "--test-approve-writes"],
                           capture_output=True, text=True, timeout=10)
             evidence["releaseRejectedDebugSwitches"] = release.returncode == 2
             check(evidence["releaseRejectedDebugSwitches"], "The Release bridge accepted Debug switches.")
 
         with ExitStack() as stack:
-            tool = connect(args, stack, instance=instance, bridge_options=("--test-commands",))
+            tool = connect(args, stack, instance=instance, bridge_options=("--test-commands", "--test-approve-writes"))
 
             def fixture(action, **extra):
                 result = tool("test_job", what="undoProbe", args={"action": action, **extra}, timeoutSeconds=75)
@@ -116,7 +116,7 @@ def main():
                             wrong_target = str(PureWindowsPath(target).parent.parent / PureWindowsPath(target).name)
                             rejected = invoke(change, action, wrong_target, timeout=6)
                             evidence["wrongDestinationRejected"] = (rejected.returncode != 0 and not operation.done()
-                                and "did not appear in time" in rejected.stderr)
+                                and "does not match the requested change" in rejected.stderr)
                             check(evidence["wrongDestinationRejected"], f"A different destination was not safely refused: {rejected.stderr}")
                         accepted = invoke(change, action, target)
                         check(accepted.returncode == 0, f"The exact {action} review was refused: {accepted.stderr}")
@@ -127,7 +127,6 @@ def main():
                         raise
                 evidence[label] = result
                 measured = evidence[label + "Invocation"]
-                check(measured["pointerPreservedAtInvoke"], f"Pointer movement invalidated the {action} measurement.")
                 check(result.get("changeId") == change and result.get("planHash") == measured["planHash"],
                       f"The {action} receipt did not match the approved plan.")
                 return result
@@ -159,6 +158,10 @@ def main():
             evidence["cleanup"] = fixture("closeRetainedLiveWritePair", changeId=restore["changeId"])
             evidence["openDocuments"] = tool("sw_query", code="OpenDocuments().Count").get("value")
             check(evidence["openDocuments"] == 0, "The disposable run left a document open.")
+            for action in ("save", "restore"):
+                measured = evidence[action + "Invocation"]
+                check(measured["pointerPreservedAtInvoke"] and measured["foregroundPreservedAtInvoke"],
+                      f"The cursor or foreground moved during {action} approval.")
             evidence["passed"] = True
     finally:
         args.evidence.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")

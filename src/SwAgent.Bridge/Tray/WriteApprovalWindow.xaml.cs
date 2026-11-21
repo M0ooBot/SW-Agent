@@ -77,12 +77,15 @@ internal partial class WriteApprovalWindow : Window
 
     internal static bool BlocksApprovalKey(Key key) => key is Key.Enter or Key.Space;
 
-    private void ConfirmClick(object sender, RoutedEventArgs e)
+    private void ConfirmClick(object sender, RoutedEventArgs e) => TryApprove();
+
+    internal bool TryApprove()
     {
         if (!ConfirmButton.IsEnabled)
-            return;
+            return false;
         Approved = true;
         Close();
+        return true;
     }
 
     private void CancelClick(object sender, RoutedEventArgs e) => Close();
