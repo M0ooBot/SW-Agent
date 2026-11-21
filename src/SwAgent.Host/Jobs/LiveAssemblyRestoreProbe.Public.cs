@@ -17,6 +17,24 @@ internal sealed partial class LiveAssemblyRestoreProbe
     [ThreadStatic] private static PublicBatchFixture? _armedMateFixture;
     [ThreadStatic] private static (string Change, LoadedAssemblyRestoreEvidence.ParentEvidence State)? _injectedMate;
 
+    [ThreadStatic] private static (PublicBatchFixture Fixture, string Checkpoint)? _armedFailure;
+    [ThreadStatic] private static string? _injectedFailureChange;
+
+    internal static void FailAtArmedCheckpoint(ISldWorks app, WriteRestoreRequest request, string point)
+    {
+        if (_armedFailure is not { } armed || point != armed.Checkpoint ||
+            request.Plan.LoadedAssembly is not { } parent || request.Plan.NativeBatch?.Files is not [var first, var second])
+            return;
+        var fixture = armed.Fixture;
+        if (!Paths.Equals(parent.Path, fixture.Parent) || !Paths.Equals(first.Scope.Destination, fixture.First) ||
+            !Paths.Equals(second.Scope.Destination, fixture.Second) || FixtureGeneration.Read(app) != fixture.Generation ||
+            FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(fixture.Parent)!) != fixture.Directory)
+            return;
+        _armedFailure = null;
+        _injectedFailureChange = request.ChangeId;
+        throw new IOException($"Injected synchronous disposable test failure at {point}.");
+    }
+
     internal static bool InjectArmedMate(ISldWorks app, WriteRestoreRequest request, CancellationToken cancel)
     {
         if (_armedMateFixture is not { } fixture || request.Plan.LoadedAssembly is not { } approved ||
@@ -154,9 +172,19 @@ internal sealed partial class LiveAssemblyRestoreProbe
         {
             Require(!firstLive.IsOpenedReadOnly() && !secondLive.IsOpenedReadOnly() &&
                 !firstLive.GetSaveFlag() && !secondLive.GetSaveFlag() &&
+                _armedMateFixture is null && _armedFailure is null &&
                 ReadInjectedMate(parent, fixture.First, fixture.Second, reads) is null,
                 "The disposable public fixture is not ready for the one-time mate injection.");
             _armedMateFixture = fixture;
+            return new JsonObject { ["armed"] = true };
+        }
+        if (action is "armPublicBatchFailureAfterRelease" or "armPublicBatchFailureAfterReplacement")
+        {
+            Require(!firstLive.IsOpenedReadOnly() && !secondLive.IsOpenedReadOnly() &&
+                !firstLive.GetSaveFlag() && !secondLive.GetSaveFlag() && _armedMateFixture is null && _armedFailure is null &&
+                ReadInjectedMate(parent, fixture.First, fixture.Second, reads) is null,
+                "The exact disposable fixture is not ready for synchronous failure injection.");
+            _armedFailure = (fixture, action == "armPublicBatchFailureAfterRelease" ? "first-release" : "first-replacement");
             return new JsonObject { ["armed"] = true };
         }
         if (action == "closePublicBatch")
@@ -171,7 +199,9 @@ internal sealed partial class LiveAssemblyRestoreProbe
             var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel);
             bool injected = _injectedMate is { } injection && injection.Change == change && injection.State == parentState &&
                 outcome == "partial" && ReadInjectedMate(parent, fixture.First, fixture.Second, reads) == true;
-            Require((outcome == "restored" || injected) && approved.ChangeId == change &&
+            bool compensated = _injectedFailureChange == change && outcome == "failed" &&
+                record.RootElement.GetProperty("report").GetProperty("observed").GetProperty("stage").GetString() == "compensated";
+            Require((outcome == "restored" || injected || compensated) && approved.ChangeId == change &&
                 approved.Plan.Instance == new InstanceRef(generation.Pid, generation.Started) && loaded is not null &&
                 Paths.Equals(loaded.Path, fixture.Parent) && pair is [var left, var right] &&
                 Paths.Equals(left.Scope.Destination, fixture.First) && Paths.Equals(right.Scope.Destination, fixture.Second),
@@ -180,8 +210,8 @@ internal sealed partial class LiveAssemblyRestoreProbe
             var secondDisk = LivePartWritePreflight.ReadFile(fixture.Second);
             Require(parentState.Disk == loaded!.Disk && (injected || parentState.ContentSha256 == loaded.LiveContentSha256) && parentState.Dirty &&
                 !firstLive.GetSaveFlag() && !secondLive.GetSaveFlag() &&
-                firstDisk == (injected ? pair![0].Current : pair![0].Archived! with { Identity = pair[0].Current!.Identity }) &&
-                secondDisk == (injected ? pair[1].Current : pair[1].Archived! with { Identity = pair[1].Current!.Identity }),
+                firstDisk == (injected || compensated ? pair![0].Current : pair![0].Archived! with { Identity = pair[0].Current!.Identity }) &&
+                secondDisk == (injected || compensated ? pair[1].Current : pair[1].Archived! with { Identity = pair[1].Current!.Identity }),
                 "The exact approved fixture changed before archiving its dirty parent.");
             var retainedParent = Path.Combine(folder, $"retained-parent-{Guid.NewGuid():N}{Path.GetExtension(fixture.Parent)}");
             LiveStepSource.SaveNativeCopy(parent, retainedParent);
@@ -245,6 +275,8 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 LivePartWritePreflight.ReadFile(fixture.Second) == secondDisk, "The disposable cleanup did not verify.");
             if (injected)
                 _injectedMate = null;
+            if (compensated)
+                _injectedFailureChange = null;
             return new JsonObject { ["closedOwnedFixtures"] = true, ["retainedParent"] = retainedParent };
         }
         return new JsonObject

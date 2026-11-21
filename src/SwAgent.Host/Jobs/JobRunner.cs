@@ -603,6 +603,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                     }, point =>
                     {
 #if HOLD_OFF_PROBE
+                        LiveAssemblyRestoreProbe.FailAtArmedCheckpoint(app, request, point);
                         if (point == "first-release" && LiveAssemblyRestoreProbe.InjectArmedMate(app, request, cancel))
                             services.Log.Event("loadedAssembly.injectedMate", request.ChangeId);
 #endif

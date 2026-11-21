@@ -150,7 +150,7 @@ def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=
     stack.callback(stop, bridge, instance if args.tray else None)
     sleep(1)
     shim = Popen(
-        [args.app / "SwAgent.Shim.exe", "--instance", instance, "--caller", "windows"],
+        [getattr(args, "shim_exe", args.app / "SwAgent.Shim.exe"), "--instance", instance, "--caller", "windows"],
         stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8",
     )
     stack.callback(stop, shim)

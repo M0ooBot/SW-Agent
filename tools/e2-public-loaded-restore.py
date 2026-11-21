@@ -12,6 +12,7 @@ from shutil import copyfile
 from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+import tomllib
 from uuid import uuid4
 
 
@@ -31,8 +32,15 @@ def main():
     parser.add_argument("pid", type=int)
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--instance", help="Exact isolated installed plugin instance")
+    parser.add_argument("--codex-exe", type=Path)
+    parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--resume", type=Path, help="Resume a completed closed edit from the previous harness evidence")
     exercises = parser.add_mutually_exclusive_group()
+    exercises.add_argument("--prepare-only", action="store_true",
+                           help="Prepare the exact loaded fixture for a later separately attached host trial")
+    exercises.add_argument("--exercise-failure", choices=("first-release", "first-replacement"),
+                           help="Inject a synchronous checked worker failure and verify full public compensation")
     exercises.add_argument("--exercise-mate", action="store_true",
                            help="Inject one native fixture mate after actual approval and first release")
     exercises.add_argument("--exercise-stop", action="store_true",
@@ -40,17 +48,45 @@ def main():
     exercises.add_argument("--exercise-release", action="store_true",
                         help="Pause after first component release for the coordinator's tray Release input")
     args = parser.parse_args()
+    registered = any((args.instance, args.codex_exe, args.codex_home))
+    if registered and (not args.instance or not args.codex_exe or not args.codex_exe.is_file() or
+                       not args.codex_home or not args.codex_home.is_dir()):
+        parser.error("Registered runs require the exact isolated instance, Windows Codex executable, and scratch Codex home.")
     args.tray = True
     scripts = Path(__file__).resolve().parent
     connect = run_path(str(scripts / "e2-holdoff-probe.py"))["connect"]
     pending = run_path(str(scripts / "e2-dev-write-approval.py"))["read_pending"]
     earlier = json.loads(args.resume.read_text(encoding="utf-8")) if args.resume else None
-    instance = earlier["instance"] if earlier else "e2loaded" + uuid4().hex[:12]
+    instance = earlier["instance"] if earlier else args.instance or "e2loaded" + uuid4().hex[:12]
+    if args.instance and instance != args.instance:
+        parser.error("The resumed evidence must come from the exact installed instance.")
     local = run(["cmd.exe", "/d", "/c", "echo %LOCALAPPDATA%"], check=True,
                 capture_output=True, text=True).stdout.strip()
     root = Path(run(["wslpath", "-u", local], check=True,
                     capture_output=True, text=True).stdout.strip()) / f"SwAgentData-{instance}"
     evidence = {"instance": instance, "passed": False}
+    if registered:
+        require(args.app.resolve() == (root.parent / f"SwAgent-{instance}" / "app").resolve(),
+                "The registered trial does not identify the installed isolated app directory.")
+        args.shim_exe = root / "bin" / "SwAgent.Shim.exe"
+        profile = args.codex_home.resolve()
+        marketplace = f"sw-agent-codex-{instance}"
+        config = tomllib.loads((profile / "config.toml").read_text(encoding="utf-8-sig"))
+        require(config.get("plugins") == {f"sw-agent@{marketplace}": {"enabled": True}} and
+                not config.get("mcp_servers"), "Use a scratch profile with only its isolated SW-Agent registration.")
+        candidates = list((profile / "plugins" / "cache" / marketplace / "sw-agent").glob("*/.mcp.json"))
+        require(len(candidates) == 1, "The exact registered SW-Agent launcher is unavailable.")
+        registered_servers = json.loads(candidates[0].read_text(encoding="utf-8-sig"))["mcpServers"]
+        shim = run(["wslpath", "-w", str(args.shim_exe)], capture_output=True,
+                   text=True, check=True).stdout.strip()
+        require(len(registered_servers) == 1 and registered_servers.get("swagent", {}).get("command", "").casefold() == shim.casefold()
+                and registered_servers["swagent"]["args"] == ["--caller", "windows", "--instance", instance],
+                "The registered launcher does not bind the exact isolated instance.")
+        registered_tool = run_path(str(scripts / "e2-registered-client.py"))["registered_tool"]
+        evidence["publicClient"] = "registered Windows Codex SW-Agent plugin"
+
+        def public_tool(name, *, deadline, **fields):
+            return registered_tool(args.codex_exe, args.codex_home, args.evidence.resolve().parent, name, fields, deadline)
 
     try:
         with ExitStack() as stack:
@@ -69,6 +105,8 @@ def main():
                 bridge_options += ("--test-delay-work", "1")
             tool = connect(args, stack, instance=instance, bridge_options=bridge_options, expected_documents=3 if earlier else 0)
 
+            public = public_tool if registered else tool
+
             def fixture(action, **fields):
                 result = tool("test_job", what="undoProbe", args=dict(action=action, **fields), timeoutSeconds=90,
                               deadline=monotonic() + 100)
@@ -77,7 +115,7 @@ def main():
 
             def action(label, verb, name, **fields):
                 with ThreadPoolExecutor(max_workers=1) as executor:
-                    result = executor.submit(tool, name, deadline=monotonic() + 300, **fields)
+                    result = executor.submit(public, name, deadline=monotonic() + 300, **fields)
                     change = pending(root / "changes", result, name, args.pid)
                     status = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", helper,
                                   "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
@@ -131,9 +169,40 @@ def main():
             before = fixture("openPublicBatch", changeId=edit["changeId"])
             evidence["before"] = before
             check_pair(before, .030, .030)
+            if args.prepare_only:
+                evidence["passed"] = True
+                return
             if args.exercise_mate:
                 require(fixture("armPublicBatchMate").get("armed"), "The exact test-only mate trigger was not armed.")
+            if args.exercise_failure:
+                stage = "Release" if args.exercise_failure == "first-release" else "Replacement"
+                require(fixture("armPublicBatchFailureAfter" + stage).get("armed"),
+                        "The exact disposable synchronous failure control was not armed.")
             restored = action("restore", "Restore", "sw_undo_change", changeId=edit["changeId"])
+            if args.exercise_failure:
+                require(restored.get("outcome") == "failed" and restored.get("undo") != "backup",
+                        "The synchronous failure did not report verified compensation.")
+                observed = restored["observed"]
+                expected_first = "untouched" if args.exercise_failure == "first-release" else "put_back"
+                first_result, second_result = observed["items"]
+                require(observed["stage"] == "compensated"
+                        and args.exercise_failure in observed["failure"]
+                        and not observed["compensationFailure"]
+                        and first_result["destination"] == first and second_result["destination"] == second
+                        and first_result["diskOutcome"] == expected_first and second_result["diskOutcome"] == "untouched",
+                        "The receipt did not verify the expected compensation of both exact files.")
+                final = fixture("samplePublicBatch")
+                evidence["afterCompensation"] = final
+                check_pair(final, .030, .030)
+                require(not final["firstReadOnly"] and not final["secondReadOnly"]
+                        and all(final[key] == before[key] for key in
+                                ("firstDiskSha256", "secondDiskSha256", "parentDiskSha256"))
+                        and all(isclose(current, original, abs_tol=1e-7) for current, original in
+                                zip(final["assembly"]["FollowerPose"], before["assembly"]["FollowerPose"], strict=True)),
+                        "Independent verification did not recover exact disk, live and parent pose baselines.")
+                close_fixture(restored["changeId"])
+                evidence["passed"] = True
+                return
             if args.exercise_mate:
                 require(restored.get("outcome") == "partial" and restored.get("undo") != "backup",
                         "The changed parent did not block the restore and immediate retry route.")

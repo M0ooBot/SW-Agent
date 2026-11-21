@@ -92,7 +92,8 @@ internal static class UndoProbeJob
         }
 
 #if HOLD_OFF_PROBE
-        if (action is "openPublicBatch" or "samplePublicBatch" or "closePublicBatch" or "armPublicBatchMate")
+        if (action is "openPublicBatch" or "samplePublicBatch" or "closePublicBatch" or "armPublicBatchMate" or
+            "armPublicBatchFailureAfterRelease" or "armPublicBatchFailureAfterReplacement")
         {
             var change = args.OptionalString("changeId") ?? string.Empty;
             args.RejectUnknown();
