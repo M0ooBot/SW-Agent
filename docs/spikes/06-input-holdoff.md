@@ -259,9 +259,17 @@ It reported `maxDuration` and `removed: true` at 25.09 seconds. Both live sample
 rotation both moved the part after release. A read-only reopen verified 20 mm on disk,
 and the final inventory was empty.
 
+On November 21, the user selected the disposable part from the Windows taskbar during
+the hold. Left Arrow left the view unchanged. After two quick Esc presses, Left Arrow
+rotated the view immediately. The worker counted one blocked key and one swallowed click,
+released input at 5.89 seconds with reason `esc-esc`, and confirmed removal. The before
+and after samples and a read-only reopen all measured 20 mm, stamp 138 and a clear save flag.
+A separate query found zero open documents after cleanup. The run record is
+`C:\SwAgentBuild\e2-open-step-proof\taskbar-focus.json`.
+
 The opt-in probe can deliberately apply the mechanism with an active PropertyManager. Remaining
 desktop checks include window stacking with SOLIDWORKS maximized and keyboard focus after a
-dialog closes or the user clicks the taskbar. An idle floating PropertyManager is also
+dialog closes. An idle floating PropertyManager is also
 unverified. Once a production live edit is available through the installed client, exercise
 Release input, Stop now and deadline recovery there and compare the reported changes with the
 actual edit. The five-second stall and normal input expiry have attended evidence above. The
