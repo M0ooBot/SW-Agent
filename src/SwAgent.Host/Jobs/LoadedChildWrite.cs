@@ -51,6 +51,8 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
                 var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, loaded.Parent, cancel);
                 if (!parentState.Dirty)
                     throw new IOException($"The referencing parent '{loaded.Parent}' must already be dirty. Solving its mate could change a clear save flag.");
+                if (scope.PriorChangeId is null)
+                    throw new IOException($"The referencing parent '{loaded.Parent}' has no independently verified native restore route after a loaded child becomes dirty.");
                 UiSelection selected;
                 try { selected = UiSelection.Capture(ui, parent); }
                 catch (InvalidOperationException error)
@@ -69,26 +71,18 @@ internal sealed partial class LoadedChildWrite(LivePartWritePlan plan, UiDocumen
                 var observation = new LivePartLoadedParent(loaded.Parent, parentState.Disk, parentState.ContentSha256,
                     parentState.Stamp, mate, loaded.Sibling, siblingDisk, siblingState.NativeContentSha256(),
                     sibling.GetUpdateStamp(), siblingState.Metres);
-                var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
-                if (archive is null)
-                {
-                    if (targetState.Dirty || LivePartDimension.SameValue(targetState.Metres, edit.Metres))
-                        throw new IOException($"'{edit.Target}' must be clean and have a different driving length before the loaded edit.");
-                }
-                else
-                {
-                    if (archive.ExpectedLoadedParent != observation ||
-                        archive.ExpectedResultSha256 != targetState.NativeContentSha256() ||
-                        archive.ExpectedResultDirty != targetState.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256)
-                        throw new IOException("The loaded model or protected parent changed since the selected change. The native archives remain available.");
-                    if (targetState.Dirty)
-                        LivePartReleaseWitness.Require(child, scope.PriorChangeId!);
-                }
+                var archive = LivePartBackup.Read(data, scope);
+                if (archive.ExpectedLoadedParent != observation ||
+                    archive.ExpectedResultSha256 != targetState.NativeContentSha256() ||
+                    archive.ExpectedResultDirty != targetState.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256)
+                    throw new IOException("The loaded model or protected parent changed since the selected change. The native archives remain available.");
+                if (targetState.Dirty)
+                    LivePartReleaseWitness.Require(child, scope.PriorChangeId);
                 WritePreflight.RequireBackupCapability(data, ClosedStepAct.Identity(disk.Identity),
-                    checked(disk.Length * 8 + siblingDisk.Length * 2 + parentState.Disk.Length + (archive?.Live.Length ?? 0)));
+                    checked(disk.Length * 8 + siblingDisk.Length * 2 + parentState.Disk.Length + archive.Live.Length));
                 var observed = new LivePartWritePlan(scope, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
-                    disk, targetState.Metres, targetState.Dirty, archive?.RestoreDisk, archive?.Live, archive?.Metres,
-                    archive?.RestoreDirty ?? false, observation);
+                    disk, targetState.Metres, targetState.Dirty, archive.RestoreDisk, archive.Live, archive.Metres,
+                    archive.RestoreDirty, observation);
                 var prepared = new LoadedChildWrite(observed, ui, selected, childIdentity, siblingIdentity, targetState, siblingState);
                 prepared.RequireCurrent(app, parent, child, sibling, requireOriginalParentStamp: true, childReleased: false, cancel);
                 prepared.RequireChild(child, cancel);

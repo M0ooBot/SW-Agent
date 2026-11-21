@@ -46,7 +46,7 @@ def main():
                         help="Verify durable live and saved archives of both children and the genuinely dirty parent")
     exercises = parser.add_mutually_exclusive_group()
     exercises.add_argument("--exercise-public-loaded-child", action="store_true",
-                           help="Confirm and independently verify the real public loaded edit and both restore directions")
+                           help="Verify that an edit without an independently proven native restore refuses before mutation")
     exercises.add_argument("--exercise-loaded-forward", action="store_true",
                            help="Reproduce public forward refusal and privately measure the loaded child Batch")
     exercises.add_argument("--exercise-native-parent", action="store_true",
@@ -240,47 +240,23 @@ def main():
                         initial["parentPath"] in refusal.get("error", {}).get("message", ""),
                         "A clean parent should be named and refused before its native solve.")
                 evidence["dirtyBaseline"] = fixture("markPublicLoadedChildParentDirty")
-                hashes = tuple(evidence["dirtyBaseline"][key] for key in ("ChildDisk", "ParentDisk", "SiblingDisk"))
-
-                def verify_sample(label, receipt, value, dirty):
-                    require(receipt.get("ok") and receipt.get("stage") == "verified" and receipt.get("undo") == "backup",
-                            f"The public loaded {label} did not verify with an inverse: {receipt}")
-                    sample = fixture("observePublicLoadedChild")
-                    evidence[label + "IndependentSample"] = sample
-                    assembly = sample["Assembly"]
-                    expected_z = .040 + value
-                    require(isclose(sample["Child"]["Depth"], value, abs_tol=1e-7)
-                            and sample["Child"]["Dirty"] == dirty and assembly["ParentDirty"]
-                            and isclose(sample["DiskChild"]["Depth"], .030, abs_tol=1e-7)
-                            and not sample["DiskChild"]["Dirty"]
-                            and isclose(sample["Sibling"]["Depth"], .030, abs_tol=1e-7) and not sample["Sibling"]["Dirty"]
-                            and isclose(sample["ParentOffset"], .020, abs_tol=1e-7)
-                            and isclose(assembly["FacePoints"][0][2], expected_z, abs_tol=1e-7)
-                            and isclose(assembly["FollowerPose"][11], expected_z, abs_tol=1e-7)
-                            and tuple(sample[key] for key in ("ChildDisk", "ParentDisk", "SiblingDisk")) == hashes,
-                            f"The independent loaded {label} sample missed the approved live or saved state.")
-
+                require(evidence["dirtyBaseline"]["ParentHasUnsavedPlaneRename"],
+                        "The parent must contain a genuine unsaved change before the public edit.")
                 result = public("sw_run_snippet", code=LIVE_CODE, effects="edits-open-document",
-                                purpose="Change the controlled loaded child to 22 mm in memory",
+                                purpose="Check whether an unproven loaded child edit is safely refused",
                                 targets=[first], params=params, deadline=monotonic() + 120)
-                evidence["publicLoadedEdit"] = result
-                if not result.get("ok"):
-                    observation = tool("test_job", what="undoProbe", args={"action": "sealPublicLoadedChildCleanup"},
-                                       timeoutSeconds=90, deadline=monotonic() + 100)
-                    evidence["failedEditCleanupEligibility"] = observation
-                    if observation.get("ok"):
-                        evidence["cleanup"] = fixture("closeNativeParentUndo")
-                        evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
-                verify_sample("forward", result, .022, True)
-                undo = action("loadedUndo", "Restore", "sw_undo_change", changeId=result["changeId"])
-                evidence["publicLoadedUndo"] = undo
-                verify_sample("undo", undo, .030, False)
-                inverse = action("loadedInverse", "Restore", "sw_undo_change", changeId=undo["changeId"])
-                evidence["publicLoadedInverse"] = inverse
-                verify_sample("inverse", inverse, .022, True)
-                teardown = action("loadedTeardown", "Restore", "sw_undo_change", changeId=inverse["changeId"])
-                evidence["publicLoadedTeardown"] = teardown
-                verify_sample("teardown", teardown, .030, False)
+                evidence["dirtyParentRefusal"] = result
+                require(not result.get("ok") and result.get("outcome") == "preflight_failed"
+                        and initial["parentPath"] in result.get("error", {}).get("message", "")
+                        and "no independently verified native restore route" in result["error"]["message"],
+                        "The genuine dirty parent must be named and refused before the loaded child changes.")
+                record = json.loads((root / "changes" / f"{result['changeId']}.json").read_text(encoding="utf-8"))
+                require([stage["stage"] for stage in record["stages"]] == ["queued", "preflight", "done"],
+                        "The refused loaded child edit crossed an act boundary.")
+                final = fixture("observePublicLoadedChild")
+                evidence["afterRefusal"] = final
+                require(all(value == final[key] for key, value in evidence["dirtyBaseline"].items()
+                            if key != "IndependentDiskCopy"), "The refused edit changed the live assembly or saved files.")
                 evidence["cleanupSample"] = fixture("sealPublicLoadedChildCleanup")
                 evidence["cleanup"] = fixture("closeNativeParentUndo")
                 evidence["inventory"] = tool("sw_query", code="OpenDocuments()")

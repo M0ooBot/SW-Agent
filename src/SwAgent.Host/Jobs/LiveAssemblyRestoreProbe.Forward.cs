@@ -30,18 +30,30 @@ internal sealed partial class LiveAssemblyRestoreProbe
         var scope = new LiveAssemblyWriteScope(fixture.Parent, fixture.First, fixture.Second, instance);
         return scope.WithOwnedAssembly((parent, child, sibling) =>
         {
+            const string cleanPlaneName = "Right Plane";
+            using var reads = new ComReads();
             var parentState = ReadModelState.Capture(parent, full: true, cancel);
             var childState = ReadPart(child);
             Require(lease.Scope.Active(app) == lease.Identity && lease.Scope.Inventory(app).ToHashSet().SetEquals(lease.Documents) &&
                 FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk && FileFingerprint.Read(fixture.First) == lease.First &&
                 FileFingerprint.Read(fixture.Second) == lease.Second && FileFingerprint.Read(lease.Original.Path) == lease.Original.Disk &&
-                SameParentOffsetContent(parentState, lease.Original.Observed) && ReadPart(sibling) == lease.SecondLive,
+                SameParentOffsetContent(parentState, lease.ForwardParent ?? lease.Original.Observed) &&
+                ReadPart(sibling) == lease.SecondLive,
                 "A public loaded-child fixture or its original archives moved outside the expected scope.");
             if (action == "markPublicLoadedChildParentDirty")
             {
-                Require(holding() && !parentState.Dirty && childState == lease.FirstLive,
-                    "The exact publicly tested parent is not ready to mark dirty.");
-                parent.SetSaveFlag();
+                Require(holding() && !parentState.Dirty && lease.ForwardParent is null && childState == lease.FirstLive,
+                    "The exact publicly tested parent is not ready for its unsaved plane rename.");
+                var plane = reads.Add(((AssemblyDoc)parent).FeatureByName(cleanPlaneName) as Feature)
+                    ?? throw new IOException("The exact disposable parent plane is unavailable.");
+                plane.Name = ParentEdit;
+                if (!parent.GetSaveFlag())
+                    parent.SetSaveFlag();
+                var renamed = ReadModelState.Capture(parent, full: true, cancel);
+                Require(renamed.Dirty && plane.Name == ParentEdit && renamed.Content!.Features.Contains(ParentEdit) &&
+                    !SameParentOffsetContent(renamed, lease.Original.Observed),
+                    "The actual unsaved parent plane rename did not verify.");
+                lease.ForwardParent = renamed;
             }
             using var root = ClosedStepAct.NewBackupDirectory(data, $"loaded-public-inspection-{Guid.NewGuid():N}");
             var saved = Path.Combine(root.Path, $"saved{Path.GetExtension(fixture.First)}");
@@ -58,6 +70,13 @@ internal sealed partial class LiveAssemblyRestoreProbe
             {
                 Require(holding() && !childState.Dirty && Near(childState.Depth, disk.Depth) && assembly.ParentDirty,
                     "Public cleanup requires the original clean, writable child and the exact already-dirty parent.");
+                var plane = reads.Add(((AssemblyDoc)parent).FeatureByName(ParentEdit) as Feature)
+                    ?? throw new IOException("The exact unsaved fixture plane is unavailable for cleanup.");
+                plane.Name = cleanPlaneName;
+                Require(plane.Name == cleanPlaneName &&
+                    SameParentOffsetContent(ReadModelState.Capture(parent, full: true, cancel), lease.Original.Observed),
+                    "The fixture rename did not reverse to the independently archived parent.");
+                lease.ForwardParent = null;
                 _nativeParentLease = lease with { FirstLive = childState };
             }
             return JsonSerializer.SerializeToNode(new
@@ -67,6 +86,7 @@ internal sealed partial class LiveAssemblyRestoreProbe
                 Sibling = ReadPart(sibling),
                 Assembly = assembly,
                 ParentOffset = Offset(parent),
+                ParentHasUnsavedPlaneRename = assembly.UnrelatedParentEdit,
                 ParentDisk = fixture.ParentDisk.Sha256,
                 ChildDisk = lease.First.Sha256,
                 SiblingDisk = lease.Second.Sha256,

@@ -316,6 +316,7 @@ internal sealed partial class LiveAssemblyRestoreProbe
         internal NativeParentArchive Original { get; set; } = null!;
         internal NativeParentArchive? Saved { get; set; }
         internal FileFingerprint? SavedSource { get; set; }
+        internal ReadModelState? ForwardParent { get; set; }
     }
 }
 #endif

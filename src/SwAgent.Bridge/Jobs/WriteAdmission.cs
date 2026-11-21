@@ -459,7 +459,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                         "The loaded assembly restore was interrupted. The current files and windows need a fresh inspection and approval.")
                         .WithField("parent", plan.LoadedAssembly!.Path)
                         .WithField("items", UnobservedLoadedItems(group.Id, plan.NativeBatch!.Files.Select(file => file.Scope.Destination).ToArray(),
-                            retained)), group.Id, plan.LoadedAssembly.Path, retained), group.Id);
+                            retained)), group.Id, Path.GetExtension(plan.LoadedAssembly.Path), retained), group.Id);
                     changes.Finish(group.Id, group.Stage, "partial", canRetry,
                         canRetry ? WithUndoRoute(report, group.Id) : report);
                 }
@@ -1384,11 +1384,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         return result;
     }
 
-    private ToolResult WithLoadedParentArchives(ToolResult result, string change, string parent, bool retained)
+    private ToolResult WithLoadedParentArchives(ToolResult result, string change, string extension, bool retained)
     {
-        if (retained && RetainedLoadedArchive(change, "parent-saved" + Path.GetExtension(parent)) is { } saved)
+        if (retained && RetainedLoadedArchive(change, "parent-saved" + extension) is { } saved)
             result = result.WithField("parentSavedBackup", JsonValue.Create(saved));
-        if (retained && RetainedLoadedArchive(change, "parent-live" + Path.GetExtension(parent)) is { } live)
+        if (retained && RetainedLoadedArchive(change, "parent-live" + extension) is { } live)
             result = result.WithField("parentLiveBackup", JsonValue.Create(live));
         return result;
     }
@@ -1522,7 +1522,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 var retained = File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
                 report = report.WithField("parent", loaded.Path)
                     .WithField("items", UnobservedLoadedItems(running.Id, paths, retained));
-                report = WithLoadedParentArchives(report, running.Id, loaded.Path, retained);
+                report = WithLoadedParentArchives(report, running.Id, Path.GetExtension(loaded.Path), retained);
             }
             return changes.Finish(running.Id, stage, compensated ? "failed" :
                 result.Error == ErrorCode.SwLost ? "sw_lost" : "partial", canRetry,
@@ -1808,6 +1808,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         body["liveBackup"] = Path.Combine(backupsDirectory, id, "live-baseline.SLDPRT");
         body["diskBackup"] = Path.Combine(backupsDirectory, id, "backup.SLDPRT");
         var report = ToolResult.FromPersisted(body, result.Error);
+        if (RetainedLoadedArchive(id, "loaded-child-intent.json") is { } intent)
+        {
+            report = WithLoadedParentArchives(report, id, ".SLDASM", retained: true)
+                .WithField("loadedBackupIntent", JsonValue.Create(intent));
+            if (RetainedLoadedArchive(id, "sibling-saved.SLDPRT") is { } saved)
+                report = report.WithField("siblingSavedBackup", JsonValue.Create(saved));
+            if (RetainedLoadedArchive(id, "sibling-live.SLDPRT") is { } live)
+                report = report.WithField("siblingLiveBackup", JsonValue.Create(live));
+        }
         return changes.Finish(id, stage, lost ? "sw_lost" : "partial", undoAvailable: false, report).ToResult();
     }
 

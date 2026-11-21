@@ -505,7 +505,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
                         hold => request.Plan.LoadedParent is not null
                             ? LoadedChildWrite.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
-                                boundary, Execute, findings.Add, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel)
+                                boundary, Execute, findings.Add, LoadedChildCheckpoint,
+                                () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel)
                             : LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, writableHidden, state.Journal,
                                 boundary, Execute, findings.Add, RestoreFailed, () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
                         services.ReleaseInput, cancel);
@@ -514,6 +515,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                     {
                         services.Log.Event("liveRestore.failedBeforeCompensation", $"{request.ChangeId}: {detail}");
                         services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                    }
+
+                    void LoadedChildCheckpoint(string point)
+                    {
+                        services.Log.Event("loadedChild.checkpoint", $"{request.ChangeId}: {point}");
+                        if (services.TestDelayWork > TimeSpan.Zero &&
+                            cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)))
+                            cancel.ThrowIfCancellationRequested();
                     }
 
                     void Execute(IKitRuntime runtime, ScriptParams parameters)

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core;
@@ -15,7 +16,8 @@ internal sealed partial class LoadedChildWrite
 {
     internal static JsonObject Run(LivePartWriteRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
         HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<ChangeBoundary> acknowledge,
-        Action<IKitRuntime, ScriptParams> execute, Action<JobFinding> report, Func<bool> holding, CancellationToken cancel)
+        Action<IKitRuntime, ScriptParams> execute, Action<JobFinding> report, Action<string> checkpoint,
+        Func<bool> holding, CancellationToken cancel)
     {
         var plan = request.Plan;
         var scope = plan.Scope;
@@ -31,7 +33,10 @@ internal sealed partial class LoadedChildWrite
             var savedCopy = Path.Combine(root.Path, LivePartBackup.DiskLeaf);
             var liveCopy = Path.Combine(root.Path, LivePartBackup.LiveLeaf);
             var parentCopy = Path.Combine(root.Path, "parent-saved" + Path.GetExtension(guard.Path));
+            var parentLiveCopy = Path.Combine(root.Path, "parent-live" + Path.GetExtension(guard.Path));
             var siblingCopy = Path.Combine(root.Path, "sibling-saved" + Path.GetExtension(guard.SiblingPath));
+            var siblingLiveCopy = Path.Combine(root.Path, "sibling-live" + Path.GetExtension(guard.SiblingPath));
+            LoadedAssemblyNativeBackup? liveParent = null;
             using var parentFolder = PinParent(guard.Path);
             using var targetFolder = PinParent(path);
             using var siblingFolder = PinParent(guard.SiblingPath);
@@ -46,18 +51,27 @@ internal sealed partial class LoadedChildWrite
             var saved = CopySaved(path, savedCopy, plan.Disk);
             var savedParent = CopySaved(guard.Path, parentCopy, guard.Disk);
             var savedSibling = CopySaved(guard.SiblingPath, siblingCopy, guard.SiblingDisk);
+            liveParent = LoadedAssemblyNativeBackup.Capture(app, parent, parentLiveCopy, assembly, guard.ContentSha256,
+                path, guard.SiblingPath, plan.LiveMetres, guard.SiblingMetres, hidden, root, cancel);
+            LiveStepSource.SaveNativeCopy(sibling, siblingLiveCopy);
+            var siblingLive = LivePartWritePreflight.ReadFile(siblingLiveCopy);
             using var parentArchive = root.OpenForBackup(Path.GetFileName(parentCopy));
+            using var parentLiveArchive = root.OpenForBackup(Path.GetFileName(parentLiveCopy));
             using var siblingArchive = root.OpenForBackup(Path.GetFileName(siblingCopy));
+            using var siblingLiveArchive = root.OpenForBackup(Path.GetFileName(siblingLiveCopy));
             using (var independentSibling = Inspect(siblingCopy, savedSibling))
+            using (var independentSiblingLive = Inspect(siblingLiveCopy, siblingLive))
             {
                 using var liveSibling = Capture(sibling, cancel);
-                if (independentSibling.Dirty || !independentSibling.SameModel(liveSibling, (PartDoc)sibling))
-                    throw new IOException("The untouched loaded sibling does not match its independent saved native copy.");
+                if (independentSibling.Dirty || independentSiblingLive.Dirty ||
+                    !independentSibling.SameModel(liveSibling, (PartDoc)sibling) ||
+                    !independentSiblingLive.SameModel(liveSibling, (PartDoc)sibling))
+                    throw new IOException("The untouched loaded sibling does not match its independent live and saved native copies.");
             }
             if (plan.Dirty)
                 LivePartReleaseWitness.SavePrivateCopy(child, liveCopy);
             else
-                ClosedPartSnapshot.Copy(savedCopy, liveCopy);
+                LiveStepSource.SaveNativeCopy(child, liveCopy);
             var live = LivePartWritePreflight.ReadFile(liveCopy);
             using var liveState = Inspect(liveCopy, live);
             if (liveState.Dirty || !liveState.SameModel(pending.ChildBaseline, (PartDoc)child))
@@ -98,6 +112,14 @@ internal sealed partial class LoadedChildWrite
             RequireArchivePins();
             RequireCurrent(true);
             pending.RequireChild(child, cancel);
+            AtomicFile.Write(Path.Combine(root.Path, "loaded-child-intent.json"), JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                request.ChangeId,
+                request.PlanHash,
+                Target = new { Path = path, SavedCopy = savedCopy, SavedFile = saved, LiveCopy = liveCopy, LiveFile = live },
+                Parent = new { Path = guard.Path, SavedCopy = parentCopy, SavedFile = savedParent, LiveCopy = parentLiveCopy, LiveFile = liveParent.File },
+                Sibling = new { Path = guard.SiblingPath, SavedCopy = siblingCopy, SavedFile = savedSibling, LiveCopy = siblingLiveCopy, LiveFile = siblingLive },
+            }), flushToDisk: true);
             if (beforeAct.Verify(cancel).Count != 0)
                 throw new IOException("A protected file changed during loaded-child backup.");
             beforeAct.Dispose();
@@ -114,6 +136,7 @@ internal sealed partial class LoadedChildWrite
                     using var noSave = FileWriteObservation.Arm(paths, cancel);
                     noSave.CaptureBaseline(cancel);
                     Apply(desiredMetres, archive is null);
+                    checkpoint("child-batch");
                     Solve();
                     if (noSave.Verify(cancel).Count != 0)
                         throw new IOException("A protected file changed during the loaded edit and solve.");
@@ -135,6 +158,7 @@ internal sealed partial class LoadedChildWrite
                     }
                     finally { ComObjects.Release(extension); }
                     RequireCurrent(false, released: true);
+                    checkpoint("child-release");
                     LoadedAssemblyFileExchange.Reload(child, path);
                     RequireCurrent(false);
                     stage = "solving the retained parent";
@@ -165,7 +189,7 @@ internal sealed partial class LoadedChildWrite
                 return Receipt("verified", automaticUndo: true, null);
             }
             catch (Exception error) when (error is IOException or COMException or InvalidComObjectException or
-                System.Reflection.TargetInvocationException or OperationCanceledException)
+                InvalidOperationException or System.Reflection.TargetInvocationException or OperationCanceledException)
             {
                 report(new("loadedChildVerificationIncomplete", path, error.Message));
                 var receipt = Receipt("partial", automaticUndo: false, error.Message);
@@ -175,6 +199,8 @@ internal sealed partial class LoadedChildWrite
                     var file = LivePartWritePreflight.ReadFile(path);
                     receipt["observedDiskSha256"] = file.Sha256;
                     receipt["observedOriginalDiskIdentity"] = file.Identity == plan.Disk.Identity;
+                    receipt["observedParentDiskSha256"] = LivePartWritePreflight.ReadFile(guard.Path).Sha256;
+                    receipt["observedSiblingDiskSha256"] = LivePartWritePreflight.ReadFile(guard.SiblingPath).Sha256;
                     var released = child.IsOpenedReadOnly();
                     pending.RequireCurrent(app, parent, child, sibling, false, released, CancellationToken.None);
                     using var observed = Capture(child, CancellationToken.None);
@@ -183,7 +209,7 @@ internal sealed partial class LoadedChildWrite
                     receipt["observedReadOnly"] = released;
                 }
                 catch (Exception unavailable) when (unavailable is IOException or COMException or InvalidComObjectException or
-                    System.Reflection.TargetInvocationException)
+                    InvalidOperationException or System.Reflection.TargetInvocationException)
                 {
                     receipt["observationProblem"] = unavailable.Message;
                 }
@@ -215,7 +241,9 @@ internal sealed partial class LoadedChildWrite
                 ["diskBackup"] = savedCopy,
                 ["liveBackup"] = liveCopy,
                 ["parentSavedBackup"] = parentCopy,
+                ["parentLiveBackup"] = parentLiveCopy,
                 ["siblingSavedBackup"] = siblingCopy,
+                ["siblingLiveBackup"] = siblingLiveCopy,
                 ["manifestSha256"] = digest,
                 ["automaticUndo"] = automaticUndo,
                 ["problem"] = reason,
@@ -249,6 +277,8 @@ internal sealed partial class LoadedChildWrite
             {
                 if (!Matches(savedPin.State, saved) || !Matches(livePin.State, live) ||
                     !Matches(parentArchive.State, savedParent) || !Matches(siblingArchive.State, savedSibling) ||
+                    liveParent is null || !Matches(parentLiveArchive.State, liveParent.File) ||
+                    !Matches(siblingLiveArchive.State, siblingLive) ||
                     archive is not null && !Matches(retainedPin!.State, archive.Live))
                     throw new IOException("An exact recovery archive changed after its independent verification.");
             }
