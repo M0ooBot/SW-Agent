@@ -42,7 +42,7 @@ internal static partial class CreatedPartWrite
         return VisitFirstSaveTarget(app, scope, ui, binding: null, model =>
         {
             var window = ui.Identify(model);
-            var sample = Sample(model, cancel);
+            var sample = ReadFirstSaveSample(model, cancel);
             if (scope.Direction == FirstSaveDirection.RestoreSaved && prior is not null &&
                 (sample.Content != prior.OriginalContent || sample.Dirty != prior.OriginalDirty))
                 throw new IOException("The recovered untitled part changed after restore. Keep its current window.");
@@ -77,7 +77,7 @@ internal static partial class CreatedPartWrite
         using var backup = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
         var initial = ObserveFirstSaveWindows(app, ui);
         var stage = "binding the exact live source";
-        RequireHold();
+        cancel.ThrowIfCancellationRequested();
         try { return VisitFirstSaveTarget(app, scope, ui, approved.Pointer, Act); }
         catch (Exception failure) when (FirstSaveInspectionFailure(failure))
         {
@@ -100,7 +100,7 @@ internal static partial class CreatedPartWrite
         JsonObject Act(ModelDoc2 model)
         {
             var source = ui.Identify(model);
-            var baseline = Sample(model, cancel);
+            var baseline = ReadFirstSaveSample(model, cancel);
             var bystanders = initial.Where(item => item.Document.Identity != source.Identity).ToArray();
             var others = bystanders.Select(item => item.Document).ToArray();
             if (source.Title != plan.Title || baseline.Stamp != plan.Stamp || baseline.Dirty != plan.Dirty || baseline.Content != plan.Content)
@@ -142,6 +142,8 @@ internal static partial class CreatedPartWrite
                 execute(() =>
                 {
                     RequireSource();
+                    if (FingerprintFirstSaveOutput(output, scope.Edit.FileName) != reservation)
+                        throw new IOException("The exact first-save reservation changed before the native write.");
                     SaveFirstTime(model, scope.Edit.Destination);
                 });
                 acknowledge(ChangeBoundary.Verifying);
@@ -149,15 +151,16 @@ internal static partial class CreatedPartWrite
                 var observed = ui.Identify(model);
                 var disk = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
                 if (observed.Identity != source.Identity || !PathIdentity.Comparer.Equals(observed.Path, scope.Edit.Destination) ||
-                    ui.Active(app) != observed || Sample(model, cancel) is not { Dirty: false } actual ||
+                    ui.Active(app) != observed || ReadFirstSaveSample(model, cancel) is not { Dirty: false } actual ||
                     actual.Content != baseline.Content || disk.Identity != reservation.Identity)
                     throw new IOException("The approved first save did not preserve the exact visible model and owned file identity.");
                 using var observer = FirstSaveObserver(scope.Edit.Destination);
                 var verification = StagePrivate(scope.Edit.Destination, disk, "verify-first-save");
                 UsePrivate(verification, ObserveFirstSaveWindows(app, ui), copy =>
                 {
-                    if (Sample(copy, cancel) is not { Dirty: false } persisted || persisted.Content != baseline.Content)
+                    if (ReadFirstSaveSample(copy, cancel) is not { Dirty: false } persisted || persisted.Content != baseline.Content)
                         throw new IOException("The independently reopened published native file differs from the original live part.");
+                    return persisted;
                 });
                 VerifyPublication(disk, observer);
                 RequireBystanders(observed);
@@ -178,8 +181,10 @@ internal static partial class CreatedPartWrite
                 var later = ReadFile(backup, FirstSaveLater);
                 UsePrivate(laterArchive, initial, copy =>
                 {
-                    if (Sample(copy, cancel).Content != baseline.Content)
+                    var persisted = ReadFirstSaveSample(copy, cancel);
+                    if (persisted.Content != baseline.Content)
                         throw new IOException("The private capture did not preserve the saved part's later live state.");
+                    return persisted;
                 });
                 var replay = RehearseSavedReplay(model, ancestor.SavedDisk, initial, baseline);
                 using var templatePin = backup.OpenForBackup(FirstSaveTemplate);
@@ -195,25 +200,28 @@ internal static partial class CreatedPartWrite
                 acknowledge(ChangeBoundary.Acting);
                 RequireSource();
                 _ = RequireFirstSaveDestination(scope, output, ancestor.SavedDisk);
-                CloseExact(app, ui, source, others);
+                CloseExact(app, ui, source, others, RequireSource);
                 stage = "moving the exact saved disk file into private escrow";
                 using (var saved = output.Open(scope.Edit.FileName))
                 {
                     if (State(saved) != ancestor.SavedDisk)
                         throw new IOException("The saved file changed after the released window closed. Keep the retained backups.");
-                    RequireHold();
+                    RequireUnchangedBystanders();
                     saved.MoveNoReplace(backup, FirstSaveSaved);
                 }
                 _ = RequireVacant(output, scope.Edit.FileName);
-                RequireHold();
+                RequireUnchangedBystanders();
                 stage = "opening the original live content as a new untitled part";
                 var untitled = OpenNew(app, ui, Path.Combine(backup.Path, FirstSaveTemplate), others);
                 try
                 {
+                    var recovered = ui.Identify(untitled);
+                    RequireBystanders(recovered);
+                    if (ReadFirstSaveSample(untitled, cancel) is not { Dirty: false } rehearsal || rehearsal.Content != ancestor.OriginalContent)
+                        throw new IOException("The replacement untitled part does not match its clean rehearsed content.");
                     if (ancestor.OriginalDirty && !untitled.GetSaveFlag())
                         untitled.SetSaveFlag();
-                    var recovered = ui.Identify(untitled);
-                    var result = Sample(untitled, cancel);
+                    var result = ReadFirstSaveSample(untitled, cancel);
                     if (result.Dirty != ancestor.OriginalDirty || result.Content != ancestor.OriginalContent ||
                         ReadFile(backup, FirstSaveSaved) != ancestor.SavedDisk)
                         throw new IOException("The original untitled state and displaced disk file could not both be verified.");
@@ -244,7 +252,12 @@ internal static partial class CreatedPartWrite
                 if (!FirstSaveSameBytes(postLiveState, ancestor.DisplacedLive))
                     throw new IOException("The independent displaced-live archive changed before recovery.");
                 string? expectedLive = null;
-                UsePrivate(postLive, initial, copy => expectedLive = Sample(copy, cancel).Content);
+                UsePrivate(postLive, initial, copy =>
+                {
+                    var persisted = ReadFirstSaveSample(copy, cancel);
+                    expectedLive = persisted.Content;
+                    return persisted;
+                });
                 using var originalTemplate = backup.OpenForBackup(FirstSaveTemplate);
                 using var originalNative = backup.OpenForBackup(FirstSaveNative);
                 using var displacedLive = backup.OpenForBackup(FirstSaveLater);
@@ -260,29 +273,32 @@ internal static partial class CreatedPartWrite
                 acknowledge(ChangeBoundary.Acting);
                 RequireSource();
                 _ = RequireVacant(output, scope.Edit.FileName);
-                CloseExact(app, ui, source, others);
-                RequireHold();
+                CloseExact(app, ui, source, others, RequireSource);
+                RequireUnchangedBystanders();
                 stage = "republishing the exact escrowed file at the vacant saved path";
                 savedArchive.MoveNoReplace(output, scope.Edit.FileName);
                 savedArchive.Dispose();
                 using var outputPin = output.PinForInPlaceEdit(scope.Edit.FileName, ClosedStepAct.Identity(ancestor.SavedDisk.Identity));
-                RequireHold();
                 var published = FingerprintFirstSaveOutput(output, scope.Edit.FileName);
                 if (published != ancestor.SavedDisk)
                     throw new IOException("The published saved file differs from the displaced file.");
+                RequireUnchangedBystanders();
                 stage = "opening the saved successor and replaying verified later content";
                 var opened = OpenSaved(app, scope.Edit.Destination, out var errors, out var warnings);
                 try
                 {
-                    if (opened is not ModelDoc2 saved || errors != 0 || warnings != 0 ||
+                    if (opened is not ModelDoc2 saved || saved.IsOpenedReadOnly() || errors != 0 || warnings != 0 ||
                         !PathIdentity.Comparer.Equals(saved.GetPathName(), scope.Edit.Destination) || ui.Active(app) != ui.Identify(saved))
                         throw new IOException($"The displaced saved file could not reopen visibly ({errors}/{warnings}).");
                     var reloaded = ui.Identify(saved);
                     using var observer = FirstSaveObserver(scope.Edit.Destination);
-                    RequireHold();
+                    RequireBystanders(reloaded);
+                    if (others.Any(window => window.Identity == reloaded.Identity) ||
+                        ReadFirstSaveSample(saved, cancel) is not { Dirty: false } baselineSaved || baselineSaved.Content != ancestor.OriginalContent)
+                        throw new IOException("The saved successor is not a distinct, unmodified visible part.");
                     if (ancestor.Replay is { } line)
                         AddFirstSaveLine(saved, line);
-                    var sample = Sample(saved, cancel);
+                    var sample = ReadFirstSaveSample(saved, cancel);
                     if (sample.Content != expectedLive || sample.Dirty != (ancestor.Replay is not null))
                         throw new IOException("The retained saved-path live state could not be reproduced.");
                     VerifyPublication(published, observer);
@@ -298,8 +314,8 @@ internal static partial class CreatedPartWrite
 
             void RequireSource()
             {
-                RequireHold();
-                if (ui.Identify(model) != source || ui.Active(app) != source || Sample(model, cancel) != baseline ||
+                cancel.ThrowIfCancellationRequested();
+                if (ui.Identify(model) != source || ui.Active(app) != source || ReadFirstSaveSample(model, cancel) != baseline ||
                     !SameWindowState(initial, ObserveFirstSaveWindows(app, ui)))
                     throw new IOException("The exact source or a bystander changed before mutation.");
             }
@@ -312,6 +328,13 @@ internal static partial class CreatedPartWrite
                     throw new IOException("A bystander or the exact first-save window changed during the operation.");
             }
 
+            void RequireUnchangedBystanders()
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (!SameWindowState(bystanders, ObserveFirstSaveWindows(app, ui)))
+                    throw new IOException("A bystander changed after the exact source closed. Keep the retained archives.");
+            }
+
             void VerifyPublication(WriteFileState expected, FileWriteObservation observer)
             {
                 if (observer.Verify(cancel).Count != 0 || FingerprintFirstSaveOutput(output, scope.Edit.FileName) != expected)
@@ -322,14 +345,17 @@ internal static partial class CreatedPartWrite
             {
                 var native = Path.Combine(backup.Path, FirstSaveNative);
                 var template = Path.Combine(backup.Path, FirstSaveTemplate);
+                RequireSource();
                 SaveCopy(part, native);
                 var nativeState = ReadFile(backup, FirstSaveNative);
                 UsePrivate(native, windows, copy =>
                 {
-                    if (Sample(copy, cancel).Content != expected.Content)
+                    var persisted = ReadFirstSaveSample(copy, cancel);
+                    if (persisted.Content != expected.Content)
                         throw new IOException("The native backup does not preserve the approved untitled content.");
-                    RequireHold();
+                    cancel.ThrowIfCancellationRequested();
                     SaveCopy(copy, template);
+                    return persisted;
                 });
                 var templateState = ReadFile(backup, FirstSaveTemplate);
                 RehearseUntitled(template, windows, expected.Content);
@@ -340,7 +366,7 @@ internal static partial class CreatedPartWrite
 
             void RehearseUntitled(string template, WindowState[] windows, string expected)
             {
-                RequireHold();
+                RequireWindows(windows);
                 var previous = windows.Select(item => item.Document).ToArray();
                 var active = ui.Active(app);
                 var rehearsal = OpenNew(app, ui, template, previous);
@@ -348,8 +374,10 @@ internal static partial class CreatedPartWrite
                 {
                     InspectPrivate(rehearsal, previous, active, template, model =>
                     {
-                        if (Sample(model, cancel).Content != expected)
+                        var persisted = ReadFirstSaveSample(model, cancel);
+                        if (persisted.Content != expected)
                             throw new IOException("The original untitled content did not rehearse from its recovery template.");
+                        return persisted;
                     });
                 }
                 finally { ComObjects.Release(rehearsal); }
@@ -380,16 +408,17 @@ internal static partial class CreatedPartWrite
                         }
                         finally { ComObjects.Release(activated); }
                     }
-                    var replayed = Sample(copy, cancel);
+                    var replayed = ReadFirstSaveSample(copy, cancel);
                     if (replayed.Content != expected.Content || replayed.Dirty != expected.Dirty)
                         throw new IOException("The later edit cannot be exactly reproduced by the permitted single-line sketch replay.");
+                    return replayed;
                 }, writable: expected.Dirty);
                 return replay;
             }
 
-            void UsePrivate(string path, WindowState[] before, Action<ModelDoc2> evaluate, bool writable = false)
+            void UsePrivate(string path, WindowState[] before, Func<ModelDoc2, Sampled> evaluate, bool writable = false)
             {
-                RequireHold();
+                RequireWindows(before);
                 int errors = 0, warnings = 0;
                 var options = swOpenDocOptions_e.swOpenDocOptions_Silent |
                     (writable ? 0 : swOpenDocOptions_e.swOpenDocOptions_ReadOnly);
@@ -399,7 +428,7 @@ internal static partial class CreatedPartWrite
                 try
                 {
                     if (opened is not ModelDoc2 copy || !PathIdentity.Comparer.Equals(copy.GetPathName(), path) ||
-                        errors != 0 || warnings != 0)
+                        copy.IsOpenedReadOnly() == writable || errors != 0 || warnings != 0)
                         throw new IOException($"Independent native reopen failed ({errors}/{warnings}).");
                     var identity = ui.Identify(copy);
                     var previous = before.Select(item => item.Document).ToArray();
@@ -412,13 +441,18 @@ internal static partial class CreatedPartWrite
             }
 
             void InspectPrivate(ModelDoc2 modelToInspect, UiDocument[] previous, UiDocument? active, string path,
-                Action<ModelDoc2> evaluate)
+                Func<ModelDoc2, Sampled> evaluate)
             {
                 var identity = ui.Identify(modelToInspect).Identity;
-                try { evaluate(modelToInspect); }
+                Sampled observed;
+                try { observed = evaluate(modelToInspect); }
                 catch (Exception error) when (FirstSaveInspectionFailure(error))
                 {
-                    try { ReleasePrivate(); }
+                    try
+                    {
+                        RequireHold();
+                        ReleasePrivate(ReadFirstSaveSample(modelToInspect, cancel));
+                    }
                     catch (Exception cleanup) when (FirstSaveInspectionFailure(cleanup))
                     {
                         throw new IOException($"Private first-save window for '{path}' could not be safely cleaned up. " +
@@ -426,15 +460,19 @@ internal static partial class CreatedPartWrite
                     }
                     throw;
                 }
-                ReleasePrivate();
+                ReleasePrivate(observed);
 
-                void ReleasePrivate()
+                void ReleasePrivate(Sampled state)
                 {
-                    RequireHold();
                     var current = ui.Identify(modelToInspect);
                     if (current.Identity != identity)
                         throw new IOException("The private model identity changed.");
-                    CloseExact(app, ui, current, previous);
+                    CloseExact(app, ui, current, previous, () =>
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        if (ui.Identify(modelToInspect) != current || ReadFirstSaveSample(modelToInspect, cancel) != state)
+                            throw new IOException("The private model changed before cleanup. Keep its current window.");
+                    });
                     if (active is null || ui.Active(app) == active)
                         return;
                     ResolveCloseTitle(Inventory(app, ui), active);
@@ -448,6 +486,13 @@ internal static partial class CreatedPartWrite
                     }
                     finally { ComObjects.Release(reactivated); }
                 }
+            }
+
+            void RequireWindows(WindowState[] expected)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (!SameWindowState(expected, ObserveFirstSaveWindows(app, ui)))
+                    throw new IOException("The exact open windows changed before private first-save verification.");
             }
 
             string StagePrivate(string path, WriteFileState expected, string prefix)
@@ -559,7 +604,7 @@ internal static partial class CreatedPartWrite
                     throw new IOException("Only the active, clean first-saved fixture may receive the controlled later edit.");
                 CreatedPartProbe.AddSketch(model, "AfterFirstSaveSketch", 0.041);
             }
-            var state = Sample(model, cancel);
+            var state = ReadFirstSaveSample(model, cancel);
             var later = part.FeatureByName("AfterFirstSaveSketch");
             try
             {
@@ -630,6 +675,20 @@ internal static partial class CreatedPartWrite
         return new JsonObject { ["released"] = true, ["sha256"] = known.File.Sha256 };
     }
 #endif
+
+    private static Sampled ReadFirstSaveSample(ModelDoc2 model, CancellationToken cancel)
+    {
+        var extension = model.Extension;
+        try
+        {
+            if (extension.GetAnnotationCount() != 0 || extension.GetAttachmentCount() != 0 ||
+                extension.GetOLEObjectCount((int)swOleObjectOptions_e.swOleObjectOptions_GetAll) != 0 ||
+                extension.HasDesignTable())
+                throw new IOException("First save cannot verify annotations, attachments, embedded objects or a design table.");
+        }
+        finally { ComObjects.Release(extension); }
+        return Sample(model, cancel);
+    }
 
     private static ISldWorks CheckFirstSaveInstance(FirstSaveWriteScope scope, AttachedInstance instance)
     {

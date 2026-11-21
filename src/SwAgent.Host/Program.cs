@@ -129,7 +129,7 @@ internal static class Program
 #if !DEBUG
                     CreatedPartWriteScope.QualifiedAssemblyCapability,
 #endif
-#if FIRST_SAVE_WRITE_CANDIDATE
+#if !DEBUG || FIRST_SAVE_WRITE_CANDIDATE
                     FirstSaveWriteScope.Capability,
 #endif
 #if CLOSED_RECIPE_PORT_CANDIDATE

@@ -1,0 +1,138 @@
+"""Measure the isolated ordinary Release first-save actor with normal Windows approvals."""
+
+from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from hashlib import sha256
+from pathlib import Path
+from runpy import run_path
+from subprocess import run
+from time import monotonic, sleep
+from types import SimpleNamespace
+from uuid import uuid4
+import json
+
+
+CODE = 'Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));'
+TOOLS = Path(__file__).resolve().parent
+connect = run_path(str(TOOLS / "e2-holdoff-probe.py"))["connect"]
+pending = run_path(str(TOOLS / "e2-dev-write-approval.py"))["read_pending"]
+
+
+def require(condition, detail):
+    if not condition:
+        raise RuntimeError(detail)
+
+
+def windows(path):
+    return run(["wslpath", "-w", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def local_history(instance):
+    path = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "[Environment]::GetFolderPath('LocalApplicationData')"],
+               capture_output=True, text=True, check=True).stdout.strip()
+    return Path(run(["wslpath", "-u", path], capture_output=True, text=True, check=True).stdout.strip()) / (
+        "SwAgentData-" + instance)
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("debug_fixture_app", type=Path, help="Debug Smoke output with the created-part fixture enabled")
+    parser.add_argument("release_app", type=Path, help="Ordinary Release Host staged in the pinned test transport")
+    parser.add_argument("disposable_directory", type=Path, help="Existing scratch directory for evidence and new output")
+    parser.add_argument("pid", type=int)
+    parser.add_argument("utc_start_ticks", type=int)
+    parser.add_argument("instance", help="Exact isolated name accepted by the Release Host transport")
+    args = parser.parse_args()
+    history = local_history(args.instance)
+    pinned = dict(pid=args.pid, utc_start_ticks=args.utc_start_ticks, tray=True)
+    release = SimpleNamespace(app=args.release_app, **pinned)
+    debug = SimpleNamespace(app=args.debug_fixture_app, **pinned)
+    report = {"instance": args.instance, "pid": args.pid, "utcStartTicks": args.utc_start_ticks, "passed": False}
+    folder = args.disposable_directory / ("disposable-output-" + uuid4().hex)
+
+    def visible(tool, label, title, *, path=None, dirty=True):
+        result = report[label] = tool("sw_query", code="OpenDocuments()")
+        items = result.get("value")
+        require(isinstance(items, list) and len(items) == 1, result)
+        item = items[0]
+        require(item.get("Title") == title and item.get("IsActive") and item.get("Visible") and
+                item.get("Dirty") is dirty and (item.get("Path") or None) == path, result)
+
+    def measure(tool, label, method, request, action, direction, title, *, previous=None, same_window):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            outcome = pool.submit(tool, method, **request, deadline=monotonic() + 170)
+            change = pending(history / "changes", outcome, method, args.pid)
+            durable = json.loads((history / "changes" / (change + ".json")).read_text(encoding="utf-8"))
+            approval = report[label + "Approval"] = durable["approval"]
+            plan = approval["firstSavePlan"]
+            scope = plan["scope"]
+            predecessor = previous["changeId"] if previous is not None else None
+            require(plan["title"] == title and scope["direction"] == direction and
+                    scope["edit"]["destination"] == destination and scope.get("priorChangeId") == predecessor and
+                    (previous is None or scope.get("priorLease") == previous["lease"] and
+                     scope.get("priorManifestHash") == previous["manifestSha256"]), durable)
+            print(f"VISIBLE APPROVAL {action} exact change {change}, part {title}, "
+                  f"destination {destination}, predecessor {predecessor}", flush=True)
+            receipt = report[label] = outcome.result(timeout=150)
+        require(receipt.get("ok") and receipt["changeId"] == change and receipt["destination"] == destination and
+                receipt["planHash"] == approval["planHash"] and receipt["sameWindow"] is same_window, receipt)
+        manifest = (history / "backups" / change / "first-save-manifest.json").read_bytes()
+        require(sha256(manifest).hexdigest().upper() == receipt["manifestSha256"], receipt)
+        archive = report[label + "Manifest"] = json.loads(manifest)
+        require(archive["changeId"] == change and archive["destination"] == destination, archive)
+        return receipt, archive
+
+    try:
+        folder.mkdir()
+        leaf = "first-saved.SLDPRT"
+        destination = windows(folder / leaf)
+        with ExitStack() as stack:
+            tool = connect(debug, stack)
+            created = tool("sw_run_snippet", code="ctx.SetResult(ctx.Document is not null);",
+                           effects="edits-open-document", newDocument="part", targets=[],
+                           purpose="Create a disposable untitled part for the ordinary first-save fixture")
+            require(created.get("ok") and created.get("lease"), created)
+            result = report["fixture"] = tool("test_job", what="createdPartProbe", args=dict(
+                fixture="edit", changeId=created["changeId"], lease=created["lease"]), timeoutSeconds=75)
+            fixture = result.get("value", result)
+            require(fixture.get("dirty") and fixture.get("firstSketchMetres") == 0.020 and
+                    fixture.get("laterSketchMetres") == 0.035, result)
+            visible(tool, "fixtureInventory", fixture["title"])
+        with ExitStack() as stack:
+            tool = connect(release, stack, instance=args.instance, expected_documents=1)
+            visible(tool, "initialRelease", fixture["title"])
+            saved, initial = measure(tool, "saved", "sw_run_snippet", dict(
+                code=CODE, purpose="Save this exact disposable untitled part in its existing window",
+                effects="writes-new-files", targets=["doc:" + fixture["title"]], outputFolder=windows(folder),
+                params={"fileName": leaf}), "First save", 0, fixture["title"], same_window=True)
+            require(initial["originalContent"] == fixture["sketchStateSha256"] and initial["originalDirty"], initial)
+            visible(tool, "afterSave", saved["title"], path=destination, dirty=False)
+            recovered, restored = measure(tool, "restored", "sw_undo_change", {"changeId": saved["changeId"]},
+                "Restore untitled", 1, saved["title"], previous=saved, same_window=False)
+            require(initial["savedDisk"] == restored["savedDisk"] and
+                    initial["originalContent"] == restored["originalContent"], restored)
+            require(list(folder.iterdir()) == [], "The approved destination was not vacant after withdrawal.")
+            visible(tool, "afterRestore", recovered["title"])
+            replayed, republished = measure(tool, "replayed", "sw_undo_change", {"changeId": recovered["changeId"]},
+                "Restore saved", 2, recovered["title"], previous=recovered, same_window=False)
+            require(initial["savedDisk"] == republished["savedDisk"] and
+                    initial["originalContent"] == republished["originalContent"], republished)
+            visible(tool, "afterReplay", replayed["title"], path=destination, dirty=False)
+            print(f"READY FOR NORMAL EXACT CLEAN CLOSE: {destination}", flush=True)
+            deadline = monotonic() + 120
+            while monotonic() < deadline:
+                report["final"] = tool("sw_query", code="OpenDocuments()")
+                if report["final"].get("value") == []:
+                    break
+                sleep(2)
+            require(report["final"].get("value") == [], report["final"])
+            report["passed"] = True
+    finally:
+        (args.disposable_directory / (folder.name + ".json")).write_text(
+            json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

@@ -3,8 +3,8 @@
 SPEC/05 §6 requires a confirmed transition from an exact untitled live
 part to its declared native path. A confirmed inverse must recover the
 original untitled content and prior destination, and another inverse
-must recover the saved path and any later live edits. The current public
-first-save route still refuses at preflight.
+must recover the saved path and any later live edits. The earliest
+control reproduced a public preflight refusal before the actor was enabled.
 
 ## Compare reserved and vacant native saves
 
@@ -98,9 +98,9 @@ the verified replay profile. The local consolidated evidence is
 
 ## Public Debug candidate
 
-Build with `EnableFirstSaveWriteCandidate=true` in addition to the
-two fixture flags above. Ordinary Debug and Release workers withhold
-the capability. The public admission accepts the exact reviewed operation:
+Build in Debug with `EnableFirstSaveWriteCandidate=true` in addition to
+the two fixture flags above. The public admission accepts the exact
+reviewed operation:
 
 ```csharp
 Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));
@@ -168,3 +168,49 @@ At commit `aa6e494`, both the Windows Release build and the Debug build
 with all three E2 switches enabled finished with zero warnings and errors.
 Across the six Windows test modules, 2,822 tests passed, 26 were skipped
 and none failed. Logs are in `C:\SwAgentBuild\e2-first-save-suite-aa6e494`.
+
+## Ordinary Release, vacant destination
+
+SOLIDWORKS 2026 SP0 uses the same reviewed operation in an ordinary
+Release worker. It admits one active, visible, writable, uniquely named
+untitled standalone part, an existing pinned local output directory,
+and a vacant native destination. The source must be fully rebuilt and
+pass the sketch-only content checks. It also must have no annotations,
+attachments, embedded objects, design table, or external references.
+First save reserves an exact new file with a no-replace move. A file
+already at the destination is refused. Both inverses require the
+exact same-worker lease and their preceding sealed backup. After a
+worker restart, retained artifacts remain available, but the actor
+cannot establish the exact original live authority again.
+
+The fixture builder created and renamed one disposable part with
+unconstrained 20 mm and 35 mm sketches, then exited. The normal Release
+Host, loaded by an isolated process transport that pinned PID `101600`
+and start ticks `639308359103622090`, confirmed the ordinary visible
+**First save part**, **Restore untitled part**, and **Restore saved part**
+actions. The Release Host binary rejected the Debug command line when
+invoked directly. The transport did not implement any approval action.
+
+- First save `c_01M7YVEYCYEQQA0TJ3N6DM7V1X` kept the COM window, cleared
+  the dirty flag, and independently reopened the reserved file with the
+  original measured sketch content.
+- Restore untitled `c_01M7YVGAKZ9SF354AVNF16GQCC` made the destination
+  vacant, escrowed the exact file and reopened the source content as
+  dirty, pathless `Part55`.
+- Restore saved `c_01M7YVHGHYPC8KXBQ1P8SJP95G` returned that exact
+  NTFS file identity, length 42,604 and SHA-256
+  `5152479790534B82C998AA89916A47C68931C6AFB4A5997CC375CDE36B2276AE`.
+  The saved successor was clean with the same measured content.
+
+All three receipt seals were independently checked. Normal close left
+zero open documents and no live profile transport. The Release run
+tested the clean saved successor. The separate Debug run above verified
+the supported later 41 mm sketch and dirty bystander. These runs do not
+establish occupied-destination restoration or release of input during
+the native call. The worker checks source, destination and bystanders
+before mutating and after closing. In the event of a detected competing
+change it reports actual observations and keeps the private archives.
+
+Replay the isolated profile with
+`tools/e2-release-vacant-first-save.py`. The exact local evidence is
+`C:\SwAgentBuild\e2-vacant-first-save-release\disposable-output-3054506334b14bed8c72a1c1fbe6ea4e.json`.
