@@ -144,7 +144,7 @@ internal sealed class ToolCatalog
     private static Tool TestJobDefinition()
     {
 #if HOLD_OFF_PROBE
-        const string probe = ", \"undoProbe\", \"closedStepProbe\", \"createdPartProbe\"";
+        const string probe = ", \"undoProbe\", \"closedStepProbe\", \"createdPartProbe\", \"closedRecipePortProbe\"";
 #else
         const string probe = "";
 #endif

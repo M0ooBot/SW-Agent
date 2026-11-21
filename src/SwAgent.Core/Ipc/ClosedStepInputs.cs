@@ -8,7 +8,8 @@ namespace SwAgent.Core.Ipc;
 public sealed record ClosedStepInputs(string Source, WriteFileState SourceState, string OutputFolder,
     WriteFileIdentity OutputIdentity, string FileName, WriteFileState? ExistingOutput = null,
     IReadOnlyList<WriteOutputEntry>? OutputTree = null, WriteNativeClosure? NativeClosure = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? Version = null)
 {
     /// <summary>Write the evidence as a field on the worker's preflight result.</summary>
     public JsonNode ToJson() => JsonSerializer.SerializeToNode(this, IpcJsonContext.Default.ClosedStepInputs)!;

@@ -597,6 +597,7 @@ internal sealed class WorkerHost
             LivePartSaves = _services.WriteCapabilities?.Contains(LivePartWriteScope.SaveCapability) == true,
             CreatedPartWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.Capability) == true,
             CreatedDocumentTypeWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.OtherTypesCapability) == true,
+            ClosedRecipePorts = _services.WriteCapabilities?.Contains(WriteCapabilities.PackagedNativeUpgrade) == true,
             FirstSaveWrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.Capability) == true,
             TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one

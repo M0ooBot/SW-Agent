@@ -11,7 +11,7 @@ using SwAgent.Core.Paths;
 namespace SwAgent.Bridge.Knowledge;
 
 internal sealed record ResolvedPackagedFileWrite(WritePreflightRequest Scope, PackagedFileProvenance Provenance,
-    string Code, string Title, int TimeoutMinutes);
+    string Code, string Title, int TimeoutMinutes, bool DryRun = false);
 
 internal sealed record PackagedScriptResolution(JsonElement Payload, int TimeoutMinutes, ToolResult? Error,
     PackageWriteBinding? Write = null, ResolvedPackagedFileWrite? Export = null, bool InspectUpgradeTargets = false,
@@ -60,7 +60,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     return Failed(ErrorCode.InvalidArgument, "The script timeout is outside the supported range.");
                 if (script.Id != PackageWriteBinding.SupportedId)
                 {
-                    if (dryRun)
+                    if (dryRun && script.Id != PackagedFileProvenance.UpgradePartScriptId)
                         return Failed(ErrorCode.InvalidArgument, $"Script '{id}' does not support dry runs.");
                     var code = StrictUtf8.GetString(codeBytes);
                     var provenance = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
@@ -71,7 +71,7 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
                     if ((scope.NativeEdit is null ? "writes-new-files" : "modifies-models") != script.Effects ||
                         provenance.Irreversible != script.Irreversible)
                         return Failed(ErrorCode.PreflightFailed, "The installed script declaration does not match its manifest.");
-                    return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout));
+                    return new(default, timeout, null, Export: new(scope, provenance, code, title, timeout, dryRun));
                 }
                 if (script.Sha256 != PackageWriteBinding.SupportedScriptSha256)
                     return Failed(ErrorCode.PreflightFailed, $"The installed package does not match the supported convert-step script.");

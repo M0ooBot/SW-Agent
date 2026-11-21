@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SwAgent.Core.Ipc;
+using SwAgent.Internal;
 using SwAgent.Core;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
@@ -150,7 +151,7 @@ internal static class WritePreflight
                 RequireFileAvailable(path);
             else if (verifyClosedDependencies && !PathIdentity.Comparer.Equals(path, liveSource))
             {
-                if (allowNativeClosure && request is { NativeEdit: { Feature: null }, StepFileName: not null })
+                if (allowNativeClosure && request is { NativeEdit: { Feature: null, UpgradeVersion: false }, StepFileName: not null })
                     closure = InspectClosure(app, ownership, path, protectedRoot, outputIdentity, cancel);
                 else
                     RequireClosedIndependentPart(app, path, ownership);
@@ -189,6 +190,13 @@ internal static class WritePreflight
             var stepInputs = request.NativeEdit is null
                 ? ReadStepInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, existingOutput, cancel, request.NeutralSource is not null)
                 : ReadNativeInputs(source, targetIdentities.Single(), output, outputIdentity, leaf, cancel);
+            if (request.NativeEdit?.UpgradeVersion == true)
+            {
+                var version = ReadVersion(app, source, cancel);
+                if (LivePartWritePreflight.ReadFile(source) != stepInputs.SourceState)
+                    throw new IOException("The part changed while its saved version was inspected.");
+                stepInputs = stepInputs with { Version = version };
+            }
             if (request.NeutralSource is not null && stepInputs.ExistingOutput is not null)
                 throw new IOException("STEP import requires a new native output filename.");
             var backupBytes = request.NativeEdit is null
@@ -204,6 +212,14 @@ internal static class WritePreflight
             RequireUnchangedOwnership(ownership, instance, cancel);
         }
         return report;
+    }
+
+    internal static NativePartVersion ReadVersion(ISldWorks app, string source, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var latest = app.GetLatestSupportedFileVersion();
+        cancel.ThrowIfCancellationRequested();
+        return NativePartVersion.Read(ComObjects.AsStrings(app.VersionHistory(source)), latest);
     }
 
     private static List<string> InspectOwnership(WriteOwnership ownership, HashSet<string> targets,

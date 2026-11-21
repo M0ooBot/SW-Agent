@@ -1,0 +1,43 @@
+# Phase E Kit package ports
+
+## Closed part version upgrade
+
+The Debug worker built with `EnableClosedRecipePortCandidate=true`
+accepts the exact Kit body from the isolated package's
+`upgrade-file-version` script. The package declares `modifies-models`,
+`irreversible: true` and `openTargets: false`. The candidate accepts
+one closed independent part in its `Default` configuration. It reads
+the last saved version and writer version before confirmation, refuses
+unusable history, and skips a file already at the writer version.
+The original released script digest retains its inspection-only route.
+
+The older-file act uses the established closed-part backup transaction.
+The worker creates an independent private save copy and reopens it with
+the exact requested writer version, measured features, dimensions,
+custom properties and solid-body mass properties. It publishes only the
+checked staged bytes and revalidates closed ownership before publication.
+
+On the pinned SOLIDWORKS 2026 SP0 generation (`101600`, start ticks
+`639308359103622090`), package `2.2.0-e2.1` held the script hash
+`3ee02cb54323ab04e9e950a4575743c0c55ce8553565fe6ec6fee090b96adc91`.
+The Host copied an installed SOLIDWORKS 2025 library sample into a fresh
+disposable folder and verified saved version `18000` and writer version
+`19000`. The two-target negative refused before act. Dry run
+`c_01M7YNEAC9EDBFF4EH4Q17TQYM` left the exact hash and identity intact.
+The ordinary visible **Upgrade** approval ran as
+`c_01M7YNEAKJEMKBD1TP01EH8PW4`. An independent Host read observed a
+separate format-`19000` file, with SHA-256
+`A7C4527B5861D9DED11CB1C47B9DA333CE5F5C3E6EF32E4836794030D9F82D21`.
+The same call skipped that current file with no changes.
+
+The ordinary visible backup **Restore** approval
+`c_01M7YNEF1K4MRF83DTAYKJ4B2A` restored format `18000` and exact
+original SHA-256
+`460DADD74CCE4517D3ECA2F5ED223C4F50ECD379D7A997E9CE2955DC4471B418`
+on a new physical file object. The exact Debug fixture approval
+mechanism operated both windows. Independent Host reads reported zero
+open documents. The trace is
+`C:\SwAgentBuild\e2-public-first-save-candidate\upgrade-package.json`.
+
+Assemblies, drawings, dependencies, multiple configurations,
+and open targets have no upgrade write capability in this candidate.

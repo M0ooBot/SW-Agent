@@ -646,6 +646,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             try
             {
                 var observed = check.ToJson();
+                if (running.PackagedExport is { Scope.NativeEdit.UpgradeVersion: true } upgrade &&
+                    observed["closedStepInputs"] is { } upgradeEvidence && ClosedStepInputs.Read(upgradeEvidence) is { Version: { } version } upgradeInputs &&
+                    PathIdentity.Comparer.Equals(upgradeInputs.Source, upgrade.Scope.Targets.Single()) &&
+                    version.Saved > 0 && version.Latest >= version.Saved && (upgrade.DryRun || version.IsCurrent))
+                    return Finish(running, ChangeStage.Preflight, ToolResult.Success(version.IsCurrent
+                        ? "The closed part already uses the current file version." : "Planned the closed part file-version upgrade.",
+                        ("source", upgradeInputs.Source), ("savedVersion", version.Saved), ("writerVersion", version.Latest),
+                        ("dryRun", upgrade.DryRun), ("skipped", version.IsCurrent)));
                 prepared = running.FirstSave is { } firstSave ? PrepareFirstSave(running, firstSave, observed) :
                     running.CreatedPart is { } created ? PrepareCreatedPart(running, created, observed) :
                     running.LivePart is { } livePart ? PrepareLivePart(running, livePart, observed) :
@@ -787,7 +795,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var plan = new ClosedStepPlan(running.Instance, code, inputs.Source, inputs.SourceState, inputs.OutputFolder,
             inputs.OutputIdentity, leaf, inputs.ExistingOutput, "Default", inputs.OutputTree, package?.Provenance,
             running.Export?.NativeEdit, NativeClosure: inputs.NativeClosure, ScriptRoles: running.Export?.ScriptRoles,
-            LiveSourceToken: inputs.LiveSourceToken);
+            LiveSourceToken: inputs.LiveSourceToken, Version: inputs.Version);
         var requestedSource = running.Export?.NeutralSource ?? running.Export?.Targets.SingleOrDefault();
         if (!PathIdentity.Comparer.Equals(plan.Source, requestedSource) ||
             !PathIdentity.Comparer.Equals(plan.OutputFolder, running.Export?.OutputFolder))
@@ -815,7 +823,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 $"{package.Title} · {package.Provenance.Id} ({package.Provenance.PackageVersion})";
             if (package?.Provenance.Irreversible == true)
                 nativePurpose += " The package declares irreversible effects.";
-            nativePurpose += native.Feature switch
+            nativePurpose += native.UpgradeVersion ? $" · Upgrade file version {plan.Version!.Value.Saved} to {plan.Version.Value.Latest}." : native.Feature switch
             {
                 { Operation: ClosedPartFeatureEdit.Rename } feature => $" · Rename {feature.Name} to {feature.Destination}.",
                 { } feature => $" · Put {feature.Name} into new folder {feature.Destination}.",
@@ -828,7 +836,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             if (plan.NativeClosure is { } closure)
                 nativePaths.AddRange(closure.Members.Skip(1).Select(member =>
                     new WriteApprovalPath("Referenced part to back up and preserve", member.Path, member.State.Sha256)));
-            var nativeReview = Approval(running, "modifies-models", nativePurpose, "Edit", destination, code,
+            var nativeReview = Approval(running, "modifies-models", nativePurpose, native.UpgradeVersion ? "Upgrade" : "Edit", destination, code,
                 nativePaths, plan.OutputFolder, intent.PlanHash, plan.NativeClosure?.Members.Count ?? 1);
             return new(WriteActRequest.Tool, payload, nonce, intent.PlanHash, nativeReview);
         }
@@ -1388,6 +1396,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
     {
         PackagedFileProvenance.ImportPartScriptId => WriteCapabilities.PackagedStepImport,
         PackagedFileProvenance.NativeDimensionScriptId => WriteCapabilities.PackagedNativeClosedPart,
+        PackagedFileProvenance.UpgradePartScriptId => WriteCapabilities.PackagedNativeUpgrade,
         PackagedFileProvenance.LinkedDimensionScriptId => WriteCapabilities.NativePartClosure,
         PackagedFileProvenance.RenameScriptId or PackagedFileProvenance.GroupScriptId => WriteCapabilities.PackagedNativeFeature,
         PackagedFileProvenance.ScriptId or PackagedFileProvenance.PreferenceScriptId => WriteCapabilities.PackagedStepExport,

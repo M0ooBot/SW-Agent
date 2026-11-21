@@ -13,6 +13,24 @@ namespace SwAgent.Host.Tests.Query;
 
 public sealed class ScriptContractTests
 {
+    [Theory]
+    [InlineData(ClosedPartEdit.UpgradeCode, """Kit.Docs.UpgradeClosedPart(@"C:\Work\part.SLDPRT");""", "version upgrade grant")]
+    public async Task The_closed_recipe_bodies_compile_and_require_an_exact_worker_grant(string body, string directBody, string grant)
+    {
+        using var cache = new QueryCache(Queries.Compiler);
+        var cancel = TestContext.Current.CancellationToken;
+        using var approved = cache.GetOrCompileScript(body, cancel);
+        Assert.True(approved.Succeeded, approved.Error?.Message);
+        using var direct = cache.GetOrCompileScript(directBody, cancel);
+        Assert.True(direct.Succeeded, direct.Error?.Message);
+        await InSta(() =>
+        {
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                direct.Query.ExecuteScript(new FakeKitRuntime(cancel: cancel), Context(cancel)));
+            Assert.Contains(grant, error.Message, StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task The_untitled_first_save_body_requires_the_worker_issued_grant()
     {

@@ -21,7 +21,8 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClosedStepInputs>? NativeBatch = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteNativeClosure? NativeClosure = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteScriptRoles? ScriptRoles = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LiveSourceToken = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NativePartVersion? Version = null)
 {
     /// <summary>The only snippet body accepted by this first file executor. It is compiled and invoked as C#.</summary>
     public const string SupportedCode = """Kit.Docs.Export(ctx.Params.GetFiles("targets")[0], Path.Combine(ctx.Params.GetFolder("output"), ctx.Params.GetString("fileName")));""";
@@ -62,6 +63,11 @@ public sealed record ClosedStepPlan(InstanceRef Instance, string Code, string So
             (!IsLiveSourceToken(liveToken) || Code.Trim() != SupportedCode || Package is not null || ScriptRoles is not null ||
                 NativeEdit is not null || NativeBatch is not null || NativeClosure is not null || OutputTree is null))
             throw new ArgumentException("Only the guarded built-in STEP export supports an approved open source.");
+        if (NativeEdit?.UpgradeVersion == true
+            ? Version is not { Saved: > 0 } version || version.Saved >= version.Latest || NativeBatch is not null || NativeClosure is not null ||
+                Package?.Id != PackagedFileProvenance.UpgradePartScriptId || Code != PackagedFileProvenance.UpgradePartSourceCode
+            : Version is not null)
+            throw new ArgumentException("The file-version details must bind the exact reviewed closed upgrade.");
         ScriptRoles?.Validate(NativeEdit is not null, NativeBatch is not null, "dimension", "metres",
             "feature", "newName", "folder", "fileName", "stepProtocol");
         if (NativeEdit is not null)

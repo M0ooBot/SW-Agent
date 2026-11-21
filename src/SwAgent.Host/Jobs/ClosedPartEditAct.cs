@@ -7,6 +7,7 @@ using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Journal;
+using SwAgent.Host.Verification;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -130,7 +131,7 @@ internal static class ClosedPartEditAct
             values["feature"] = feature.Name;
             values[feature.Operation == ClosedPartFeatureEdit.Rename ? "newName" : "folder"] = feature.Destination;
         }
-        else
+        else if (!edit.UpgradeVersion)
         {
             values["dimension"] = edit.Dimension;
             values["metres"] = edit.Metres;
@@ -149,7 +150,7 @@ internal static class ClosedPartEditAct
         var approved = new WritePreflightRequest(plan.Instance, [plan.Source], plan.OutputFolder, plan.FileName, edit);
         var current = ClosedStepInputs.Read(WritePreflight.Inspect(approved, instance, data.Root, verifyClosedDependencies: true,
             cancel, allowNativeClosure: allowNativeClosure)["closedStepInputs"]!)!;
-        if (current.SourceState != plan.SourceState || current.OutputIdentity != plan.OutputIdentity ||
+        if (current.SourceState != plan.SourceState || current.OutputIdentity != plan.OutputIdentity || current.Version != plan.Version ||
             !PathIdentity.Comparer.Equals(current.Source, plan.Source) ||
             !WriteNativeClosure.Matches(current.NativeClosure, plan.NativeClosure))
             throw new IOException($"Closed part '{plan.Source}' changed after approval.");
@@ -235,6 +236,12 @@ internal static class ClosedPartEditAct
                 RequirePrivatePart(reopened, staged, _plan);
                 if (prior is not null)
                     closure!.RequirePrivateDocuments(_host, staged, prior);
+                if (_edit.UpgradeVersion)
+                {
+                    if (runtime.BeforeUpgrade is not { } before || !before.SameAs(UpgradeContent(reopened, cancel)))
+                        throw new IOException("The independently reopened part differs from the pre-upgrade content.");
+                    return (double?)null;
+                }
                 if (_edit.Feature is { } feature)
                 {
                     if (feature.Operation == ClosedPartFeatureEdit.Rename)
@@ -246,8 +253,9 @@ internal static class ClosedPartEditAct
                 var dimension = FindDimension(reopened, _edit.Dimension!);
                 try { return DimensionValue(dimension); }
                 finally { ComObjects.Release(dimension); }
-            }, cancel);
+            }, cancel, allowedOpenWarnings: _edit.UpgradeVersion ? 0 : null);
             if ((_edit.Metres is { } expected && (_persisted is not { } value || !SameValue(value, expected))) ||
+                (_plan.Version is { } version && WritePreflight.ReadVersion(_app, staged, cancel) != new NativePartVersion(version.Latest, version.Latest)) ||
                 FileFingerprint.Read(staged) != stagedState)
                 throw new IOException($"The staged native part '{_plan.Source}' did not persist the approved edit.");
             closure?.RestoreOriginalLinks(_app, work, staged, stagedState.Identity, cancel);
@@ -286,13 +294,18 @@ internal static class ClosedPartEditAct
                     throw new IOException("The published native bytes were not the independently reopened and verified output.");
             });
             var result = transaction.Report(_manifest);
-            result["summary"] = "Verified the closed native part edit.";
+            result["summary"] = _edit.UpgradeVersion ? "Verified the closed part file-version upgrade." : "Verified the closed native part edit.";
             ClosedStepAct.AddPackageProvenance(result, _plan.Package, request.PlanHash);
             if (_edit.Feature is { } appliedFeature)
             {
                 result["featureOperation"] = appliedFeature.Operation;
                 result["feature"] = appliedFeature.Name;
                 result[appliedFeature.Operation == ClosedPartFeatureEdit.Rename ? "newName" : "folder"] = appliedFeature.Destination;
+            }
+            else if (_plan.Version is { } version)
+            {
+                result["beforeVersion"] = version.Saved;
+                result["afterVersion"] = version.Latest;
             }
             else
             {
@@ -409,9 +422,36 @@ internal static class ClosedPartEditAct
         dimension.GetSystemValue3((int)swInConfigurationOpts_e.swThisConfiguration, null) is double[] { Length: 1 } value &&
         double.IsFinite(value[0]) ? value[0] : throw new IOException("The dimension did not provide an unambiguous value.");
 
+    private static VersionUpgradeContent UpgradeContent(ModelDoc2 model, CancellationToken cancel)
+    {
+        var state = ReadModelState.Capture(model, full: true, cancel);
+        var content = state.Content!;
+        var dimensions = content.Dimensions.Select(item =>
+        {
+            var suffix = item.Name.LastIndexOf('@');
+            return suffix > item.Name.IndexOf('@') ? item with { Name = item.Name[..suffix] } : item;
+        }).ToArray();
+        var extension = model.Extension;
+        try
+        {
+            var values = extension.GetMassProperties2(1, out var status, false);
+            if (status != (int)swMassPropertiesStatus_e.swMassPropertiesStatus_OK ||
+                values is not double[] { Length: >= 6 } mass || mass[3] <= 0 || !mass.All(double.IsFinite) ||
+                state.Stamp != model.GetUpdateStamp() || state.Dirty != model.GetSaveFlag())
+                throw new IOException("The closed part does not have a stable solid-body measurement for version verification.");
+            return new(content with { Dimensions = dimensions }, mass);
+        }
+        finally { ComObjects.Release(extension); }
+    }
+
+    private sealed record VersionUpgradeContent(ReadModelContent Content, double[] Mass)
+    {
+        internal bool SameAs(VersionUpgradeContent other) => Content.SameAs(other.Content) && Mass.SequenceEqual(other.Mass);
+    }
+
     private sealed class Runtime(ISldWorks app, CallerContext caller, ClosedStepPlan plan, ClosedPartEdit intent,
         string snapshotPath, string stagedPath, HiddenDoc<ModelDoc2> hidden, WorkerJournal journal,
-        Action requireSource, Action<JobFinding> report, CancellationToken cancel) : IClosedPartEditRuntime, IClosedPartFeatureEditRuntime
+        Action requireSource, Action<JobFinding> report, CancellationToken cancel) : IClosedPartEditRuntime, IClosedPartFeatureEditRuntime, IClosedPartUpgradeRuntime
     {
         private ModelDoc2? _model;
         private ClosedPartEditor? _editor;
@@ -422,6 +462,7 @@ internal static class ClosedPartEditAct
         internal bool Saved { get; private set; }
         internal bool Denied { get; private set; }
         internal double BeforeMetres { get; private set; }
+        internal VersionUpgradeContent? BeforeUpgrade { get; private set; }
         internal string Source => plan.Source;
 
         public ISldWorks App => app;
@@ -445,6 +486,25 @@ internal static class ClosedPartEditAct
                 finally { _model = null; _editor = null; }
                 return 0;
             }, cancel);
+        }
+
+        public void UpgradeClosedPart(SwPath source)
+        {
+            if (!intent.UpgradeVersion || plan.Version is not { } version || _begun ||
+                !PathIdentity.Comparer.Equals(source.WindowsPath, plan.Source))
+                throw Reject("The version upgrade differs from the approved closed part.");
+            _begun = true;
+            hidden.With(snapshotPath, model =>
+            {
+                requireSource();
+                RequirePrivatePart(model, snapshotPath, plan);
+                if (WritePreflight.ReadVersion(app, snapshotPath, cancel) != version)
+                    throw new IOException("The approved source's saved version changed.");
+                BeforeUpgrade = UpgradeContent(model, cancel);
+                SaveCopy(model);
+                RequirePrivatePart(model, snapshotPath, plan);
+                return 0;
+            }, cancel, allowedOpenWarnings: 0);
         }
 
         public IDisposable BeginBatch(ClosedPartEditor document)
@@ -506,6 +566,15 @@ internal static class ClosedPartEditAct
             var model = Owned(document);
             if (!_changed || !_batchClosed || Saved || Path.Exists(stagedPath))
                 throw Reject("A finished approved edit and new private stage are required.");
+            SaveCopy(model);
+            _ = Owned(document);
+        }
+
+        private void SaveCopy(ModelDoc2 model)
+        {
+            requireSource();
+            if (Saved || Path.Exists(stagedPath))
+                throw Reject("A new private native stage is required.");
             var extension = model.Extension;
             try
             {
@@ -517,7 +586,6 @@ internal static class ClosedPartEditAct
                     throw new IOException($"The isolated native SaveAs copy failed (errors {errors}, warnings {warnings}).");
             }
             finally { ComObjects.Release(extension); }
-            _ = Owned(document);
             Saved = true;
         }
 

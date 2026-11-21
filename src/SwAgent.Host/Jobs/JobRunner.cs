@@ -50,6 +50,7 @@ internal sealed record JobRunnerServices(
     internal bool LivePartSaves { get; init; }
     internal bool CreatedPartWrites { get; init; }
     internal bool CreatedDocumentTypeWrites { get; init; }
+    internal bool ClosedRecipePorts { get; init; }
     internal bool FirstSaveWrites { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
@@ -248,7 +249,8 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
-        if (services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+        if ((request.Plan.NativeEdit?.UpgradeVersion == true && !services.ClosedRecipePorts) ||
+            services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The controlled STEP executor is unavailable."),
                 new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
 
@@ -763,6 +765,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                     "The released upgrade-file-version script has no supported write executor."), clock.ElapsedMilliseconds);
             }
             var request = WritePreflightRequest.Parse(run.Payload);
+            if (request.NativeEdit?.UpgradeVersion == true && !services.ClosedRecipePorts)
+                return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed recipe port is unavailable."), clock.ElapsedMilliseconds);
             if (instance is null || request.Instance != new InstanceRef(instance.Pid, instance.Started))
                 return Outcome.Failed(new JobError(ErrorCode.SwLost, "The bound SolidWorks instance is no longer attached."), clock.ElapsedMilliseconds);
             var report = WritePreflight.Inspect(request, instance, services.DataRoot.Root, cancel);
@@ -942,6 +946,14 @@ internal sealed class JobRunner(JobRunnerServices services)
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }
 #if HOLD_OFF_PROBE
+#if CLOSED_RECIPE_PORT_CANDIDATE
+            if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var recipePort) &&
+                recipePort.ValueKind == JsonValueKind.String && recipePort.GetString() == "closedRecipePortProbe")
+            {
+                var recipeFixture = ClosedRecipePortProbe.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"), cancel);
+                return new Outcome(recipeFixture, null, clock.ElapsedMilliseconds, 0, null);
+            }
+#endif
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var creation) &&
                 creation.ValueKind == JsonValueKind.String && creation.GetString() == "createdPartProbe")
             {

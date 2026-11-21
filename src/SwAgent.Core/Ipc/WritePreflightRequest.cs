@@ -90,6 +90,8 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         var wireRoles = package.Code is null ? null : roles;
         if (!declaration.Parameters.SetEquals(fields.Keys) || !fields.Remove(roles.Targets, out var targets))
             throw new ArgumentException($"{tool}: Supply exactly the declared scoped file parameters.");
+        if (declaration.Signature == "upgrade" && (targets.ValueKind != JsonValueKind.Array || targets.GetArrayLength() != 1))
+            throw new ArgumentException($"{tool}: The reviewed upgrade candidate requires exactly one closed standalone part.");
         var targetValue = roles.SingleTarget ? targets :
             targets.ValueKind == JsonValueKind.Array && targets.GetArrayLength() == 1 ? targets[0] : default;
         var target = AsWindows(SnippetRequest.Text(targetValue, roles.Targets, 32_767, tool), caller, roles.Targets);
@@ -105,7 +107,8 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
                 _ = ReadStepProtocol(scalar, string.Empty, tool);
             return new(null, [target], output, leaf, ScriptRoles: wireRoles);
         }
-        var edit = ReadNativeEdit(SnippetRequest.BindParameterFields(fields), tool);
+        var edit = declaration.Signature == "upgrade" ? new ClosedPartEdit(UpgradeVersion: true) :
+            ReadNativeEdit(SnippetRequest.BindParameterFields(fields), tool);
         edit.Validate();
         return new(null, [target], Path.GetDirectoryName(target)!, Path.GetFileName(target), edit, ScriptRoles: wireRoles);
     }
@@ -139,7 +142,7 @@ public sealed record WritePreflightRequest(InstanceRef? Instance, IReadOnlyList<
         if (request.NativeEdit is { } edit)
         {
             edit.Validate();
-            if (request.Targets.Count == 0 || !ClosedStepPlan.IsPartLeaf(request.StepFileName) ||
+            if (request.Targets.Count == 0 || edit.UpgradeVersion && request.NativeBatch || !ClosedStepPlan.IsPartLeaf(request.StepFileName) ||
                 !PathIdentity.Comparer.Equals(request.Targets[0], Path.Combine(request.OutputFolder, request.StepFileName!)) ||
                 (request.NativeBatch && (request.Targets.Any(path => !Path.IsPathFullyQualified(path) ||
                     !ClosedStepPlan.IsPartLeaf(Path.GetFileName(path))) ||

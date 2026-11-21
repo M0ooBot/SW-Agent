@@ -133,6 +133,17 @@ public static partial class Kit
             firstSave.FirstSaveOpenPart(untitledTitle, destination);
         }
 
+        /// <summary>Stages a copy of the approved closed part in this SolidWorks writer's native version.</summary>
+        public static void UpgradeClosedPart(SwPath source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            var runtime = KitRuntime.Required;
+            runtime.Cancel.ThrowIfCancellationRequested();
+            if (runtime is not IClosedPartUpgradeRuntime upgrade)
+                throw new InvalidOperationException("This job has no closed-part version upgrade grant.");
+            upgrade.UpgradeClosedPart(source);
+        }
+
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>

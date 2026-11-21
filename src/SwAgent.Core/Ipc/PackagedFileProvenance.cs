@@ -31,6 +31,12 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     /// <summary>The reviewed script for putting one feature into one new folder.</summary>
     public const string GroupScriptId = "group-closed-part-feature";
 
+    /// <summary>The exact package operation for upgrading a closed native part.</summary>
+    public const string UpgradePartScriptId = UpgradeTargetInspection.ScriptId;
+
+    /// <summary>The reviewed upgrade script body, including its final newline.</summary>
+    public const string UpgradePartSourceCode = ClosedPartEdit.UpgradeCode + "\n";
+
     /// <summary>The exact packaged native rename body.</summary>
     public const string RenameSourceCode = ClosedPartEdit.RenameCode + "\n";
 
@@ -110,7 +116,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
             VerifiedMajors is null || VerifiedMajors.Any(major => major <= 0) || VerifiedMajors.Distinct().Count() != VerifiedMajors.Count)
             throw Invalid();
 
-        if (!MatchesCode(code))
+        if (!MatchesCode(code) || (Id == UpgradePartScriptId && code != UpgradePartSourceCode))
             throw Invalid();
 
         return Id == ImportPartScriptId ? ReadImportDeclaration(code) : ReadDeclaration().Title;
@@ -125,13 +131,14 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         var id = SnippetRequest.Text(metadata.GetValueOrDefault("id"), "id", 150, VerifiedScriptRequest.PackageTool);
         var effect = String(metadata, "effects");
         var native = effect == "modifies-models";
+        var upgrade = id == UpgradePartScriptId;
         if (effect is not ("modifies-models" or "writes-new-files") ||
             status is not ("unverified" or "partly-verified" or "verified") ||
             metadata.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
             metadata.GetValueOrDefault("supportsDryRun").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
             metadata.GetValueOrDefault("irreversible").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
             metadata.GetValueOrDefault("params") is not { ValueKind: JsonValueKind.Array } declarations ||
-            declarations.GetArrayLength() is < 3 or > 4)
+            (upgrade ? declarations.GetArrayLength() != 1 || !native || !Irreversible : declarations.GetArrayLength() is < 3 or > 4))
             throw Invalid();
 
         string? target = null;
@@ -164,7 +171,10 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         }
         if (target is null || (native ? output is not null : output is null))
             throw Invalid();
-        var signature = native ? NativeSignature(fields) : StepSignature(fields, id);
+        if (upgrade && (target != "targets" || single || fields.Count != 0 ||
+            metadata.GetValueOrDefault("supportsDryRun").ValueKind != JsonValueKind.True))
+            throw Invalid();
+        var signature = upgrade ? "upgrade" : native ? NativeSignature(fields) : StepSignature(fields, id);
         var roles = new WriteScriptRoles(target, single, output, signature == "ap214" ? 214 : null);
         roles.Validate(native, batch: false, fields.Keys.ToArray());
         return new(title, native, roles, signature, names);
@@ -202,7 +212,7 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
         var effective = roles ?? new WriteScriptRoles("targets", false, edit is null ? "output" : null,
             code.Trim() == ClosedStepPlan.PreferenceCode ? 214 : null);
         if (effective != declaration.Roles || declaration.Native != (edit is not null) ||
-            (edit is not null && declaration.Signature != (edit.Feature?.Operation ?? "dimension")))
+            (edit is not null && declaration.Signature != (edit.UpgradeVersion ? "upgrade" : edit.Feature?.Operation ?? "dimension")))
             throw Invalid();
     }
 
@@ -249,11 +259,11 @@ public sealed record PackagedFileProvenance(string PackageVersion, string Manife
     }
 
     /// <summary>Whether this is a recognized packaged native part edit.</summary>
-    public static bool IsNativeScript(string? id) => id is NativeDimensionScriptId or LinkedDimensionScriptId or RenameScriptId or GroupScriptId;
+    public static bool IsNativeScript(string? id) => id is NativeDimensionScriptId or LinkedDimensionScriptId or RenameScriptId or GroupScriptId or UpgradePartScriptId;
 
     internal void ValidateArchived()
     {
-        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode, ImportPartSourceCode];
+        string[] supported = [SourceCode, PreferenceSourceCode, NativeDimensionSourceCode, RenameSourceCode, GroupSourceCode, ImportPartSourceCode, UpgradePartSourceCode];
         _ = Validate(Code ?? supported.FirstOrDefault(MatchesCode));
     }
 

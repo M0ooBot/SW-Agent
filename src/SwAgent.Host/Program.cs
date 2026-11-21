@@ -121,6 +121,9 @@ internal static class Program
 #if FIRST_SAVE_WRITE_CANDIDATE
                     FirstSaveWriteScope.Capability,
 #endif
+#if CLOSED_RECIPE_PORT_CANDIDATE
+                    WriteCapabilities.PackagedNativeUpgrade,
+#endif
                 ] : [],
             TestDelayWork = options.TestDelayWork,
             Recovering = options.Recovering,

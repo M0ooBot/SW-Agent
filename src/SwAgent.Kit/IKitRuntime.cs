@@ -92,6 +92,11 @@ internal interface IFirstSavePartRuntime : IKitRuntime
     void FirstSaveOpenPart(string untitledTitle, SwPath destination);
 }
 
+internal interface IClosedPartUpgradeRuntime : IKitRuntime
+{
+    void UpgradeClosedPart(SwPath source);
+}
+
 /// <summary>Additional checked feature-tree operations for approved, privately owned closed parts.</summary>
 internal interface IClosedPartFeatureEditRuntime : IKitRuntime
 {

@@ -7,7 +7,8 @@ namespace SwAgent.Core.Ipc;
 public sealed record ClosedPartEdit(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Dimension = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Metres = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartFeatureEdit? Feature = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ClosedPartFeatureEdit? Feature = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UpgradeVersion = false)
 {
     /// <summary>The supported compiled body for the confirmed native-part write lane.</summary>
     public const string Code = """Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { Kit.Features.SetDrivingDimension(part, ctx.Params.GetString("dimension"), ctx.Params.GetNumber("metres")); } Kit.Docs.Save(part); });""";
@@ -21,9 +22,12 @@ public sealed record ClosedPartEdit(
     /// <summary>The exact compiled body for putting one top-level feature into a new folder.</summary>
     public const string GroupCode = """Kit.Docs.EditClosedPart(ctx.Params.GetFiles("targets")[0], part => { using (Kit.Batch(part)) { Kit.Features.GroupInFolder(part, ctx.Params.GetString("feature"), ctx.Params.GetString("folder")); } Kit.Docs.Save(part); });""";
 
+    /// <summary>The exact reviewed package body for upgrading one closed part.</summary>
+    public const string UpgradeCode = """Kit.Docs.UpgradeClosedPart(ctx.Params.GetFiles("targets").Single());""";
+
     /// <summary>The exact independently reviewed script body for these action parameters.</summary>
     [JsonIgnore]
-    public string SupportedCode => Feature?.Operation switch
+    public string SupportedCode => UpgradeVersion ? UpgradeCode : Feature?.Operation switch
     {
         ClosedPartFeatureEdit.Rename => RenameCode,
         ClosedPartFeatureEdit.Group => GroupCode,
@@ -32,6 +36,12 @@ public sealed record ClosedPartEdit(
 
     internal void Validate()
     {
+        if (UpgradeVersion)
+        {
+            if (Dimension is not null || Metres is not null || Feature is not null)
+                throw new ArgumentException("A version upgrade cannot include geometry or feature parameters.");
+            return;
+        }
         if (Feature is { } feature)
         {
             if (Dimension is not null || Metres is not null)
