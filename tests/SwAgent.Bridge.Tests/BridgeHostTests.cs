@@ -4,6 +4,7 @@ using SwAgent.Bridge.Knowledge;
 using SwAgent.Bridge.Mcp;
 using SwAgent.Bridge.Tests.Support;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Jobs;
 using SwAgent.Tests.Shared;
 using Xunit;
 
@@ -80,21 +81,42 @@ public sealed class BridgeHostTests
         await using var first = await bridge.ConnectAsync();
         await using var second = await bridge.ConnectAsync();
 
-        var (pending, _) = await first.CallAsync("test_sleep", new { seconds = 4 });
+        var (pending, submitError) = await first.CallAsync("sw_query", new { code = "holdoff" });
+        Assert.False(submitError, pending.ToJsonString());
         Assert.True(pending["pending"]!.GetValue<bool>());
+        Assert.True(JobId.TryParse(pending["id"]?.GetValue<string>(), out var job));
+        string? generation = null;
+        await FakeWorkers.Until(() =>
+        {
+            var running = bridge.Host.Supervisor.Snapshot();
+            if (running.RunningJob != job || running.HoldOffDeadline is null)
+                return false;
+            generation = running.WorkerGeneration;
+            return generation is not null;
+        }, TimeSpan.FromSeconds(10), "the first worker entering its input hold");
 
-        var clock = Stopwatch.StartNew();
-        var (search, searchError) = await second.CallAsync("db_search", new { query = "fillet" });
-        Assert.False(searchError, search.ToJsonString());
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"db_search took {clock.Elapsed}");
+        bool released;
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            var (search, searchError) = await second.CallAsync("db_search", new { query = "fillet" });
+            Assert.False(searchError, search.ToJsonString());
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"db_search took {clock.Elapsed}");
 
-        var (busy, busyError) = await second.CallAsync("sw_feature_tree", new { file = "C:\\a.sldprt" });
-        Assert.True(busyError);
-        Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
-        Assert.Contains("test_sleep", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
+            var (busy, busyError) = await second.CallAsync("sw_feature_tree", new { file = "C:\\a.sldprt" });
+            Assert.True(busyError, busy.ToJsonString());
+            Assert.Equal("sw_busy", busy["error"]!["code"]!.GetValue<string>());
+            Assert.Contains("sw_query", busy["error"]!["what"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            released = await bridge.Host.Supervisor.ReleaseInputAsync(job, generation!);
+        }
+        Assert.True(released);
 
-        var (done, _) = await first.CallAsync("sw_change", new { id = pending["id"]!.GetValue<string>(), waitSeconds = 20 });
-        Assert.Equal("slept 4 s", done["summary"]!.GetValue<string>());
+        var (done, doneError) = await first.CallAsync("sw_change", new { id = job.Value, waitSeconds = 20 });
+        Assert.False(doneError, done.ToJsonString());
+        Assert.Equal("job continued after release", done["value"]!.GetValue<string>());
         var (tree, treeError) = await second.CallAsync("sw_feature_tree", new { file = "C:\\a.sldprt" });
         Assert.False(treeError, tree.ToJsonString());
         Assert.Equal(3, tree["rows"]!.AsArray().Count);
