@@ -242,8 +242,22 @@ On SOLIDWORKS 2026 SP0, unattended runs against disposable PID 69444 released th
 and hook after 8.09 seconds and 8.11 seconds with `reason: "maxDuration"` and `removed: true`.
 The second run used the reviewed worker and waited for the input thread to exit. The fixture
 stayed at 20 mm with update stamp 138 and a clear save flag. Reopening confirmed 20 mm on disk
-and cleanup left zero open documents. The user-visible countdown, immediate keyboard and mouse
-response after expiry, and the five-second stall still need an attended check.
+and cleanup left zero open documents.
+
+In an attended run on the same revision (disposable PID 89940), the user saw the countdown
+and confirmed that rotation was blocked while it was visible. Rotation and F (Zoom to Fit)
+worked immediately when it disappeared. The worker reported `maxDuration` at 8.10 seconds,
+`removed: true` and 21 swallowed mouse clicks. Reopening confirmed 20 mm on disk and the final
+inventory was empty.
+
+During the attended 25-second trial, the input thread paused from 8.10 to 13.11 seconds.
+The user saw no movement from Left Arrow or mouse rotation throughout the hold. The `x`
+typed in Codex appeared after a delay the user estimated at about half a second. After the
+pause the worker counted 34 keyboard callbacks and blocked 17 SOLIDWORKS frame key presses.
+It reported `maxDuration` and `removed: true` at 25.09 seconds. Both live samples showed
+20 mm, update stamp 138 and a clear save flag. The user confirmed Left Arrow and mouse
+rotation both moved the part after release. A read-only reopen verified 20 mm on disk,
+and the final inventory was empty.
 
 The opt-in probe can deliberately apply the mechanism with an active PropertyManager. E2 still
 needs the hands-on busy and idle cases through the installed client, the comparison with **Stop

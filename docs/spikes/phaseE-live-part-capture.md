@@ -117,6 +117,14 @@ empty. Undo restored the tested depth. The live part was already dirty when
 the worker checked it. The warning-producing run above remains the observation
 for the clean divergent baseline.
 
+A fresh attended run in disposable PID 89940 started at 20 mm with a clear save
+flag and stamp 138. After the user saved 25 mm and pressed Undo once, the first
+worker action measured 20 mm in Default with the save flag set and stamp 159.
+The precheck stopped before `SaveAs3`. A read-only reopen measured 25 mm on disk,
+stamp 149, with a clear flag. The independent disk volume was
+0.00013989579662823852 m³, and the final inventory was empty. This reproduces
+the live/disk difference. The clean-flag capture remains unverified.
+
 ## Standalone restore control
 
 The opt-in Debug worker can exercise the restore mechanics using a prepared

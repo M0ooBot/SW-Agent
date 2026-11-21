@@ -112,9 +112,11 @@ The loaded-subassembly branch has unit coverage. [E2 evidence](../SPEC/05-phaseE
 
 The checkpoint built in Windows Debug and Release with zero warnings. The six default Debug
 suites recorded 2,765 passes, 26 skips and zero failures. Eighteen cases skip while SolidWorks
-is running. All five capture classifier tests passed. The next input trials cover physical
-response during a five-second pause on the hook thread and after normal expiry. Follow the
-[fixture and timing instructions](spikes/06-input-holdoff.md#bounded-stall-and-expiry-trials).
+is running. All five capture classifier tests passed. In attended expiry and five-second
+stall trials, SOLIDWORKS blocked rotation during the hold and accepted keyboard and mouse
+input after release. During the stall, the user estimated a half-second delay typing in
+Codex. The fresh hand-Undo trial again found 20 mm live with the save flag set and 25 mm
+on disk. The live backup gate remains in place. [Input trial results](spikes/06-input-holdoff.md#bounded-stall-and-expiry-trials)
 E3's visible edit during an actual Sim study follows the working client integration.
 [Hold-off observations](spikes/06-input-holdoff.md#2026-11-20-host-owned-hold-off) ·
 [Live backup observations](spikes/phaseE-live-part-capture.md)
