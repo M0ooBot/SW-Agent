@@ -79,6 +79,13 @@ Compare against the live baseline, including D's dimension and content compariso
 
 ## 7. E2 restore and acceptance
 
+The maximized-frame modal control on SOLIDWORKS 2026 SP0 kept the overlapping
+disposable text window foreground in all 276 samples. The operator typed the
+expected marker while the product input hold and the SOLIDWORKS modal were
+active. The witness covered the dialog's measured rectangle in z-order. The
+worker closed its nonce-labelled modal, removed its input hold and restored
+the disposable frame placement. [Modal focus evidence](../docs/spikes/06-input-holdoff.md#maximized-frame-and-overlapping-foreground-witness)
+
 The attended Debug-only standalone part candidate passed a public
 `sw_run_snippet` edit and two confirmed `sw_undo_change` calls on SOLIDWORKS
 2026 SP0. Starting with a clean 20 mm part, the edit left 22 mm dirty in
@@ -90,7 +97,7 @@ reopens confirmed each pair. The release worker withholds the capability.
 Clean-flag divergence after hand Undo, loaded dependencies and unrelated
 non-geometric dirty edits remain outside this control. [Attended round trip](../docs/spikes/phaseE-live-part-write.md#attended-round-trip-with-separate-deadlines)
 
-On SOLIDWORKS 2026 SP0, the opt-in untitled-part trial recovered two unsaved sketches of 20 and 35 mm in a new visible, dirty part. SOLIDWORKS retained the created part's identity across a rename. After closing that part, the worker refused to close a different part that reused its title. The dirty bystander remained open during recovery. Creating the recovery template directly from the untitled source changed its title. Converting a private native copy preserved the source. Public creation and confirmed restore are still pending. [Untitled part measurements](../docs/spikes/phaseE-created-part.md)
+On SOLIDWORKS 2026 SP0, the opt-in untitled-part trial recovered two unsaved sketches of 20 and 35 mm in a new visible, dirty part. SOLIDWORKS retained the created part's identity across a rename. After closing that part, the worker refused to close a different part that reused its title. The dirty bystander remained open during recovery. Creating the recovery template directly from the untitled source changed its title. Converting a private native copy preserved the source. The Debug worker subsequently passed public creation, confirmed close, and recovery of a renamed part with both sketches. An unrelated unsaved 22 mm part retained its original saved bytes throughout. Assembly and drawing creation remain unverified. [Untitled part measurements](../docs/spikes/phaseE-created-part.md#attended-public-result)
 
 The isolated open-part STEP trial on SOLIDWORKS 2026 SP0 exported a visible, dirty, fully rebuilt standalone part in its single Default configuration. The live edit was 22 mm and the saved file held 25 mm. An independent STEP import yielded one valid solid of 124,859.42 mm³, matching the live edit. The source retained its original disk bytes and marked selection. Changing the edit to 23 mm after preflight invalidated the old approval before publication. The actor verifies the native copy against the approved solid and checks the staged output bytes at publication. Independent STEP import is part of the acceptance test. [Open-part STEP evidence](../docs/spikes/phaseE-live-part-capture.md#open-source-step-export)
 

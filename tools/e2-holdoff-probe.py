@@ -137,8 +137,8 @@ def stop(process, tray_instance=None):
         process.wait(timeout=5)
 
 
-def connect(args, stack):
-    instance = "e2holdoff" + uuid4().hex[:12]
+def connect(args, stack, *, instance=None, expected_documents=0):
+    instance = instance or "e2holdoff" + uuid4().hex[:12]
     allow = f"{args.pid}@{args.utc_start_ticks}"
     bridge = Popen(
         [args.app / "SwAgent.Bridge.exe", "--instance", instance,
@@ -231,8 +231,8 @@ def connect(args, stack):
         if not tool("test_job", what="createdPartProbe", args={"knownBystander": bystander},
                     timeoutSeconds=30, deadline=deadline).get("ok"):
             raise RuntimeError("The expected dirty 22 mm bystander did not pass its read-only check.")
-    elif tool("sw_query", code="OpenDocuments().Count", deadline=deadline).get("value") != 0:
-        raise RuntimeError("The disposable SolidWorks process must have an empty document inventory.")
+    elif tool("sw_query", code="OpenDocuments().Count", deadline=deadline).get("value") != expected_documents:
+        raise RuntimeError(f"The disposable SolidWorks process must have exactly {expected_documents} open documents.")
     return tool
 
 

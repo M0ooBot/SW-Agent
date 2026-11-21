@@ -115,15 +115,44 @@ unconstrained sketch geometry. Bodies, suppressed features, external
 references, sketch relations, dimensions, equations, blocks and text
 refuse before a source close. This scope does not establish preservation
 of arbitrary model metadata or proof against a concurrent external COM
-client. Genuine simultaneous duplicate titles, interruption between
-acting and receipt, and the public physical-confirmation round trip still
-need live acceptance. If the worker generation is lost or an identity
+client. Genuine simultaneous duplicate titles and interruption between
+acting and receipt still need live acceptance. If the worker generation is lost or an identity
 cannot be resolved, the candidate leaves current windows available. A
 retained archive can be inspected independently.
 
 The Release worker and ordinary Debug worker do not advertise the
 candidate. Assembly or drawing creation and first save of untitled parts
 are outside this slice.
+
+### Attended public result
+
+On 2026-11-21 the pinned SOLIDWORKS 2026 SP0 worker for PID 101600
+created two visible untitled parts while a pre-existing dirty saved part
+was open. Public change `c_01M7YF3TTYWQR58C5F8DXPCVVR` created `Part2`.
+The verified test action added a 20 mm free 3D sketch, renamed the same
+leased window to `Part2-renamed`, then added a 35 mm sketch.
+
+The operator clicked **Close part** for
+`c_01M7YF49HKV1P0WDQ4ZNQ183QX`. The Host independently reopened the
+native capture, rehearsed its template and closed only the renamed
+target. The retained manifest SHA-256 is
+`5BBB2308FE0B0E55A4CE71EE54CDC6285DC398E8B71984D07CDB8F3C199E20E78`.
+An independent inventory contained only the two bystanders. The
+operator then clicked **Recover part** for
+`c_01M7YF5JCWCS3K029G9Q0ETZQW`. It opened a new visible untitled `Part4`
+with a distinct lease. A separate sample verified the same 20 and 35 mm
+lengths, matching sketch state hash and set save flag.
+
+The untitled decoy remained an 11 mm dirty part. Independent samples of
+the pre-existing visible part matched throughout both acts at 22 mm,
+`Default`, update stamp 148 and set save flag. Its disk identity and
+SHA-256 matched its preflight sample. Confirmed cleanup closed only the
+test-owned `Part4` and `Part1`. The final independent inventory contained
+the one original saved-path bystander, still dirty at 22 mm.
+The consolidated trace is
+`C:\SwAgentBuild\e2-created-part-write-candidate\attended-public.json`.
+The durable receipts and Host logs are under
+`C:\Users\M0obo\AppData\Local\SwAgentData-e2holdoffb40f71a8438a`.
 
 ### Public disposable round trip
 
@@ -152,3 +181,9 @@ inventories. The recovery receipt must have a new lease. Both decoy
 samples must match its initial dirty 11 mm state. On a passing run,
 confirm closure of the recovered part and decoy using their respective
 change IDs, then independently query the final empty inventory.
+
+For the attended run's saved-part bystander variant, pass
+`--known-bystander-fixture` with the disposable fixture ID. The
+runner requires exactly that dirty visible part at connection. Check
+`known_bystander()` before and after each act and require identical
+results. This variant ends with that one original bystander open.

@@ -267,13 +267,63 @@ and after samples and a read-only reopen all measured 20 mm, stamp 138 and a cle
 A separate query found zero open documents after cleanup. The run record is
 `C:\SwAgentBuild\e2-open-step-proof\taskbar-focus.json`.
 
-The opt-in probe can deliberately apply the mechanism with an active PropertyManager. Remaining
-desktop checks include window stacking with SOLIDWORKS maximized and keyboard focus after a
-dialog closes. An idle floating PropertyManager is also
+The opt-in probe can deliberately apply the mechanism with an active PropertyManager.
+[The maximized-frame trial](#maximized-frame-and-overlapping-foreground-witness)
+measured modal stacking and typing during the hold. Keyboard input after modal closure
+and an idle floating PropertyManager remain
 unverified. Once a production live edit is available through the installed client, exercise
 Release input, Stop now and deadline recovery there and compare the reported changes with the
 actual edit. The five-second stall and normal input expiry have attended evidence above. The
 killed `CommandInProgress` setter has a separate lifecycle check. [E2 acceptance](../../SPEC/05-phaseE-writes-and-clients.md#7-e2-restore-and-acceptance)
+
+## Maximized frame and overlapping foreground witness
+
+On November 21, 2026, the opt-in SOLIDWORKS 2026 SP0 Host probe raised its own
+nonce-labelled `SendMsgToUser2` modal with the product shield and keyboard hook
+active. The exact disposable frame was maximized. Its sole active fixture
+was the previously verified 22 mm dirty part from the [live write round
+trip](phaseE-live-part-write.md#attended-round-trip-with-separate-deadlines).
+
+The three-second dress rehearsal used a native text witness on another
+display. The witness retained foreground, the modal sat above the shield,
+and the modal's full rectangle was unobscured by the witness. The worker
+matched the nonce through UI Automation before posting a close and checked
+that the modal handle disappeared.
+
+The operator then focused the test-owned witness on the same display,
+overlapping the modal's expected location. While the modal was open, the
+desktop control tool entered `modal witness 42` into the real focused witness
+text box. The expected marker arrived at **07:09:13.999 UTC**, within the sampled
+modal interval of **07:08:45.932–07:09:15.980 UTC**. The witness stayed
+foreground in all 276 samples and was still foreground after closure.
+
+| Window | Measured bounds | Top-level Z index |
+|---|---|---|
+| Foreground witness | (1506, 552) to (1918, 764) | 148 |
+| SOLIDWORKS modal | (1536, 595) to (1888, 728) | 204 |
+| Product input shield | Positioned on the maximized frame | 205 |
+
+The opaque witness rectangle contained the modal rectangle. The rectangular
+occlusion estimate found no unobscured modal region during the overlap trial.
+The estimate excludes layered windows such as the nearly transparent shield
+and DWM-cloaked windows. The capture used foreground handles, rectangles and
+focus samples. The witness saved the Boolean marker match and its timestamp.
+
+The worker verified modal closure, removed its input hold and restored the
+original frame placement. The one active part retained its identity, path,
+22 mm depth, dirty flag, stamp 148 and original saved-file identity and
+SHA-256. The disposable input window was then closed. Local evidence is in
+`modal-dress-evidence.json`, `modal-overlap-evidence.json` and
+`modal-witness-overlap.json` under `C:\SwAgentBuild\e2-live-memory-baseline`.
+
+To reproduce, build the Debug Smoke output with both `EnableHoldOffProbe=true`
+and `EnableLivePartWriteCandidate=true`. Build and run the
+`spikes/Spike06.FocusWitness` GUI with a new evidence JSON path and optional
+screen center coordinates as its arguments. Use a pinned disposable part
+with a successful live-part restore receipt in the matching isolated profile.
+Focus the witness and run `tools/e2-modal-focus-probe.py --help` for the
+driver arguments. Use `--auto-close` for the short rehearsal. The longer
+trial permits typing in the witness before the same scoped modal close.
 
 ## Decision
 

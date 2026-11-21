@@ -46,6 +46,16 @@ internal static class UndoProbeJob
             args.RejectUnknown();
             return SampleRetainedLiveWritePair(app, data, change, cancel);
         }
+        if (action == "holdOffModal")
+        {
+            var change = args.RequiredString("changeId");
+            var witness = args.RequiredInt("witnessPid", 1, int.MaxValue);
+            var autoClose = args.OptionalBool("autoClose", false);
+            args.RejectUnknown();
+            var fixturePath = RetainedLiveWritePath(app, data, change, "restored");
+            return HoldOffModalProbe.Run(app, fixturePath, () => LivePartState.WithLive(app, fixturePath, Read),
+                witness, autoClose, run, send, releaseInput, cancel);
+        }
 #endif
         if (action == "prepare")
         {
@@ -137,14 +147,20 @@ internal static class UndoProbeJob
 
     private static JsonObject SampleRetainedLiveWritePair(ISldWorks app, DataRoot data, string id, CancellationToken cancel)
     {
+        var path = RetainedLiveWritePath(app, data, id, "partial");
+        return ObserveLiveWritePair(app, path, FileObjectIdentity.ReadDirectory(Path.GetDirectoryName(path)!), cancel);
+    }
+
+    private static string RetainedLiveWritePath(ISldWorks app, DataRoot data, string id, string outcome)
+    {
         if (id.Length != 28 || !id.StartsWith("c_", StringComparison.Ordinal) || !id.AsSpan(2).ToString().All(char.IsAsciiLetterOrDigit))
             throw new ArgumentException("A valid durable live part change ID is required.");
         var record = Path.Combine(data.ChangesDir, id + ".json");
         using var json = JsonDocument.Parse(File.ReadAllBytes(record));
         var root = json.RootElement;
         if (root.GetProperty("id").GetString() != id || root.GetProperty("tool").GetString() != "sw_undo_change" ||
-            root.GetProperty("outcome").GetString() != "partial")
-            throw new IOException("The evidence action requires an interrupted live-part restore in this profile.");
+            root.GetProperty("outcome").GetString() != outcome)
+            throw new IOException($"The evidence action requires a live-part restore with outcome '{outcome}' in this profile.");
         var request = LivePartWriteRequest.Parse(root.GetProperty("approval"));
         var generation = FixtureGeneration.Read(app);
         var path = request.Plan.Scope.Edit.Target;
@@ -157,7 +173,7 @@ internal static class UndoProbeJob
             !string.Equals(Path.GetFileName(path), "dimension.SLDPRT", StringComparison.OrdinalIgnoreCase))
             throw new IOException("The interrupted change does not bind the exact disposable fixture and process generation.");
         _ = WritePreflight.ResolveDeclaredPath(path, "The disposable evidence fixture");
-        return ObserveLiveWritePair(app, path, FileObjectIdentity.ReadDirectory(parent), cancel);
+        return path;
     }
 
     private static JsonObject ObserveLiveWritePair(ISldWorks app, string path, FileObjectIdentity directory,

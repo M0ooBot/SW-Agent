@@ -69,7 +69,7 @@ internal static class LiveStepInputHold
             send(new HoldOffStateMessage(run.JobId, reason is null ? "on" : "off", secondsLeft, reason)));
     }
 
-    private static nint ReadFrame(ISldWorks app)
+    internal static nint ReadFrame(ISldWorks app)
     {
         var frame = app.Frame();
         try { return frame is IFrame nativeFrame ? (nint)nativeFrame.GetHWndx64() : 0; }
@@ -80,6 +80,7 @@ internal static class LiveStepInputHold
 #if HOLD_OFF_PROBE
 internal sealed partial class FrameInputHold
 {
+    internal nint ProbeShield => _shield;
     private int _clicks, _wheel, _keysBlocked, _callbacksAfterStall, _keysBlockedAfterStall;
     private double _stallStarted, _stallEnded;
 

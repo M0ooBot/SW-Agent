@@ -27,6 +27,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableLivePartWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true' And '$(EnableLivePartWriteCandidate)' == 'true'">
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableCreatedPartWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);CREATED_PART_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>

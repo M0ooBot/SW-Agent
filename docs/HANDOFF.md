@@ -139,7 +139,10 @@ The release worker still withholds live edits. [Live edit trial](spikes/phaseE-l
 
 The opt-in new-document trial recovered the renamed untitled part's two sketches in
 a new visible, dirty part and protected a bystander that reused the old title. The
-public creation route still refuses the request. [Untitled part trial](spikes/phaseE-created-part.md)
+Debug worker also passed public creation, confirmed close, and recovery through the
+shim. A dirty untitled bystander and the unrelated part with its unsaved 22 mm edit
+kept their measured state. The release worker still withholds the creation route.
+[Untitled part trial](spikes/phaseE-created-part.md#attended-public-result)
 The standalone restore control passed twice on SOLIDWORKS 2026 SP0, including a rerun after
 ownership review. Undo restored byte-identical 25 mm disk contents while the open part showed
 the known dirty 22 mm edit. The public assembly-save preflight now names dirty loaded components
