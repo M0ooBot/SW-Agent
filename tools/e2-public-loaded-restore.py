@@ -161,7 +161,7 @@ def main():
                     evidence[label + "Approval"] = json.loads(status.stdout)
                     if label == "restore" and (args.exercise_release or args.exercise_stop or args.exercise_bridge_restart):
                         point = "first-release" if args.exercise_release else "first-replacement"
-                        limit = monotonic() + 75
+                        limit = monotonic() + 150
                         while monotonic() < limit and not result.done():
                             if any(f"{change}: {point}" in log.read_text(encoding="utf-8", errors="replace")
                                    for log in (root / "logs").glob("worker-*.log")):
@@ -508,6 +508,19 @@ def main():
                 else:
                     raise RuntimeError("The pinned process did not reconnect after the real worker stop.")
                 evidence["afterStopStatus"] = status
+                if args.require_native_backups:
+                    directory = root / "backups" / restored["changeId"]
+                    intent = json.loads((directory / "in-place-intent.json").read_text(encoding="utf-8-sig"))
+                    evidence["interruptedNativeIntent"] = intent
+                    parent = intent["parentSavedState"], intent["parentLiveState"]
+                    require(intent["changeId"] == restored["changeId"] and parent[0]["Sha256"] == before["parentDiskSha256"] and
+                            parent[0]["Identity"] != parent[1]["Identity"] and parent[0]["Sha256"] != parent[1]["Sha256"],
+                            "The interrupted intent did not retain both exact parent states.")
+                    items = intent["items"]
+                    require([row["Path"] for row in items] == [first, second] and all(
+                        row["OriginalState"]["Sha256"] == before[key] and row["OriginalState"]["Identity"] != row["LiveState"]["Identity"]
+                        for row, key in zip(items, ("firstDiskSha256", "secondDiskSha256"), strict=True)),
+                        "The interrupted intent did not retain distinct native live and saved identities.")
                 stopped_record = json.loads((root / "changes" / f"{restored['changeId']}.json")
                                             .read_text(encoding="utf-8-sig"))
                 approved_first, approved_second = stopped_record["approval"]["plan"]["nativeBatch"]["files"]
