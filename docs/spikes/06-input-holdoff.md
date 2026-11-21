@@ -557,8 +557,10 @@ hold-off leaves live (P6-1, scope).
     own window. **So the undocked FeatureManager is probably not reachable; that is unverified.**
     **A floating CommandManager stayed live** (part D's second run): its Sketch button started a
     sketch during the hold-off. That sketch committed nothing, so the diff had nothing to report.
-    **Open:** the floating PropertyManager, and an edit committed through a tool window, to see the
-    diff report it.
+    On November 20, the operator committed a 20 → 25 mm edit through the floating Extrude
+    PropertyManager during a Host test hold. The worker recorded the changed dimension, volume,
+    stamp and save flag. A PropertyManager that remains visible while idle still lacks a witness.
+    [Floating edit measurements](#2026-11-20-host-owned-hold-off)
   - (h) ~~Clicking in another app under the mouse hook.~~ **Answered** (part D: 67 mouse events
     other than moves (buttons, and any wheel) passed outside the frame, and the user's other app worked). New with it: under the
     hook alone, SolidWorks cannot be brought to the front by a click.
