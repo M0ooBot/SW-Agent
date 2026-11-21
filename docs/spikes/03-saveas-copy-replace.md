@@ -393,7 +393,7 @@ produce simultaneous 20 mm live and 25 mm saved.
 Public change `c_01M7YKH6Z6P85F3WJ0Q3BTVW2Q` refused both loaded component
 targets during preflight and named their exact saved parent. It preserved the
 stopped 25 mm parent. This establishes the refusal on that actual parent
-state. A physically edited clean divergent parent remains an acceptance case.
+state. The later desktop-control trial below established an actual clean divergent pair.
 After the native 25 mm reopen and exact inventory and file checks, the worker
 closed only the disposable fixture. A separate query found zero documents.
 See `C:\SwAgentBuild\e2-parent-divergent\parent-refusal-03.json`,
@@ -429,4 +429,12 @@ The registered Windows Codex plugin submitted restore `c_01M7YQ8YWE4TTJ3X3FZ2AKG
 
 The Release-configured Host had SHA-256 `E90A48244A521CDF72C338D6FDD6391AEAB9EA1C1F166491161C5962C870087B` and ran its normal dispatcher and capability selection. A test-only launcher outside the installed app confined the Host to the exact disposable generation and data root. The isolated Bridge supplied the normal visible approvals with its development approval commands disabled. This verified the Release actor through isolated transport. The ordinary Release Bridge rejected the development approval switch, and the Release Host rejected the test workload switch.
 
-The capability `loaded-assembly-restore-v1` is independent of standalone live edit and save. It admits an existing durable closed batch of exactly two clean resolved components under one active saved dirty parent that stays open, with the supported mate, no assembly sketches, exact native archives and no outside references. Parents that would need closing, clear-flag parents, dirty children and unresolved or changed ownership fail preflight. Recovery after interruption binds the original generation and parent state and needs a new approval. All-Release installed-client operation and a native 20 mm live / 25 mm saved assembly parent remain to be measured. Evidence is in `C:/SwAgentBuild/e2-release-loaded/release-actor-04.json` and `C:/SwAgentBuild/e2-release-loaded/release-actor-cleanup.json`.
+The capability `loaded-assembly-restore-v1` is independent of standalone live edit and save. It admits an existing durable closed batch of exactly two clean resolved components under one active saved dirty parent that stays open, with the supported mate, no assembly sketches, exact native archives and no outside references. Parents that would need closing, clear-flag parents, dirty children and unresolved or changed ownership fail preflight. Recovery after interruption binds the original generation and parent state and needs a new approval. The all-Release installed-client lane remains unmeasured. Evidence is in `C:/SwAgentBuild/e2-release-loaded/release-actor-04.json` and `C:/SwAgentBuild/e2-release-loaded/release-actor-cleanup.json`.
+
+### Native Undo leaves a clean divergent assembly
+
+The guarded Host prepared one disposable active assembly with an independent 20 mm offset at `D1@ProbeIndependentOffset`. It verified a separate native baseline copy before handing off. The desktop-control tool selected the matching 20 mm dimension in the exact SolidWorks window. It temporarily disabled Instant3D to reach native Modify, entered `25mm`, accepted the edit, and sent Ctrl+S. The Host independently reopened the saved archive at 25 mm and observed the live parent clean at 25 mm, update stamp 110, on the original file object.
+
+The desktop-control tool delivered one Ctrl+Z. An independent Host read on the same parent observed 20 mm live, a clear save flag, unchanged stamp 110, and exact original 25 mm disk bytes with SHA-256 `FD6AA5DEC04816B65E6D9D5D4B69EF29E8F0654F87EC0CDE64F3BCE5DECCF4A9`. Both children remained clean and writable at 30 mm. This was a native keyboard command delivered through desktop control. Instant3D was restored after the independent read.
+
+The public restore `c_01M7YRG622QNJAHF3R757J5QK2` named the clear-flag parent and refused before releasing either child. The two separately verified native parent archives and both child files were checked through guarded teardown, and a separate inventory returned zero documents. This control establishes safe refusal for the actual 20 mm live / 25 mm saved parent. A successful child restore or compensation under this divergent parent remains unproven. Evidence is in `C:/SwAgentBuild/e2-parent-native-undo/native-parent-02.json` and `C:/SwAgentBuild/e2-parent-native-undo/native-undo-boundary.json`.

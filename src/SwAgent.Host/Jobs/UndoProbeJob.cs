@@ -92,6 +92,13 @@ internal static class UndoProbeJob
         }
 
 #if HOLD_OFF_PROBE
+        if (action is "openNativeParentUndo" or "observeNativeParentSaved" or "observeNativeParentUndo" or "closeNativeParentUndo")
+        {
+            var change = args.OptionalString("changeId") ?? string.Empty;
+            args.RejectUnknown();
+            return LiveAssemblyRestoreProbe.NativeParentUndoControl(app, data, action, change, cancel);
+        }
+
         if (action is "openPublicBatch" or "samplePublicBatch" or "closePublicBatch" or "armPublicBatchMate" or
             "armPublicBatchFailureAfterRelease" or "armPublicBatchFailureAfterReplacement")
         {
@@ -116,7 +123,7 @@ internal static class UndoProbeJob
             var pid = args.RequiredInt("pid", 1, int.MaxValue);
             var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen", "divergent", "divergent-rebuilt",
                 "multi-success", "multi-release-failure", "multi-replace-failure", "multi-compensation-interrupted", "multi-refuse-parent-close",
-                "public-batch-prepare");
+                "public-batch-prepare", "public-native-parent-prepare");
             args.RejectUnknown();
             var generation = FixtureGeneration.Read(app);
             if (generation.Pid != pid)

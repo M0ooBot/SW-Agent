@@ -30,7 +30,8 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
     private JsonObject Run(string mode)
     {
         Require(app.GetDocumentCount() == 0, "Start in an empty disposable SolidWorks instance.");
-        var publicBatch = mode == "public-batch-prepare";
+        var nativeParent = mode == "public-native-parent-prepare";
+        var publicBatch = mode == "public-batch-prepare" || nativeParent;
         var directory = publicBatch
             ? Directory.CreateDirectory(Path.Combine(@"C:\SwAgentSpikes\fixtures", $"phaseE-assembly-{Guid.NewGuid():N}"))
             : Directory.CreateTempSubdirectory("swagent-component-restore-");
@@ -123,6 +124,8 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             bool dirtyMode = mode == "dirty" || divergent || multi || publicBatch;
             if (!dirtyMode)
                 AddMate(parentModel, a, b, setup);
+            if (nativeParent)
+                AddNativeParentOffset(parentModel, setup);
             Save(parentModel, parent, copy: false, setup);
             var parentFile = FileFingerprint.Read(parent);
             owned.Add(parent, parentFile.Identity);
@@ -137,7 +140,7 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             {
                 Require(app.GetDocumentCount() == 0, "The public native batch requires both targets and parent closed.");
                 _preparedPublicBatch = new(generation, folderIdentity, parent, parentFile,
-                    targetName, target, followerName, follower);
+                    targetName, target, followerName, follower, nativeParent);
                 evidence["prepared"] = true;
                 evidence["remainingDocuments"] = 0;
                 return evidence;

@@ -37,6 +37,8 @@ def main():
     parser.add_argument("--codex-home", type=Path)
     parser.add_argument("--resume", type=Path, help="Resume a completed closed edit from the previous harness evidence")
     exercises = parser.add_mutually_exclusive_group()
+    exercises.add_argument("--exercise-native-parent", action="store_true",
+                           help="Wait for native assembly Modify, Save and Undo and verify public would-close refusal")
     exercises.add_argument("--prepare-only", action="store_true",
                            help="Prepare the exact loaded fixture for a later separately attached host trial")
     exercises.add_argument("--exercise-failure", choices=("first-release", "first-replacement"),
@@ -103,7 +105,8 @@ def main():
                                   capture_output=True, text=True).stdout.strip()
             if args.exercise_release or args.exercise_stop:
                 bridge_options += ("--test-delay-work", "1")
-            tool = connect(args, stack, instance=instance, bridge_options=bridge_options, expected_documents=3 if earlier else 0)
+            expected_documents = (4 if args.exercise_native_parent else 3) if earlier else 0
+            tool = connect(args, stack, instance=instance, bridge_options=bridge_options, expected_documents=expected_documents)
 
             public = public_tool if registered else tool
 
@@ -158,7 +161,8 @@ def main():
                 require(evidence["cleanup"].get("closedOwnedFixtures") and evidence["inventory"].get("value") == [],
                         "The verified parent archive or independently verified empty cleanup is missing.")
 
-            prepared = earlier["prepared"] if earlier else fixture("restoreAssemblyComponent", mode="public-batch-prepare", pid=args.pid)
+            prepare_mode = "public-native-parent-prepare" if args.exercise_native_parent else "public-batch-prepare"
+            prepared = earlier["prepared"] if earlier else fixture("restoreAssemblyComponent", mode=prepare_mode, pid=args.pid)
             evidence["prepared"] = prepared
             require(prepared.get("prepared") and prepared.get("remainingDocuments") == 0, "Fixture preparation failed.")
             first, second = prepared["targetPath"], prepared["followerPath"]
@@ -166,6 +170,42 @@ def main():
                           purpose="Save both exact closed disposable parts at 30 mm", targets=[first, second],
                           params={"dimension": "D1@Boss-Extrude1", "metres": .030})
             require(edit.get("outcome") == "ok" and edit.get("undo") == "backup", "The public closed batch did not verify.")
+            if args.exercise_native_parent:
+                initial = fixture("openNativeParentUndo", changeId=edit["changeId"])
+                evidence["before"] = initial
+                require(isclose(initial["liveMetres"], .020, abs_tol=1e-7) and not initial["saveFlag"],
+                        "The native Undo fixture must start clean at 20 mm.")
+                print(f"Active parent {initial['parentPath']}. Use native Modify for {initial['feature']} and save 25 mm.",
+                      flush=True)
+                require(input("Enter saved after the native Save: ").strip() == "saved", "The native Save was not signalled.")
+                saved = fixture("observeNativeParentSaved")
+                evidence["saved"] = saved
+                require(isclose(saved["diskMetres"], .025, abs_tol=1e-7), "The independent disk copy did not verify 25 mm.")
+                print("Exact 25 mm native save independently verified. Invoke one native Undo now.", flush=True)
+                require(input("Enter undone after the single native Undo: ").strip() == "undone", "The native Undo was not signalled.")
+                undone = fixture("observeNativeParentUndo")
+                evidence["afterUndo"] = undone
+                refused = public("sw_undo_change", changeId=edit["changeId"], deadline=monotonic() + 35)
+                evidence["publicRefusal"] = refused
+                if refused.get("outcome") == "preflight_failed":
+                    record = json.loads((root / "changes" / f"{refused['changeId']}.json").read_text(encoding="utf-8"))
+                    evidence["refusalStages"] = [step["stage"] for step in record["stages"]]
+                    require(evidence["refusalStages"] == ["queued", "preflight", "done"],
+                            "The divergent parent reached an unexpected restore boundary.")
+                final = fixture("observeNativeParentUndo")
+                evidence["afterRefusal"] = final
+                require(final == undone and not refused.get("ok"), "The restore did not preserve the exact observed parent state.")
+                require(input("Enter cleanup once the original UI settings are restored: ").strip() == "cleanup",
+                        "The exact fixture cleanup was not signalled.")
+                evidence["cleanup"] = fixture("closeNativeParentUndo")
+                evidence["inventory"] = tool("sw_query", code="OpenDocuments()")
+                require(evidence["cleanup"].get("closedOwnedFixtures") and evidence["inventory"].get("value") == [],
+                        "The test archives or final inventory did not verify.")
+                require(undone["divergentClean"] and
+                        initial["parentPath"].casefold() in str(refused.get("error", {}).get("message", "")).casefold(),
+                        "This native UI sequence did not establish the required clean divergence and named refusal.")
+                evidence["passed"] = True
+                return
             before = fixture("openPublicBatch", changeId=edit["changeId"])
             evidence["before"] = before
             check_pair(before, .030, .030)
