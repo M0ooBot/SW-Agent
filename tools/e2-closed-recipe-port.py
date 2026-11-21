@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 from pathlib import Path, PureWindowsPath
+import re
 from runpy import run_path
 from subprocess import run
 from time import monotonic
@@ -30,6 +31,7 @@ def main():
     mode.add_argument("--only-split", action="store_true")
     mode.add_argument("--publish-split", action="store_true")
     mode.add_argument("--interrupt-split", action="store_true")
+    mode.add_argument("--restore-incomplete-split", type=Path)
     args = parser.parse_args()
     args.tray = True
     scripts = Path(__file__).resolve().parent
@@ -41,7 +43,17 @@ def main():
     def win_path(path):
         return run(["wslpath", "-w", str(path)], capture_output=True, text=True, check=True).stdout.strip()
 
-    instance = "e2closedrecipe" + uuid4().hex[:12]
+    earlier = None
+    if args.restore_incomplete_split:
+        run_receipt = json.loads(args.restore_incomplete_split.read_text(encoding="utf-8"))
+        instance = run_receipt["instance"]
+        earlier = run_receipt["Split configurations"]["result"]
+        require(re.fullmatch(r"e2closedrecipe[0-9a-f]{12}", instance) and earlier["outcome"] == "verify_incomplete" and
+                earlier["undo"] == "backup" and earlier["observed"]["stage"] == "verified" and
+                earlier["observed"]["planHash"] == run_receipt["Split configurations"]["invocation"]["planHash"],
+                "The supplied trace is not an exact retained disposable split receipt.")
+    else:
+        instance = "e2closedrecipe" + uuid4().hex[:12]
     local = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                  "[Environment]::GetFolderPath('LocalApplicationData')"],
                 capture_output=True, text=True, check=True).stdout.strip()
@@ -50,9 +62,10 @@ def main():
     evidence = {"instance": instance}
 
     try:
-        install = run([args.app / "SwAgent.Bridge.exe", "--instance", instance, "--install-knowledge-zip", win_path(args.zip)],
-                      capture_output=True, text=True, timeout=50)
-        require(install.returncode == 0, install.stderr or install.stdout)
+        if earlier is None:
+            install = run([args.app / "SwAgent.Bridge.exe", "--instance", instance, "--install-knowledge-zip", win_path(args.zip)],
+                          capture_output=True, text=True, timeout=50)
+            require(install.returncode == 0, install.stderr or install.stdout)
         with ExitStack() as stack:
             tool = connect(args, stack, instance=instance, bridge_options=("--test-commands", "--test-approve-writes"))
 
@@ -82,6 +95,25 @@ def main():
                     except Exception:
                         stack.close()
                         raise
+
+            if earlier is not None:
+                prior = evidence["priorIncomplete"] = tool("sw_change", id=earlier["changeId"])
+                require(prior == earlier, "The current durable receipt differs from the supplied disposable trace.")
+                observed = prior["observed"]
+                before = evidence["beforeWithdrawal"] = [tool("sw_query", code=f"Configurations({json.dumps(row['destination'])})")
+                                                          for row in observed["items"]]
+                require(all(result.get("ok") and len(result.get("value", [])) == 1 and
+                    result["value"][0].get("Name") == item["configuration"]
+                    for result, item in zip(before, observed["items"], strict=True)), "The retained native outputs could not be independently reopened.")
+                withdrawn = approved("Withdraw configurations", observed["outputFolder"], "sw_undo_change", changeId=prior["changeId"])
+                require([item["original"] for item in withdrawn["items"]] == [item["staged"] for item in observed["items"]],
+                        "Withdrawal did not recover the exact prior publication fingerprints.")
+                after = evidence["afterWithdrawal"] = [tool("sw_query", code=f"Configurations({json.dumps(row['destination'])})")
+                                                         for row in observed["items"]]
+                require(all(not result.get("ok") and "does not exist" in result["summary"] for result in after) and
+                        tool("sw_query", code="OpenDocuments().Count").get("value") == 0, "The withdrawn outputs or CAD session did not verify.")
+                evidence["passed"] = True
+                return
 
             if args.only_split or args.publish_split or args.interrupt_split:
                 prepared = tool("test_job", what="undoProbe", args=dict(action="prepare", pid=args.pid, fixtureRun=args.fixture_run),

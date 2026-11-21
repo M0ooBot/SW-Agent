@@ -120,6 +120,14 @@ final file, the empty folder, unchanged source and master, and zero open
 documents. The successful and interrupted runs are
 `C:\SwAgentBuild\e2-split-checkpoint\public-split-retry.json` and
 `C:\SwAgentBuild\e2-split-checkpoint\public-split-interrupted.json`.
-The interruption was a synchronous test exception. Worker termination
-and the confirmed post-verification fallback have separate code paths and
-await native measurement.
+The interruption was a synchronous test exception. A hard worker stop has
+a separate restart path and awaits native measurement.
+
+After restarting the Bridge and worker in the original disposable profile,
+the corrected candidate read the historical `verify_incomplete` receipt
+unchanged and independently reopened both retained files. Confirmed
+withdrawal `c_01M7YRSBA7R494AD0V88VD6NC3` archived precisely the two
+published file identities and SHA-256 values. Independent public tool
+reads then confirmed the two paths were absent and no models remained
+open. The trace is
+`C:\SwAgentBuild\e2-split-checkpoint\public-split-incomplete-withdrawal.json`.
