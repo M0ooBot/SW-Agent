@@ -16,7 +16,7 @@ internal static class LivePartWriteAct
 {
     internal static JsonObject Run(LivePartWriteRequest request, AttachedInstance instance, DataRoot data, CallerContext caller,
         HiddenDoc<ModelDoc2> hidden, WorkerJournal journal, Action<ChangeBoundary> acknowledge,
-        Action<IKitRuntime, ScriptParams> execute, Action<JobFinding> report, CancellationToken cancel)
+        Action<IKitRuntime, ScriptParams> execute, Action<JobFinding> report, Action<string> restoreFailed, CancellationToken cancel)
     {
         var plan = request.Plan;
         var scope = plan.Scope;
@@ -58,6 +58,8 @@ internal static class LivePartWriteAct
             ["configuration"] = "Default",
             ["saveFlag"] = !restoring || plan.RestoreDirty,
             ["resultingDiskSha256"] = (plan.RestoreDisk ?? plan.Disk).Sha256,
+            ["diskObservation"] = restoring ? "Exact identity, SHA-256 and modification time across writable open. Continuous observation after open." :
+                "Continuous observation through edit and final comparison.",
             ["backupDir"] = directory.Path,
             ["diskBackup"] = snapshot.Backup,
             ["liveBackup"] = currentLivePath,
@@ -153,16 +155,13 @@ internal static class LivePartWriteAct
                 // Our intentional replacement is checked separately from the observation of the original.
                 published = LivePartWritePreflight.ReadFile(staged);
                 Publish(staged, published, prior.RestoreDisk, plan.Disk, displaced);
-                using var observer = FileWriteObservation.Arm([path], cancel);
-                observer.CaptureBaseline(cancel);
-                Reopen(published, desired, prior.RestoreDirty, document => reopenedByRestore = document, cancel);
-                acknowledge(ChangeBoundary.Verifying);
-                VerifyVisible(published, desired, prior.RestoreDirty, reopenedByRestore, cancel);
-                if (observer.Verify(cancel).Count != 0 || LivePartWritePreflight.ReadFile(path) != published)
-                    throw new IOException("The published file changed while SolidWorks reopened the live document.");
+                Reopen(published, desired, prior.RestoreDirty, document => reopenedByRestore = document,
+                    () => acknowledge(ChangeBoundary.Verifying), cancel);
             }
             catch (Exception error) when (beganClose && IsOperationFailure(error))
             {
+                restoreFailed(error.Message);
+                report(new("restoreFailure", path, error.Message));
                 try
                 {
                     var diskState = LivePartWritePreflight.ReadFile(path);
@@ -186,11 +185,7 @@ internal static class LivePartWriteAct
                         if (diskState != plan.Disk)
                             throw new IOException("The saved file cannot be attributed safely after the restore interruption.");
                     }
-                    using var observer = FileWriteObservation.Arm([path], CancellationToken.None);
-                    observer.CaptureBaseline(CancellationToken.None);
-                    Reopen(recoveredDisk, baseline.Baseline, current.Dirty, remember: null, CancellationToken.None);
-                    if (observer.Verify(CancellationToken.None).Count != 0 || LivePartWritePreflight.ReadFile(path) != recoveredDisk)
-                        throw new IOException("The recovered file identity or bytes changed while SolidWorks reopened it.");
+                    Reopen(recoveredDisk, baseline.Baseline, current.Dirty, remember: null, verifying: null, CancellationToken.None);
                     report(new("restoreCompensated", path, "Recovered the verified disk and live state from immediately before restore."));
                 }
                 catch (Exception compensation) when (IsOperationFailure(compensation))
@@ -251,23 +246,28 @@ internal static class LivePartWriteAct
             }
 
             void Reopen(WriteFileState expectedDisk, LivePartState expectedLive, bool dirty, Action<UiDocument>? remember,
-                CancellationToken token)
+                Action? verifying, CancellationToken token)
             {
                 token.ThrowIfCancellationRequested();
                 RequireEmpty();
-                if (LivePartWritePreflight.ReadFile(path) != expectedDisk)
-                    throw new IOException("The file to reopen no longer has the approved restore identity and bytes.");
+                var modified = File.GetLastWriteTimeUtc(path);
+                RequirePublishedFile();
                 int errors = 0, warnings = 0;
                 var doc = app.OpenDoc6(path, (int)swDocumentTypes_e.swDocPART, (int)swOpenDocOptions_e.swOpenDocOptions_Silent,
                     "Default", ref errors, ref warnings);
-                UiDocument identity;
                 try
                 {
                     if (doc is not ModelDoc2 opened || errors != 0 || warnings != 0)
                         throw new IOException($"The restored part could not be reopened (errors {errors}, warnings {warnings}).");
-                    identity = reopenedScope.Identify(opened);
+                    var identity = reopenedScope.Identify(opened);
                     RequireRestoredIdentity(identity, reopenedScope.Active(app));
                     remember?.Invoke(identity);
+                    // The old oplock cannot establish whether the writable OpenDoc6 wrote.
+                    // Bracket that open with exact readbacks, then watch continuously through replay.
+                    RequirePublishedFile();
+                    using var observer = FileWriteObservation.Arm([path], token);
+                    observer.CaptureBaseline(token);
+                    RequirePublishedFile();
                     if (dirty)
                     {
                         LivePartState.WithLive(app, path, model =>
@@ -278,9 +278,21 @@ internal static class LivePartWriteAct
                             return 0;
                         });
                     }
+                    verifying?.Invoke();
+                    VerifyVisible(expectedDisk, expectedLive, dirty, identity, token);
+                    var findings = observer.Verify(token);
+                    if (findings.Count > 0)
+                        throw new IOException("File observation after writable open failed: " +
+                            string.Join(" ", findings.Select(finding => $"{finding.Kind}: {finding.Evidence}")));
+                    RequirePublishedFile();
                 }
                 finally { ComObjects.Release(doc); }
-                VerifyVisible(expectedDisk, expectedLive, dirty, identity, token);
+
+                void RequirePublishedFile()
+                {
+                    if (LivePartWritePreflight.ReadFile(path) != expectedDisk || File.GetLastWriteTimeUtc(path) != modified)
+                        throw new IOException("The published file identity, bytes or modification time changed across writable open.");
+                }
             }
 
             void VerifyVisible(WriteFileState expectedDisk, LivePartState expectedLive, bool dirty, UiDocument? expectedIdentity,

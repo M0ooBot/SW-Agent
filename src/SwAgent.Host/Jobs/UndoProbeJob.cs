@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core;
 using SwAgent.Core.Ipc;
 #if HOLD_OFF_PROBE
 using SwAgent.Host.Documents;
@@ -32,12 +33,20 @@ internal static class UndoProbeJob
     private static (FixtureGeneration Generation, string Path, FileObjectIdentity Directory)? _liveWriteEvidence;
 #endif
 
-    internal static JsonObject Run(ISldWorks app, JsonElement payload, RunMessage run, Action<IpcMessage> send,
+    internal static JsonObject Run(ISldWorks app, DataRoot data, JsonElement payload, RunMessage run, Action<IpcMessage> send,
         CancellationToken releaseInput, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         var args = new Payload(payload, "undoProbe");
         var action = args.RequiredString("action");
+#if HOLD_OFF_PROBE && LIVE_PART_WRITE_CANDIDATE
+        if (action == "sampleRetainedLiveWritePair")
+        {
+            var change = args.RequiredString("changeId");
+            args.RejectUnknown();
+            return SampleRetainedLiveWritePair(app, data, change, cancel);
+        }
+#endif
         if (action == "prepare")
         {
             var fixtureRun = args.RequiredString("fixtureRun");
@@ -123,7 +132,38 @@ internal static class UndoProbeJob
             _liveWriteEvidence = directory;
         }
 
-        using var folder = OutputDirectory.Pin(parent, directory.Item3);
+        return ObserveLiveWritePair(app, path, directory.Item3, cancel);
+    }
+
+    private static JsonObject SampleRetainedLiveWritePair(ISldWorks app, DataRoot data, string id, CancellationToken cancel)
+    {
+        if (id.Length != 28 || !id.StartsWith("c_", StringComparison.Ordinal) || !id.AsSpan(2).ToString().All(char.IsAsciiLetterOrDigit))
+            throw new ArgumentException("A valid durable live part change ID is required.");
+        var record = Path.Combine(data.ChangesDir, id + ".json");
+        using var json = JsonDocument.Parse(File.ReadAllBytes(record));
+        var root = json.RootElement;
+        if (root.GetProperty("id").GetString() != id || root.GetProperty("tool").GetString() != "sw_undo_change" ||
+            root.GetProperty("outcome").GetString() != "partial")
+            throw new IOException("The evidence action requires an interrupted live-part restore in this profile.");
+        var request = LivePartWriteRequest.Parse(root.GetProperty("approval"));
+        var generation = FixtureGeneration.Read(app);
+        var path = request.Plan.Scope.Edit.Target;
+        var parent = Path.GetDirectoryName(path)!;
+        var fixture = Path.GetFileName(parent);
+        const string prefix = "phaseD-undo-";
+        if (request.ChangeId != id || request.Plan.Scope.Instance != new InstanceRef(generation.Pid, generation.Started) ||
+            !string.Equals(Path.GetDirectoryName(parent), Path.Combine(SpikeRoot, "fixtures"), StringComparison.OrdinalIgnoreCase) ||
+            !fixture.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(fixture[prefix.Length..], "N", out _) ||
+            !string.Equals(Path.GetFileName(path), "dimension.SLDPRT", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The interrupted change does not bind the exact disposable fixture and process generation.");
+        _ = WritePreflight.ResolveDeclaredPath(path, "The disposable evidence fixture");
+        return ObserveLiveWritePair(app, path, FileObjectIdentity.ReadDirectory(parent), cancel);
+    }
+
+    private static JsonObject ObserveLiveWritePair(ISldWorks app, string path, FileObjectIdentity directory,
+        CancellationToken cancel)
+    {
+        using var folder = OutputDirectory.Pin(Path.GetDirectoryName(path)!, directory);
         using var scope = new UiDocumentScope();
         var active = scope.Active(app);
         if (active is null || !string.Equals(active.Path, path, StringComparison.OrdinalIgnoreCase) ||

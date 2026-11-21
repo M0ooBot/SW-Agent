@@ -372,10 +372,17 @@ internal sealed class JobRunner(JobRunnerServices services)
                     var hidden = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored,
                         services.Log, services.Time, new HiddenDocOptions(OnFinding: findings.Add));
                     var caller = CallerContext.FromCallerInfo(run.Caller);
+                    services.Send(new PhaseMessage(run.JobId, JobPhase.BackingUp));
                     return LiveStepInputHold.Run(app, instance.Pid, scope.Edit.Target, run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
                         () => LivePartWriteAct.Run(request, instance, services.DataRoot, caller, hidden, state.Journal,
-                            boundary, Execute, findings.Add, cancel), services.ReleaseInput, cancel);
+                            boundary, Execute, findings.Add, RestoreFailed, cancel), services.ReleaseInput, cancel);
+
+                    void RestoreFailed(string detail)
+                    {
+                        services.Log.Event("liveRestore.failedBeforeCompensation", $"{request.ChangeId}: {detail}");
+                        services.Send(new PhaseMessage(run.JobId, JobPhase.Compensating));
+                    }
 
                     void Execute(IKitRuntime runtime, ScriptParams parameters)
                     {
@@ -505,6 +512,7 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (!services.LivePartWrites)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The live part executor is unavailable."), clock.ElapsedMilliseconds);
                 var scope = LivePartWriteScope.Parse(run.Payload);
+                services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
                 var observed = LivePartWritePreflight.Inspect(scope, instance, services.DataRoot, services.Sta, cancel);
                 return new Outcome(observed, null, clock.ElapsedMilliseconds, 0, null);
             }
@@ -676,7 +684,7 @@ internal sealed class JobRunner(JobRunnerServices services)
             if (run.Payload.ValueKind == JsonValueKind.Object && run.Payload.TryGetProperty("what", out var what) &&
                 what.ValueKind == JsonValueKind.String && what.GetString() == "undoProbe")
             {
-                var sample = UndoProbeJob.Run((ISldWorks)instance.App, run.Payload.GetProperty("args"),
+                var sample = UndoProbeJob.Run((ISldWorks)instance.App, services.DataRoot, run.Payload.GetProperty("args"),
                     run, services.Send, services.ReleaseInput, cancel);
                 return new Outcome(sample, null, clock.ElapsedMilliseconds, 0, null);
             }

@@ -607,7 +607,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     approval: expected == ChangeStage.Preflight ? prepared.Payload : null);
                 try
                 {
-                    var minutes = running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
+                    var minutes = running.LivePart is { } live
+                        ? live.PriorChangeId is null && running.Original.TryGetProperty("timeoutMinutes", out var timeoutMinutes)
+                            ? timeoutMinutes.GetInt32()
+                            : 10
+                        : running.Package?.TimeoutMinutes ?? running.PackagedExport?.TimeoutMinutes;
                     var deadlines = minutes is { } timeout
                         ? new JobDeadlines(checked(timeout * 60_000), ToolDispatcher.ReadToolDeadlines.OpenMs)
                         : ToolDispatcher.ReadToolDeadlines;

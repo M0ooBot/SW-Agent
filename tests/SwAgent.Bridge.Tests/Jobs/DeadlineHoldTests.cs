@@ -101,6 +101,29 @@ public sealed class DeadlineHoldTests : IDisposable
     }
 
     [Fact]
+    public void Approved_live_restore_has_independent_backup_act_verification_and_compensation_deadlines()
+    {
+        var now = _time.GetUtcNow();
+        var job = new Job(SwAgent.Core.Jobs.JobId.New(), new JobRequest("s1", LivePartWriteRequest.Tool,
+            JobKind.Tool, NoArguments, CallerInfo.Windows, new JobDeadlines(30_000, 600_000)), now);
+        job.MarkDispatched(now);
+        job.EnterPhase(JobPhase.BackingUp, now);
+        now += TimeSpan.FromSeconds(25);
+        job.EnterPhase(JobPhase.Acting, now);
+        now += TimeSpan.FromSeconds(20);
+        Assert.False(job.IsPastDeadline(now, out _));
+        job.EnterPhase(JobPhase.Verifying, now);
+        now += TimeSpan.FromMinutes(9);
+        Assert.False(job.IsPastDeadline(now, out _));
+        job.EnterPhase(JobPhase.Compensating, now);
+        now += TimeSpan.FromMinutes(9);
+        Assert.True(job.IsVerifying);
+        Assert.False(job.IsPastDeadline(now, out _));
+        Assert.True(job.IsPastDeadline(now + TimeSpan.FromMinutes(2), out var expired));
+        Assert.Contains("compensating", expired, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Verification_time_does_not_consume_the_snippet_act_budget()
     {
         var job = _scheduler.Submit(new JobRequest("s1", SnippetRequest.Tool, JobKind.Snippet,

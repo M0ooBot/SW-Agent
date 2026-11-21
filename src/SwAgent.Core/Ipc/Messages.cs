@@ -631,6 +631,10 @@ public enum JobPhase
     [JsonStringEnumMemberName("preflighting")]
     Preflighting,
 
+    /// <summary>Capturing the durable backups before an approved mutation.</summary>
+    [JsonStringEnumMemberName("backing-up")]
+    BackingUp,
+
     /// <summary>Executing a verified script callback.</summary>
     [JsonStringEnumMemberName("acting")]
     Acting,
@@ -638,6 +642,10 @@ public enum JobPhase
     /// <summary>The script returned and verification is in progress.</summary>
     [JsonStringEnumMemberName("verifying")]
     Verifying,
+
+    /// <summary>Recovering the prior state after an interrupted restore.</summary>
+    [JsonStringEnumMemberName("compensating")]
+    Compensating,
 }
 
 /// <summary>A SolidWorks document type, as the bridge sees it.</summary>

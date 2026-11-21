@@ -29,11 +29,17 @@ internal enum JobStage
     /// <summary>Capturing the verified read baseline.</summary>
     Preflighting,
 
+    /// <summary>Capturing the approved backups.</summary>
+    BackingUp,
+
     /// <summary>Executing the verified script callback.</summary>
     Acting,
 
     /// <summary>The script body ended and its read is being verified.</summary>
     Verifying,
+
+    /// <summary>Recovering the prior state after a restore failure.</summary>
+    Compensating,
 
     /// <summary>Its call is held by a SolidWorks dialog (SPEC/02 §5.3): its deadline is suspended until the dialog closes.</summary>
     WaitingForDialog,
@@ -152,7 +158,11 @@ internal sealed class Job
     /// <summary>The time the job waited before it went to the worker.</summary>
     public TimeSpan QueueWait => (DispatchedAt ?? FinishedAt ?? CreatedAt) - CreatedAt;
 
-    public bool IsVerifying => Stage == JobStage.Verifying || (IsHeld && _stageBeforeHold == JobStage.Verifying);
+    public bool IsVerifying => Stage is JobStage.Verifying or JobStage.Compensating ||
+        (IsHeld && _stageBeforeHold is JobStage.Verifying or JobStage.Compensating);
+
+    private bool HasStagedDeadline => Request.Kind == JobKind.Snippet ||
+        Request.Tool is LivePartWriteScope.Tool or LivePartWriteRequest.Tool;
 
     public bool IsDone => Stage == JobStage.Done;
 
@@ -172,7 +182,7 @@ internal sealed class Job
     {
         DispatchedAt = now;
         _computeSince = now;
-        if (Request.Kind == JobKind.Snippet)
+        if (HasStagedDeadline)
         {
             _snippetPhase = JobPhase.Compiling;
             _snippetPhaseSince = now;
@@ -194,7 +204,7 @@ internal sealed class Job
     {
         if (IsHeld)
             Rebase(now); // the time held so far counts for the phase it was held in
-        if (Request.Kind == JobKind.Snippet)
+        if (HasStagedDeadline)
         {
             if (phase != _snippetPhase)
             {
@@ -320,7 +330,7 @@ internal sealed class Job
         if (DispatchedAt is null || IsDone)
             return false;
         now = _heldSince ?? now; // while held the deadline clock stands still
-        if (Request.Kind == JobKind.Snippet)
+        if (HasStagedDeadline)
         {
             what = _expiredSnippetPhase ?? ExpiredSnippetPhase(now);
             return what is not null;
@@ -341,9 +351,20 @@ internal sealed class Job
 
     private string? ExpiredSnippetPhase(DateTimeOffset now)
     {
-        var limit = _snippetPhase == JobPhase.Acting ? Request.Deadlines.ComputeMs : StandardSnippetPhaseMs;
+        var limit = _snippetPhase switch
+        {
+            JobPhase.Acting => Request.Deadlines.ComputeMs,
+            JobPhase.OpeningDocument => Request.Deadlines.OpenMs,
+            _ => StandardSnippetPhaseMs,
+        };
+        var label = Request.Tool switch
+        {
+            VerifiedScriptRequest.PackageTool => "packaged script",
+            LivePartWriteScope.Tool or LivePartWriteRequest.Tool => "live part operation",
+            _ => "snippet",
+        };
         return _snippetPhaseSince is { } start && now - start > TimeSpan.FromMilliseconds(limit)
-            ? $"{(Request.Tool == VerifiedScriptRequest.PackageTool ? "packaged script" : "snippet")} {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
+            ? $"{label} {StageOf(_snippetPhase).ToWire()} ran past its {Seconds(limit)} deadline"
             : null;
     }
 
@@ -351,8 +372,10 @@ internal sealed class Job
     {
         JobPhase.Compiling => JobStage.Compiling,
         JobPhase.Preflighting => JobStage.Preflighting,
+        JobPhase.BackingUp => JobStage.BackingUp,
         JobPhase.Acting => JobStage.Acting,
         JobPhase.Verifying => JobStage.Verifying,
+        JobPhase.Compensating => JobStage.Compensating,
         JobPhase.OpeningDocument => JobStage.OpeningDocument,
         JobPhase.Serialising => JobStage.Serialising,
         _ => JobStage.Running,
@@ -432,8 +455,10 @@ internal static class JobStages
         JobStage.OpeningDocument => "opening-document",
         JobStage.Running => "running",
         JobStage.Preflighting => "preflighting",
+        JobStage.BackingUp => "backing-up",
         JobStage.Acting => "acting",
         JobStage.Verifying => "verifying",
+        JobStage.Compensating => "compensating",
         JobStage.Serialising => "serialising",
         JobStage.WaitingForDialog => "waiting-for-dialog",
         JobStage.Done => "done",
