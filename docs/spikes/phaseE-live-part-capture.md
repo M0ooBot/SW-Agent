@@ -68,11 +68,10 @@ that combination's behavior for this part. [SaveAs3 API](https://help.solidworks
 4. For the control, prepare a fresh fixture, repeat the same hand steps and run
    `compare_capture(avoid_rebuild=False)` with the stock options.
 
-The standalone fixture passes only if both the live sample and disk fingerprint
+The standalone fixture passes only if SaveAs succeeds without errors or warnings, both the live sample and disk fingerprint
 are preserved, the two volume measurements match the 20 mm solid, the reopened
-original reads 25 mm, and the session is empty at the end. The hand-Undo trial has yet to
-run on SolidWorks. A pass still requires the separate dependency and restore
-proofs in the E2 specification.
+original reads 25 mm, and the session is empty at the end. A pass still requires
+the separate dependency and restore proofs in the E2 specification.
 
 An unattended control on SolidWorks 2026 SP0 used a clean 20 mm part with 20 mm
 also on disk. The Host applied `Copy | Silent | AvoidRebuildOnSave` (11). The
@@ -82,3 +81,38 @@ original reopened at 20 mm and the final inventory was empty. Repeating the
 control through `compare_capture()` returned `fixturePassed: false`, as expected
 when the original disk file contains 20 mm. This exercised the measurements,
 pass condition and cleanup before the attended divergent-state trial.
+
+### Attended hand Undo, November 20
+
+On SolidWorks 2026 SP0 (revision 34.0.0, disposable PID 56632), the user set
+`Boss-Extrude1` to 25 mm, saved and pressed Undo once. The first Host action
+after Undo passed the clean 20 mm precheck. `Copy | Silent | AvoidRebuildOnSave`
+returned error bits 0 and warning 2 (`swFileSaveWarning_NeedsRebuild`). The
+probe treated the warning as a failure before taking its post-copy live sample
+and disk fingerprint. The runner then reopened the original at 25 mm, Default
+configuration, stamp 148 and a clear save flag. The persisted copy measured
+0.00011483517687777563 m³ and the original 0.0001398957966282385 m³ in
+independent reads. The final open-document count was zero. The measurements
+separate the two persisted geometries. The original's live save flag and stamp
+immediately after copying remain unknown for this run.
+
+The user repeated the edit, save and Undo on a fresh part in the same process
+for the `Copy | Silent` control. Both copy and live source measured
+0.00011483517687777563 m³. The source depth stayed at 20 mm, but its update
+stamp advanced from 148 to 158 and its save flag changed from clear to set.
+The disk fingerprint matched across capture. The original reopened at 25 mm
+with stamp 148 and a clear save flag. Cleanup verified zero open documents.
+
+A fresh `AvoidRebuildOnSave` retry stopped at the clean 20 mm precheck, before
+`SaveAs3`. The refusal omitted the observed depth and save flag. The original
+reopened at 25 mm in Default with stamp 148 and a clear save flag. The runner
+retained the refusal and verified an empty inventory. This attempt provides no
+post-copy measurement.
+
+On a subsequent fresh part the user kept focus in SolidWorks through the edit,
+save and Undo. Before any copy call the worker read 20 mm in Default, stamp
+158 and a **set** save flag. The precheck refused the capture. The original
+reopened at 25 mm, stamp 148 and a clear flag, and the final inventory was
+empty. Undo restored the tested depth. The live part was already dirty when
+the worker checked it. The warning-producing run above remains the observation
+for the clean divergent baseline.

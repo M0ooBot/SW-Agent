@@ -93,13 +93,17 @@ The E2 hands-on session verified a committed edit through a floating PropertyMan
 input was held off. Double Esc released input. The clean-flag hand-undo fixture also exposed a
 backup limitation: silent SaveAs copied the live geometry correctly and dirtied the original.
 E2 still needs a preserving backup route, the restore round trip and its remaining input checks.
-The next attended backup trial is ready. In a disposable part, set the dimension to 25 mm,
-save, and press Undo once. The [capture runner](spikes/phaseE-live-part-capture.md#next-trial-copy-with-avoidrebuildonsave)
-then tries `AvoidRebuildOnSave` and checks the live source, saved copy and original disk file.
-The opt-in Smoke layout for this session is under
-`C:\SwAgentBuild\e2-attended-20261120\src\SwAgent.Smoke\bin\Debug\net10.0-windows\win-x64`.
-For input testing, the [tray probe](spikes/06-input-holdoff.md#reproduce-the-probe) exposes
-**Release input** during a running job. Check typing after release and compare it with **Stop now**.
+The attended `AvoidRebuildOnSave` trial produced a copy with the 20 mm volume and warning 2
+(`NeedsRebuild`). The live source's post-copy state remains unknown for that trial. The later
+diagnostic build records warning bits and both state samples when available. Its latest precheck
+found the 20 mm source already dirty and declined to save. [Capture evidence](spikes/phaseE-live-part-capture.md#attended-hand-undo-november-20)
+
+The latest opt-in Smoke layout is under
+`C:\SwAgentBuild\e2-save-precheck-diagnostics\src\SwAgent.Smoke\bin\x64\Debug\net10.0-windows\win-x64`.
+The user confirmed that rotation resumed after both tray actions. **Release input** let the probe
+finish, while **Stop now** cancelled the call and replaced its worker. Public snippet preflight
+reported `user_busy` with the Modify box open and returned to ordinary live-backup refusal after
+Esc. [Input evidence](spikes/06-input-holdoff.md#reproduce-the-probe)
 The E2 preflight and probe checkpoint built in Windows Debug and Release with zero warnings.
 The six default Debug test suites recorded 2,757 passes, 26 skips and zero failures. Eighteen
 cases skip while SolidWorks is running. Two independent reviewers checked the changes and

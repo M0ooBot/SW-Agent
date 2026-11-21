@@ -186,6 +186,23 @@ the result at 9.41 s). Both runs retained the 20 mm depth, stamp 138 and clear s
 Each run closed its fixture and verified an empty inventory. Neither involved a person typing
 or orbiting after release.
 
+Later that evening, the user tried rotating a fresh 20 mm part in the same
+opt-in tray trial on SolidWorks 2026 SP0. Rotation was blocked while the hold
+was active and worked immediately after the user clicked **Release input**.
+The worker confirmed removal at 6.35 s, counted 17 swallowed click messages
+and one swallowed wheel message, and completed the job successfully. Both
+samples retained stamp 138, a clear save flag and the 20 mm dimension. The
+original reopened at 20 mm and the final inventory was empty.
+
+On a fresh fixture the user chose **Stop now** from the isolated tray menu
+9.1 s into the hold. The notification disappeared and the user could rotate
+the part immediately afterward. The bridge recorded `StoppedFromTray` for
+`j_01M7XZPH8NWDWRMPGW08PB82BR` and returned `cancelled`. Worker PID 101168
+exited and worker PID 79904 reattached to the same SolidWorks PID 56632. A
+subsequent document query found the original fixture active, visible and
+clean in Default. This exercises interruption of the hold-off probe. A
+production change interrupted mid-edit has separate recovery requirements.
+
 The opt-in probe can deliberately apply the mechanism with an active PropertyManager. E2 still
 needs the hands-on busy and idle cases through the installed client, the comparison with **Stop
 now** during a live edit, maximized-window z-order, the stalled-thread case and the killed

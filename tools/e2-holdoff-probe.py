@@ -80,6 +80,8 @@ def connect(args, stack):
                 raise RuntimeError(f"Shim exited while awaiting {method}.")
             reply = json.loads(line)
             if reply.get("id") == sequence:
+                if "error" in reply:
+                    raise RuntimeError(f"Shim {method} failed: {json.dumps(reply['error'])}")
                 return reply["result"]
 
     def tool(name, *, deadline=None, **arguments):
@@ -148,26 +150,51 @@ if __name__ == "__main__":
     def compare_capture(*, avoid_rebuild=True):
         """Run on the open disposable 20 mm part immediately after the hand Undo."""
         action = "captureLiveWithoutRebuild" if avoid_rebuild else "captureLive"
-        evidence = {}
+        evidence = {"failures": {}}
+
+        def collect(name, call):
+            try:
+                payload = call()
+                if payload.get("ok") is False or payload.get("value") is None:
+                    evidence["failures"][name] = payload
+                    return None
+                value = payload["value"]
+                evidence[name] = value
+                return value
+            except Exception as error:
+                # Later evidence and cleanup can still succeed after an earlier call fails.
+                evidence["failures"][name] = f"{type(error).__name__}: {error}"
+                return None
+
         try:
-            evidence["capture"] = fixture(action, fixture="dimension")["value"]
-            capture = evidence["capture"]
-            evidence["copyVolumeM3"] = measure(capture["copyPath"])["value"]
-            evidence["liveVolumeM3"] = measure(capture["before"]["path"])["value"]
+            capture = collect("capture", lambda: fixture(action, fixture="dimension"))
+            if capture is not None:
+                if capture.get("after") is not None:
+                    collect("liveVolumeM3", lambda: measure(capture["after"]["path"]))
+                if capture["saved"] and capture["saveErrors"] == 0 and capture["copyExists"]:
+                    collect("copyVolumeM3", lambda: measure(capture["copyPath"]))
         finally:
             # Reopen reads the persisted original independently, then closes it without a save.
-            evidence["disk"] = fixture("reopen", fixture="dimension").get("value")
-            evidence["openDocuments"] = tool("sw_query", code="OpenDocuments().Count").get("value")
+            collect("disk", lambda: fixture("reopen", fixture="dimension"))
+            collect("openDocuments", lambda: tool("sw_query", code="OpenDocuments().Count"))
             print("Capture evidence", json.dumps(evidence), flush=True)
         expected_volume = 0.00011483517687777564
+        disk = evidence.get("disk")
+        reopened_depth = disk.get("depthMetres") if isinstance(disk, dict) else None
         evidence["fixturePassed"] = (
-            capture["sameSourceState"]
+            not evidence["failures"]
+            and capture is not None
+            and capture["saved"]
+            and capture["saveErrors"] == 0
+            and capture["saveWarnings"] == 0
+            and capture["copyExists"]
+            and capture["sameSourceState"]
             and capture["sameSourceDisk"]
-            and isclose(evidence["copyVolumeM3"], expected_volume, rel_tol=1e-6)
-            and isclose(evidence["liveVolumeM3"], expected_volume, rel_tol=1e-6)
-            and evidence["disk"] is not None
-            and isclose(evidence["disk"]["depthMetres"], 0.025, abs_tol=1e-8)
-            and evidence["openDocuments"] == 0
+            and isclose(evidence.get("copyVolumeM3", float("nan")), expected_volume, rel_tol=1e-6)
+            and isclose(evidence.get("liveVolumeM3", float("nan")), expected_volume, rel_tol=1e-6)
+            and isinstance(reopened_depth, (int, float))
+            and isclose(reopened_depth, 0.025, abs_tol=1e-8)
+            and evidence.get("openDocuments") == 0
         )
         print("Capture preserved this fixture:", evidence["fixturePassed"], flush=True)
         return evidence
