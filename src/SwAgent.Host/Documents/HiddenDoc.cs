@@ -104,7 +104,9 @@ internal sealed class HiddenDoc<TDoc>
     /// <exception cref="VisibilityNotRestoredException">A visibility default could not be set back.</exception>
     /// <exception cref="IOException">The journal could not be written.</exception>
     /// <param name="allowedOpenWarnings">When provided, refuse native open errors or unexpected warning bits before work.</param>
-    public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null)
+    /// <param name="retainedDependencies">Exact dependencies already held by a guarded live parent. They remain user-owned.</param>
+    public T With<T>(string path, Func<TDoc, T> work, CancellationToken cancel, int? allowedOpenWarnings = null,
+        IReadOnlySet<string>? retainedDependencies = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         ArgumentNullException.ThrowIfNull(work);
@@ -150,8 +152,13 @@ internal sealed class HiddenDoc<TDoc>
                 throw new DocumentNameConflictException(path, conflict.Path.Length > 0 ? conflict.Path : conflict.Title, earlier.Contains(conflict.Path));
             }
             scope = new HashSet<string>(_host.Dependencies(path), StringComparer.OrdinalIgnoreCase) { path };
-            if (before.FirstOrDefault(d => !d.Visible && scope.Contains(d.Path)) is { Path.Length: > 0 } dependency)
-                throw new HiddenOpenBusyException($"'{dependency.Path}', a dependency of '{path}', is already loaded invisibly in SolidWorks.");
+            var loadedDependencies = before.Where(d => !d.Visible && scope.Contains(d.Path))
+                .Select(d => d.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (retainedDependencies is not null && (!loadedDependencies.SetEquals(retainedDependencies) ||
+                !scope.SetEquals(retainedDependencies.Append(path))))
+                throw new HiddenOpenBusyException($"'{path}' does not hold exactly the approved pre-existing dependencies.");
+            if (retainedDependencies is null && loadedDependencies.FirstOrDefault() is { Length: > 0 } dependency)
+                throw new HiddenOpenBusyException($"'{dependency}', a dependency of '{path}', is already loaded invisibly in SolidWorks.");
             var users = before.Where(d => !earlier.Contains(d.Path)).ToList();
             userNames = FileNames(users);
 

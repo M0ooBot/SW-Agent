@@ -42,6 +42,8 @@ def main():
                         help="Test the in-place native sequence on a separate mated clean divergent fixture")
     parser.add_argument("--rehearse-forward-inverse", action="store_true",
                         help="Also verify dirty-child replay beneath the already-dirty parent")
+    parser.add_argument("--require-native-backups", action="store_true",
+                        help="Verify durable live and saved archives of both children and the genuinely dirty parent")
     exercises = parser.add_mutually_exclusive_group()
     exercises.add_argument("--exercise-public-loaded-child", action="store_true",
                            help="Confirm and independently verify the real public loaded edit and both restore directions")
@@ -61,6 +63,8 @@ def main():
                            help="End and restart the exact installed bridge after the first replacement, then confirm recovery")
     exercises.add_argument("--exercise-release", action="store_true",
                         help="Pause after first component release for the coordinator's tray Release input")
+    exercises.add_argument("--exercise-native-metadata", action="store_true",
+                           help="Refuse a loaded child with a native document appearance difference")
     args = parser.parse_args()
     registered = any((args.instance, args.codex_exe, args.codex_home))
     if registered and (not args.instance or not args.codex_exe or not args.codex_exe.is_file() or
@@ -388,12 +392,35 @@ def main():
                         "This native UI sequence did not establish the required clean divergence and named refusal.")
                 evidence["passed"] = True
                 return
-            before = fixture("openPublicBatch", changeId=edit["changeId"])
+            before = fixture("samplePublicBatch" if earlier and "before" in earlier else "openPublicBatch",
+                             changeId=edit["changeId"])
             evidence["before"] = before
             check_pair(before, .030, .030)
             if args.prepare_only:
                 evidence["passed"] = True
                 return
+            if args.exercise_native_metadata:
+                appearance = fixture("changePublicBatchChildAppearance")
+                evidence["changedAppearance"] = appearance
+                try:
+                    require(appearance["legacyEquivalent"] and appearance["strictDifference"] and
+                            appearance["diskUnchanged"] and appearance["renderMaterials"] > 0,
+                            "The controlled appearance change did not establish the native metadata difference.")
+                    changed = fixture("samplePublicBatch")
+                    refused = public("sw_undo_change", changeId=edit["changeId"], deadline=monotonic() + 90)
+                    evidence["appearanceRefusal"] = refused
+                    require(not refused.get("ok") and first in refused.get("error", {}).get("message", "") and
+                            "cannot compare render materials" in refused["error"]["message"],
+                            "The native metadata difference did not produce the named loaded child preflight refusal.")
+                    record = json.loads((root / "changes" / f"{refused['changeId']}.json").read_text(encoding="utf-8"))
+                    require([stage["stage"] for stage in record["stages"]] == ["queued", "preflight", "done"],
+                            "The refused metadata change crossed a mutation boundary.")
+                    require(fixture("samplePublicBatch") == changed,
+                            "The named refusal changed the measured loaded assembly or its saved files.")
+                finally:
+                    reverted = fixture("resetPublicBatchChildAppearance")
+                    evidence["revertedAppearance"] = reverted
+                    require(reverted["restored"], "The guarded reload did not restore the exact clean child.")
             if args.exercise_mate:
                 require(fixture("armPublicBatchMate").get("armed"), "The exact test-only mate trigger was not armed.")
             if args.exercise_failure:
@@ -405,6 +432,8 @@ def main():
                 require(restored.get("outcome") == "failed" and restored.get("undo") != "backup",
                         "The synchronous failure did not report verified compensation.")
                 observed = restored["observed"]
+                if args.require_native_backups:
+                    evidence["nativeBackups"] = check_native_backups(root, restored["changeId"], observed, before)
                 expected_first = "untouched" if args.exercise_failure == "first-release" else "put_back"
                 first_result, second_result = observed["items"]
                 require(observed["stage"] == "compensated"
@@ -507,6 +536,8 @@ def main():
                 return
             require(restored.get("outcome") == "restored" and restored.get("undo") == "backup",
                     "The public loaded assembly restore did not verify.")
+            if args.require_native_backups:
+                evidence["nativeBackups"] = check_native_backups(root, restored["changeId"], restored, before)
             if args.exercise_release:
                 require(any(item.get("kind") == "inputHoldOff" and "released input from the tray" in item.get("detail", "")
                             for item in restored.get("findings", [])), "The loaded restore did not record the actual tray release.")
@@ -515,14 +546,36 @@ def main():
             check_pair(after, .020, .010)
             inverse = action("inverse", "Restore", "sw_undo_change", changeId=restored["changeId"])
             require(inverse.get("outcome") == "restored", "The loaded assembly inverse did not verify.")
+            if args.require_native_backups:
+                evidence["inverseNativeBackups"] = check_native_backups(root, inverse["changeId"], inverse, after)
             final = fixture("samplePublicBatch")
             evidence["afterInverse"] = final
             check_pair(final, .030, .030)
             require(all(final[key] == before[key] for key in ("firstDiskSha256", "secondDiskSha256", "parentDiskSha256")),
                     "The exact pre-restore disk fingerprints were not recovered.")
+            if args.require_native_backups or args.exercise_native_metadata:
+                close_fixture(inverse["changeId"])
             evidence["passed"] = True
     finally:
         args.evidence.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+
+
+def check_native_backups(root, change, receipt, expected):
+    intent = json.loads((root / "backups" / change / "in-place-intent.json").read_text(encoding="utf-8"))
+    require(intent["changeId"] == change and intent["planHash"] == receipt["planHash"] and
+            intent["parent"] == receipt["parent"], "The retained intent did not match the confirmed restore.")
+    saved, live = intent["parentSavedState"], intent["parentLiveState"]
+    require(intent["parentSavedCopy"] == receipt["parentSavedBackup"] and
+            intent["parentLiveCopy"] == receipt["parentLiveBackup"] and
+            saved["Sha256"] == expected["parentDiskSha256"] and saved["Identity"] != live["Identity"] and
+            saved["Sha256"] != live["Sha256"], "The dirty parent's distinct native live and saved states were not retained.")
+    for item, row, key in zip(intent["items"], receipt["items"], ["firstDiskSha256", "secondDiskSha256"], strict=True):
+        require(item["Path"] == row["destination"] and item["OriginalCopy"] == row["backup"] and
+                item["LiveCopy"] == row["liveBackup"] and item["OriginalCopy"] != item["LiveCopy"] and
+                item["OriginalState"]["Sha256"] == expected[key] and
+                item["OriginalState"]["Identity"] != item["LiveState"]["Identity"],
+                "A child did not retain independently verified native live and saved states.")
+    return intent
 
 
 def check_pair(pair, first, second):

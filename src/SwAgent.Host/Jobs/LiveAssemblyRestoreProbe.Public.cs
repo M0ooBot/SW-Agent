@@ -168,6 +168,10 @@ internal sealed partial class LiveAssemblyRestoreProbe
         Require(firstLive is PartDoc && secondLive is PartDoc && !firstLive.Visible && !secondLive.Visible &&
             FileFingerprint.Read(fixture.Parent) == fixture.ParentDisk && sample.ParentDirty && sample.UnrelatedParentEdit,
             "The paired native state or the exact dirty parent is unavailable.");
+        if (action == "changePublicBatchChildAppearance")
+            return ChangeChildAppearance(firstLive, fixture, cancel);
+        if (action == "resetPublicBatchChildAppearance")
+            return ResetChildAppearance(app, parent, firstLive, secondLive, fixture, directory, scope, reads, cancel);
         if (action == "armPublicBatchMate")
         {
             Require(!firstLive.IsOpenedReadOnly() && !secondLive.IsOpenedReadOnly() &&
@@ -291,6 +295,75 @@ internal sealed partial class LiveAssemblyRestoreProbe
             ["secondDiskSha256"] = FileFingerprint.Read(fixture.Second).Sha256,
             ["parentDiskSha256"] = fixture.ParentDisk.Sha256,
         };
+    }
+
+    private static JsonObject ChangeChildAppearance(ModelDoc2 child, PublicBatchFixture fixture, CancellationToken cancel)
+    {
+        const string dimension = LoadedAssemblyRestoreEvidence.Dimension;
+        var disk = LivePartWritePreflight.ReadFile(fixture.First);
+        var state = ReadPart(child);
+        var original = child.MaterialPropertyValues as double[];
+        if (child.IsOpenedReadOnly() || original is not { Length: 9 } || state.Dirty || !Near(state.Depth, .030))
+            throw new IOException("The exact clean appearance test child is unavailable.");
+        using var basic = LivePartState.Capture(child, dimension, cancel);
+        using var extension = new ComReads();
+        var preferences = extension.Add(child.Extension)!;
+        Require(preferences.GetRenderMaterialsCount() == 0, "The clean test fixture already has a native render appearance.");
+        var desired = (double[])original.Clone();
+        desired[0] = original[0] < .5 ? .94 : .06;
+        cancel.ThrowIfCancellationRequested();
+        child.MaterialPropertyValues = desired;
+        using var afterBasic = LivePartState.Capture(child, dimension, cancel);
+        var measured = child.MaterialPropertyValues as double[];
+        bool sameBasic = basic.SameModel(afterBasic, (PartDoc)child);
+        return new JsonObject
+        {
+            ["path"] = fixture.First,
+            ["beforeAppearance"] = JsonSerializer.SerializeToNode(original),
+            ["afterAppearance"] = JsonSerializer.SerializeToNode(measured),
+            ["dirty"] = afterBasic.Dirty,
+            ["legacyEquivalent"] = sameBasic,
+            ["renderMaterials"] = preferences.GetRenderMaterialsCount(),
+            ["strictDifference"] = measured is not null && !measured.SequenceEqual(original),
+            ["diskUnchanged"] = LivePartWritePreflight.ReadFile(fixture.First) == disk,
+        };
+    }
+
+    private static JsonObject ResetChildAppearance(ISldWorks app, ModelDoc2 parent, ModelDoc2 child, ModelDoc2 sibling,
+        PublicBatchFixture fixture, OutputDirectory directory, UiDocumentScope scope, ComReads reads, CancellationToken cancel)
+    {
+        var identity = scope.Identify(parent);
+        var documents = scope.Inventory(app).ToHashSet();
+        var before = ReadPart(child);
+        var other = ReadPart(sibling);
+        var childDisk = LivePartWritePreflight.ReadFile(fixture.First);
+        var otherDisk = LivePartWritePreflight.ReadFile(fixture.Second);
+        var parentState = LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel);
+        var extension = reads.Add(child.Extension)!;
+        Require(!child.IsOpenedReadOnly() && !sibling.IsOpenedReadOnly() && Near(before.Depth, .030) &&
+            Near(other.Depth, .030) && !other.Dirty && extension.GetRenderMaterialsCount() > 0,
+            "The exact changed disposable appearance could not be identified for recovery.");
+        var archive = Path.Combine(directory.Path, $"retained-appearance-{Guid.NewGuid():N}.SLDPRT");
+        LiveStepSource.SaveNativeCopy(child, archive);
+        using var copy = directory.OpenForBackup(Path.GetFileName(archive));
+        using var target = directory.PinForInPlaceEdit(Path.GetFileName(fixture.First), ClosedStepAct.Identity(childDisk.Identity));
+        Require(ReadPart(child) == before && scope.Active(app) == identity && scope.Inventory(app).ToHashSet().SetEquals(documents) &&
+            LivePartWritePreflight.ReadFile(fixture.First) == childDisk && copy.State.Sha256 != childDisk.Sha256 &&
+            LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel) == parentState,
+            "The disposable source or its independent appearance copy changed before recovery.");
+        Require(extension.ReloadOrReplace(true, fixture.First, true, true) == 0 && child.IsOpenedReadOnly(),
+            "The exact archived disposable child could not be released read-only.");
+        LoadedAssemblyFileExchange.Reload(child, fixture.First);
+        Require(parent.EditRebuild3() && parent.ForceRebuild3(true), "The disposable parent could not solve after recovery.");
+        using var restored = LivePartState.Capture(child, LoadedAssemblyRestoreEvidence.Dimension, cancel, compareStrict: true);
+        Require(!restored.Dirty && !child.IsOpenedReadOnly() && Near(restored.Metres, .030) && ReadPart(sibling) == other &&
+            scope.Active(app) == identity && scope.Inventory(app).ToHashSet().SetEquals(documents) &&
+            LivePartWritePreflight.ReadFile(fixture.First) == childDisk && LivePartWritePreflight.ReadFile(fixture.Second) == otherDisk &&
+            LoadedAssemblyRestoreEvidence.ReadParent(parent, fixture.Parent, cancel) is { } actual &&
+            actual.Disk == parentState.Disk && actual.Dirty && actual.ContentSha256 == parentState.ContentSha256,
+            "The disposable child or protected parent did not recover its expected state.");
+        _ = LoadedAssemblyRestoreEvidence.ReadMate(parent, fixture.First, .030, fixture.Second, .030);
+        return new JsonObject { ["restored"] = true, ["archive"] = archive };
     }
 
     private static PublicBatchFixture RebindPublicBatch(ISldWorks app, DataRoot data, string change, FixtureGeneration generation)

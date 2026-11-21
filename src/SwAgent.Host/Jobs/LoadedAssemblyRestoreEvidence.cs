@@ -5,6 +5,7 @@ using SwAgent.Core.Ipc;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
+using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
 namespace SwAgent.Host.Jobs;
@@ -88,7 +89,7 @@ internal static class LoadedAssemblyRestoreEvidence
             if (previous?.Interrupted == true && prior is not null && current != prior.Current &&
                 current != prior.Archived! with { Identity = prior.Current!.Identity })
                 throw new IOException($"'{pair.Scope.Destination}' has bytes outside the two earlier approved states.");
-            using var live = LivePartState.Capture(model, Dimension, cancel);
+            using var live = CaptureChild(model, pair.Scope.Destination);
             if (live.Dirty)
                 throw new IOException($"'{pair.Scope.Destination}' has unsaved changes. A loaded dirty child requires verified live replay before restore.");
             var stamp = model.GetUpdateStamp();
@@ -117,23 +118,58 @@ internal static class LoadedAssemblyRestoreEvidence
             if (actual.Identity == expected.Identity || actual.Length != expected.Length || actual.Sha256 != expected.Sha256 ||
                 LivePartWritePreflight.ReadFile(path) != expected)
                 throw new IOException($"The component copy of '{path}' did not preserve the observed bytes.");
-            return hidden.With(destination, model => LivePartState.Capture(model, Dimension, cancel), cancel, allowedOpenWarnings: 0);
+            return hidden.With(destination, model => CaptureChild(model, path), cancel, allowedOpenWarnings: 0);
+        }
+
+        LivePartState CaptureChild(ModelDoc2 model, string path)
+        {
+            try { return LivePartState.Capture(model, Dimension, cancel, compareStrict: true); }
+            catch (IOException error)
+            {
+                throw new IOException($"Could not verify the native state of '{path}'. {error.Message}", error);
+            }
         }
     }
 
     internal static ParentEvidence ReadParent(ModelDoc2 parent, string path, CancellationToken cancel)
     {
         var read = ReadModelState.Capture(parent, full: true, cancel);
-        var structure = LivePartStructure.Capture(parent, cancel);
+        var content = ReadParentContent(parent, read, cancel);
+        if (parent.GetUpdateStamp() != read.Stamp || parent.GetSaveFlag() != read.Dirty)
+            throw new IOException($"The protected parent '{path}' changed during native metadata inspection.");
+        return new(LivePartWritePreflight.ReadFile(path), read.Stamp, read.Dirty, content);
+    }
+
+    private static string ReadParentContent(ModelDoc2 parent, ReadModelState read, CancellationToken cancel)
+    {
+        var structure = LivePartStructure.Capture(parent, cancel, compareRelations: true);
         if (structure.Sketches.Length != 0)
-            throw new IOException($"'{path}' contains assembly sketches outside the verified preserving parent scope.");
-        var content = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+            throw new IOException($"'{parent.GetPathName()}' contains assembly sketches outside the verified preserving parent scope.");
+        var extension = parent.Extension;
+        try
+        {
+            if (extension.GetRenderMaterialsCount() != 0)
+                throw new IOException("The protected parent has render materials outside the verified archive scope.");
+        }
+        finally { ComObjects.Release(extension); }
+        var native = read.Content!;
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             read.Configuration,
-            read.Content,
-            structure.Features,
+            native.Features,
+            Dimensions = native.Dimensions.Select(LocalDimension),
+            native.Properties,
+            NativeFeatures = structure.Features,
+            Units = ComObjects.AsArray(parent.GetUnits()),
+            AngularUnits = ComObjects.AsArray(parent.GetAngularUnits()),
+            Appearance = ComObjects.AsArray(parent.MaterialPropertyValues),
         })));
-        return new(LivePartWritePreflight.ReadFile(path), read.Stamp, read.Dirty, content);
+
+        static ReadModelContent.ReadDimension LocalDimension(ReadModelContent.ReadDimension dimension)
+        {
+            var last = dimension.Name.LastIndexOf('@');
+            return last > dimension.Name.IndexOf('@') ? dimension with { Name = dimension.Name[..last] } : dimension;
+        }
     }
 
     internal static string ReadMate(ModelDoc2 parent, string first, double firstDepth, string second, double secondDepth)

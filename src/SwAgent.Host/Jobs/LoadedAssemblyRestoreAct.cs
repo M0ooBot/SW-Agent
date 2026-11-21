@@ -33,6 +33,9 @@ internal static class LoadedAssemblyRestoreAct
         var first = new RestoreMember(0, batch.Files[0], approved.First);
         var second = new RestoreMember(1, batch.Files[1], approved.Second);
         var members = new[] { first, second };
+        var savedParent = Path.Combine(backup.Path, "parent-saved" + Path.GetExtension(approved.Path));
+        var parentLivePath = Path.Combine(backup.Path, "parent-live" + Path.GetExtension(approved.Path));
+        LoadedAssemblyNativeBackup? parentLive = null;
         using (first)
         using (second)
         {
@@ -42,12 +45,25 @@ internal static class LoadedAssemblyRestoreAct
                 archives[0], archives[1], backup, hidden, approved.Token, cancel, request.Plan.LoadedPrior, cleanParentProbe);
             if (input != approved)
                 throw new IOException("The loaded assembly or one of its two verified child states changed since approval.");
+            using var captureWrites = FileWriteObservation.Arm([approved.Path, first.Path, second.Path], cancel);
+            captureWrites.CaptureBaseline(cancel);
+            var savedParentState = Stage(approved.Path, approved.Disk, savedParent);
             Visit((parent, left, right) =>
             {
                 RequireParent(parent, strictStamp: true, cancel);
                 Prepare(first, left, archives[0]);
                 Prepare(second, right, archives[1]);
+                if (!cleanParentProbe)
+                    parentLive = LoadedAssemblyNativeBackup.Capture(app, parent, parentLivePath, scope,
+                        approved.LiveContentSha256, first.Path, second.Path, first.Approval.LiveMetres,
+                        second.Approval.LiveMetres, hidden, backup, cancel);
+                RequireParent(parent, strictStamp: true, cancel);
+                RequireMember(left, first, desired: false, readOnly: first.Approval.Released, cancel);
+                RequireMember(right, second, desired: false, readOnly: second.Approval.Released, cancel);
             }, cancel);
+            if (captureWrites.Verify(cancel).Count != 0)
+                throw new IOException("A saved component or parent changed during live backup.");
+            captureWrites.Dispose();
 
             backup.RequireCurrent();
             var intent = new JsonObject
@@ -55,7 +71,14 @@ internal static class LoadedAssemblyRestoreAct
                 ["changeId"] = request.ChangeId,
                 ["planHash"] = request.PlanHash,
                 ["parent"] = approved.Path,
-                ["items"] = JsonSerializer.SerializeToNode(members.Select(item => new { item.Path, item.OriginalCopy, item.DesiredCopy })),
+                ["parentSavedCopy"] = savedParent,
+                ["parentSavedState"] = JsonSerializer.SerializeToNode(savedParentState),
+                ["parentLiveCopy"] = parentLive?.Path,
+                ["parentLiveState"] = JsonSerializer.SerializeToNode(parentLive?.File),
+                ["items"] = JsonSerializer.SerializeToNode(members.Select(item => new
+                {
+                    item.Path, item.OriginalCopy, item.OriginalState, item.LiveCopy, item.LiveState, item.DesiredCopy, item.DesiredState,
+                })),
             };
             AtomicFile.Write(Path.Combine(backup.Path, "in-place-intent.json"),
                 JsonSerializer.SerializeToUtf8Bytes(intent), flushToDisk: true);
@@ -188,22 +211,41 @@ internal static class LoadedAssemblyRestoreAct
 
             void Prepare(RestoreMember item, ModelDoc2 live, string previousArchive)
             {
+                using var approvedLive = LivePartState.Capture(live, LoadedAssemblyRestoreEvidence.Dimension, cancel,
+                    compareStrict: true);
+                if (approvedLive.Dirty || approvedLive.NativeContentSha256() != item.Approval.LiveContentSha256 ||
+                    live.GetUpdateStamp() != item.Approval.Stamp || live.IsOpenedReadOnly() != item.Approval.Released)
+                    throw new IOException($"'{item.Path}' changed since its native preflight inspection.");
                 item.OriginalCopy = Path.Combine(backup.Path, $"original-{item.Index}{Path.GetExtension(item.Path)}");
+                item.LiveCopy = Path.Combine(backup.Path, $"live-{item.Index}{Path.GetExtension(item.Path)}");
                 item.DesiredCopy = Path.Combine(backup.Path, $"desired-{item.Index}{Path.GetExtension(item.Path)}");
                 item.OriginalState = Stage(item.Path, item.File.Current!, item.OriginalCopy);
                 item.DesiredState = Stage(previousArchive, item.File.Archived!, item.DesiredCopy);
-                item.OriginalModel = item.Approval.Released
-                    ? LivePartState.Capture(live, LoadedAssemblyRestoreEvidence.Dimension, cancel)
-                    : ReadNative(item.OriginalCopy);
+                backup.RequireCurrent();
+                LiveStepSource.SaveNativeCopy(live, item.LiveCopy);
+                item.LiveState = LivePartWritePreflight.ReadFile(item.LiveCopy);
+                if (item.LiveState.Identity == item.File.Current!.Identity || item.LiveState.Identity == item.OriginalState.Identity)
+                    throw new IOException($"The native live archive aliases a saved file of '{item.Path}'.");
+                item.OriginalModel = ReadNative(item.LiveCopy);
+                if (item.OriginalModel.Dirty)
+                    throw new IOException($"The independent native live archive for '{item.Path}' did not reopen cleanly.");
+                using var saved = ReadNative(item.OriginalCopy);
+                if (saved.Dirty || !item.Approval.Released && !saved.SameModel(item.OriginalModel, (PartDoc)live))
+                    throw new IOException($"The clean loaded part '{item.Path}' diverges from its saved file.");
                 item.DesiredModel = ReadNative(item.DesiredCopy);
                 RequireMember(live, item, desired: false, readOnly: item.Approval.Released, cancel);
+                using var recheckedLive = LivePartState.Capture(live, LoadedAssemblyRestoreEvidence.Dimension, cancel,
+                    compareStrict: true);
+                if (!approvedLive.SameLiveState(recheckedLive, (PartDoc)live))
+                    throw new IOException($"Capturing the native live archive changed '{item.Path}'.");
                 if (item.DesiredModel.Dirty || item.DesiredModel.NativeContentSha256() != item.Approval.ArchivedContentSha256 ||
                     !LivePartDimension.SameValue(item.DesiredModel.Metres, item.Approval.ArchivedMetres))
                     throw new IOException($"The exact staged restore copy for '{item.Path}' no longer matches approval.");
             }
 
             LivePartState ReadNative(string path) => hidden.With(path, model =>
-                LivePartState.Capture(model, LoadedAssemblyRestoreEvidence.Dimension, cancel), cancel, allowedOpenWarnings: 0);
+                LivePartState.Capture(model, LoadedAssemblyRestoreEvidence.Dimension, cancel, compareStrict: true),
+                cancel, allowedOpenWarnings: 0);
 
             WriteFileState Stage(string source, WriteFileState expected, string destination)
             {
@@ -226,6 +268,9 @@ internal static class LoadedAssemblyRestoreAct
 
             void RequireBackups()
             {
+                if (LivePartWritePreflight.ReadFile(savedParent) != savedParentState ||
+                    parentLive is not null && LivePartWritePreflight.ReadFile(parentLive.Path) != parentLive.File)
+                    throw new IOException($"The saved or live archive changed for '{approved.Path}'.");
                 foreach (var item in members)
                     RequireBackup(item);
             }
@@ -234,6 +279,7 @@ internal static class LoadedAssemblyRestoreAct
             {
                 backup.RequireCurrent();
                 if (LivePartWritePreflight.ReadFile(item.OriginalCopy!) != item.OriginalState ||
+                    LivePartWritePreflight.ReadFile(item.LiveCopy!) != item.LiveState ||
                     LivePartWritePreflight.ReadFile(item.DesiredCopy!) != item.DesiredState)
                     throw new IOException($"The paired retained archives changed for '{item.Path}'.");
             }
@@ -311,7 +357,8 @@ internal static class LoadedAssemblyRestoreAct
                 foreach (var item in members)
                 {
                     var row = new JsonObject { ["destination"] = item.Path, ["stage"] = result,
-                        ["diskOutcome"] = "unresolved", ["backup"] = item.OriginalCopy, ["recoveryError"] = item.RecoveryError };
+                        ["diskOutcome"] = "unresolved", ["backup"] = item.OriginalCopy, ["liveBackup"] = item.LiveCopy,
+                        ["recoveryError"] = item.RecoveryError };
                     try
                     {
                         var current = LivePartWritePreflight.ReadFile(item.Path);
@@ -343,6 +390,7 @@ internal static class LoadedAssemblyRestoreAct
                         "The assembly restore and compensation did not finish. Keep the current windows and retained copies.",
                     ["stage"] = result, ["changeId"] = request.ChangeId, ["planHash"] = request.PlanHash,
                     ["items"] = items, ["parent"] = approved.Path, ["parentStillMatches"] = parentStillMatches,
+                    ["parentSavedBackup"] = savedParent, ["parentLiveBackup"] = parentLive?.Path,
                     ["events"] = trace, ["backupDir"] = backup.Path,
                     ["failureStage"] = failure is null ? null : stage, ["failure"] = failure, ["compensationFailure"] = recoveryFailure,
                 };
@@ -352,7 +400,7 @@ internal static class LoadedAssemblyRestoreAct
 
     private static void RequireMember(ModelDoc2 model, RestoreMember item, bool desired, bool readOnly, CancellationToken token)
     {
-        using var live = LivePartState.Capture(model, LoadedAssemblyRestoreEvidence.Dimension, token);
+        using var live = LivePartState.Capture(model, LoadedAssemblyRestoreEvidence.Dimension, token, compareStrict: true);
         var reference = desired ? item.DesiredModel : item.OriginalModel;
         var expected = desired ? item.ExpectedPublished : item.File.Current;
         if (live.Dirty || model.IsOpenedReadOnly() != readOnly || !reference!.SameModel(live, (PartDoc)model) ||
@@ -362,7 +410,7 @@ internal static class LoadedAssemblyRestoreAct
 
     private static void RequireKnownReleasedModel(ModelDoc2 model, RestoreMember item, CancellationToken token)
     {
-        using var live = LivePartState.Capture(model, LoadedAssemblyRestoreEvidence.Dimension, token);
+        using var live = LivePartState.Capture(model, LoadedAssemblyRestoreEvidence.Dimension, token, compareStrict: true);
         var disk = LivePartWritePreflight.ReadFile(item.Path);
         if (!model.IsOpenedReadOnly() || live.Dirty || disk != item.File.Current && disk != item.ExpectedPublished ||
             !item.OriginalModel!.SameModel(live, (PartDoc)model) && !item.DesiredModel!.SameModel(live, (PartDoc)model))
@@ -380,8 +428,10 @@ internal static class LoadedAssemblyRestoreAct
         internal string Path => File.Scope.Destination;
         internal WriteFileState ExpectedPublished => File.Archived! with { Identity = File.Current!.Identity };
         internal string? OriginalCopy { get; set; }
+        internal string? LiveCopy { get; set; }
         internal string? DesiredCopy { get; set; }
         internal WriteFileState? OriginalState { get; set; }
+        internal WriteFileState? LiveState { get; set; }
         internal WriteFileState? DesiredState { get; set; }
         internal LivePartState? OriginalModel { get; set; }
         internal LivePartState? DesiredModel { get; set; }

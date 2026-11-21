@@ -100,7 +100,8 @@ internal static class UndoProbeJob
         }
 
         if (action is "openPublicBatch" or "samplePublicBatch" or "closePublicBatch" or "armPublicBatchMate" or
-            "armPublicBatchFailureAfterRelease" or "armPublicBatchFailureAfterReplacement")
+            "armPublicBatchFailureAfterRelease" or "armPublicBatchFailureAfterReplacement" or
+            "changePublicBatchChildAppearance" or "resetPublicBatchChildAppearance")
         {
             var change = args.OptionalString("changeId") ?? string.Empty;
             args.RejectUnknown();

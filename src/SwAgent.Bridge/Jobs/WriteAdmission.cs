@@ -454,11 +454,11 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     var plan = WriteRestoreRequest.Parse(group.Approval!.Value).Plan;
                     var retained = File.Exists(Path.Combine(backupsDirectory, group.Id, "in-place-intent.json"));
                     var canRetry = plan.LoadedPrior?.Interrupted != true && retained;
-                    var report = WithBackupDirectory(ToolResult.Failure(ErrorCode.BridgeRestarted,
+                    var report = WithBackupDirectory(WithLoadedParentArchives(ToolResult.Failure(ErrorCode.BridgeRestarted,
                         "The loaded assembly restore was interrupted. The current files and windows need a fresh inspection and approval.")
                         .WithField("parent", plan.LoadedAssembly!.Path)
                         .WithField("items", UnobservedLoadedItems(group.Id, plan.NativeBatch!.Files.Select(file => file.Scope.Destination).ToArray(),
-                            retained)), group.Id);
+                            retained)), group.Id, plan.LoadedAssembly.Path, retained), group.Id);
                     changes.Finish(group.Id, group.Stage, "partial", canRetry,
                         canRetry ? WithUndoRoute(report, group.Id) : report);
                 }
@@ -1339,10 +1339,26 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 ["diskOutcome"] = "unobserved",
                 ["liveOutcome"] = "unobserved",
                 ["backup"] = retained ? Path.Combine(backupsDirectory, change, $"original-{index}{Path.GetExtension(path)}") : null,
+                ["liveBackup"] = retained ? RetainedLoadedArchive(change, $"live-{index}{Path.GetExtension(path)}") : null,
                 ["detail"] = "The worker returned no verified disk or live state for this child.",
             });
         }
         return result;
+    }
+
+    private ToolResult WithLoadedParentArchives(ToolResult result, string change, string parent, bool retained)
+    {
+        if (retained && RetainedLoadedArchive(change, "parent-saved" + Path.GetExtension(parent)) is { } saved)
+            result = result.WithField("parentSavedBackup", JsonValue.Create(saved));
+        if (retained && RetainedLoadedArchive(change, "parent-live" + Path.GetExtension(parent)) is { } live)
+            result = result.WithField("parentLiveBackup", JsonValue.Create(live));
+        return result;
+    }
+
+    private string? RetainedLoadedArchive(string change, string file)
+    {
+        var path = Path.Combine(backupsDirectory, change, file);
+        return File.Exists(path) ? path : null;
     }
 
     private static string DescribeFolders(IEnumerable<string> folders) => string.Join(Environment.NewLine, folders.Distinct(PathIdentity.Comparer));
@@ -1464,9 +1480,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 result.Error is ErrorCode.Cancelled or ErrorCode.Timeout &&
                 File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
             if (!result.Ok)
+            {
+                var retained = File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"));
                 report = report.WithField("parent", loaded.Path)
-                    .WithField("items", UnobservedLoadedItems(running.Id, paths,
-                        retained: File.Exists(Path.Combine(backupsDirectory, running.Id, "in-place-intent.json"))));
+                    .WithField("items", UnobservedLoadedItems(running.Id, paths, retained));
+                report = WithLoadedParentArchives(report, running.Id, loaded.Path, retained);
+            }
             return changes.Finish(running.Id, stage, compensated ? "failed" :
                 result.Error == ErrorCode.SwLost ? "sw_lost" : "partial", canRetry,
                 canRetry ? WithUndoRoute(report, running.Id) : report).ToResult();
