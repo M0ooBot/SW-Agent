@@ -284,9 +284,9 @@ of the exact model in the worker that produced that result. The worker
 checks the document identity, update stamp, saved fingerprint, notices
 and observed content again before closing the model. A changed or
 unobserved dirty result retains the recovery archives. The worker tracks
-the most recent dirty result eligible for automatic restore. Explicit
-in-place save, general dirty replay and automatic dirty restore after a
-worker restart remain outside the Release subset.
+the most recent dirty result eligible for automatic restore. General
+dirty replay and automatic dirty restore after a worker restart remain
+outside the Release subset.
 
 In the first registered Release-worker trial, the ordinary edit
 `c_01M7YQMXT82M4EG03CV9XVXF4J` verified at 22 mm and preserved the
@@ -334,3 +334,38 @@ exact target's content notice. An independent native read confirmed
 both the feature name and the dirty 22 mm state. Explicit save and
 a direct edit of the dirty result each refused before act. The full
 receipt trace is `C:\SwAgentBuild\e2-live-bystander\standalone-release-fifth.json`.
+
+### Confirmed explicit save after releasing input
+
+The original candidate refused a confirmed Save
+`c_01M7YTM3TXF1M0D7JK5C69F3RA` when Escape twice released input after
+act began. Independent reads found the same 22 mm dirty model and the
+original 20 mm saved file. The refusal retained both recovery archives.
+
+Release permits the reviewed `Kit.Docs.SaveOpenPart` request for one
+writable standalone part with a continuously observed dirty result
+from a verified change in the same worker. Preflight checks its native
+content, open model identity and exact saved fingerprint. Save3 uses
+the approved path and a pin that excludes file replacement. The
+worker stays subscribed through the save and independent verification.
+During the native call it exempts only the exact current-path save
+notification. The new saved digest is sealed after verification.
+
+The registered Windows client confirmed Save
+`c_01M7YV16PKYS8VWPB82K2W1JGJ` in the ordinary dialog. Escape twice
+released input at 10:40:27 UTC, before act began at 10:40:36.
+The exact file identity remained stable and a separate native open of
+the verification copy measured 124,859.42 mm³ at 22 mm, with a clear
+save flag in the visible part. Confirmed restore
+`c_01M7YV3MMVV8VYAW57A7GEP6W8` recovered the original 20 mm saved
+bytes and 22 mm dirty live state. Its inverse
+`c_01M7YV6BT9B86JRGRYF6A8XJWF` recovered the exact 22 mm saved bytes
+and the clean 22 mm model.
+
+Raw `Save3` refused preflight in `c_01M7YV16BHBH27Z2580FPCVTCP`.
+After a separate native plane rename on the clean inverse result,
+Save `c_01M7YVAWGZTZ8KTCX7T51HDSY3` refused preflight and preserved
+the independently changed feature name and dirty flag. See
+`standalone-save-red-timing.json`, `standalone-save-green-first.json`
+and `standalone-save-cleanup-green.json` under
+`C:\SwAgentBuild\e2-live-bystander`.

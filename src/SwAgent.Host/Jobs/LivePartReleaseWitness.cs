@@ -1,5 +1,6 @@
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SwAgent.Core.Ipc;
 using SwAgent.Core.Paths;
 using SwAgent.Host.Documents;
 using SwAgent.Host.Verification;
@@ -9,14 +10,15 @@ namespace SwAgent.Host.Jobs;
 
 /// <summary>Proves a dirty window still belongs to the last verified standalone change in this worker.</summary>
 internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope scope, UiDocument identity,
-    ModelDoc2 retainedModel, ReadSessionNotices notices, int stamp) : IDisposable
+    ModelDoc2 retainedModel, ReadSessionNotices notices, int stamp, string nativeContent, WriteFileState saved) : IDisposable
 {
     [ThreadStatic]
     private static LivePartReleaseWitness? current;
-    private string? _privateCopy;
+    private sealed record PreparedSave(int Kind, string Path);
+    private PreparedSave? _preparedSave;
 
     internal static void Observe(ISldWorks app, string path, string dimension, string id,
-        string expected, CancellationToken cancel)
+        string expected, WriteFileState saved, CancellationToken cancel)
     {
         var open = app.GetOpenDocumentByName(path);
         UiDocumentScope? scope = new();
@@ -29,8 +31,8 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
             var identity = scope.Identify(model);
             notices = new ReadSessionNotices(app);
             var stamp = model.GetUpdateStamp();
-            var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp);
-            notices.Track(app, model, identity, allModelItems: true, preparedSave: witness.IsPrivateCopyNotice);
+            var witness = new LivePartReleaseWitness(id, scope, identity, model, notices, stamp, expected, saved);
+            notices.Track(app, model, identity, allModelItems: true, preparedSave: witness.IsPreparedSaveNotice);
             using var live = LivePartState.Capture(model, dimension, cancel, compareStrict: true);
             if (!live.Dirty || live.NativeContentSha256() != expected || !witness.Matches(model, id))
                 throw new IOException("The dirty result changed before its restore observation could be established.");
@@ -59,18 +61,47 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
             throw new IOException($"The dirty part no longer matches the observed result of the selected change. {observation.Diagnose(model)}");
     }
 
+    internal static void RequireForSave(ModelDoc2 model, LivePartState state, WriteFileState disk)
+    {
+        if (current is not { } observation)
+            throw new IOException("This save requires a dirty result continuously observed from a verified edit or restore in this worker.");
+        if (!observation.Matches(model, observation.ChangeId) ||
+            !observation.MatchesKnownContent(state, disk))
+            throw new IOException($"The dirty part no longer matches the verified result eligible for save. {observation.Diagnose(model)}");
+    }
+
+    private bool MatchesKnownContent(LivePartState state, WriteFileState disk) =>
+        state.NativeContentSha256() == nativeContent && disk == saved;
+
     internal static void SavePrivateCopy(ModelDoc2 model, string path)
     {
         if (current is not { } observation || !observation.Matches(model, observation.ChangeId))
             throw new IOException("The dirty part changed before its guarded private backup.");
-        Volatile.Write(ref observation._privateCopy, path);
-        try { LiveStepSource.SaveNativeCopy(model, path); }
-        finally { Volatile.Write(ref observation._privateCopy, null); }
+        observation.WithPreparedSave(swFileSaveTypes_e.swFileSaveAsCopy, path, () => LiveStepSource.SaveNativeCopy(model, path));
     }
 
-    private bool IsPrivateCopyNotice(int kind, string path) =>
-        kind == (int)swFileSaveTypes_e.swFileSaveAsCopy && Volatile.Read(ref _privateCopy) is { } own &&
-        PathIdentity.Comparer.Equals(own, path);
+    internal static void SaveCurrentPath(ModelDoc2 model, string path, Action save)
+    {
+        if (current is not { } observation || !observation.Matches(model, observation.ChangeId))
+            throw new IOException("The dirty part changed before its approved in-place save.");
+        observation.WithPreparedSave(swFileSaveTypes_e.swFileSave, path, save);
+    }
+
+    internal static void RequireSavedResult(ModelDoc2 model)
+    {
+        if (current is not { } observation || !observation.StillObserved(model))
+            throw new IOException("The part received an independent change while verifying its save.");
+    }
+
+    private void WithPreparedSave(swFileSaveTypes_e kind, string path, Action run)
+    {
+        Volatile.Write(ref _preparedSave, new((int)kind, path));
+        try { run(); }
+        finally { Volatile.Write(ref _preparedSave, null); }
+    }
+
+    private bool IsPreparedSaveNotice(int kind, string path) =>
+        Volatile.Read(ref _preparedSave) is { } own && own.Kind == kind && PathIdentity.Comparer.Equals(own.Path, path);
 
     internal static void Release(string? predecessor = null)
     {
@@ -83,9 +114,11 @@ internal sealed class LivePartReleaseWitness(string changeId, UiDocumentScope sc
     private string ChangeId => changeId;
 
     private bool Matches(ModelDoc2 model, string expectedChange) =>
-        expectedChange == changeId && !notices.Observation.Overflowed &&
-        !notices.Notices.Any(notice => notice.Model == identity.Identity) &&
-        model.GetUpdateStamp() == stamp && scope.Identify(model) == identity;
+        expectedChange == changeId && model.GetUpdateStamp() == stamp && StillObserved(model);
+
+    private bool StillObserved(ModelDoc2 model) =>
+        !notices.Observation.Overflowed && !notices.Notices.Any(notice => notice.Model == identity.Identity) &&
+        scope.Identify(model) == identity;
 
     private string Diagnose(ModelDoc2 model)
     {

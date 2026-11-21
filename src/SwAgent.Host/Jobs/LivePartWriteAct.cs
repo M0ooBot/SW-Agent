@@ -27,6 +27,7 @@ internal static class LivePartWriteAct
         var restoring = scope.PriorChangeId is not null;
         var saving = !restoring && edit.SaveToCurrentPath;
         var resultingDisk = plan.RestoreDisk ?? plan.Disk;
+        string? verifiedSaveCopy = null;
         using var baseline = LivePartWritePreflight.Take(plan);
         LivePartWritePreflight.RequireOwnership(scope, instance, cancel);
         using var directory = ClosedStepAct.NewBackupDirectory(data, request.ChangeId);
@@ -51,8 +52,8 @@ internal static class LivePartWriteAct
         var current = new LivePartBackup(request.ChangeId, request.PlanHash, path, edit.Dimension,
             StepOutputInventory.Wire(directory.Identity), diskState, liveState, plan.LiveMetres, plan.Dirty,
             restoring || saving || LivePartWritePreflight.StableRelease, snapshot.ModifiedUtc,
-            expectedResult, expectedResult is null ? null : !restoring || plan.RestoreDirty,
-            expectedResult is null ? null : resultingDisk.Sha256);
+            expectedResult, expectedResult is null ? null : restoring ? plan.RestoreDirty : !saving,
+            expectedResult is null || saving ? null : resultingDisk.Sha256);
         if (rebuilt is not null)
             ProveReplay(snapshot.Backup, current.Disk, rebuilt.State, dirty: true);
         var manifestDigest = current.Commit(directory);
@@ -63,10 +64,15 @@ internal static class LivePartWriteAct
         else
             Edit();
         current.RequireReceipt(directory, manifestDigest);
+        if (stableResult is not null && saving)
+        {
+            current = current with { ExpectedResultDiskSha256 = resultingDisk.Sha256 };
+            manifestDigest = current.Commit(directory);
+        }
         var undoAvailable = true;
         if (expectedResult is not null && current.ExpectedResultDirty == true)
         {
-            try { LivePartReleaseWitness.Observe(app, path, edit.Dimension, request.ChangeId, expectedResult, cancel); }
+            try { LivePartReleaseWitness.Observe(app, path, edit.Dimension, request.ChangeId, expectedResult, resultingDisk, cancel); }
             catch (Exception error) when (IsOperationFailure(error) && error is not OperationCanceledException ||
                 error is System.Reflection.TargetInvocationException or InvalidComObjectException)
             {
@@ -76,7 +82,7 @@ internal static class LivePartWriteAct
             }
         }
         baseline.ReportBystanderChanges(report, cancel);
-        return new JsonObject
+        var receipt = new JsonObject
         {
             ["summary"] = restoring ? "Restored and verified the standalone part's live and disk state." : saving
                 ? "Saved the standalone live part to the approved path and verified the independently reopened geometry."
@@ -102,6 +108,13 @@ internal static class LivePartWriteAct
             ["liveBackupRebuiltPrivately"] = rebuilt is not null,
             ["automaticUndo"] = undoAvailable,
         };
+        if (verifiedSaveCopy is not null)
+        {
+            receipt["savedVerificationCopy"] = verifiedSaveCopy;
+            receipt["savedFileIdentity"] = System.Text.Json.JsonSerializer.SerializeToNode(resultingDisk.Identity,
+                System.Text.Json.JsonSerializerOptions.Web);
+        }
+        return receipt;
 
         void Save()
         {
@@ -121,7 +134,7 @@ internal static class LivePartWriteAct
                 LivePartWritePreflight.RequireOwnership(scope, instance, cancel);
                 baseline.RequireUnchanged(app, model, cancel);
                 RequireOriginal(cancel);
-                if (!isHolding())
+                if (!LivePartWritePreflight.StableReleaseSave && !isHolding())
                     throw new IOException("The exact open-part save requires an active input hold.");
                 acknowledge(ChangeBoundary.Acting);
                 var runtime = new LivePartKitSaveRuntime(app, caller, path, () =>
@@ -129,13 +142,28 @@ internal static class LivePartWriteAct
                     LivePartWritePreflight.RequireOwnership(scope, instance, cancel);
                     baseline.RequireUnchanged(app, model, cancel);
                     RequireOriginal(cancel);
-                    if (!isHolding())
+                    if (LivePartWritePreflight.StableReleaseSave && InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+                        throw new WritePreflight.BusyException($"SolidWorks cannot save the part right now: {busy}");
+                    if (!LivePartWritePreflight.StableReleaseSave && !isHolding())
                         throw new IOException("The open-part input hold ended before save.");
                     snapshot.Dispose();
-                    int errors = 0, warnings = 0;
-                    if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) ||
-                        errors != 0 || warnings != 0)
-                        throw new IOException($"SOLIDWORKS reported an in-place save failure (errors {errors}, warnings {warnings}).");
+                    if (LivePartWritePreflight.StableReleaseSave)
+                    {
+                        if (LivePartWritePreflight.ReadFile(path) != plan.Disk)
+                            throw new IOException("The pinned saved bytes changed before the native save.");
+                        LivePartReleaseWitness.SaveCurrentPath(model, path, SaveExactPart);
+                    }
+                    else
+                        SaveExactPart();
+
+                    void SaveExactPart()
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        int errors = 0, warnings = 0;
+                        if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) ||
+                            errors != 0 || warnings != 0)
+                            throw new IOException($"SOLIDWORKS reported an in-place save failure (errors {errors}, warnings {warnings}).");
+                    }
                 }, cancel);
                 execute(runtime, new ScriptParams(new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -160,7 +188,7 @@ internal static class LivePartWriteAct
                 hidden.With(copy, persisted =>
                 {
                     using var onDisk = Capture(persisted, cancel);
-                    if (onDisk.Dirty || !baseline.Baseline.SameModel(onDisk, (PartDoc)persisted))
+                    if (onDisk.Dirty || !(stableResult ?? baseline.Baseline).SameModel(onDisk, (PartDoc)persisted))
                         throw new IOException("Independently reopening the saved file did not reproduce the approved live part.");
                     return 0;
                 }, cancel);
@@ -169,6 +197,16 @@ internal static class LivePartWriteAct
                 if (after.Dirty || !baseline.Baseline.SameModel(after, (PartDoc)model) ||
                     observation.Verify(cancel).Count != 0 || LivePartWritePreflight.ReadFile(path) != resultingDisk)
                     throw new IOException("The saved bytes or visible part changed during independent save verification.");
+                if (LivePartWritePreflight.StableReleaseSave)
+                {
+                    LivePartReleaseWitness.RequireSavedResult(model);
+                    try { LivePartReleaseWitness.Release(); }
+                    catch (Exception error) when (error is COMException or InvalidComObjectException or System.Reflection.TargetInvocationException)
+                    {
+                        report(new("observationCleanup", path, $"The verified save completed, but its native observer could not detach. {error.Message}"));
+                    }
+                }
+                verifiedSaveCopy = copy;
                 return 0;
             });
         }
@@ -266,6 +304,7 @@ internal static class LivePartWriteAct
                 Publish(staged, published, prior.RestoreDisk, plan.Disk, displaced);
                 Reopen(published, desired, prior.RestoreDirty, document => reopenedByRestore = document,
                     () => acknowledge(ChangeBoundary.Verifying), cancel);
+                resultingDisk = published;
             }
             catch (Exception error) when (beganClose && IsOperationFailure(error))
             {
@@ -394,6 +433,17 @@ internal static class LivePartWriteAct
 
         LivePartState RehearseStableResult()
         {
+            if (saving)
+            {
+                return WithArchive(currentLivePath, liveState, model =>
+                {
+                    var expected = Capture(model, cancel);
+                    if (!expected.Dirty && baseline.Baseline.SameModel(expected, (PartDoc)model))
+                        return expected;
+                    expected.Dispose();
+                    throw new IOException("The private live archive could not establish the expected saved model.");
+                });
+            }
             if (restoring)
             {
                 var archive = LivePartBackup.Read(data, scope);

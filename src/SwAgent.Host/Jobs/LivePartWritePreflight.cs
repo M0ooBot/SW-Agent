@@ -28,6 +28,11 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
 #else
     internal static bool StableRelease => false;
 #endif
+#if LIVE_PART_SAVE_RELEASE
+    internal static bool StableReleaseSave => true;
+#else
+    internal static bool StableReleaseSave => false;
+#endif
 
     internal static JsonObject Inspect(LivePartWriteScope scope, AttachedInstance instance, DataRoot data,
         StaRunner sta, CancellationToken cancel)
@@ -35,6 +40,8 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
         var app = (ISldWorks)instance.App;
         if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
             throw new WritePreflight.BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        if (StableRelease && scope.Edit.SaveToCurrentPath && !StableReleaseSave)
+            throw new IOException("Explicit save of the open part is unavailable in this worker.");
         RequireOwnership(scope, instance, cancel);
         var path = scope.Edit.Target;
         if (WritePreflight.Contains(data.Root, path))
@@ -60,15 +67,14 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
                 before = LivePartState.Capture(model, scope.Edit.Dimension, cancel,
                     allowCleanPendingRebuild: !StableRelease && scope.PriorChangeId is null && !scope.Edit.SaveToCurrentPath,
                     compareStrict: StableRelease);
-                if (StableRelease && before.Dirty && scope.PriorChangeId is { } prior)
-                    LivePartReleaseWitness.Require(model, prior);
+                RequireObservedDirty(scope, model, before, disk);
                 RequireInventory(app, scopeUi, selected.Document, other);
                 return selected;
             });
             var archive = scope.PriorChangeId is null ? null : LivePartBackup.Read(data, scope);
             if (StableRelease)
             {
-                if (scope.Edit.SaveToCurrentPath || (archive is null && before!.Dirty))
+                if (archive is null && !scope.Edit.SaveToCurrentPath && before!.Dirty)
                     throw new IOException("The standalone edit requires a clean fully rebuilt baseline and leaves the saved part unchanged.");
                 if (archive is not null && (archive.ExpectedResultSha256 != before!.NativeContentSha256() ||
                     archive.ExpectedResultDirty != before.Dirty || archive.ExpectedResultDiskSha256 != disk.Sha256))
@@ -128,8 +134,17 @@ internal sealed class LivePartWritePreflight(LivePartWritePlan plan, UiDocumentS
             allowCleanPendingRebuild: baseline.RequiresPrivateRebuild, compareStrict: StableRelease);
         if (!baseline.SameLiveState(current, (PartDoc)model) || ReadFile(plan.Scope.Edit.Target) != plan.Disk)
             throw new IOException("The live or saved baseline changed since preflight.");
-        if (StableRelease && current.Dirty && plan.Scope.PriorChangeId is { } prior)
+        RequireObservedDirty(plan.Scope, model, current, plan.Disk);
+    }
+
+    private static void RequireObservedDirty(LivePartWriteScope scope, ModelDoc2 model, LivePartState state, WriteFileState disk)
+    {
+        if (!StableRelease || !state.Dirty)
+            return;
+        if (scope.PriorChangeId is { } prior)
             LivePartReleaseWitness.Require(model, prior);
+        else if (scope.Edit.SaveToCurrentPath)
+            LivePartReleaseWitness.RequireForSave(model, state, disk);
     }
 
     internal void RequireCurrent(ISldWorks app, ModelDoc2 model)

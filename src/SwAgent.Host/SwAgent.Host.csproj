@@ -30,6 +30,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(EnableLivePartWriteRelease)' != 'false'">
     <DefineConstants>$(DefineConstants);LIVE_PART_WRITE_RELEASE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(EnableLivePartWriteRelease)' != 'false' And '$(EnableLivePartSaveRelease)' != 'false'">
+    <DefineConstants>$(DefineConstants);LIVE_PART_SAVE_RELEASE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableHoldOffProbe)' == 'true' And '$(EnableLivePartWriteCandidate)' == 'true'">
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
   </ItemGroup>

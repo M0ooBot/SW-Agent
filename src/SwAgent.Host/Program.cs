@@ -113,6 +113,9 @@ internal static class Program
                     LivePartWriteScope.Capability, LivePartWriteScope.SaveCapability,
 #elif LIVE_PART_WRITE_RELEASE
                     LivePartWriteScope.Capability,
+#if LIVE_PART_SAVE_RELEASE
+                    LivePartWriteScope.SaveCapability,
+#endif
 #endif
 #if !DEBUG || LIVE_PART_WRITE_CANDIDATE
                     WriteCapabilities.LoadedAssemblyRestore,
