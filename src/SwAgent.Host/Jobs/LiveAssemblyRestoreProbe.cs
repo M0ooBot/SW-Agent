@@ -44,6 +44,8 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
         string capture20 = PathFor("live-20");
         string verified20 = PathFor("verified-live-20");
         string capture22 = PathFor("live-22");
+        bool multi = mode.StartsWith("multi-", StringComparison.Ordinal);
+        string editedFollower = PathFor("edited-follower");
         bool rebuildBeforeCapture = mode == "divergent-rebuilt";
         bool divergent = mode == "divergent" || rebuildBeforeCapture;
         var evidence = new JsonObject
@@ -92,6 +94,14 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             Save(other, follower, copy: false, setup);
             var followerFile = FileFingerprint.Read(follower);
             owned.Add(follower, followerFile.Identity);
+            if (multi)
+            {
+                ApplyDepth(other, FollowerEdited);
+                Save(other, editedFollower, copy: true, setup);
+                Require(FileFingerprint.Read(follower) == followerFile, "The follower capture changed its saved file.");
+                Close(follower, other);
+                _ = Open(follower, swDocumentTypes_e.swDocPART, setup);
+            }
 
             stage = "create-assembly";
             parentModel = New(swDocumentTypes_e.swDocASSEMBLY, setup);
@@ -107,7 +117,7 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             Place(parentModel, a, TargetPose, fix: true, setup);
             Place(parentModel, b, [1, 0, 0, 0, 1, 0, 0, 0, 1, .18, .02, 0, 1, 0, 0, 0], fix: false, setup);
             Require(parentModel.EditRebuild3(), "Initial assembly rebuild failed.");
-            bool dirtyMode = mode == "dirty" || divergent;
+            bool dirtyMode = mode == "dirty" || divergent || multi;
             if (!dirtyMode)
                 AddMate(parentModel, a, b, setup);
             Save(parentModel, parent, copy: false, setup);
@@ -138,6 +148,28 @@ internal sealed partial class LiveAssemblyRestoreProbe(ISldWorks app, FixtureGen
             Require(before.GeometryMatches && before.ParentEditsMatch && before.SaveFlagMatches,
                 "The baseline failed its fixture oracle. See beforeEdit.");
             var currentTarget = targetBefore;
+
+            if (multi)
+            {
+                stage = "multi-target-restore";
+                var result = RunMulti(mode, evidence, Parent, CheckDirectory, CheckInventory, RequireCurrent,
+                    targetName, target, edited, targetBefore, followerName, follower, editedFollower, followerFile,
+                    parent, parentFile, (name, depth) => Verified(Record(name, depth, before.Sample.FollowerPose, requireDirty: true)));
+                if (result)
+                {
+                    stage = "multi-target-cleanup";
+                    var restoredTarget = mode == "multi-success" ? Edited : Baseline;
+                    Require(Verified(Record("multiBeforeCleanup", restoredTarget, before.Sample.FollowerPose, requireDirty: true)) &&
+                        FileFingerprint.Read(parent) == parentFile, "The disposable parent changed before cleanup.");
+                    Close(parent, Parent());
+                    CloseIfOpen(target);
+                    CloseIfOpen(follower);
+                    Require(app.GetDocumentCount() == 0, "The disposable inventory did not close after multi-target verification.");
+                    evidence["closedOwnedFixtures"] = true;
+                }
+                evidence["remainingDocuments"] = app.GetDocumentCount();
+                return evidence;
+            }
 
             if (divergent)
             {

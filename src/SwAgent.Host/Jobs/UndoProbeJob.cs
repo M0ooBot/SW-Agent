@@ -80,10 +80,22 @@ internal static class UndoProbeJob
         }
 
 #if HOLD_OFF_PROBE
+        if (action == "retryAssemblyComponentRestore")
+        {
+            var pid = args.RequiredInt("pid", 1, int.MaxValue);
+            var token = Guid.ParseExact(args.RequiredString("retryToken"), "D");
+            args.RejectUnknown();
+            var generation = FixtureGeneration.Read(app);
+            if (generation.Pid != pid)
+                throw new IOException("The pinned SolidWorks process does not match the interrupted test.");
+            return LiveAssemblyRestoreProbe.RetryMulti(app, generation, token, cancel);
+        }
+
         if (action == "restoreAssemblyComponent")
         {
             var pid = args.RequiredInt("pid", 1, int.MaxValue);
-            var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen", "divergent", "divergent-rebuilt");
+            var mode = args.OptionalChoice("mode", "clean", "clean", "dirty", "reopen", "divergent", "divergent-rebuilt",
+                "multi-success", "multi-release-failure", "multi-replace-failure", "multi-compensation-interrupted", "multi-refuse-parent-close");
             args.RejectUnknown();
             var generation = FixtureGeneration.Read(app);
             if (generation.Pid != pid)

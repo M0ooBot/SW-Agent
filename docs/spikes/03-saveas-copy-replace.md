@@ -332,3 +332,48 @@ archived before Undo, and the failed guard stopped before the post-rebuild
 disk-fingerprint comparison. The independent final inventory was empty.
 The trace is
 `C:\SwAgentBuild\e2-loaded-divergence\divergent-rebuilt-01.json`.
+
+### Two-component restore and compensation control
+
+The Debug-only fixture stages a saved parent and two separate extrusion
+parts, then adds a live coincident mate and renames a reference plane without
+saving the parent. The test independently opens the before and replacement
+files for both children. It releases both component files before the first
+replacement and checks the original parent window and saved-file fingerprint
+at each boundary. Its final oracle checks both child bodies, the mate
+entities, follower pose, the parent edit and the full document inventory.
+
+Use `tools/e2-multi-assembly-restore.py` with the HoldOffProbe-enabled Windows
+Smoke output and an empty, explicitly pinned test generation. The modes
+exercise success, failure after the first release, failure after the first
+replacement, interruption during compensation, and refusal before closing a
+dirty non-target parent. For the interrupted trial, `--confirm-retry` keeps
+the same worker and waits for separate typed approval. The retry rechecks the
+open fixture identities, both observed component states and the retained
+archive fingerprints before any recovery write. Retain the evidence JSON and
+all copies when a trial reports an unresolved state.
+
+SOLIDWORKS 2026 SP0 on PID 101600 passed all five modes.
+
+| Mode | Exact target file | Exact follower file | Verified live state |
+|---|---|---|---|
+| Success | Replaced with 30 mm bytes | Replaced with 14 mm bytes | Both writable at 30/14 mm. The mate and follower moved from 60 to 70 mm. |
+| Failure after first release | Untouched | Untouched | Both writable at 20/10 mm after compensation. |
+| Failure after first replacement | Put back | Untouched | Both writable at 20/10 mm after compensation. |
+| Parent would close | Untouched | Untouched | Refused before either release and named the dirty parent. |
+| Interrupted compensation | Replaced with 30 mm bytes | Untouched | Target remained 20 mm read-only. Follower was writable at 10 mm. The same three documents stayed loaded. |
+| Separately confirmed retry | Put back | Untouched | Both writable at 20/10 mm. The mate and follower returned to 60 mm. |
+
+The same active parent retained its unsaved coincident mate, plane rename,
+dirty flag and original saved bytes at each measured boundary. The verified
+terminal trials closed the disposable fixtures and a separate toolkit query
+reported zero remaining documents. The independent before/replacement native
+opens covered 20/30 mm for the target and 10/14 mm for the follower. The
+per-file receipt compared the actual file identity and SHA-256 with those
+archives. The retry was a separate test job with a verified same-worker
+lease. See `C:\SwAgentBuild\e2-assembly-multi\multi-*-01.json`.
+
+The fixture covers a dirty parent with unsaved structural edits. A clean
+parent with divergent live and saved dimensions remains a separate control.
+Injected interruption is a controlled stop between compensation steps. This
+evidence is for the opt-in test route.
