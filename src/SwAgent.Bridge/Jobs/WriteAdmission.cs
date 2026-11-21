@@ -549,10 +549,13 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 }
                 else if (request is DocumentSubmission document)
                 {
-                    if (document.FirstSave is { } save &&
-                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, FirstSaveWriteScope.Capability))
+                    if (document.FirstSave is { } save && (save.Overwrite ||
+                        HasCapability(supervisor, instance, supervisor.WorkerGeneration, FirstSaveWriteScope.Capability)))
                     {
                         firstSave = new(instance, save, FirstSaveDirection.Save);
+                        if (!HasCapability(supervisor, instance, supervisor.WorkerGeneration, firstSave.RequiredCapability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable,
+                                "The attached worker cannot perform the requested first-save destination profile."));
                         preflight = firstSave.ToPayload();
                         (preflightTool, publicTool, summary) = (FirstSaveWriteScope.Tool, SnippetRequest.Tool, "Inspect untitled first save");
                     }
@@ -618,9 +621,9 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     }
                     else if (HasFirstSaveApproval(prior))
                     {
-                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, FirstSaveWriteScope.Capability))
-                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled first-save inverse is unavailable."));
                         var approved = FirstSaveWriteRequest.Parse(prior.Approval.Value);
+                        if (presenter is null || !HasCapability(supervisor, instance, supervisor.WorkerGeneration, approved.Plan.Scope.RequiredCapability))
+                            return (null, ToolResult.Failure(ErrorCode.BridgeUnavailable, "A confirmed untitled first-save inverse is unavailable."));
                         if (approved.ChangeId != prior.Id || approved.OwnerSessionId != prior.Owner.SessionId ||
                             approved.Plan.Scope.Instance != instance || prior.Report is not { } receipt ||
                             !Guid.TryParse(ReceiptText(receipt, "lease"), out var lease) || lease == Guid.Empty ||
@@ -756,7 +759,7 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                     "The document inspection returned without a supported write route."));
             var capability = running.Split is not null || running.SplitRestore is not null || running.SplitIncomplete is not null
                 ? ConfigurationSplitInspection.WriteCapability :
-                running.FirstSave is not null ? FirstSaveWriteScope.Capability :
+                running.FirstSave is { } firstSaveCapability ? firstSaveCapability.RequiredCapability :
                 running.CreatedPart is { } createdCapability ? createdCapability.RequiredCapability :
                 running.LivePart is not null ? LivePartWriteScope.Capability :
                 running.Package is not null ? WriteCapabilities.PackageStepDryRun :
@@ -1092,18 +1095,27 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         var intent = new FirstSaveWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var (action, purpose) = scope.Direction switch
         {
+            FirstSaveDirection.Save when scope.Edit.Overwrite => ("First save",
+                $"Save {plan.Title} in its existing window at {scope.Edit.Destination}. Replace the exact closed file there after retaining its original object and a verified backup."),
             FirstSaveDirection.Save => ("First save",
                 $"Save {plan.Title} in its existing window at {scope.Edit.Destination}. The approved destination is vacant. Existing files are protected from replacement."),
+            FirstSaveDirection.RestoreUntitled when scope.Edit.Overwrite => ("Restore untitled",
+                $"Close {plan.Title}, archive its current live state and saved file, return the original displaced file to {scope.Edit.Destination}, and recover the original content in a new visible untitled window."),
             FirstSaveDirection.RestoreUntitled => ("Restore untitled",
                 $"Close {plan.Title}, move the exact saved file into backup, and recover the original content in a new visible untitled window. The current live content will be archived first."),
+            FirstSaveDirection.RestoreSaved when scope.Edit.Overwrite => ("Restore saved",
+                $"Close {plan.Title}, retain the exact previously restored destination in backup, and reopen a new saved window at {scope.Edit.Destination} with the verified later live edit if present."),
             _ => ("Restore saved",
                 $"Close {plan.Title} and reopen a new saved window at {scope.Edit.Destination}. Restore the retained native file at the vacant destination and replay its verified later live edit if present."),
         };
+        List<WriteApprovalPath> evidenceRows = [new("Exact visible source", plan.Title, null),
+            new("Native destination", scope.Edit.Destination, plan.CurrentDisk?.Sha256)];
+        if (plan.RetainedDestination is { } displaced)
+            evidenceRows.Add(new("Retained file to restore", scope.Edit.Destination, displaced.Sha256));
         var review = Approval(running, scope.Direction == FirstSaveDirection.Save ? "writes-new-files" : "first-save inverse",
             purpose, action, scope.Edit.Destination,
             scope.Direction == FirstSaveDirection.Save ? UntitledPartFirstSave.Code : null,
-            [new("Exact visible source", plan.Title, null), new("Native destination", scope.Edit.Destination, plan.CurrentDisk?.Sha256)],
-            scope.Edit.OutputFolder, intent.PlanHash, 1);
+            evidenceRows, scope.Edit.OutputFolder, intent.PlanHash, 1);
         return new(FirstSaveWriteRequest.Tool, intent.ToPayload(), nonce, intent.PlanHash, review);
     }
 
@@ -1652,6 +1664,12 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             !PathIdentity.Comparer.Equals(ReceiptText(report, "destination"), scope.Edit.Destination) ||
             !IsSha256(ReceiptText(report, "manifestSha256")) ||
             !Guid.TryParse(ReceiptText(report, "lease"), out var lease) || lease == Guid.Empty ||
+            (scope.Edit.Overwrite && (!IsSha256(ReceiptText(report, "priorDestinationSha256")) ||
+                !PathIdentity.Comparer.Equals(ReceiptText(report, "priorDestinationArchive"),
+                    Path.Combine(backupsDirectory, running.Id, "prior-destination-backup.SLDPRT")) ||
+                !PathIdentity.Comparer.Equals(ReceiptText(report, "priorDestinationLocation"),
+                    scope.Direction == FirstSaveDirection.RestoreUntitled ? scope.Edit.Destination :
+                    Path.Combine(backupsDirectory, running.Id, "prior-destination-escrow.SLDPRT")))) ||
             report["sameWindow"] is not JsonValue flag || !flag.TryGetValue<bool>(out var sameWindow) ||
             sameWindow != (scope.Direction == FirstSaveDirection.Save))
             return FinishInterruptedFirstSave(running.Id, stage, scope, result.Ok
@@ -1669,6 +1687,14 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
         {
             var group = scope.Direction == FirstSaveDirection.RestoreSaved ? scope.PriorChangeId! : id;
             report = report.WithField("expectedEscrow", JsonValue.Create(Path.Combine(backupsDirectory, group, "saved-escrow.SLDPRT"))!);
+        }
+        if (scope.Edit.Overwrite)
+        {
+            var group = scope.Direction == FirstSaveDirection.RestoreUntitled ? scope.PriorChangeId! : id;
+            report = report
+                .WithField("expectedPriorDestinationArchive", JsonValue.Create(Path.Combine(backupsDirectory, id, "prior-destination-backup.SLDPRT"))!)
+                .WithField("expectedPriorDestinationEscrow", JsonValue.Create(Path.Combine(backupsDirectory, group, "prior-destination-escrow.SLDPRT"))!)
+                .WithField("expectedFirstSaveIntent", JsonValue.Create(Path.Combine(backupsDirectory, id, "first-save-intent.json"))!);
         }
         return FinishInterruptedCreatedPart(id, stage, report);
     }

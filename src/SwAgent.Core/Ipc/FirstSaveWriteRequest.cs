@@ -25,6 +25,13 @@ public sealed record FirstSaveWriteScope(InstanceRef Instance, UntitledPartFirst
     /// <summary>The attached worker capability.</summary>
     public const string Capability = "first-save-untitled-part-v1";
 
+    /// <summary>The additionally qualified first-save profile with a closed occupied destination.</summary>
+    public const string OverwriteCapability = "first-save-untitled-part-overwrite-v1";
+
+    /// <summary>The capability required for the exact requested and durably recorded profile.</summary>
+    [JsonIgnore]
+    public string RequiredCapability => Edit.Overwrite ? OverwriteCapability : Capability;
+
     /// <summary>The internal read-only preflight tool.</summary>
     public const string Tool = "first_save_part_preflight";
 
@@ -55,7 +62,8 @@ public sealed record FirstSaveWriteScope(InstanceRef Instance, UntitledPartFirst
 
 /// <summary>Evidence sealed and displayed before first save or its inverse.</summary>
 public sealed record FirstSaveWritePlan(FirstSaveWriteScope Scope, Guid Token, string Title, int Stamp, bool Dirty,
-    string Content, WriteFileIdentity OutputDirectory, WriteFileState? CurrentDisk = null)
+    string Content, WriteFileIdentity OutputDirectory, WriteFileState? CurrentDisk = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriteFileState? RetainedDestination = null)
 {
     /// <summary>Serializes the worker's evidence into the confirmation.</summary>
     public JsonNode ToJson() => JsonSerializer.SerializeToNode(this, IpcJsonContext.Default.FirstSaveWritePlan)!;
@@ -77,7 +85,11 @@ public sealed record FirstSaveWritePlan(FirstSaveWriteScope Scope, Guid Token, s
     {
         if (Scope is null || Token == Guid.Empty || string.IsNullOrWhiteSpace(Title) || Title.Length > 512 ||
             Title.Any(char.IsControl) || !LivePartWriteScope.IsHash(Content) || OutputDirectory is not { Volume: > 0 } ||
-            (Scope.Direction == FirstSaveDirection.RestoreUntitled ? !ClosedStepPlan.IsFingerprint(CurrentDisk) : CurrentDisk is not null))
+            (Scope.Direction == FirstSaveDirection.RestoreUntitled || Scope.Edit?.Overwrite == true
+                ? !ClosedStepPlan.IsFingerprint(CurrentDisk) : CurrentDisk is not null) ||
+            (Scope.Edit?.Overwrite == true && Scope.Direction != FirstSaveDirection.Save
+                ? !ClosedStepPlan.IsFingerprint(RetainedDestination) || CurrentDisk?.Identity == RetainedDestination?.Identity
+                : RetainedDestination is not null))
             throw new ArgumentException("The first-save continuity evidence is incomplete.");
         Scope.Validate();
     }

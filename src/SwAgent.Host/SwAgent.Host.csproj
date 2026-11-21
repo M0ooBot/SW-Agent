@@ -48,6 +48,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableFirstSaveWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);FIRST_SAVE_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableFirstSaveWriteCandidate)' == 'true' And '$(EnableFirstSaveOverwriteCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);FIRST_SAVE_OVERWRITE_CANDIDATE</DefineConstants>
+  </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.swcommands">

@@ -601,6 +601,7 @@ internal sealed class WorkerHost
             QualifiedAssemblyWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedAssemblyCapability) == true,
             ClosedRecipePorts = _services.WriteCapabilities?.Contains(WriteCapabilities.PackagedNativeUpgrade) == true,
             FirstSaveWrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.Capability) == true,
+            FirstSaveOverwrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.OverwriteCapability) == true,
             TestDelayWork = _services.TestDelayWork,
             ReplayRunning = ReplayRunning, // again on the STA: an attach queued ahead of the job may have started one
             TestJobsAllowed = _services.TestFeaturesAllowed,

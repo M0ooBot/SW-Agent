@@ -214,3 +214,53 @@ change it reports actual observations and keeps the private archives.
 Replay the isolated profile with
 `tools/e2-release-vacant-first-save.py`. The exact local evidence is
 `C:\SwAgentBuild\e2-vacant-first-save-release\disposable-output-3054506334b14bed8c72a1c1fbe6ea4e.json`.
+
+## Occupied destination candidate
+
+The opt-in Debug worker adds `EnableFirstSaveOverwriteCandidate=true`
+alongside `EnableFirstSaveWriteCandidate=true`. The exact existing
+operation accepts `params.overwrite: true` for a closed native part.
+Omitting it preserves the vacant-destination contract. The same
+ordinary approval identifies the visible source, current destination
+and its fingerprint. Each inverse also identifies the retained file
+being restored.
+
+The attached inventory and permitted peer sessions must exclude a
+loaded destination, an ambiguous title, and any claimed reference.
+Existing files must be ordinary single-link, single-stream objects in
+the pinned local output directory. The worker opens an independent
+native copy and separately retains the exact original file object.
+The original destination backup and its escrow are distinct from the
+original untitled template/native capture, saved-file escrow, and the
+displaced live capture. The worker flushes the expected endpoints and
+archive states before each approved action. Both inverses continue
+to require the same-worker identity lease.
+
+The opt-in public run seeded a 20 mm and 35 mm sketch part, closed it
+cleanly and independently reopened its 19-feature tree. A distinct
+11 mm pathless part then tried the normal vacant operation. Change
+`c_01M7YWJF3GYD4348ZCHYMD8PAV` refused before confirmation and left
+the exact source and occupied destination intact.
+
+- Approved overwrite `c_01M7YWJF8KBD6G2Y26F6A5SRJQ` saved the 11 mm
+  part in its existing window after escrowing the 42,965-byte original
+  with SHA-256
+  `1824DB52ED04A9FEA0598FE1269964CA544A46F9E2CD6B07E695AFBB4B7174D0`.
+- Restore untitled `c_01M7YWKF4FT9XQ5QA1M97CWCK0` returned that exact
+  NTFS file object to the original path and recovered the dirty 11 mm
+  content as pathless `Part65`. A second independent native feature
+  tree matched every row of the prior destination.
+- Restore saved `c_01M7YWMJPGQH9FJ240Y8M5JME0` re-escrowed that exact
+  original object and returned the exact replacement object and
+  SHA-256
+  `8D41CFD0CE85B49D68EF1745615B0B21E2F5F71FB37364273AA498312D5EB36F`.
+  The replacement reopened clean. After normal close an independent
+  native reopened tree had 18 features and only the intended sketch.
+
+Open-document inventory returned to zero. The exact local evidence is
+`C:\SwAgentBuild\e2-first-save-overwrite\disposable-output-5f437c744ffe4a6f844fcbae54970c08.json`.
+Run the same driver with `--overwrite` and supply the opt-in Debug
+application for both app arguments. This measurement used a clean
+saved successor. Competing file/path ownership, interruption after a
+destructive step and subsequent compensation still require controls
+before ordinary Release advertises the occupied profile.

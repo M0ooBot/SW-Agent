@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SwAgent.Core.Paths;
 
 namespace SwAgent.Core.Ipc;
 
 /// <summary>The reviewed first save of one visible untitled part to one declared native filename.</summary>
-public sealed record UntitledPartFirstSave(string Title, string OutputFolder, string FileName)
+public sealed record UntitledPartFirstSave(string Title, string OutputFolder, string FileName,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Overwrite = false)
 {
     /// <summary>The reviewed snippet body that invokes the exact approved native remap.</summary>
     public const string Code = """Kit.Docs.FirstSaveOpenPart(ctx.Params.GetString("untitledTitle"), ctx.Params.GetFile("destination"));""";
@@ -22,12 +24,17 @@ public sealed record UntitledPartFirstSave(string Title, string OutputFolder, st
             !target.StartsWith("doc:", StringComparison.Ordinal))
             throw new ArgumentException("First save requires one existing untitled document selected by title.");
         var parameters = SnippetRequest.Fields(fields.GetValueOrDefault("params"));
-        if (parameters.Count != 1 || !parameters.TryGetValue("fileName", out var leaf))
-            throw new ArgumentException("First save requires params.fileName and the declared output folder.");
+        if (!parameters.TryGetValue("fileName", out var leaf) ||
+            parameters.Keys.Any(key => key is not ("fileName" or "overwrite")))
+            throw new ArgumentException("First save requires params.fileName, an optional params.overwrite Boolean and the declared output folder.");
+        var overwrite = parameters.GetValueOrDefault("overwrite");
+        if (overwrite.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
+            throw new ArgumentException("First save overwrite permission must be a Boolean.");
         var folder = SnippetRequest.Text(fields.GetValueOrDefault("outputFolder"), "outputFolder", 32_767);
         if (!PathTranslator.TryToWindows(folder, caller, out var output, out var reason) || output is null)
             throw new ArgumentException($"Invalid first-save output folder: {reason}");
-        var operation = new UntitledPartFirstSave(target[4..], output, SnippetRequest.Text(leaf, "fileName", 255));
+        var operation = new UntitledPartFirstSave(target[4..], output, SnippetRequest.Text(leaf, "fileName", 255),
+            overwrite.ValueKind == JsonValueKind.True);
         operation.Validate();
         return operation;
     }

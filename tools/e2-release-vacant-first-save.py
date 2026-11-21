@@ -44,6 +44,7 @@ def main():
     parser.add_argument("pid", type=int)
     parser.add_argument("utc_start_ticks", type=int)
     parser.add_argument("instance", help="Exact isolated name accepted by the Release Host transport")
+    parser.add_argument("--overwrite", action="store_true", help="Measure both inverses for an explicitly occupied Debug destination")
     args = parser.parse_args()
     history = local_history(args.instance)
     pinned = dict(pid=args.pid, utc_start_ticks=args.utc_start_ticks, tray=True)
@@ -73,6 +74,9 @@ def main():
                     scope["edit"]["destination"] == destination and scope.get("priorChangeId") == predecessor and
                     (previous is None or scope.get("priorLease") == previous["lease"] and
                      scope.get("priorManifestHash") == previous["manifestSha256"]), durable)
+            if args.overwrite and label != "priorSeed":
+                require(scope["edit"].get("overwrite") is True and plan["currentDisk"] == (
+                    initial["savedDisk"] if direction == 1 else seed["savedDisk"]), durable)
             print(f"VISIBLE APPROVAL {action} exact change {change}, part {title}, "
                   f"destination {destination}, predecessor {predecessor}", flush=True)
             receipt = report[label] = outcome.result(timeout=150)
@@ -84,50 +88,101 @@ def main():
         require(archive["changeId"] == change and archive["destination"] == destination, archive)
         return receipt, archive
 
+    def create_fixture(tool, action):
+        created = tool("sw_run_snippet", code="ctx.SetResult(ctx.Document is not null);",
+                       effects="edits-open-document", newDocument="part", targets=[],
+                       purpose="Create a disposable untitled part for the first-save fixture")
+        require(created.get("ok") and created.get("lease"), created)
+        result = tool("test_job", what="createdPartProbe", args=dict(
+            fixture=action, changeId=created["changeId"], lease=created["lease"]), timeoutSeconds=75)
+        state = result.get("value", result)
+        expected = (0.020, 0.035) if action == "edit" else (0.011, None)
+        require(state.get("dirty") and (state.get("firstSketchMetres"), state.get("laterSketchMetres")) == expected, result)
+        return state
+
+    def save_request(fixture, *, overwrite=False):
+        params = {"fileName": leaf}
+        if overwrite:
+            params["overwrite"] = True
+        return dict(
+            code=CODE, purpose="Save this exact disposable untitled part in its existing window",
+            effects="writes-new-files", targets=["doc:" + fixture["title"]], outputFolder=windows(folder),
+            params=params)
+
+    def first_save(tool, label, fixture, *, overwrite=False):
+        return measure(tool, label, "sw_run_snippet", save_request(fixture, overwrite=overwrite),
+                       "First save", 0, fixture["title"], same_window=True)
+
+    def saved_tree(tool, label):
+        tree = report[label] = tool("sw_feature_tree", file=destination)
+        require(tree.get("ok") and "rows" in tree, tree)
+        return tree["rows"]
+
+    def close_clean_fixture(tool, label, receipt):
+        visible(tool, label + "BeforeClose", receipt["title"], path=destination, dirty=False)
+        print(f"READY FOR NORMAL EXACT CLEAN CLOSE: {destination}", flush=True)
+        deadline = monotonic() + 120
+        while monotonic() < deadline:
+            report[label] = tool("sw_query", code="OpenDocuments()")
+            if report[label].get("value") == []:
+                return
+            sleep(2)
+        raise RuntimeError(f"The exact clean saved fixture stayed open: {report[label]}")
+
     try:
         folder.mkdir()
         leaf = "first-saved.SLDPRT"
         destination = windows(folder / leaf)
+        if not args.overwrite:
+            with ExitStack() as stack:
+                tool = connect(debug, stack)
+                fixture = report["fixture"] = create_fixture(tool, "edit")
+                visible(tool, "fixtureInventory", fixture["title"])
         with ExitStack() as stack:
-            tool = connect(debug, stack)
-            created = tool("sw_run_snippet", code="ctx.SetResult(ctx.Document is not null);",
-                           effects="edits-open-document", newDocument="part", targets=[],
-                           purpose="Create a disposable untitled part for the ordinary first-save fixture")
-            require(created.get("ok") and created.get("lease"), created)
-            result = report["fixture"] = tool("test_job", what="createdPartProbe", args=dict(
-                fixture="edit", changeId=created["changeId"], lease=created["lease"]), timeoutSeconds=75)
-            fixture = result.get("value", result)
-            require(fixture.get("dirty") and fixture.get("firstSketchMetres") == 0.020 and
-                    fixture.get("laterSketchMetres") == 0.035, result)
-            visible(tool, "fixtureInventory", fixture["title"])
-        with ExitStack() as stack:
-            tool = connect(release, stack, instance=args.instance, expected_documents=1)
+            tool = connect(release, stack, instance=args.instance, expected_documents=0 if args.overwrite else 1)
+            seed = None
+            if args.overwrite:
+                prior_fixture = report["priorFixture"] = create_fixture(tool, "edit")
+                seeded, seed = first_save(tool, "priorSeed", prior_fixture)
+                visible(tool, "seedSaved", seeded["title"], path=destination, dirty=False)
+                close_clean_fixture(tool, "seedClosed", seeded)
+                original_tree = saved_tree(tool, "seedNativeTree")
+                require(any(row[0] == "LaterSketch" for row in original_tree), original_tree)
+                fixture = report["fixture"] = create_fixture(tool, "decoy")
+                refusal = report["occupiedWithoutApproval"] = tool("sw_run_snippet", **save_request(fixture))
+                require(not refusal.get("ok") and "occupied" in json.dumps(refusal).lower(), refusal)
             visible(tool, "initialRelease", fixture["title"])
-            saved, initial = measure(tool, "saved", "sw_run_snippet", dict(
-                code=CODE, purpose="Save this exact disposable untitled part in its existing window",
-                effects="writes-new-files", targets=["doc:" + fixture["title"]], outputFolder=windows(folder),
-                params={"fileName": leaf}), "First save", 0, fixture["title"], same_window=True)
+            saved, initial = first_save(tool, "saved", fixture, overwrite=args.overwrite)
             require(initial["originalContent"] == fixture["sketchStateSha256"] and initial["originalDirty"], initial)
             visible(tool, "afterSave", saved["title"], path=destination, dirty=False)
             recovered, restored = measure(tool, "restored", "sw_undo_change", {"changeId": saved["changeId"]},
                 "Restore untitled", 1, saved["title"], previous=saved, same_window=False)
             require(initial["savedDisk"] == restored["savedDisk"] and
                     initial["originalContent"] == restored["originalContent"], restored)
-            require(list(folder.iterdir()) == [], "The approved destination was not vacant after withdrawal.")
+            if seed is None:
+                require(list(folder.iterdir()) == [], "The approved destination was not vacant after withdrawal.")
+            else:
+                require(seed["savedDisk"] != initial["savedDisk"] and
+                        all(item["previousDestination"]["original"] == seed["savedDisk"] for item in (initial, restored)) and
+                        restored["previousDestination"]["copy"]["sha256"] == seed["savedDisk"]["sha256"] and
+                        recovered["priorDestinationLocation"] == destination, restored)
+                require(saved_tree(tool, "restoredClosedNativeTree") == original_tree,
+                        "The independently reopened prior destination feature tree changed.")
             visible(tool, "afterRestore", recovered["title"])
             replayed, republished = measure(tool, "replayed", "sw_undo_change", {"changeId": recovered["changeId"]},
                 "Restore saved", 2, recovered["title"], previous=recovered, same_window=False)
             require(initial["savedDisk"] == republished["savedDisk"] and
                     initial["originalContent"] == republished["originalContent"], republished)
+            if seed is not None:
+                require(republished["previousDestination"]["original"] == seed["savedDisk"] and
+                        replayed["priorDestinationLocation"] != destination, republished)
             visible(tool, "afterReplay", replayed["title"], path=destination, dirty=False)
-            print(f"READY FOR NORMAL EXACT CLEAN CLOSE: {destination}", flush=True)
-            deadline = monotonic() + 120
-            while monotonic() < deadline:
-                report["final"] = tool("sw_query", code="OpenDocuments()")
-                if report["final"].get("value") == []:
-                    break
-                sleep(2)
-            require(report["final"].get("value") == [], report["final"])
+            close_clean_fixture(tool, "final", replayed)
+            if seed is not None:
+                new_tree = saved_tree(tool, "finalSavedNativeTree")
+                require(any(row[0] == "FirstSketch" for row in new_tree) and
+                        not any(row[0] == "LaterSketch" for row in new_tree), new_tree)
+                require(tool("sw_query", code="OpenDocuments()").get("value") == [], "The final native read retained a window.")
             report["passed"] = True
     finally:
         (args.disposable_directory / (folder.name + ".json")).write_text(

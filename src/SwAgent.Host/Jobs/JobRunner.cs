@@ -54,6 +54,7 @@ internal sealed record JobRunnerServices(
     internal bool QualifiedAssemblyWrites { get; init; }
     internal bool ClosedRecipePorts { get; init; }
     internal bool FirstSaveWrites { get; init; }
+    internal bool FirstSaveOverwrites { get; init; }
 
     /// <summary>The bridge's durable write boundary gate. A worker without this channel cannot act.</summary>
     public Func<WriteBoundaryIdentity, WriteBoundaryStage, WriteBoundaryStage, CancellationToken, Task>? AcknowledgeWriteBoundary { get; init; }
@@ -591,7 +592,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), JobTiming.Zero);
         }
-        if (!services.FirstSaveWrites || services.Queries is not { } queries)
+        if (!CanFirstSave(request.Plan.Scope) || services.Queries is not { } queries)
             return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), JobTiming.Zero);
         services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
         try
@@ -813,6 +814,9 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
+    private bool CanFirstSave(FirstSaveWriteScope scope) =>
+        services.FirstSaveWrites && (!scope.Edit.Overwrite || services.FirstSaveOverwrites);
+
     private Outcome ExecuteWritePreflight(RunMessage run, CancellationToken cancel)
     {
         var clock = Stopwatch.StartNew();
@@ -823,10 +827,10 @@ internal sealed class JobRunner(JobRunnerServices services)
             {
                 if (instance is null)
                     return Outcome.Failed(new JobError(ErrorCode.SwNotRunning, NoSolidWorks), clock.ElapsedMilliseconds);
-                if (!services.FirstSaveWrites)
+                var scope = FirstSaveWriteScope.Parse(run.Payload);
+                if (!CanFirstSave(scope))
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The first-save executor is unavailable."), clock.ElapsedMilliseconds);
                 services.Send(new PhaseMessage(run.JobId, JobPhase.Preflighting));
-                var scope = FirstSaveWriteScope.Parse(run.Payload);
                 return new Outcome(CreatedPartWrite.InspectFirstSave(scope, instance, services.DataRoot, cancel), null,
                     clock.ElapsedMilliseconds, 0, null);
             }

@@ -29,11 +29,38 @@ public sealed class UntitledPartFirstSaveTests
         var request = new FirstSaveWriteRequest("c_01M7Y8RWXCNDF2ENQG4FWRFX7Y", "session", Guid.NewGuid().ToString("N"),
             plan.ComputeHash(), plan);
         Assert.Equal(request, FirstSaveWriteRequest.Parse(request.ToPayload()));
+        Assert.DoesNotContain("overwrite", request.ToPayload().GetRawText(), StringComparison.OrdinalIgnoreCase);
         var edited = JsonNode.Parse(request.ToPayload().GetRawText())!;
         edited[FirstSaveWriteRequest.ApprovalField]!["title"] = "Part3";
         Assert.Throws<ArgumentException>(() => FirstSaveWriteRequest.Parse(JsonSerializer.SerializeToElement(edited)));
         var unsafeInverse = scope with { Direction = FirstSaveDirection.RestoreUntitled };
         Assert.Throws<ArgumentException>(() => FirstSaveWriteScope.Parse(unsafeInverse.ToPayload()));
+    }
+
+    [Fact]
+    public void Overwrite_binds_an_exact_closed_current_file_and_a_distinct_retained_inverse_file()
+    {
+        var raw = JsonNode.Parse(Snippet(UntitledPartFirstSave.Code, "doc:Part2", "new.SLDPRT").GetRawText())!;
+        raw["params"]!["overwrite"] = true;
+        var request = JsonSerializer.SerializeToElement(raw);
+        var inspection = DocumentWriteInspection.Bind(request, CallerInfo.Windows, null);
+        var edit = UntitledPartFirstSave.Bind(request, inspection, CallerInfo.Windows)!;
+        Assert.True(edit.Overwrite);
+        var scope = new FirstSaveWriteScope(new(21, DateTimeOffset.UnixEpoch), edit, FirstSaveDirection.Save);
+        Assert.Equal(FirstSaveWriteScope.OverwriteCapability, scope.RequiredCapability);
+        var empty = new FirstSaveWritePlan(scope, Guid.NewGuid(), "Part2", 148, true, new string('A', 64), new(1, 2, 0));
+        Assert.Throws<ArgumentException>(() => FirstSaveWritePlan.Read(empty.ToJson()));
+        var prior = new WriteFileState(new(1, 3, 0), 10, new string('B', 64));
+        var approved = empty with { CurrentDisk = prior };
+        Assert.Equal(approved, FirstSaveWritePlan.Read(approved.ToJson()));
+        var restoring = approved with { Scope = scope with { Direction = FirstSaveDirection.RestoreUntitled,
+            PriorChangeId = "c_01M7Y8RWXCNDF2ENQG4FWRFX7Y", PriorLease = Guid.NewGuid(), PriorManifestHash = new string('C', 64) } };
+        Assert.Throws<ArgumentException>(() => FirstSaveWritePlan.Read(restoring.ToJson()));
+        Assert.Throws<ArgumentException>(() => FirstSaveWritePlan.Read((restoring with { RetainedDestination = prior }).ToJson()));
+        var inverse = restoring with { RetainedDestination = prior with { Identity = new(1, 4, 0) } };
+        Assert.Equal(inverse, FirstSaveWritePlan.Read(inverse.ToJson()));
+        raw["params"]!["overwrite"] = "true";
+        Assert.Throws<ArgumentException>(() => UntitledPartFirstSave.Bind(JsonSerializer.SerializeToElement(raw), inspection, CallerInfo.Windows));
     }
 
     [Theory]
