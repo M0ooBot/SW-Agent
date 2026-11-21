@@ -137,12 +137,13 @@ def stop(process, tray_instance=None):
         process.wait(timeout=5)
 
 
-def connect(args, stack, *, instance=None, expected_documents=0):
+def connect(args, stack, *, instance=None, expected_documents=0, bridge_options=()):
     instance = instance or "e2holdoff" + uuid4().hex[:12]
     allow = f"{args.pid}@{args.utc_start_ticks}"
     bridge = Popen(
         [args.app / "SwAgent.Bridge.exe", "--instance", instance,
          "--test-jobs", "--sw-pid", str(args.pid), "--test-allow", allow,
+         *bridge_options,
          *([] if args.tray else ["--test-headless"])],
         stdin=PIPE,
     )

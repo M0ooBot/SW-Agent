@@ -105,6 +105,35 @@ The evidence is in `C:\SwAgentBuild\e2-open-save\explicit-save-trial.json`.
 Run `tools/e2-live-part-save-candidate.py` on the verified disposable 22 mm
 fixture from the preceding round trip.
 
+For automated confirmation on a disposable Debug instance, start the bridge with
+`--instance`, `--test-commands`, `--sw-pid`, and the exact matching
+`--test-allow PID@UTC_START_TICKS`. Submit the write normally and pass its pending
+change ID and the expected action and destination to `tools/approve-dev-write.ps1`
+using Windows PowerShell. The helper invokes the real armed confirmation button
+for that isolated bridge without moving the pointer. The Windows UI Automation
+invocation can briefly activate the confirmation window.
+Poll `sw_change` for the final result. The helper requires a destination under
+`C:\SwAgentSpikes` and the bridge must accept the Debug-only test role.
+
+Run `tools/e2-dev-write-approval.py --help` for the pinned Debug round trip. It
+checks rejection of an absent instance, a mismatched destination, and a completed
+confirmation. The optional Release bridge check verifies it rejects the Debug
+instance arguments. The successful commands must return matching plan hashes and
+independent samples of the resulting live and saved states.
+
+On November 21, the helper approved Save `c_01M7YJQM35HFPCX2RY25HDY022`
+and Restore `c_01M7YJW8N6STRTXSTH1JFKP14T` without pointer input. The
+wrong-destination and completed-confirmation requests were refused. The saved
+copies independently measured 124,859.42 mm³ after Save and 114,835.18 mm³
+after Restore. Restore matched the original saved hash and recovered the 22 mm
+dirty live state. The guarded cleanup left no documents open. A Release bridge
+rejected the Debug instance arguments and an ordinary Debug bridge without
+`--test-commands` rejected the test role. The first Save measurement found a
+foreground change. The instrumented Restore measurement saw foreground switch
+briefly to the exact confirmation window during its UI Automation invocation.
+Evidence is in `dev-approval-first.json` and `dev-approval-first-restore.json`
+under `C:\SwAgentBuild\e2-keyboard-after-modal`.
+
 At `0ac58f7`, the Windows Release build and the Debug build with all three
 E2 switches enabled finished with zero warnings and errors. All six test
 modules ran against that Debug build. There were 2,813 passes, 26 skips and
