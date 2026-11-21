@@ -132,7 +132,10 @@ The Debug live-edit candidate changed the open part from 20 to 22 mm and preserv
 the saved file's identity, bytes and independently measured 20 mm geometry. A confirmed
 restore subsequently reached verification and timed out during compensation. A fresh worker
 read the live part at 20 mm with a clear save flag and independently measured the 22 mm
-pre-restore archive. That change is recorded as partial. [Live edit trial](spikes/phaseE-live-part-write.md)
+pre-restore archive. That change is recorded as partial. On a fresh fixture, the corrected
+Debug worker completed both confirmed restores. The first reopened the part clean at 20 mm.
+Undoing that restore returned the unsaved 22 mm edit and the byte-identical 20 mm saved file.
+The release worker still withholds live edits. [Live edit trial](spikes/phaseE-live-part-write.md)
 
 The opt-in new-document trial recovered the renamed untitled part's two sketches in
 a new visible, dirty part and protected a bystander that reused the old title. The

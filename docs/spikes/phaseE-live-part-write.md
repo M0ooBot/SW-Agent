@@ -30,6 +30,37 @@ establish the live and saved state left by this partial operation. It did not
 complete an undo-of-restore. See `live-write-partial-independent.json` and
 `live-write-partial-current-pair.json` under `C:\SwAgentBuild\e2-live-memory-baseline`.
 
+## Attended round trip with separate deadlines
+
+On November 21, 2026, a fresh disposable fixture ran through the public
+shim on SOLIDWORKS 2026 SP0. The user authorized both restore actions and
+each was confirmed with the tray's **Restore part** button. Before and after
+each operation a separate worker call read the visible length, save flag,
+configuration and stamp. It copied the current saved bytes for independent
+reopen and volume measurement.
+
+| Public change | Visible part in Default | Saved evidence |
+|---|---|---|
+| In-memory edit `c_01M7YE0HYFVTAJRBZ4FST7AESM` | 22 mm, dirty, stamp 148 | Physical file identity and SHA-256 match the clean 20 mm baseline. The disk copy reopened at 114,835.18 mm³. |
+| Restore `c_01M7YE5MKRY3YZ5Z17WW0CBZKJ` | 20 mm, clean, stamp 138 | The independently sampled SHA-256 matches the captured live baseline published by the restore. The disk copy reopened at 114,835.18 mm³. |
+| Undo of restore `c_01M7YE7T12ETHCPQJY0QCST28A` | 22 mm, dirty, stamp 148 | The independent SHA-256 matches the exact pre-restore saved bytes. The disk copy reopened at 114,835.18 mm³. |
+
+Both restores returned `restored` and offered their own backup undo. The final
+inventory showed one active visible part at its original path. The original
+saved file's SHA-256 was
+`83E6518D4B775740734CF67B44BD4F1204FDAC5D5F59BDC05B580AB2453B75E3`.
+Undoing the restore re-published these bytes under a new physical identity.
+See `C:\SwAgentBuild\e2-live-memory-baseline\live-write-corrected-101600.json`.
+
+The actor checks file identity, SHA-256 and modification time on both sides
+of the writable `OpenDoc6` call. This interval has sampled coverage. Continuous
+file observation resumes before any in-memory replay and remains active
+through final verification. This control started with equal clean live and
+saved geometry. The clean-flag hand-Undo fixture with differing contents and
+the loaded dependency round trip remain separate acceptance cases.
+
+## Reproduce the Debug candidate
+
 The candidate requires both `EnableHoldOffProbe=true` and
 `EnableLivePartWriteCandidate=true` for the reproduction driver.
 Use [the pinned fixture runner setup](06-input-holdoff.md#reproduce-the-probe)
