@@ -13,7 +13,7 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
         Sketches.SequenceEqual(other.Sketches, StringComparer.Ordinal);
 
     internal static LivePartStructure Capture(ModelDoc2 model, CancellationToken cancel, bool requireUnconstrained = false,
-        bool compareRelations = false)
+        bool compareRelations = false, string? alsoUnsuppressedIn = null)
     {
         var features = new List<string>();
         var sketches = new List<string>();
@@ -31,15 +31,12 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                     if (current is not Feature feature || nesting >= 64 || features.Count >= 4096)
                         throw new IOException("The live write cannot establish a bounded feature and sketch structure.");
                     var type = feature.GetTypeName2();
-                    var suppression = feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null);
-                    var suppressed = suppression switch
-                    {
-                        bool[] { Length: 1 } flags => flags[0],
-                        object[] { Length: 1 } boxed when boxed[0] is bool flag => flag,
-                        _ => feature.IsSuppressed(),
-                    };
+                    var suppressed = Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swThisConfiguration, null))
+                        ?? feature.IsSuppressed();
                     features.Add($"{nesting}|{feature.Name}|{type}");
-                    if (suppressed)
+                    if (suppressed || (alsoUnsuppressedIn is not null &&
+                        Suppression(feature.IsSuppressed2((int)swInConfigurationOpts_e.swSpecifyConfiguration,
+                            new[] { alsoUnsuppressedIn })) != false))
                         throw new IOException($"The live replay profile cannot verify suppressed feature '{feature.Name}'.");
                     if (type is "ProfileFeature" or "3DProfileFeature")
                         ReadSketch(feature, type == "3DProfileFeature");
@@ -50,6 +47,13 @@ internal sealed record LivePartStructure(string[] Features, string[] Sketches)
                 current = next;
             }
         }
+
+        static bool? Suppression(object? value) => value switch
+        {
+            bool[] { Length: 1 } flags => flags[0],
+            object[] { Length: 1 } boxed when boxed[0] is bool flag => flag,
+            _ => null,
+        };
 
         void ReadSketch(Feature feature, bool is3D)
         {

@@ -603,6 +603,7 @@ internal sealed class WorkerHost
             QualifiedAssemblyWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedAssemblyCapability) == true,
             QualifiedPartWrites = _services.WriteCapabilities?.Contains(CreatedPartWriteScope.QualifiedPartCapability) == true,
             ClosedRecipePorts = _services.WriteCapabilities?.Contains(ConfigurationSplitInspection.WriteCapability) == true,
+            OpenConfigurationSplits = _services.WriteCapabilities?.Contains(ConfigurationSplitInspection.OpenWriteCapability) == true,
             ClosedPartUpgrades = _services.WriteCapabilities?.Contains(WriteCapabilities.PackagedNativeUpgrade) == true,
             FirstSaveWrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.Capability) == true,
             FirstSaveOverwrites = _services.WriteCapabilities?.Contains(FirstSaveWriteScope.OverwriteCapability) == true,

@@ -171,6 +171,10 @@ public static partial class Kit
             split.SplitClosedPartConfigurations(master, outputFolder, nameFormat);
         }
 
+        /// <summary>Stages the configurations of the approved closed or already-open standalone master.</summary>
+        public static void SplitPartConfigurations(SwPath master, SwPath outputFolder, string nameFormat) =>
+            SplitClosedPartConfigurations(master, outputFolder, nameFormat);
+
         /// <summary>Stages the approved native part after its batch has verified the rebuild.</summary>
         /// <param name="document">The editor borrowed by the active closed-part callback.</param>
         /// <exception cref="InvalidOperationException">The write grant does not own the editor, or its batch is incomplete.</exception>

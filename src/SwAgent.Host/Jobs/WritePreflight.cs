@@ -48,6 +48,26 @@ internal static class WritePreflight
         RequireUnchangedOwnership(ownership, instance, cancel);
     }
 
+    internal static JsonObject InspectOpenSplitOwnership(ConfigurationSplitInspection scope, AttachedInstance instance,
+        string dataRoot, CancellationToken cancel)
+    {
+        var app = (ISldWorks)instance.App;
+        if (InteractivePrecheck.FindBusy(app, instance.Pid) is { } busy)
+            throw new BusyException($"SolidWorks cannot be inspected right now: {busy}");
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        var path = ResolveDeclaredPath(scope.Master, "Split master");
+        var target = DocumentWritePreflight.Classify([path], instance.Pid, ownership.Instances, ownership.Problems).Single();
+        var current = ownership.Instances.Single(value => value.Pid == instance.Pid);
+        if (target.State != DocumentWritePreflight.State.Visible ||
+            !PathIdentity.Comparer.Equals(path, target.SavedPath) ||
+            !PathIdentity.Comparer.Equals(path, scope.Master) || ownership.Problems.Length != 0 ||
+            DocumentWritePreflight.DescribeReferencingDocuments([target], current).Length != 0)
+            throw new IOException($"The reviewed open master must be independently owned at its exact canonical saved path. Observed {target.Display}.");
+        var request = new WritePreflightRequest(new(instance.Pid, instance.Started), [path], scope.OutputFolder);
+        return InspectFile(request, instance, dataRoot, ownership, verifyClosedDependencies: false, recursive: true,
+            allowNativeClosure: false, cancel, liveSource: path);
+    }
+
     internal static JsonObject Inspect(WritePreflightRequest request, AttachedInstance instance,
         string dataRoot, bool verifyClosedDependencies, CancellationToken cancel, bool recursive = true, bool allowNativeClosure = true)
     {

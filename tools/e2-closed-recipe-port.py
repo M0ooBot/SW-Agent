@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 import re
 from runpy import run_path
 from subprocess import run
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 
@@ -27,13 +27,21 @@ def main():
     parser.add_argument("zip", type=Path)
     parser.add_argument("approval_helper", type=Path)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--instance", help="Previously registered disposable instance for the public open split")
+    parser.add_argument("--registered-codex", type=Path)
+    parser.add_argument("--registered-profile", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--only-split", action="store_true")
     mode.add_argument("--publish-split", action="store_true")
     mode.add_argument("--interrupt-split", action="store_true")
     mode.add_argument("--open-split-proof", action="store_true")
+    mode.add_argument("--open-split-public", action="store_true",
+                      help="Exercise publication, withdrawal and inverse using the normal visible confirmation buttons")
     mode.add_argument("--restore-incomplete-split", type=Path)
     args = parser.parse_args()
+    if args.open_split_public and (not re.fullmatch(r"e2closedrecipe[0-9a-f]{12}", args.instance or "") or
+                                   args.registered_codex is None or args.registered_profile is None):
+        parser.error("The public open split needs a registered disposable instance and Windows Codex profile.")
     args.tray = True
     scripts = Path(__file__).resolve().parent
     connect = run_path(str(scripts / "e2-holdoff-probe.py"))["connect"]
@@ -54,12 +62,14 @@ def main():
                 earlier["observed"]["planHash"] == run_receipt["Split configurations"]["invocation"]["planHash"],
                 "The supplied trace is not an exact retained disposable split receipt.")
     else:
-        instance = "e2closedrecipe" + uuid4().hex[:12]
+        instance = args.instance if args.open_split_public else "e2closedrecipe" + uuid4().hex[:12]
     local = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                  "[Environment]::GetFolderPath('LocalApplicationData')"],
                 capture_output=True, text=True, check=True).stdout.strip()
     local = Path(run(["wslpath", "-u", local], capture_output=True, text=True, check=True).stdout.strip())
     changes = local / f"SwAgentData-{instance}" / "changes"
+    if args.open_split_public:
+        args.shim_exe = local / f"SwAgentData-{instance}" / "bin" / "SwAgent.Shim.exe"
     evidence = {"instance": instance}
 
     try:
@@ -68,8 +78,17 @@ def main():
                           capture_output=True, text=True, timeout=50)
             require(install.returncode == 0, install.stderr or install.stdout)
         with ExitStack() as stack:
-            options = () if args.open_split_proof else ("--test-commands", "--test-approve-writes")
+            options = () if args.open_split_proof or args.open_split_public else ("--test-commands", "--test-approve-writes")
             tool = connect(args, stack, instance=instance, bridge_options=options)
+            if args.open_split_public:
+                registered = run_path(str(scripts / "e2-registered-client.py"))["registered_tool"]
+
+                def tool(name, *, deadline=None, **parameters):
+                    return registered(args.registered_codex, args.registered_profile, args.evidence.parent,
+                                      name, parameters, deadline or monotonic() + 95)
+
+                status = evidence["registeredStatus"] = tool("sw_status")
+                require(status.get("ok"), status)
 
             def fixture(action, *, timeout=60, **extra):
                 value = tool("test_job", what="closedRecipePortProbe", args={"action": action, **extra}, timeoutSeconds=timeout)
@@ -81,6 +100,12 @@ def main():
                     pending = pool.submit(tool, name, deadline=monotonic() + 120, **parameters)
                     try:
                         change = read_pending(changes, pending, name, args.pid)
+                        if args.open_split_public:
+                            print(f"Ordinary confirmation pending: {action} {change} {destination}", flush=True)
+                            result = pending.result(timeout=100)
+                            evidence[action] = {"result": result}
+                            require(result.get("ok") and result.get("changeId") == change, result)
+                            return result
                         call = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", win_path(args.approval_helper),
                                     "-Instance", instance, "-SolidWorksProcessId", str(args.pid),
                                     "-SolidWorksStartTicks", str(args.utc_start_ticks), "-ChangeId", change,
@@ -117,18 +142,65 @@ def main():
                 evidence["passed"] = True
                 return
 
-            if args.only_split or args.publish_split or args.interrupt_split or args.open_split_proof:
+            if args.only_split or args.publish_split or args.interrupt_split or args.open_split_proof or args.open_split_public:
                 prepared = tool("test_job", what="undoProbe", args=dict(action="prepare", pid=args.pid, fixtureRun=args.fixture_run),
                                 timeoutSeconds=60)
                 require(prepared.get("ok"), prepared)
                 folder = PureWindowsPath(prepared["value"]["folder"])
-                baseline = evidence["splitBaseline"] = fixture("prepareSplit", fixture=folder.name.removeprefix("phaseD-undo-"))
+                baseline = evidence["splitBaseline"] = fixture("prepareSimpleSplit" if args.open_split_public else "prepareSplit",
+                                                               fixture=folder.name.removeprefix("phaseD-undo-"))
                 body = dict(id="split-configurations", params=dict(masters=[baseline["master"]], outputFolder=baseline["previewFolder"]))
                 planned = evidence["dryRun"] = tool("sw_run_script", dryRun=True, **body)
                 require(planned.get("dryRun") and planned.get("masterSha256") == baseline["masterState"]["sha256"] and
                         [row["configuration"] for row in planned["outputs"]] == ["Default", "Long"], planned)
                 evidence["splitAfterDryRun"] = fixture("measureSplit", token=baseline["token"])
                 require(evidence["splitAfterDryRun"] == baseline, "Planning changed the exact source or output directory.")
+                if args.open_split_public:
+                    evidence["setup"] = fixture("probeOpenSplit", token=baseline["token"], timeout=60, leaveOpenForPublicSplit=True)
+                    require("failure" not in evidence["setup"], evidence["setup"])
+
+                    def sample():
+                        return fixture("measurePublishedSplit", token=baseline["token"], expectOpenMaster=True)
+
+                    initial = evidence["beforeOpenSplit"] = sample()
+                    require(initial["outputs"] == {} and initial["liveMaster"]["defaultDepth"] == .024 and
+                            initial["liveMaster"]["longDepth"] == .037 and initial["liveMaster"]["dirty"], initial)
+                    planned = evidence["openDryRun"] = tool("sw_run_script", dryRun=True, **body)
+                    require(planned.get("ok") and planned.get("masterOpen") and planned.get("dryRun") and
+                            planned["masterSha256"] == baseline["masterState"]["sha256"] and sample() == initial, planned)
+                    output = planned["outputFolder"]
+                    published = approved("Split configurations", output, "sw_run_script", **body)
+                    live = evidence["published"] = sample()
+                    require(live["liveMaster"] == initial["liveMaster"] and
+                            {name: state["depthMetres"] for name, state in live["outputs"].items()} ==
+                            {"Default": .024, "Long": .037} and
+                            [state["disk"] for state in live["outputs"].values()] ==
+                            [item["staged"] for item in published["items"]], live)
+                    repeat = evidence["refusedOverwrite"] = tool("sw_run_script", **body)
+                    require(not repeat.get("ok") and sample() == live, repeat)
+                    undone = approved("Withdraw configurations", output, "sw_undo_change", changeId=published["changeId"])
+                    withdrawn = evidence["withdrawn"] = sample()
+                    require(withdrawn["outputs"] == {} and withdrawn["liveMaster"] == initial["liveMaster"], withdrawn)
+                    approved("Restore configurations", output, "sw_undo_change", changeId=undone["changeId"])
+                    restored = evidence["inverse"] = sample()
+                    require(restored["liveMaster"] == initial["liveMaster"] and
+                            {name: (state["depthMetres"], state["disk"]["sha256"]) for name, state in restored["outputs"].items()} ==
+                            {name: (state["depthMetres"], state["disk"]["sha256"]) for name, state in live["outputs"].items()}, restored)
+                    print(f"Close the exact archived disposable master without saving: {baseline['master']}", flush=True)
+                    close_deadline = monotonic() + 120
+                    while monotonic() < close_deadline:
+                        docs = tool("sw_query", code="OpenDocuments()")
+                        if docs.get("ok") and docs.get("value") == []:
+                            break
+                        sleep(2)
+                    else:
+                        raise TimeoutError("The independently verified disposable master was not closed.")
+                    evidence["afterClosed"] = fixture("measurePublishedSplit", token=baseline["token"])
+                    require(evidence["afterClosed"]["masterState"] == baseline["masterState"] and
+                            evidence["afterClosed"]["outputs"] == restored["outputs"] and
+                            evidence["afterClosed"]["documentCount"] == 0, evidence["afterClosed"])
+                    evidence["passed"] = True
+                    return
                 if args.open_split_proof:
                     result = evidence["openSplit"] = fixture("probeOpenSplit", token=baseline["token"], timeout=85)
                     require(result.get("verified") and result["depths"] == {"Default": .024, "Long": .037} and

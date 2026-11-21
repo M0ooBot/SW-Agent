@@ -32,7 +32,8 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
         var inspectUpgrade = script.Id == UpgradeTargetInspection.ScriptId &&
             script.Effects == "modifies-models" && script.Irreversible && !script.OpenTargets &&
             script.Sha256 == UpgradeTargetInspection.ScriptSha256;
-        if (write && !inspectUpgrade && (script.Effects is not ("writes-new-files" or "modifies-models") || (script.OpenTargets && script.Id != UpgradeTargetInspection.ScriptId)))
+        if (write && !inspectUpgrade && (script.Effects is not ("writes-new-files" or "modifies-models") ||
+            (script.OpenTargets && script.Id is not (UpgradeTargetInspection.ScriptId or ConfigurationSplitInspection.ScriptId))))
             return Failed(ErrorCode.InvalidArgument, $"No write executor supports packaged script '{id}' with effect '{script.Effects}'.");
         if (verifiedManifestSha256 is null || package.PackageJsonSha256 != verifiedManifestSha256)
             return Failed(ErrorCode.PreflightFailed, $"Package {package.Version} has no verified installation manifest.");
@@ -52,21 +53,24 @@ internal sealed record PackagedScriptResolution(JsonElement Payload, int Timeout
             CheckUtf8(codeBytes);
             if (inspectUpgrade)
                 return new(UpgradeTargetInspection.Bind(parameters, caller), 0, null, InspectUpgradeTargets: true);
-            if (script.Id == ConfigurationSplitInspection.ScriptId && StrictUtf8.GetString(codeBytes) == ConfigurationSplitInspection.SourceCode)
+            if (script.Id == ConfigurationSplitInspection.ScriptId && StrictUtf8.GetString(codeBytes) is
+                (ConfigurationSplitInspection.SourceCode or ConfigurationSplitInspection.OpenSourceCode))
             {
+                var splitCode = StrictUtf8.GetString(codeBytes);
+                var allowOpen = splitCode == ConfigurationSplitInspection.OpenSourceCode;
                 using var splitMetadata = JsonDocument.Parse(metadataBytes);
                 var declared = splitMetadata.RootElement;
-                if (script.Effects != "writes-new-files" || script.Irreversible || script.OpenTargets ||
+                if (script.Effects != "writes-new-files" || script.Irreversible || script.OpenTargets != allowOpen ||
                     !declared.TryGetProperty("supportsDryRun", out var supports) || supports.ValueKind != JsonValueKind.True)
-                    return Failed(ErrorCode.PreflightFailed, "The split candidate does not declare the reviewed closed-source profile.");
-                var scope = ConfigurationSplitInspection.Bind(parameters, caller);
+                    return Failed(ErrorCode.PreflightFailed, "The split candidate does not declare the reviewed master profile.");
+                var scope = ConfigurationSplitInspection.Bind(parameters, caller) with { AllowOpenMaster = allowOpen };
                 if (dryRun)
                     return new(scope.ToPayload(), 0, null, InspectConfigurationSplit: true);
                 if (!declared.TryGetProperty("timeoutMinutes", out var splitDuration) || splitDuration.ValueKind != JsonValueKind.Number ||
                     !splitDuration.TryGetInt32(out var splitTimeout) || splitTimeout <= 0 || splitTimeout > int.MaxValue / 60_000)
                     return Failed(ErrorCode.InvalidArgument, "The split timeout is outside the supported range.");
                 var splitPackage = new PackagedFileProvenance(package.Version, verifiedManifestSha256, script.Sha256,
-                    StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, declared), ConfigurationSplitInspection.SourceCode);
+                    StrictUtf8.GetString(metadataBytes), VerifiedMajors(package, script, declared), splitCode);
                 return new(default, splitTimeout, null, Split: new(scope with { IncludeWriteEvidence = true }, splitPackage, splitTimeout));
             }
             if (write)

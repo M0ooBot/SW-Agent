@@ -56,6 +56,7 @@ internal sealed record JobRunnerServices(
     internal bool QualifiedAssemblyWrites { get; init; }
     internal bool QualifiedPartWrites { get; init; }
     internal bool ClosedRecipePorts { get; init; }
+    internal bool OpenConfigurationSplits { get; init; }
     internal bool ClosedPartUpgrades { get; init; }
     internal bool FirstSaveWrites { get; init; }
     internal bool FirstSaveOverwrites { get; init; }
@@ -214,18 +215,19 @@ internal sealed class JobRunner(JobRunnerServices services)
         {
             return Failed(run, new JobError(ErrorCode.InvalidArgument, error.Message), new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         }
-        if (!services.ClosedRecipePorts || services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
-            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The closed configuration split executor is unavailable."),
+        if (!services.ClosedRecipePorts || request.Plan.OpenMaster is not null && !services.OpenConfigurationSplits ||
+            services.Queries is not { } queries || services.AcknowledgeWriteBoundary is null)
+            return Failed(run, new JobError(ErrorCode.BridgeUnavailable, "The requested configuration split executor is unavailable."),
                 new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
         services.Send(new PhaseMessage(run.JobId, JobPhase.Compiling));
         try
         {
-            using var compiled = await Task.Run(() => queries.GetOrCompileScript(ConfigurationSplitInspection.SourceCode, cancel),
+            using var compiled = await Task.Run(() => queries.GetOrCompileScript(request.Plan.Package.Code!, cancel),
                 CancellationToken.None).ConfigureAwait(false);
             if (!compiled.Succeeded)
                 return Failed(run, new JobError(compiled.Error.Code, compiled.Error.Message),
                     new JobTiming(0, 0, 0, total.ElapsedMilliseconds));
-            return await RunOnStaAsync(run, total, () => ExecuteConfigurationSplit(run, request, compiled.Query, findings, cancel))
+            return await RunOnStaAsync(run, total, () => ExecuteConfigurationSplit(run, request, compiled.Query, total, findings, cancel))
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -235,7 +237,7 @@ internal sealed class JobRunner(JobRunnerServices services)
         }
     }
 
-    private Outcome ExecuteConfigurationSplit(RunMessage run, ConfigurationSplitWriteRequest request, CompiledQuery script,
+    private Outcome ExecuteConfigurationSplit(RunMessage run, ConfigurationSplitWriteRequest request, CompiledQuery script, Stopwatch total,
         List<JobFinding> findings, CancellationToken cancel)
     {
         var identity = new WriteBoundaryIdentity(run.JobId, request.ChangeId, request.OwnerSessionId,
@@ -249,7 +251,12 @@ internal sealed class JobRunner(JobRunnerServices services)
             var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
             var hidden = new HiddenDoc<ModelDoc2>(hiddenHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
             var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
-            return ClosedSplitAct.Run(request, instance, services.DataRoot, caller, hidden, writable, boundary, (runtime, parameters) =>
+            return request.Plan.OpenMaster is null ? Split() :
+                LiveStepInputHold.Run(app, instance.Pid, request.Plan.Scope.Master, run,
+                    TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - total.Elapsed, services.Send, findings.Add,
+                    Split, services.ReleaseInput, cancel);
+
+            JsonObject Split() => ClosedSplitAct.Run(request, instance, services.DataRoot, caller, hidden, writable, boundary, (runtime, parameters) =>
             {
                 var notices = new VerifiedReadFindings(path => path, publish: null);
                 var context = new ScriptContext(app, parameters, dryRun: false, document: null,
@@ -926,7 +933,8 @@ internal sealed class JobRunner(JobRunnerServices services)
                 if (!services.ClosedRecipePorts || instance is null)
                     return Outcome.Failed(new JobError(ErrorCode.BridgeUnavailable, "The closed split candidate is unavailable."), clock.ElapsedMilliseconds);
                 var split = ConfigurationSplitInspection.Parse(run.Payload);
-                return new Outcome(ClosedPartConfigurationSplit.Inspect(split, instance, services.DataRoot.Root, cancel), null,
+                return new Outcome(ClosedPartConfigurationSplit.Inspect(split, instance, services.DataRoot.Root, cancel,
+                    services.Sta, services.OpenConfigurationSplits), null,
                     clock.ElapsedMilliseconds, 0, null);
             }
             var request = WritePreflightRequest.Parse(run.Payload);
@@ -1157,16 +1165,23 @@ internal sealed class JobRunner(JobRunnerServices services)
                 var writableHost = new SldWorksHiddenDocHost(app, instance.Pid, instance.Started, openPrivateWritable: true);
                 var readOnly = new HiddenDoc<ModelDoc2>(host, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
                 var writable = new HiddenDoc<ModelDoc2>(writableHost, state.Journal, state.Leftovers, state.Unrestored, services.Log, services.Time);
-                if (run.Payload.GetProperty("args").GetProperty("action").GetString() == "probeOpenSplit")
+                var args = run.Payload.GetProperty("args");
+                var action = args.GetProperty("action").GetString();
+                if (action is "probeOpenSplit" or "prepareSimpleSplit")
                 {
                     var result = LiveStepInputHold.Run(app, instance.Pid, "Disposable open configuration split", run,
                         TimeSpan.FromMilliseconds(run.Deadlines.ComputeMs) - clock.Elapsed, services.Send, _ => { },
-                        hold => ClosedRecipePortProbe.ProbeOpenSplit(app, run.Payload.GetProperty("args"), readOnly, writable,
-                            () => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested, cancel),
+                        hold =>
+                        {
+                            bool Holding() => hold.IsHolding && !services.ReleaseInput.IsCancellationRequested;
+                            return action == "prepareSimpleSplit"
+                                ? ClosedRecipePortProbe.PrepareSplit(app, args, writable, Holding, cancel)
+                                : ClosedRecipePortProbe.ProbeOpenSplit(app, args, readOnly, writable, Holding, cancel);
+                        },
                         services.ReleaseInput, cancel);
                     return new Outcome(result, null, clock.ElapsedMilliseconds, 0, null);
                 }
-                var recipeFixture = ClosedRecipePortProbe.Run(app, run.Payload.GetProperty("args"), readOnly, writable, cancel);
+                var recipeFixture = ClosedRecipePortProbe.Run(app, args, readOnly, writable, cancel);
                 return new Outcome(recipeFixture, null, clock.ElapsedMilliseconds, 0, null);
             }
 #endif

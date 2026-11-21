@@ -8,7 +8,8 @@ namespace SwAgent.Core.Ipc;
 /// <summary>The approved standalone master and every vacant output name.</summary>
 public sealed record ConfigurationSplitPlan(InstanceRef Instance, ConfigurationSplitInspection Scope,
     WriteFileState Master, WriteFileIdentity OutputParent, IReadOnlyList<ConfigurationSplitOutputs.Row> Outputs,
-    PackagedFileProvenance Package)
+    PackagedFileProvenance Package,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConfigurationSplitOpenMaster? OpenMaster = null)
 {
     /// <summary>Hashes the exact package and observed scope.</summary>
     public string ComputeHash() => Convert.ToHexStringLower(SHA256.HashData(
@@ -24,7 +25,7 @@ public sealed record ConfigurationSplitPlan(InstanceRef Instance, ConfigurationS
         var expected = ConfigurationSplitOutputs.Plan(Path.GetFileNameWithoutExtension(Scope.Master),
             Scope.NameFormat, Outputs.Select(row => row.Configuration));
         if (!Outputs.SequenceEqual(expected) || Package is null ||
-            Package.Code != ConfigurationSplitInspection.SourceCode ||
+            Package.Code != (Scope.AllowOpenMaster ? ConfigurationSplitInspection.OpenSourceCode : ConfigurationSplitInspection.SourceCode) ||
             string.IsNullOrWhiteSpace(Package.PackageVersion) || !IsDigest(Package.ManifestSha256) ||
             !IsDigest(Package.ScriptSha256) || string.IsNullOrWhiteSpace(Package.Metadata))
             throw new ArgumentException("The approved split does not match the reviewed package and outputs.");
@@ -37,14 +38,22 @@ public sealed record ConfigurationSplitPlan(InstanceRef Instance, ConfigurationS
         var fields = SnippetRequest.Fields(metadata.RootElement, VerifiedScriptRequest.PackageTool);
         if (SnippetRequest.Text(fields.GetValueOrDefault("id"), "id", 128, VerifiedScriptRequest.PackageTool) != ConfigurationSplitInspection.ScriptId ||
             SnippetRequest.Text(fields.GetValueOrDefault("effects"), "effects", 128, VerifiedScriptRequest.PackageTool) != "writes-new-files" ||
-            fields.GetValueOrDefault("openTargets").ValueKind != JsonValueKind.False ||
+            fields.GetValueOrDefault("openTargets").ValueKind != (Scope.AllowOpenMaster ? JsonValueKind.True : JsonValueKind.False) ||
             fields.GetValueOrDefault("irreversible").ValueKind != JsonValueKind.False ||
             fields.GetValueOrDefault("supportsDryRun").ValueKind != JsonValueKind.True)
-            throw new ArgumentException("The split package does not declare the approved closed-source profile.");
+            throw new ArgumentException("The split package does not declare the approved master profile.");
+        if (OpenMaster is { } live && (!Scope.AllowOpenMaster || !IsDigest(live.ContentSha256) ||
+            !Guid.TryParseExact(live.Token, "N", out var token) || token == Guid.Empty ||
+            live.ActiveConfiguration != "Default" ||
+            !Outputs.Select(output => output.Configuration).SequenceEqual(["Default", "Long"])))
+            throw new ArgumentException("The open split master does not match the scoped live profile.");
     }
 
     private static bool IsDigest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
 }
+
+/// <summary>The independently captured state of the exact kept-open configuration master.</summary>
+public sealed record ConfigurationSplitOpenMaster(string Token, string ContentSha256, string ActiveConfiguration, int Stamp, bool Dirty);
 
 /// <summary>Authorizes one split publication at the durable change boundary.</summary>
 public sealed record ConfigurationSplitWriteRequest(string ChangeId, string OwnerSessionId, string Nonce,

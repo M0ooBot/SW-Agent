@@ -264,8 +264,24 @@ stamp, and the original saved physical identity and SHA-256
 through staging. The guarded close of the test-owned fixture left zero
 documents. The runner trace is
 `C:\SwAgentBuild\e2-first-save-overwrite\open-split-live-capture.json`.
-Public split still admits only closed masters. This proof used the
-private staging path and did not publish either output.
+This proof used the private staging path and did not publish either
+output. The subsequent public candidate refused this same family of
+richer masters during the registered dry run. Its native feature tree
+showed eight sketches, seven additional boss and cut features, and a
+linear pattern. The narrow public candidate requires a single planar
+sketch and extrusion, with Default and Long as independent
+configurations. A separate exact-generation query confirmed an empty
+session after the disposable negative-control master was closed. See
+`public-open-split-first-dry.json`, `public-open-split-feature-types.json`
+and `public-open-split-first-cleanup.json` under
+`C:\SwAgentBuild\e2-open-upgrade-candidate`.
+
+The unified candidate `2.2.0-e2.3` was built twice from clean detached
+database revision `4630e15a95087e6ae90f5a314e73fe27ce385591`. Both ZIPs
+had SHA-256 `EDE1C05BA4AB226DA2A728F1E3EDE9AB4AA9DCB353A8F4DB7934C02AE7EEB1E5`.
+The package requires Kit 0.6. The reviewed `split-configurations`
+digest is `9404e5a21f845fe33226c19bc3da94c943c512e1ab521921b8164d285aefcc78`.
+The ordinary product knowledge pin remains at its existing release.
 
 ## Kit 0.6 closed upgrade regression
 

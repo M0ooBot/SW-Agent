@@ -51,6 +51,9 @@
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableCreatedDocumentTypeWriteCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);CREATED_DOCUMENT_TYPE_WRITE_CANDIDATE</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(EnableOpenConfigurationSplitCandidate)' == 'true'">
+    <DefineConstants>$(DefineConstants);OPEN_CONFIGURATION_SPLIT_CANDIDATE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Debug' And '$(EnableClosedRecipePortCandidate)' == 'true'">
     <DefineConstants>$(DefineConstants);CLOSED_RECIPE_PORT_CANDIDATE</DefineConstants>
   </PropertyGroup>

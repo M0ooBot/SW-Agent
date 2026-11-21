@@ -3,8 +3,10 @@ using System.Text.Json.Nodes;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SwAgent.Core.Ipc;
+using SwAgent.Core.Paths;
 using SwAgent.Host.Connection;
 using SwAgent.Host.Documents;
+using SwAgent.Host.Sta;
 using SwAgent.Internal;
 using SwAgent.Win32.Files;
 
@@ -15,15 +17,19 @@ internal static class ClosedPartConfigurationSplit
 {
     internal sealed record Staged(string Configuration, string Leaf, WriteFileState Disk, string Content);
     internal sealed record Observed(WriteFileState Master, WriteFileIdentity OutputParent,
-        IReadOnlyList<ConfigurationSplitOutputs.Row> Outputs);
+        IReadOnlyList<ConfigurationSplitOutputs.Row> Outputs,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        ConfigurationSplitOpenMaster? OpenMaster = null);
 
     internal static JsonObject Inspect(ConfigurationSplitInspection request, AttachedInstance instance, string protectedRoot,
-        CancellationToken cancel)
+        CancellationToken cancel, StaRunner? sta = null, bool openMasterWrites = false)
     {
-        var observed = Observe(request, instance, protectedRoot, cancel);
+        var isOpen = request.AllowOpenMaster && IsOpenMaster(request, instance, cancel);
+        var observed = isOpen ? ObserveOpen() : Observe(request, instance, protectedRoot, cancel);
         var report = new JsonObject
         {
-            ["summary"] = observed.Outputs.Count == 1 ? "The closed master has one configuration." : "Planned the closed configuration split.",
+            ["summary"] = observed.Outputs.Count == 1 ? "The closed master has one configuration." : isOpen
+                ? "Planned the split from the open master's live configurations." : "Planned the closed configuration split.",
             ["master"] = request.Master,
             ["masterSha256"] = observed.Master.Sha256,
             ["outputFolder"] = Path.Combine(request.OutputFolder, Path.GetFileNameWithoutExtension(request.Master)),
@@ -31,9 +37,59 @@ internal static class ClosedPartConfigurationSplit
             ["skipped"] = observed.Outputs.Count == 1,
             ["dryRun"] = true,
         };
+        if (observed.OpenMaster is { } source)
+        {
+            report["masterOpen"] = true;
+            report["masterLiveSha256"] = source.ContentSha256;
+            report["masterActiveConfiguration"] = source.ActiveConfiguration;
+            report["masterDirty"] = source.Dirty;
+        }
         if (request.IncludeWriteEvidence)
             report["writeEvidence"] = JsonSerializer.SerializeToNode(observed, JsonSerializerOptions.Web);
         return report;
+
+        Observed ObserveOpen()
+        {
+            if (!openMasterWrites || sta is null)
+                throw new IOException("The attached worker does not support configuration splits from an open master.");
+            var scope = OpenScope(request, instance, protectedRoot, cancel);
+            OpenConfigurationSplitSource? source = OpenConfigurationSplitSource.Open(instance, request.Master, scope.Master, cancel);
+            try
+            {
+                var result = scope with { OpenMaster = source.Evidence };
+                if (request.IncludeWriteEvidence)
+                {
+                    source.Offer(sta);
+                    source = null;
+                }
+                return result;
+            }
+            finally { source?.Dispose(); }
+        }
+    }
+
+    private static bool IsOpenMaster(ConfigurationSplitInspection request, AttachedInstance instance, CancellationToken cancel)
+    {
+        var ownership = WriteOwnership.Capture(instance, cancel);
+        return DocumentWritePreflight.Classify([request.Master], instance.Pid, ownership.Instances, ownership.Problems)
+            is [{ State: DocumentWritePreflight.State.Visible }];
+    }
+
+    internal static Observed OpenScope(ConfigurationSplitInspection request, AttachedInstance instance, string protectedRoot,
+        CancellationToken cancel, bool requireVacancy = true)
+    {
+        var inspected = WritePreflight.InspectOpenSplitOwnership(request, instance, protectedRoot, cancel);
+        if (inspected["unverifiedOwnership"] is not JsonArray { Count: 0 } ||
+            !PathIdentity.Comparer.Equals(inspected["outputFolder"]?.GetValue<string>(), request.OutputFolder))
+            throw new IOException("The exact open split master and output ownership could not be verified.");
+        var masterName = Path.GetFileNameWithoutExtension(request.Master);
+        if (requireVacancy && Directory.EnumerateFileSystemEntries(request.OutputFolder).Any(path =>
+            string.Equals(Path.GetFileName(path), masterName, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("The candidate requires a new per-master output directory.");
+        var outputParent = inspected["outputIdentity"]?.Deserialize<WriteFileIdentity>(JsonSerializerOptions.Web)
+            ?? throw new IOException("The selected output parent could not be identified.");
+        return new(LivePartWritePreflight.ReadFile(request.Master), outputParent,
+            ConfigurationSplitOutputs.Plan(masterName, request.NameFormat, ["Default", "Long"]));
     }
 
     internal static Observed Observe(ConfigurationSplitInspection request, AttachedInstance instance, string protectedRoot,

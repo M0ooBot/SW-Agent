@@ -21,18 +21,21 @@ internal static partial class ClosedRecipePortProbe
     internal static JsonObject Run(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> hidden,
         HiddenDoc<ModelDoc2> writableHidden, CancellationToken cancel)
     {
-        if (app.GetDocumentCount() != 0)
+        var action = args.GetProperty("action").GetString();
+        var observingOpenSplit = action == "measurePublishedSplit" &&
+            args.TryGetProperty("expectOpenMaster", out var open) && open.ValueKind == JsonValueKind.True;
+        if (!observingOpenSplit && app.GetDocumentCount() != 0)
             throw new IOException("This recipe fixture requires the disposable SolidWorks instance to be empty.");
-        return args.GetProperty("action").GetString() switch
+        return action switch
         {
             "prepareUpgrade" => PrepareUpgrade(app, cancel),
             "qualifyOpenUpgrade" => QualifyOpenUpgrade(app, hidden, cancel),
             "qualifyTutorialOpenUpgrade" => QualifyOpenUpgrade(app, hidden, cancel, tutorials: true),
             "measureUpgrade" => Measure(app, args, cancel),
-            "prepareSplit" => PrepareSplit(app, args, writableHidden, cancel),
+            "prepareSplit" => PrepareSplit(app, args, writableHidden, holding: null, cancel),
             "measureSplit" => SplitState(app, RequireSplit(args), cancel),
             "probeSplit" => ProbeSplit(app, args, hidden, writableHidden, cancel),
-            "measurePublishedSplit" => MeasurePublishedSplit(app, RequireSplit(args), hidden, cancel),
+            "measurePublishedSplit" => MeasurePublishedSplit(app, RequireSplit(args), hidden, observingOpenSplit, cancel),
             "armFirstSplitPublication" => ArmSplitPublication(app, RequireSplit(args), cancel),
             _ => throw new ArgumentException("Unknown closed recipe fixture action."),
         };
@@ -62,8 +65,9 @@ internal static partial class ClosedRecipePortProbe
     }
 
     private static JsonObject MeasurePublishedSplit(ISldWorks app, SplitWitness fixture,
-        HiddenDoc<ModelDoc2> hidden, CancellationToken cancel)
+        HiddenDoc<ModelDoc2> hidden, bool expectOpenMaster, CancellationToken cancel)
     {
+        var liveBefore = expectOpenMaster ? MeasureOpenMaster(app, fixture.Master, cancel) : null;
         using var parent = OutputDirectory.Pin(fixture.Preview, fixture.PreviewIdentity);
         var folder = Path.Combine(parent.Path, Path.GetFileNameWithoutExtension(fixture.Master));
         var outputs = new JsonObject();
@@ -96,29 +100,38 @@ internal static partial class ClosedRecipePortProbe
                 if (!expected.Any(row => string.Equals(row.Leaf, entry, StringComparison.OrdinalIgnoreCase)))
                     siblings.Add(entry);
         }
-        if (app.GetDocumentCount() != 0 || LivePartWritePreflight.ReadFile(fixture.Source) != fixture.SourceDisk ||
+        var liveAfter = expectOpenMaster ? MeasureOpenMaster(app, fixture.Master, cancel) : null;
+        if (!JsonNode.DeepEquals(liveBefore, liveAfter) || app.GetDocumentCount() != (expectOpenMaster ? 1 : 0) ||
+            LivePartWritePreflight.ReadFile(fixture.Source) != fixture.SourceDisk ||
             LivePartWritePreflight.ReadFile(fixture.Master) != fixture.MasterDisk)
             throw new IOException("The test master, source or session was not preserved.");
-        return new JsonObject
+        var report = new JsonObject
         {
             ["outputs"] = outputs,
             ["siblings"] = siblings,
             ["masterState"] = JsonSerializer.SerializeToNode(fixture.MasterDisk, JsonSerializerOptions.Web),
             ["sourceState"] = JsonSerializer.SerializeToNode(fixture.SourceDisk, JsonSerializerOptions.Web),
-            ["documentCount"] = 0,
+            ["documentCount"] = expectOpenMaster ? 1 : 0,
         };
+        if (liveAfter is not null)
+            report["liveMaster"] = liveAfter;
+        return report;
     }
 
-    private static JsonObject PrepareSplit(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> writableHidden,
-        CancellationToken cancel)
+    internal static JsonObject PrepareSplit(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> writableHidden,
+        Func<bool>? holding, CancellationToken cancel)
     {
         if (!Guid.TryParseExact(args.GetProperty("fixture").GetString(), "N", out var id))
             throw new ArgumentException("The originating disposable part fixture ID is required.");
-        var source = Path.Combine(Root, "phaseD-undo-" + id.ToString("N"), "dimension.SLDPRT");
+        if (app.GetDocumentCount() != 0)
+            throw new IOException("The disposable SolidWorks generation must start empty.");
+        var origin = Path.Combine(Root, "phaseD-undo-" + id.ToString("N"), "dimension.SLDPRT");
+        _ = LivePartWritePreflight.ReadFile(origin);
         using var root = OutputDirectory.Pin(Root, FileObjectIdentity.ReadDirectory(Root));
         using var work = root.CreateChild("phaseE-recipe-" + Guid.NewGuid().ToString("N"));
         using var output = work.CreateChild("stage");
         using var preview = work.CreateChild("output");
+        var source = holding is null ? origin : AuthorSimpleSplitSource(app, work, holding, cancel);
         var sourceDisk = LivePartWritePreflight.ReadFile(source);
         var master = Path.Combine(work.Path, "multi-configuration.SLDPRT");
         ClosedPartSnapshot.Copy(source, master);

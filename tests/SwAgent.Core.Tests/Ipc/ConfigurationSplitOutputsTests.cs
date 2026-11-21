@@ -25,24 +25,28 @@ public sealed class ConfigurationSplitOutputsTests
         Assert.Throws<ArgumentException>(() => ConfigurationSplitOutputs.Plan("beam", format, [first, second]));
     }
 
-    [Fact]
-    public void Publication_binds_exact_package_bytes_and_recomputes_all_approved_leaves()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Publication_binds_exact_package_bytes_and_recomputes_all_approved_leaves(bool open)
     {
-        const string metadata = """
-            {"id":"split-configurations","effects":"writes-new-files","openTargets":false,"irreversible":false,"supportsDryRun":true}
+        var metadata = $$"""
+            {"id":"split-configurations","effects":"writes-new-files","openTargets":{{(open ? "true" : "false")}},"irreversible":false,"supportsDryRun":true}
             """;
-        var code = ConfigurationSplitInspection.SourceCode;
+        var code = open ? ConfigurationSplitInspection.OpenSourceCode : ConfigurationSplitInspection.SourceCode;
         var scriptDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(metadata + code)));
         var fingerprint = new WriteFileState(new(7, 8, 9), 100, new('a', 64));
         var scope = new ConfigurationSplitInspection(Path.Join(Path.GetTempPath(), "master.SLDPRT"), Path.GetTempPath(),
-            ConfigurationSplitOutputs.DefaultFormat);
+            ConfigurationSplitOutputs.DefaultFormat, AllowOpenMaster: open);
         var rows = ConfigurationSplitOutputs.Plan("master", scope.NameFormat, ["Long", "Default"]);
+        var live = open ? new ConfigurationSplitOpenMaster(Guid.NewGuid().ToString("N"), new('e', 64), "Default", 17, true) : null;
         var plan = new ConfigurationSplitPlan(new(42, DateTimeOffset.UnixEpoch), scope, fingerprint, new(7, 10, 11), rows,
-            new("candidate", new('b', 64), scriptDigest, metadata, [], code));
+            new("candidate", new('b', 64), scriptDigest, metadata, [], code), live);
         const string change = "c_01M7X91056B448GF66X067ZEHN";
         var request = new ConfigurationSplitWriteRequest(change, "session", Guid.NewGuid().ToString("N"), plan.ComputeHash(), plan);
         var parsed = ConfigurationSplitWriteRequest.Parse(request.ToPayload());
         Assert.Equal(plan.Outputs.ToArray(), parsed.Plan.Outputs.ToArray());
+        Assert.Equal(live, parsed.Plan.OpenMaster);
 
         var forgedLeaf = plan with { Outputs = [rows[0], rows[1] with { Leaf = "unapproved.SLDPRT" }] };
         Assert.Throws<ArgumentException>(() => ConfigurationSplitWriteRequest.Parse(
@@ -50,6 +54,12 @@ public sealed class ConfigurationSplitOutputsTests
         var forgedCode = plan with { Package = plan.Package with { Code = code + " " } };
         Assert.Throws<ArgumentException>(() => ConfigurationSplitWriteRequest.Parse(
             (request with { Plan = forgedCode, PlanHash = forgedCode.ComputeHash() }).ToPayload()));
+        if (live is not null)
+        {
+            var forgedMaster = plan with { OpenMaster = live with { ActiveConfiguration = "Long" } };
+            Assert.Throws<ArgumentException>(() => ConfigurationSplitWriteRequest.Parse(
+                (request with { Plan = forgedMaster, PlanHash = forgedMaster.ComputeHash() }).ToPayload()));
+        }
     }
 
     [Theory]

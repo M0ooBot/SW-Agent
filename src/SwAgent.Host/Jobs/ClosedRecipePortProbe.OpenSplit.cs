@@ -16,6 +16,107 @@ namespace SwAgent.Host.Jobs;
 internal static partial class ClosedRecipePortProbe
 {
     private const string OpenSplitDimension = "D1@Boss-Extrude1";
+    private static readonly double[] SplitExtrusionBounds = [0, 0, 0, .04, .02, .020];
+
+    private static string AuthorSimpleSplitSource(ISldWorks app, OutputDirectory directory, Func<bool> holding, CancellationToken cancel)
+    {
+        var template = app.GetDocumentTemplate((int)swDocumentTypes_e.swDocPART, "", 0, 0, 0);
+        var templateState = LivePartWritePreflight.ReadFile(template);
+        const string leaf = "single-extrusion.SLDPRT";
+        var path = Path.Combine(directory.Path, leaf);
+        using var ui = new UiDocumentScope();
+        RequireHold();
+        if (ui.Inventory(app).Length != 0 || directory.Find(leaf) is not null ||
+            LivePartWritePreflight.ReadFile(template) != templateState)
+            throw new IOException("The disposable template, destination or exact test generation changed.");
+        var newDocument = app.NewDocument(template, 0, 0, 0);
+        try
+        {
+            if (newDocument is not ModelDoc2 model || model is not PartDoc || !model.Visible)
+                throw new IOException("The stock template did not create one visible part.");
+            var original = ui.Identify(model);
+            RequireOwned(original);
+            if (original.Path.Length != 0 || ComObjects.AsStrings(model.GetConfigurationNames()) is not ["Default"])
+                throw new IOException("The new disposable part is outside the stock Default profile.");
+            MeasurementFixtureJob.Extrude(model, SplitExtrusionBounds);
+            RequireOwned(original);
+            if (!model.EditRebuild3() || !LivePartDimension.SameValue(ReadNamedDepth(model, "Default"), .020) ||
+                directory.Find(leaf) is not null || Path.Exists(path))
+                throw new IOException("The single extrusion or its vacant path could not be verified.");
+            var extension = model.Extension;
+            try
+            {
+                RequireOwned(original);
+                if (directory.Find(leaf) is not null || Path.Exists(path))
+                    throw new IOException("The exact fixture destination became occupied before saving.");
+                int errors = 0, warnings = 0;
+                if (!extension.SaveAs3(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref errors, ref warnings) ||
+                    errors != 0 || warnings != 0)
+                    throw new IOException($"The new simple fixture did not save cleanly ({errors}/{warnings}).");
+            }
+            finally { ComObjects.Release(extension); }
+            var saved = ui.Identify(model);
+            RequireOwned(saved);
+            if (saved.Identity != original.Identity || !PathIdentity.Comparer.Equals(path, saved.Path) || model.GetSaveFlag() ||
+                !LivePartDimension.SameValue(ReadNamedDepth(model, "Default"), .020) ||
+                LivePartWritePreflight.ReadFile(template) != templateState)
+                throw new IOException("The exact new simple fixture or its original template could not be verified.");
+            var disk = LivePartWritePreflight.ReadFile(path);
+            RequireOwned(saved);
+            app.QuitDoc(path);
+            if (ui.Inventory(app).Length != 0 || LivePartWritePreflight.ReadFile(path) != disk)
+                throw new IOException("The exact simple fixture did not close cleanly with stable saved bytes.");
+            return path;
+
+            void RequireOwned(UiDocument expected)
+            {
+                RequireHold();
+                if (ui.Inventory(app) is not [var sole] || sole != expected || ui.Active(app) != expected || ui.Identify(model) != expected)
+                    throw new IOException("The exact new disposable part is no longer the sole owned active document.");
+            }
+        }
+        finally { ComObjects.Release(newDocument); }
+
+        void RequireHold()
+        {
+            cancel.ThrowIfCancellationRequested();
+            directory.RequireCurrent();
+            if (!holding())
+                throw new IOException("Authoring the disposable simple split fixture requires held input.");
+        }
+    }
+
+    private static JsonObject MeasureOpenMaster(ISldWorks app, string path, CancellationToken cancel)
+    {
+        using var ui = new UiDocumentScope();
+        var candidate = app.GetOpenDocumentByName(path);
+        try
+        {
+            if (candidate is not ModelDoc2 model || !model.Visible || model.IsOpenedReadOnly() ||
+                ui.Inventory(app) is not [var only] || !PathIdentity.Comparer.Equals(only.Path, path) ||
+                ui.Identify(model) != only || ui.Active(app) != only)
+                throw new IOException("The independent measurement did not find the sole visible active disposable master.");
+            var state = ReadModelState.Capture(model, full: true, cancel);
+            var view = model.ActiveView as ModelView;
+            long window;
+            try { window = view?.GetViewHWndx64() ?? 0; }
+            finally { ComObjects.Release(view); }
+            if (window == 0)
+                throw new IOException("The independent measurement did not establish the visible master viewport.");
+            return new JsonObject
+            {
+                ["window"] = window,
+                ["configuration"] = state.Configuration,
+                ["stamp"] = state.Stamp,
+                ["dirty"] = state.Dirty,
+                ["contentSha256"] = ClosedPartEditAct.ReadSolidContentHash(model, cancel),
+                ["defaultDepth"] = ReadNamedDepth(model, "Default"),
+                ["longDepth"] = ReadNamedDepth(model, "Long"),
+            };
+        }
+        finally { ComObjects.Release(candidate); }
+    }
 
     internal static JsonObject ProbeOpenSplit(ISldWorks app, JsonElement args, HiddenDoc<ModelDoc2> hidden,
         HiddenDoc<ModelDoc2> writable, Func<bool> holding, CancellationToken cancel)
@@ -60,6 +161,13 @@ internal static partial class ClosedRecipePortProbe
             evidence["liveUpdateStamp"] = baseline.Stamp;
             evidence["liveContentSha256"] = visibleHash;
             evidence["liveDepths"] = JsonSerializer.SerializeToNode(expected, JsonSerializerOptions.Web);
+            if (args.TryGetProperty("leaveOpenForPublicSplit", out var leaveOpen) && leaveOpen.ValueKind == JsonValueKind.True)
+            {
+                if (unchangedDisk.Verify(cancel).Count != 0)
+                    throw new IOException("The original fixture file changed during public split setup.");
+                evidence["masterState"] = JsonSerializer.SerializeToNode(fixture.MasterDisk, JsonSerializerOptions.Web);
+                return evidence;
+            }
             LiveStepSource.SaveNativeCopy(model, capturePath);
             var captured = LivePartWritePreflight.ReadFile(capturePath);
             RequireMaster();

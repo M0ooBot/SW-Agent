@@ -6,7 +6,9 @@ namespace SwAgent.Core.Ipc;
 /// <summary>Binds a package dry run for one closed configuration master.</summary>
 public sealed record ConfigurationSplitInspection(string Master, string OutputFolder, string NameFormat,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool IncludeWriteEvidence = false)
+    bool IncludeWriteEvidence = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool AllowOpenMaster = false)
 {
     /// <summary>The package-facing script identifier.</summary>
     public const string ScriptId = "split-configurations";
@@ -17,8 +19,14 @@ public sealed record ConfigurationSplitInspection(string Master, string OutputFo
     /// <summary>Worker admission for reviewed closed configuration publication.</summary>
     public const string WriteCapability = "closed-configuration-split";
 
+    /// <summary>The worker can capture and verify an already open standalone master.</summary>
+    public const string OpenWriteCapability = "open-configuration-split-v1";
+
     /// <summary>The exact candidate Kit-only script body.</summary>
     public const string SourceCode = """Kit.Docs.SplitClosedPartConfigurations(ctx.Params.GetFiles("masters").Single(), ctx.Params.GetFolder("outputFolder"), ctx.Params.GetString("nameFormat"));""" + "\n";
+
+    /// <summary>The reviewed body supporting either authorized master state.</summary>
+    public const string OpenSourceCode = """Kit.Docs.SplitPartConfigurations(ctx.Params.GetFiles("masters").Single(), ctx.Params.GetFolder("outputFolder"), ctx.Params.GetString("nameFormat"));""" + "\n";
 
     /// <summary>Binds the exact public package parameters to canonical Windows paths.</summary>
     public static ConfigurationSplitInspection Bind(JsonElement parameters, CallerInfo caller)

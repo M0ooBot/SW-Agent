@@ -787,7 +787,8 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
                 return Finish(running, ChangeStage.Preflight, ToolResult.Failure(ErrorCode.PreflightFailed,
                     "The document inspection returned without a supported write route."));
             var capability = running.Split is not null || running.SplitRestore is not null || running.SplitIncomplete is not null
-                ? ConfigurationSplitInspection.WriteCapability :
+                ? check.ToJson()["masterOpen"]?.GetValue<bool>() == true
+                    ? ConfigurationSplitInspection.OpenWriteCapability : ConfigurationSplitInspection.WriteCapability :
                 running.FirstSave is { } firstSaveCapability ? firstSaveCapability.RequiredCapability :
                 running.CreatedPart is { } createdCapability ? createdCapability.RequiredCapability :
                 running.LivePart is not null ? LivePartWriteScope.Capability :
@@ -1258,17 +1259,22 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
             evidence["outputParent"]?.Deserialize<WriteFileIdentity>(JsonSerializerOptions.Web) is not { } outputParent ||
             evidence["outputs"]?.Deserialize<ConfigurationSplitOutputs.Row[]>(JsonSerializerOptions.Web) is not { } outputs)
             throw new ArgumentException("The worker did not establish the complete native configuration set.");
-        var plan = new ConfigurationSplitPlan(running.Instance, split.Scope, master, outputParent, outputs, split.Package);
+        var open = evidence["openMaster"]?.Deserialize<ConfigurationSplitOpenMaster>(JsonSerializerOptions.Web);
+        if ((observed["masterOpen"]?.GetValue<bool>() == true) != (open is not null))
+            throw new ArgumentException("The visible configuration master could not be bound to the approved plan.");
+        var plan = new ConfigurationSplitPlan(running.Instance, split.Scope, master, outputParent, outputs, split.Package, open);
         var nonce = Guid.NewGuid();
         var request = new ConfigurationSplitWriteRequest(running.Id, running.Session.SessionId, nonce.ToString("N"), plan.ComputeHash(), plan);
         var payload = request.ToPayload();
         _ = ConfigurationSplitWriteRequest.Parse(payload);
         var output = Path.Combine(plan.Scope.OutputFolder, Path.GetFileNameWithoutExtension(plan.Scope.Master));
-        var paths = new List<WriteApprovalPath> { new("Closed master to preserve", plan.Scope.Master, master.Sha256) };
+        var paths = new List<WriteApprovalPath> { new(open is null ? "Closed master to preserve" : "Open master to preserve", plan.Scope.Master, master.Sha256) };
         paths.AddRange(outputs.Select(row => new WriteApprovalPath("New configuration file", Path.Combine(output, row.Leaf), null)));
+        var preservation = open is null ? "The master and existing files are protected." :
+            $"Use the open master with {open.ActiveConfiguration} active. Capture its current configurations separately from the saved master. Keep the master open and preserve its live state and existing files.";
         var review = Approval(running, "writes-new-files",
-            $"Run {ConfigurationSplitInspection.ScriptId} from package {split.Package.PackageVersion}. Publish one independently verified part for each configuration in a new folder. The master and existing files are protected.",
-            "Split configurations", output, ConfigurationSplitInspection.SourceCode, paths, output, request.PlanHash, outputs.Length);
+            $"Run {ConfigurationSplitInspection.ScriptId} from package {split.Package.PackageVersion}. Publish one independently verified part for each configuration in a new folder. {preservation}",
+            "Split configurations", output, split.Package.Code!, paths, output, request.PlanHash, outputs.Length);
         return new(ConfigurationSplitWriteRequest.Tool, payload, nonce, request.PlanHash, review);
     }
 
@@ -1700,6 +1706,15 @@ internal sealed class WriteAdmission(ChangeHistory changes, InstanceSlot slot, I
              ReceiptText(receipt, "packageManifestSha256") != package.ManifestSha256 ||
              ReceiptText(receipt, "scriptSha256") != package.ScriptSha256))
             throw new ArgumentException("The split receipt does not match the approved package bytes.");
+        if (publication?.OpenMaster is { } master &&
+            (receipt["masterOpen"]?.GetValue<bool>() != true ||
+             ReceiptText(receipt, "masterSha256") != publication.Master.Sha256 ||
+             ReceiptText(receipt, "masterLiveSha256") != master.ContentSha256 ||
+             ReceiptText(receipt, "masterActiveConfiguration") != master.ActiveConfiguration ||
+             receipt["masterDirty"]?.GetValue<bool>() != master.Dirty ||
+             !PathIdentity.Comparer.Equals(ReceiptText(receipt, "masterLiveArchive"),
+                 Path.Combine(ReceiptText(receipt, "backupDir") ?? "", "open-master-capture.SLDPRT"))))
+            throw new ArgumentException("The publication did not verify the approved open master and its live archive.");
         var items = new List<ConfigurationSplitRestoreItem>();
         for (var i = 0; i < observed.Count; i++)
         {
