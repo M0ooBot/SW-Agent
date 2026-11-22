@@ -287,7 +287,7 @@ function Publish-App([string] $Staging) {
     $kitXml = Join-Path $worker 'SwAgent.Kit.xml'
     if (-not (Test-Path -LiteralPath $kitXml)) { throw "The worker's publish has no SwAgent.Kit.xml ($worker)." }
     Copy-Item -LiteralPath $kitXml -Destination (Join-Path $app 'SwAgent.Kit.xml')
-    foreach ($required in @('SwAgent.Bridge.exe', 'worker\SwAgent.Host.exe', 'SwAgent.Kit.xml', 'monitor\SwAgent.Monitor.exe', 'wezterm\cad.lua')) {
+    foreach ($required in @('SwAgent.Bridge.exe', 'worker\SwAgent.Host.exe', 'SwAgent.Kit.xml', 'monitor\SwAgent.Monitor.exe', 'wezterm\cad.lua', 'notifications\show-toast.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $app $required))) { throw "The published app has no $required." }
     }
     $app

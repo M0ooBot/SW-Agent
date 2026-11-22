@@ -74,6 +74,9 @@ internal sealed class JobScheduler : IDisposable
     /// <summary>Raised when a job is queued, dispatched or finished (for <c>status.json</c> and the recycle check), outside the lock.</summary>
     public event Action? Changed;
 
+    /// <summary>A finished hidden-document handoff that left the document read-only.</summary>
+    public event Action<JobFinding>? ReadOnlyHandoff;
+
     /// <summary>Whether no job runs and none waits (SPEC/02 §8: a recycle waits for this).</summary>
     public bool IsIdle
     {
@@ -396,6 +399,7 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
         Pump();
         RaiseChanged();
+        AnnounceReadOnlyHandoffs((message.Findings ?? []).Concat(job.Findings));
     }
 
     private void OnWorkerEnded(WorkerEnd end)
@@ -420,7 +424,22 @@ internal sealed class JobScheduler : IDisposable
         if (job is null)
             return;
         RaiseChanged();
+        AnnounceReadOnlyHandoffs(job.Findings);
         _log.Event("job.workerEnded", $"{job.Id} {job.Request.Tool}: {end.Kind} exit={end.ExitCode?.ToString("X8", CultureInfo.InvariantCulture) ?? "-"} {end.Reason}");
+    }
+
+    private void AnnounceReadOnlyHandoffs(IEnumerable<JobFinding> findings)
+    {
+        if (ReadOnlyHandoff is not { } listener)
+            return;
+        foreach (var finding in findings.Where(finding => finding.Kind == "leftReadOnly")
+            .DistinctBy(finding => finding.Path, StringComparer.OrdinalIgnoreCase))
+        {
+            try { listener(finding); }
+#pragma warning disable CA1031 // A desktop listener cannot alter a finished job.
+            catch (Exception ex) { _log.Event("job.handoffNoticeFailed", ex.Message); }
+#pragma warning restore CA1031
+        }
     }
 
     // SPEC/02 §5.3, on each check: held suspends the deadline (the time held is added to the current phase's); a hold

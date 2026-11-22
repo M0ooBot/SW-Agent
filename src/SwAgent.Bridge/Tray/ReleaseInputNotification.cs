@@ -13,11 +13,14 @@ internal sealed class ReleaseInputNotification : Window
 {
     private readonly Func<Task<bool>> _release;
     private readonly Button _button;
+    private readonly Button _stopButton;
+    private readonly Func<Task<string?>> _stop;
     private bool _dismissing;
 
-    internal ReleaseInputNotification(string title, DateTimeOffset deadline, Func<Task<bool>> release)
+    internal ReleaseInputNotification(string title, DateTimeOffset deadline, Func<Task<bool>> release, Func<Task<string?>> stop)
     {
         _release = release;
+        _stop = stop;
         Title = title;
         Width = 340;
         SizeToContent = SizeToContent.Height;
@@ -44,7 +47,14 @@ internal sealed class ReleaseInputNotification : Window
             Padding = new Thickness(12, 5, 12, 5),
         };
         _button.Click += (_, _) => _ = RequestReleaseAsync();
-        panel.Children.Add(_button);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
+        buttons.Children.Add(_button);
+        _stopButton = new Button { Content = "Stop now", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 5, 12, 5) };
+        var stopProblem = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        _stopButton.Click += (_, _) => _ = RequestStopAsync(stopProblem);
+        buttons.Children.Add(_stopButton);
+        panel.Children.Add(buttons);
+        panel.Children.Add(stopProblem);
         Content = panel;
 
         void UpdateCountdown() => countdown.Text = string.Format(CultureInfo.CurrentCulture,
@@ -79,6 +89,18 @@ internal sealed class ReleaseInputNotification : Window
             return;
         e.Cancel = true;
         _ = RequestReleaseAsync();
+    }
+
+    private async Task RequestStopAsync(TextBlock problem)
+    {
+        if (!_stopButton.IsEnabled)
+            return;
+        _stopButton.IsEnabled = false;
+        if (await _stop().ConfigureAwait(true) is { } why)
+        {
+            problem.Text = why;
+            _stopButton.IsEnabled = true;
+        }
     }
 
     private async Task RequestReleaseAsync()

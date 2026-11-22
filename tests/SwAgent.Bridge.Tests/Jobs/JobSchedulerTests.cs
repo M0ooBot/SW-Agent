@@ -46,6 +46,25 @@ public sealed class JobSchedulerTests : IDisposable
     }
 
     [Fact]
+    public async Task Read_only_handoff_is_announced_once_per_affected_document()
+    {
+        using var scheduler = Scheduler();
+        List<JobFinding> notices = [];
+        scheduler.ReadOnlyHandoff += notices.Add;
+        var job = scheduler.Submit(Request(tool: SnippetRequest.Tool, kind: JobKind.Snippet));
+        await FakeWorkers.Until(() => _port.Sent.Count == 1, TimeSpan.FromSeconds(5), "snippet dispatch");
+        var handoff = new JobFinding("leftReadOnly", @"C:\Fixture\Part.sldprt", "SolidWorks still reports read-only.");
+        _port.Finding(job.Id, handoff);
+        _port.Result(Rows(job.Id) with
+        {
+            Findings = [handoff, handoff with { Path = handoff.Path.ToLowerInvariant(), Detail = "Repeated report" },
+                new JobFinding("outsideScopeUncertain", @"C:\Fixture\Other.sldprt", "Unrelated")],
+        });
+        Assert.True(job.IsDone);
+        Assert.Equal(handoff, Assert.Single(notices));
+    }
+
+    [Fact]
     public async Task Worker_death_during_comparison_preserves_the_original_callback_error()
     {
         using var scheduler = Scheduler();

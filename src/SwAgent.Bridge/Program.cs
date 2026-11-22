@@ -30,6 +30,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--activate-notification", var uri])
+            return DesktopNotifications.Activate(uri);
+
         BridgeOptions options;
         try
         {
