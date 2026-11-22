@@ -63,11 +63,12 @@ internal sealed class ResultCut(string resultsDir, IPathSystem? drives, int capC
             }
             var cut = Build(summary + Suffix(kept.Count, items.Count, noun), fields, fullPath);
             if (cut.ToJsonString().Length <= capCharacters)
-                return cut;
+                return cut.WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
         }
 
         var note = string.Create(CultureInfo.InvariantCulture, $" The result is {whole.Length} characters, over the {capCharacters}-character cap; the whole result is at fullResultPath.");
-        return Build(summary + note, fields.Where(field => field.Key == "contributable"), fullPath);
+        return Build(summary + note, fields.Where(field => field.Key == "contributable"), fullPath)
+            .WithOriginalCharacters(result.OriginalCharacters ?? whole.Length);
     }
 
     private static string Suffix(int kept, int total, string noun) =>

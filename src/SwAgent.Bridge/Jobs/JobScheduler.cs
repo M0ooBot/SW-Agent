@@ -74,6 +74,8 @@ internal sealed class JobScheduler : IDisposable
     /// <summary>Raised when a job is queued, dispatched or finished (for <c>status.json</c> and the recycle check), outside the lock.</summary>
     public event Action? Changed;
 
+    public event Action<Job>? WorkerCompleted;
+
     /// <summary>Whether no job runs and none waits (SPEC/02 §8: a recycle waits for this).</summary>
     public bool IsIdle
     {
@@ -338,15 +340,19 @@ internal sealed class JobScheduler : IDisposable
 
     private void OnPhase(PhaseMessage message)
     {
+        bool changed;
         lock (_gate)
         {
-            if (_running is { } job && job.Id == message.JobId && !job.IsDone)
+            changed = _running is { } job && job.Id == message.JobId && !job.IsDone;
+            if (changed)
             {
-                job.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
-                return;
+                _running!.EnterPhase(message.Phase, _time.GetUtcNow(), message.CallbackError);
             }
         }
-        _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
+        if (changed)
+            RaiseChanged();
+        else
+            _log.Event("job.strayPhase", $"{message.JobId} {message.Phase}: not the running job");
     }
 
     private void OnProgress(ProgressMessage message)
@@ -396,6 +402,7 @@ internal sealed class JobScheduler : IDisposable
         _log.Event("job.done", $"{job.Id} {job.Request.Tool} ok={message.Ok}{(message.Ok ? "" : " " + message.Error!.Code.ToWire())} total={message.Timing.TotalMs}ms");
         Pump();
         RaiseChanged();
+        WorkerCompleted?.Invoke(job);
     }
 
     private void OnWorkerEnded(WorkerEnd end)

@@ -37,6 +37,9 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     private CancellationTokenSource? _idle;
     private Generation? _active;
 
+    internal InstanceSlot? ActiveSlot => Volatile.Read(ref _active)?.Slot;
+    internal event Action? Changed;
+
     public StudySlotLifecycle(string executable, string ownershipPath, string scopePath, BridgeSlots slots,
         Func<InstanceRef, PrivateDesktop, IProcessJob, InstanceSlot> createSlot, IBridgeLog log, TimeProvider time,
         TimeSpan? idleClose = null)
@@ -191,7 +194,8 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
             if (string.Equals(PrivateDesktop.InputName(), desktop.Name, StringComparison.OrdinalIgnoreCase))
                 throw new StudyFailure(ErrorCode.SwNotRunning, "The study desktop was the current Windows input desktop.");
             var slot = _createSlot(instance, desktop, job);
-            _active = new Generation(instance, desktop, job, process, slot);
+            Volatile.Write(ref _active, new Generation(instance, desktop, job, process, slot));
+            Changed?.Invoke();
             launch.Resume();
             slot.Start();
             var started = _time.GetTimestamp();
@@ -321,7 +325,8 @@ internal sealed class StudySlotLifecycle : IAsyncDisposable
     {
         if (_active is not { } active)
             return;
-        _active = null;
+        Volatile.Write(ref _active, null);
+        Changed?.Invoke();
         // Close this study's whole process group first. A modal can hold its COM call and worker shutdown.
         active.Job.Dispose();
         try

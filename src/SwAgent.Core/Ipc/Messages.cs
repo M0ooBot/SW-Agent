@@ -261,6 +261,9 @@ public sealed record ResultMessage(
     bool Truncated = false,
     string? FullResultPath = null) : IpcMessage
 {
+    /// <summary>Original JSON value length when the worker cut it before sending it to the bridge.</summary>
+    public int? OriginalResultCharacters { get; init; }
+
     /// <summary>Observed changes or unresolved state from the job's cleanup.</summary>
     public IReadOnlyList<JobFinding>? Findings { get; init; }
 
@@ -301,6 +304,9 @@ public sealed record ResultMessage(
             Wire.Require(!Truncated && FullResultPath is null, "result: a failure is never truncated.");
         }
         Wire.Require(Truncated == (FullResultPath is not null), "result: truncated and fullResultPath go together.");
+        Wire.Require(OriginalResultCharacters is null or >= 0, "result: original result length must not be negative.");
+        Wire.Require(Timing?.SlowMemberMs is null or >= 0 && (Timing?.SlowMember is null) == (Timing?.SlowMemberMs is null),
+            "result: a named slow member must have a nonnegative duration.");
     }
 }
 
@@ -322,6 +328,12 @@ public sealed record JobError(ErrorCode Code, string Message);
 /// <param name="TotalMs">The whole job in the worker.</param>
 public sealed record JobTiming(long CompileMs, long RunMs, long SerialiseMs, long TotalMs)
 {
+    /// <summary>The name of the longest measured Kit operation when it exceeded two seconds.</summary>
+    public string? SlowMember { get; init; }
+
+    /// <summary>The duration of the named Kit operation, when available.</summary>
+    public long? SlowMemberMs { get; init; }
+
     /// <summary>No time recorded.</summary>
     public static JobTiming Zero { get; } = new(0, 0, 0, 0);
 }

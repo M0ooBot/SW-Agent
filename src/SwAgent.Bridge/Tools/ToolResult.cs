@@ -32,6 +32,10 @@ internal sealed class ToolResult
     /// <summary>The error code of a failed call; null on success.</summary>
     public ErrorCode? Error { get; }
 
+    internal int? OriginalCharacters { get; private init; }
+
+    internal ToolResult WithOriginalCharacters(int count) => new(_body, Error) { OriginalCharacters = count };
+
     /// <summary>A copy of the result object.</summary>
     /// <returns>The JSON object.</returns>
     public JsonObject ToJson() => (JsonObject)_body.DeepClone();
@@ -50,7 +54,7 @@ internal sealed class ToolResult
     {
         var body = ToJson();
         body.Add(name, value);
-        return new ToolResult(body, Error);
+        return new ToolResult(body, Error) { OriginalCharacters = OriginalCharacters };
     }
 
     /// <summary>A success: <c>{ok: true, summary, …fields}</c>.</summary>

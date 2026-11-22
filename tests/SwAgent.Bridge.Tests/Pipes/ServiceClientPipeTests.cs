@@ -393,6 +393,16 @@ public sealed class ServiceClientPipeTests
                 var pendingId = JobId.Parse(pending.GetProperty("id").GetString()!);
                 await FakeWorkers.Until(() => bridge.Host.StudyChanges.SlotStatus?.Service?.BridgeJobId == pendingId.Value,
                     TimeSpan.FromSeconds(10), "the study-only write to become active");
+                await using (var monitor = await MonitorPipeTests.ConnectAsync(bridge))
+                using (var reader = new StreamReader(monitor, leaveOpen: true))
+                {
+                    var state = await MonitorPipeTests.ReadAsync(reader);
+                    while (state.State?.Slots[1].Running?.JobId != pendingId.Value)
+                        state = await MonitorPipeTests.ReadAsync(reader);
+                    var running = Assert.IsType<MonitorActivity>(state.State.Slots[1].Running);
+                    Assert.Equal("agent-session", running.SessionId);
+                    Assert.Equal(new MonitorService(registration.Name, "study-001", "agent-session", pendingId.Value), running.Service);
+                }
                 await using var agent = await bridge.ConnectAsync();
                 var (status, error) = await agent.CallAsync("sw_status");
                 Assert.False(error);

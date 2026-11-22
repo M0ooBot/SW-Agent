@@ -82,6 +82,7 @@ internal sealed class SessionRegistry : IDisposable
             {
                 entry.ExpiryTimer?.Dispose();
                 entry.ExpiryTimer = null;
+                entry.ExpiryLease = null;
                 if (entry.Current is { } previous)
                 {
                     closeOld = previous.Close;
@@ -97,7 +98,11 @@ internal sealed class SessionRegistry : IDisposable
                 if (hello.Resumed == true)
                     _log.Event("session.resumed", $"{hello.SessionId} known=false (a session this bridge never saw: it restarted) client={hello.Client}");
             }
-            entry.Info = new SessionInfo(hello.SessionId, hello.Caller?.ToString().ToLowerInvariant(), hello.Client, hello.Role, now, null);
+            entry.Info = new SessionInfo(hello.SessionId, hello.Caller?.ToString().ToLowerInvariant(), hello.Client, hello.Role, now, null)
+            {
+                Distro = hello.Distro,
+                ClientName = entry.Info?.ClientName,
+            };
             lease = new SessionLease(this, hello.SessionId, close);
             entry.Current = lease;
         }
@@ -126,7 +131,23 @@ internal sealed class SessionRegistry : IDisposable
                 return; // a newer connection holds the session
             entry.Current = null;
             entry.Info = entry.Info with { DisconnectedAt = _time.GetUtcNow() };
-            entry.ExpiryTimer = _time.CreateTimer(_ => Expire(lease.SessionId, entry), null, _grace, Timeout.InfiniteTimeSpan);
+            entry.ExpiryLease = lease;
+            entry.ExpiryTimer = _time.CreateTimer(_ => Expire(lease), null, _grace, Timeout.InfiniteTimeSpan);
+        }
+        RaiseChanged();
+    }
+
+    private void Initialized(SessionLease lease, string? name)
+    {
+        var safe = AgentSession.SafeLabel(name);
+        if (safe.Length == 0)
+            return;
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(lease.SessionId, out var entry) || !ReferenceEquals(entry.Current, lease) ||
+                entry.Info.ClientName == safe)
+                return;
+            entry.Info = entry.Info with { ClientName = safe };
         }
         RaiseChanged();
     }
@@ -145,11 +166,13 @@ internal sealed class SessionRegistry : IDisposable
         }
     }
 
-    private void Expire(string sessionId, Entry expected)
+    private void Expire(SessionLease lease)
     {
+        var sessionId = lease.SessionId;
         lock (_gate)
         {
-            if (_disposed || !_entries.TryGetValue(sessionId, out var entry) || !ReferenceEquals(entry, expected) || entry.Current is not null)
+            if (_disposed || !_entries.TryGetValue(sessionId, out var entry) ||
+                !ReferenceEquals(entry.ExpiryLease, lease) || entry.Current is not null)
                 return;
             entry.ExpiryTimer?.Dispose();
             _entries.Remove(sessionId);
@@ -169,6 +192,8 @@ internal sealed class SessionRegistry : IDisposable
         public SessionLease? Current { get; set; }
 
         public ITimer? ExpiryTimer { get; set; }
+
+        public SessionLease? ExpiryLease { get; set; }
     }
 
     /// <summary>One connection's hold on its session; disposing it starts the grace.</summary>
@@ -190,6 +215,8 @@ internal sealed class SessionRegistry : IDisposable
         /// <summary>Closes the connection.</summary>
         internal Action Close { get; }
 
+        internal void Initialized(string? name) => _registry.Initialized(this, name);
+
         /// <inheritdoc/>
         public void Dispose()
         {
@@ -206,4 +233,9 @@ internal sealed class SessionRegistry : IDisposable
 /// <param name="Role">Who connected.</param>
 /// <param name="ConnectedAt">When its current or last connection was made.</param>
 /// <param name="DisconnectedAt">When its connection dropped; null while connected.</param>
-internal sealed record SessionInfo(string SessionId, string? Caller, string Client, ClientRole Role, DateTimeOffset ConnectedAt, DateTimeOffset? DisconnectedAt);
+internal sealed record SessionInfo(string SessionId, string? Caller, string Client, ClientRole Role, DateTimeOffset ConnectedAt, DateTimeOffset? DisconnectedAt)
+{
+    public string? Distro { get; init; }
+    public string? ClientName { get; init; }
+    public string Label => AgentSession.Label(SessionId, Distro, Caller, Client, ClientName);
+}
